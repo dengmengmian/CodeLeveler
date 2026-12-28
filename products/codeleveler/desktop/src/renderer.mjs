@@ -6,8 +6,9 @@ import {
 import { DesktopTerminals } from './terminal.mjs';
 import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
-import { botSidebar } from './bot-sidebar.mjs';
-import { botMessageText, botSessionTitle, createBotsPage } from './bots.mjs';
+import { createBotTasks } from './bot-tasks.mjs';
+import { botSidebar, sessionInSource } from './bot-sidebar.mjs';
+import { botMessageText, botNotice, botSessionTitle, createBotsPage } from './bots.mjs';
 
 let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
@@ -42,7 +43,7 @@ import {
   runState, triggerLabel, filterLabel, formatDateTime,
   runUsage, attentionLabel, modeLabel, policyLabel, overlapLabel, misfireLabel,
   intentLabel, localInputValue, doctorCheckLabel, severityLabel,
-  wakeupLine, scheduleBadges, scheduleSummary, scheduleListMeta, matchesScheduleFilter,
+  wakeupLine, scheduleBadges, scheduleSummary, scheduleListMeta, matchesScheduleFilter, automationRows,
   actionKindLabel, actionBody, boundedPreview,
   isNotify, isEmail, notificationPermissionLabel, notificationDeliveryLabel, notificationChannelLabel,
   notificationResultText,
@@ -102,7 +103,7 @@ const LABELS = {
 };
 const TAB_ICON = {
   start: 'compass', files: 'folder', preview: 'file', terminal: 'terminal',
-  browser: 'globe', changes: 'diff', plan: 'list', subagent: 'bot',
+  browser: 'globe', changes: 'diff', plan: 'list', subagent: 'bot', 'bot-tasks': 'list',
   review: 'review', 'tool-output': 'terminal',
 };
 const PERMISSION_MODES = [
@@ -212,16 +213,81 @@ let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
 let botReturn = null;
 let botLanguage;
+const botLocale = () => botLanguage || browserSettingsState?.data?.language || 'zh';
+const botText = (zh, en) => botLocale() === 'en' ? en : zh;
+const botWorkspace = () => current?.session.repository || selection?.path || '';
+const botTasks = createBotTasks({
+  api, locale: botLocale, openSession: openBotSession, session: () => current?.session.id,
+  workspace: sessionFileRoot, openTab: openRightbarTab, preview: openPreviewForPath,
+  persist: persistRightbar, close: closeRightbar,
+});
+function appendBotDraft(text) {
+  const input = $('message');
+  input.value = [input.value, text].filter(Boolean).join('\n');
+  syncComposerDraft();
+  input.focus();
+}
+async function switchBotProject(path) {
+  if (!path) return false;
+  let folder = chosenWorkspaces.get(workspaceKey(path)) || (selection?.path === path && selection);
+  if (!folder && tasks.some(t => t.primary_workspace === path)) folder = await api.chooseRecentWorkspace(path);
+  if (!folder) throw new Error(botText('请先打开项目 ', 'Open the project first ') + path);
+  // A native picker handle can attach the Runtime without creating an
+  // unrelated ordinary session or consuming the user's home draft.
+  const connection = await api.connectBotProject(folder.id);
+  if (current) {
+    stashDraft();
+    current = null;
+    history = [];
+    $('message').value = drafts.get('new-session') ?? '';
+    $('conversation').replaceChildren();
+  }
+  currentSource = connection.source_id;
+  selection = folder;
+  render();
+  return true;
+}
+async function openBotTasks(route) {
+  if (entryPage) closePage();
+  const owner = botNav.bots().find(b => b.id === route.selectedBot);
+  if (!owner?.accessible_here) return;
+  const activeGroup = botNav.active()?.group;
+  const groupId = route.groupId || (route.handoff && activeGroup?.id) || (route.executionSession &&
+    botNav.entries().find(g => g.sessions?.[owner.id] === route.executionSession)?.id);
+  if (owner.lifecycle !== 'active') {
+    // Inspection must not create a new chat or change a paused Bot's state.
+    const existing = groupId ? botNav.entries().find(g => g.id === groupId)?.sessions[owner.id]
+      : owner.sessions.find(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id))?.session_id;
+    if (existing && existing !== current?.session.id) {
+      const previous = current;
+      if (!await openBotSession(existing, owner.config.workspace, {
+        label: owner.name, shortcut: true, valid: () => previous === current && !openingTask,
+      })) return;
+    }
+  } else if (groupId) {
+    if (activeGroup?.id !== groupId) {
+      const group = botNav.entries().find(g => g.id === groupId && g.members?.includes(owner.id));
+      if (!group || !await botNav.visit(group)) return;
+    }
+  } else if (activeGroup || !current || botNav.owner()?.id !== owner.id || isHome()) {
+    if (!await botNav.visit(owner)) return;
+  }
+  botTasks.open({ ...route, groupId });
+}
 const botNav = botSidebar({
+  syncTasks: scope => botTasks.sync(scope),
+  headerChanged: renderHeader, switchProject: switchBotProject, appendDraft: appendBotDraft, workspace: botWorkspace,
   api, locale: () => botLanguage || browserSettingsState?.data?.language || 'zh',
   session: () => current?.session.id, openSession: openBotSession,
   busy: () => !!openingTask || composerSubmitting || uploadPending(),
   manage(route) {
-    if (route.modal) route.modal.workspace = sessionFileRoot() || selection?.path || '';
+    if (route.view === 'tasks') return openBotTasks(route);
+    if (route.modal) route.modal.workspace = current?.session.repository || selection?.path || '';
     if (entryPage === 'bots') closePage();
     openPage('bots', route);
   },
   directoryChanged: renderSidebar,
+  onDirectory: () => { if (entryPage === 'automation') void readBotRules(); },
   consumeMention() {
     if ($('message').value === '@') {
       $('message').value = '';
@@ -232,10 +298,37 @@ const botNav = botSidebar({
 });
 const botsPage = createBotsPage({
   sharedSubscription: true,
+  openTasks: openBotTasks, isGroupSession: botNav.isGroupSession,
+  onAttention: botNav.setAttention,
+  async archiveSession(id, archived) {
+    const source = botNav.source() || currentSource;
+    const index = await api.listTasks({ include_archived: true });
+    const task = sessionInSource(index.tasks, id, source);
+    if (!task || source !== (botNav.source() || currentSource)) throw new Error(botText('会话已不可用', 'Session no longer available'));
+    if (archived) await unarchiveTask(task);
+    else await archiveTask(task);
+    await botNav.refresh();
+  },
   onLanguage(value) { botLanguage = value; botNav.draw(); },
   api, locale: () => browserSettingsState?.data?.language || 'zh',
-  workspace: () => sessionFileRoot() || selection?.path,
-  models: () => providerState.data?.models,
+  workspace: () => current?.session.repository || selection?.path,
+  source: () => currentSource || botNav.source(),
+  session: () => current?.session,
+  folder: path => chosenWorkspaces.get(workspaceKey(path)),
+  async chooseFolder() {
+    const folder = await api.chooseFolder();
+    if (folder) chosenWorkspaces.set(workspaceKey(folder.path), folder);
+    return folder;
+  },
+  openCreated: (bot, route) => botNav.openCreated(bot, route),
+  pickModel(anchor, models, selected, onSelect, defaultLabel) {
+    const items = [{ label: defaultLabel, checked: !selected, onSelect: () => onSelect(null) },
+      ...modelChoices(models, selected, onSelect)];
+    openMenu({ anchor, items, width: 280, side: 'top' });
+  },
+  pickPermission(anchor, selected, onSelect, label) {
+    openMenu({ anchor, items: permissionChoices(selected, onSelect, label), width: 300, side: 'top' });
+  },
   openSession: openBotSession, close: closePage,
 });
 let browserDraft = null;
@@ -592,7 +685,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 /* --------------------------------------------------------------- app state */
 
 function isHome() {
-  return !current || (!botNav.active() && !current.messages.length && !current.tools.length
+  return !current || (!botNav.active() && !botNav.owner() && botReturn?.sessionId !== current.session.id && !current.messages.length && !current.tools.length
     && !current.approvals.length && !current.clarifications.length && !current.plan?.steps.length);
 }
 function hasWorkspace() {
@@ -967,10 +1060,16 @@ function sortedTasks() {
   });
 }
 
+function selectedTask(task) {
+  return task.id === current?.session.id && task.source_id === currentSource;
+}
+function isBotTaskSession(task) {
+  return task.identity_kind === 'bot' || (task.source_id === botNav.source() && botNav.isBotSession(task.id));
+}
 function visibleTasks() {
   const archived = settings.archivedFilter ?? 'default';
   return sortedTasks().filter(task => {
-    if (botNav.isGroupSession(task.id)) return false;
+    if (!task.archived && !task.archived_at && ((task.source_id === botNav.source() && botNav.isGroupSession(task.id)) || (!sidebarQuery && isBotTaskSession(task)))) return false;
     const isArchived = task.archived === true || !!task.archived_at;
     if (archived === 'default' && isArchived) return false;
     if (archived === 'only' && !isArchived) return false;
@@ -1098,6 +1197,24 @@ function renderSidebar() {
   const mode = settings.groupMode ?? 'workspace';
   if (sidebarQuery) {
     const q = sidebarQuery.trim().toLowerCase();
+    const projects = [...new Set([...tasks.map(t => t.primary_workspace), ...[...chosenWorkspaces.values()].map(w => w.path)])].filter(path =>
+      path && workspaceDisplayName(path).toLowerCase().includes(q));
+    for (const path of projects.slice(0, 8)) {
+      const button = el('button', 'bot-search-result');
+      button.append(iconNode('folder'), el('span', 'bot-quick-name', workspaceDisplayName(path)), el('small', '', botText('项目', 'Project')));
+      button.onclick = () => {
+        document.querySelector('.sidebar-search-input')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        revealSidebarProject(path); renderSidebar(); focusSidebarGroup(path);
+        const item = tasks.find(t => t.primary_workspace === path && !t.archived && !t.archived_at && !isBotTaskSession(t));
+        if (item) action(() => openTask(item));
+        else action(async () => {
+          const folder = chosenWorkspaces.get(workspaceKey(path)) || await api.chooseRecentWorkspace(path);
+          if (folder) { dismissPage(); selectWorkspace(folder); }
+        });
+      };
+      list.append(button);
+    }
+    botNav.search(list, q);
     const titleMatches = visible.slice(0, 20);
     if (titleMatches.length) {
       list.append(el('p', 'sidebar-search-note', '会话'));
@@ -1133,6 +1250,14 @@ function renderSidebar() {
   const extraPaths = [];
   if (mode === 'workspace' && settings.archivedFilter !== 'only') {
     const indexed = new Set(groupedTasks.map(task => workspaceKey(task.primary_workspace)));
+    if (!sidebarQuery) for (const task of tasks) {
+      const path = workspaceKey(task.primary_workspace);
+      if (!path || indexed.has(path) || task.archived_at || task.archived || workspacePreference(path)?.removed) continue;
+      if (isBotTaskSession(task)) {
+        extraPaths.push(path);
+        indexed.add(path);
+      }
+    }
     for (const [path, preference] of Object.entries(settings.workspacePreferences)) {
       if (preference?.workspaceId && !preference.removed && !indexed.has(path)) extraPaths.push(path);
     }
@@ -1337,6 +1462,7 @@ function runContentSearch(query) {
   const q = query.trim().toLowerCase();
   contentSearchSeq += 1;
   if (!q) {
+    void botNav.searchTasks('');
     contentSearch = { query: '', status: 'idle', results: [], scanned: 0, total: 0 };
     return;
   }
@@ -1351,6 +1477,7 @@ function runContentSearch(query) {
     results.push({ messageId: message.id, title, snippet: `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` });
     if (results.length >= 20) break;
   }
+  void botNav.searchTasks(q);
   contentSearch = { query: q, status: 'done', results, scanned: current ? 1 : 0, total: current ? 1 : 0 };
   renderSidebar();
 }
@@ -1413,7 +1540,7 @@ function sessionRow(task, group = null) {
   row.setAttribute('role', 'treeitem');
   row.dataset.sessionId = task.id;
   row.dataset.status = task.status ?? 'unknown';
-  row.setAttribute('aria-selected', String(task.id === current?.session.id));
+  row.setAttribute('aria-selected', String(selectedTask(task)));
   row.tabIndex = 0;
   const archived = task.archived === true || !!task.archived_at;
   row.draggable = !archived;
@@ -1448,12 +1575,12 @@ function sessionRow(task, group = null) {
   more.addEventListener('click', event => { event.stopPropagation(); openSessionMenu(task, more); });
   const copy = el('span', 'session-copy');
   copy.append(title);
-  if (sidebarQuery && task.primary_workspace) copy.append(el('span', 'session-snippet', task.primary_workspace));
+  if (sidebarQuery && task.primary_workspace) copy.append(el('span', 'session-snippet', [isBotTaskSession(task) ? 'Bot' : '', task.primary_workspace].filter(Boolean).join(' · ')));
   if (sidebarQuery) row.classList.add('search-result');
   row.append(dot, copy, meta, more, actions);
   row.addEventListener('click', () => {
     if (loading || uncertain || uploadPending()) return;
-    if (task.id === current?.session.id) { closeNarrowSidebar(); return; }
+    if (selectedTask(task)) { dismissPage(); render(); closeNarrowSidebar(); return; }
     action(() => openTask(task));
   });
   row.addEventListener('dblclick', event => {
@@ -1580,7 +1707,7 @@ async function forkTask(task) {
   const known = new Set(tasks.map(item => item.id));
   // The runtime addresses commands through the selected session; a sidebar
   // fork of a non-current task must open it rather than fail silently.
-  if (task.id !== current?.session.id) await openTask(task);
+  if (!selectedTask(task)) await openTask(task);
   await deliver({
     type: 'fork_session',
     session_id: task.id,
@@ -1597,10 +1724,10 @@ async function forkTask(task) {
 
 async function unarchiveTask(task) {
   await action(async () => {
-    if (task.id !== current?.session.id) await openTask(task);
+    if (!selectedTask(task)) await openTask(task);
     await deliver({ type: 'unarchive_session', session_id: task.id });
     await refreshTasks();
-    const restored = tasks.find(item => item.id === task.id);
+    const restored = sessionInSource(tasks, task.id, task.source_id);
     if (!restored || restored.archived === true || restored.archived_at) {
       throw new Error('Runtime 尚未确认取消归档，请刷新列表');
     }
@@ -1618,10 +1745,10 @@ async function archiveTask(task) {
   });
   if (!ok) return;
   await action(async () => {
-    if (task.id !== current?.session.id) await openTask(task);
+    if (!selectedTask(task)) await openTask(task);
     await deliver({ type: 'archive_session', session_id: task.id });
     await refreshTasks();
-    if ((settings.archivedFilter ?? 'default') === 'default' && tasks.some(item => item.id === task.id)) {
+    if ((settings.archivedFilter ?? 'default') === 'default' && sessionInSource(tasks, task.id, task.source_id)) {
       throw new Error('Runtime 尚未确认会话归档，请刷新列表');
     }
     if (current?.session.id === task.id) {
@@ -1636,7 +1763,7 @@ async function archiveTask(task) {
 
 function archiveCurrent() {
   if (!current) return;
-  const task = tasks.find(item => item.id === current.session.id)
+  const task = tasks.find(selectedTask)
     ?? { id: current.session.id, title: current.session.title || current.session.goal, source_id: currentSource };
   archiveTask(task);
 }
@@ -1767,7 +1894,7 @@ function openSidebarSearch() {
   const label = head.querySelector('.section-label');
   const input = el('input', 'sidebar-search-input');
   input.type = 'search';
-  input.placeholder = '搜索会话名称';
+  input.placeholder = botText('搜索项目、会话、Bot、群组或任务', 'Search projects, chats, Bots, groups or tasks');
   input.setAttribute('aria-label', '搜索会话名称');
   label.replaceWith(input);
   input.focus();
@@ -1779,6 +1906,7 @@ function openSidebarSearch() {
   });
   const close = () => {
     sidebarQuery = '';
+    botNav.searchTasks('');
     contentSearchSeq += 1;
     contentSearch = { query: '', status: 'idle', results: [], scanned: 0, total: 0 };
     input.replaceWith(label);
@@ -2233,20 +2361,63 @@ function renderHeaderCrumbs(text) {
   const title = $('conversation-title');
   title.textContent = text;
   const binding = botNav.active();
-  if (binding) {
-    const back = el('button', 'header-crumb bot-return', binding.group.name);
-    back.type = 'button';
-    back.addEventListener('click', () => botNav.edit(binding.group));
-    nav.insertBefore(back, title);
-    title.textContent = binding.group.members.length + ' Bots';
-  } else if (botReturn && current?.session.id === botReturn.sessionId) {
-    const route = botReturn;
-    const back = el('button', 'header-crumb bot-return', '‹ ' + route.label);
-    back.type = 'button';
-    back.title = route.label;
-    back.addEventListener('click', () => openPage('bots', route.view));
-    nav.insertBefore(back, title);
+  const owner = botNav.owner();
+  const route = current && botReturn?.sessionId === current.session.id && botReturn.source === currentSource ? botReturn : null;
+  const controls = $('bot-controls');
+  controls.hidden = !!openingTask || (!owner && !route);
+  const add = (id, icon, label, handler) => {
+    const button = $(id) || iconButton(icon, label, { size: 15 });
+    button.id = id;
+    button.dataset.tooltip = label;
+    button.setAttribute('aria-label', label);
+    button.onclick = handler;
+    return button;
+  };
+  const buttons = [];
+  if (route?.origin || route?.view?.returnSession || route?.view?.view === 'needs') {
+    buttons.push(add('bot-back', 'arrowLeft', botText('返回', 'Back'), () => action(async () => {
+      if (route.origin) {
+        await openTask(route.origin);
+        if (!selectedTask(route.origin)) return;
+        if (route.origin.rightbarOpen) openRightbar(); else closeRightbar();
+        $('conversation-scroll').scrollTop = route.origin.scroll;
+      } else if (route.view.returnSession) {
+        const view = route.view;
+        const restored = await openBotSession(view.returnSession, view.returnWorkspace, {
+          label: route.label, view: { selectedBot: view.selectedBot }, shortcut: true,
+          valid: () => current?.session.id === route.sessionId,
+        });
+        if (restored) {
+          if (route.parent?.sessionId === view.returnSession) {
+            botReturn = route.parent;
+            renderHeader();
+          }
+          botTasks.open(view);
+        }
+      } else openPage('bots', route.view);
+    })));
   }
+  if (owner) {
+    const manage = view => botNav.manage({ selectedBot: owner.id, view });
+    const edit = () => binding ? botNav.edit(binding.group) : manage('settings');
+    const name = binding?.group.name || owner.name;
+    const back = el('button', 'header-crumb bot-return', name);
+    back.type = 'button';
+    back.title = [name, owner.config.workspace].join(' · ');
+    back.onclick = edit;
+    nav.insertBefore(back, title);
+    const mode = { leader: botText('负责人协调', 'Leader'), collaborative: botText('自主协作', 'Collaborative'), manual: botText('手动指定', 'Manual') };
+    title.textContent = binding ? binding.group.members.length + ' · ' + mode[binding.group.mode]
+      : [workspaceDisplayName(owner.config.workspace), owner.lifecycle === 'paused' ? botText('已暂停', 'Paused')
+        : current.status === 'running' ? botText('正在处理', 'Working')
+        : current.approvals.length || current.clarifications.length ? botText('待我处理', 'Needs you') : ''].filter(Boolean).join(' · ');
+    buttons.push(add('bot-tasks', 'list', botText('任务', 'Tasks'), () => botNav.manage({
+      selectedBot: owner.id, view: 'tasks', groupId: binding?.group.id,
+    })));
+    if (!binding) buttons.push(add('bot-history', 'history', botText('历史会话', 'History'), () => manage('history')));
+    buttons.push(add('bot-edit', 'settings', binding ? botText('群组设置', 'Group settings') : botText('编辑 Bot', 'Edit Bot'), edit));
+  }
+  if (buttons.length !== controls.children.length || buttons.some((b, i) => b !== controls.children[i])) controls.replaceChildren(...buttons);
   title.className = 'header-crumb header-crumb-current';
   title.setAttribute('aria-current', 'page');
 }
@@ -2276,9 +2447,10 @@ function renderGoalStatus() {
   if (!model) return;
   bar.dataset.phase = model.phase;
   const objective = $('goal-status-objective');
-  const title = `目标：${model.objective}`;
+  const display = botMessageText(model.objective, botLocale());
+  const title = botText('目标：', 'Goal · ') + display;
   if (objective.textContent !== title) objective.textContent = title;
-  objective.title = model.objective;
+  objective.title = display;
   const phase = $('goal-status-phase');
   if (phase.textContent !== GOAL_PHASE[model.phase]) phase.textContent = GOAL_PHASE[model.phase];
   phase.title = model.detail ?? '';
@@ -2292,7 +2464,7 @@ function installGoalStatus() {
     if (!model) return;
     openPopover({anchor: objective, width: 360, render: node => {
       node.setAttribute('aria-label', '完整目标');
-      const detail = el('div', 'goal-objective-detail', model.objective);
+      const detail = el('div', 'goal-objective-detail', botMessageText(model.objective, botLocale()));
       detail.tabIndex = 0;
       node.append(el('div', 'header-popover-title', '完整目标'), detail);
     }});
@@ -3026,13 +3198,25 @@ function userMessageNode(existing, message) {
   }
   const bubble = row.querySelector('.bubble');
   const span = composerCommandSpan(message.text, commandCatalog());
-  const source = span ? `${message.text}\0${span.token}\0${span.enabled}` : message.text;
+  const inBot = !span && message.text.startsWith('[') && botNav.isBotSession(current.session.id);
+  const source = span ? `${message.text}\0${span.token}\0${span.enabled}`
+    : inBot ? botLocale() + '\0' + message.text : message.text;
   if (renderedSources.get(bubble) !== source) {
     renderedSources.set(bubble, source);
     bubble.classList.toggle('markdown', !span);
     // Typed line breaks are kept: a user's single newline is a line break.
-    if (!span) renderMarkdown(bubble, botMessageText(message.text), { onLink: openMessageLink, breaks: true });
-    else {
+    if (!span) {
+      const notice = botNotice(message.text, inBot);
+      const display = inBot ? botMessageText(message.text, botLocale()) : message.text;
+      if (notice) bubble.replaceChildren();
+      else renderMarkdown(bubble, display, { onLink: openMessageLink, breaks: true });
+      if (notice || display !== message.text) {
+        const details = el('details', 'bot-notice');
+        const title = notice ? botText('Worker 协作记录', 'Worker coordination') : botText('查看原文', 'Original message');
+        details.append(el('summary', '', title), el('pre', '', message.text));
+        bubble.append(details);
+      }
+    } else {
       bubble.replaceChildren();
       if (span.before) bubble.append(span.before);
       bubble.append(el('span', 'slash-token', span.token));
@@ -3268,7 +3452,7 @@ function decorateMessageActions(row, message, terminal = null) {
   branch.dataset.tooltip = '从当前会话分叉（Runtime 为会话级）';
   branch.append(iconNode('fork', { size: 15 }));
   branch.addEventListener('click', () => {
-    const task = tasks.find(item => item.id === current?.session.id);
+    const task = tasks.find(selectedTask);
     if (task) action(() => forkTask(task));
     else toast('当前会话尚未进入任务列表', { tone: 'info', holdMs: 2200 });
   });
@@ -4369,7 +4553,9 @@ function renderConversation() {
     }
   }
   appendPeers(Infinity);
+  if (!nodes.length && !items.length && botNav.owner()) nodes.push(botNav.welcome());
   if (binding) nodes.push(...botNav.handoffs());
+  if (binding || botNav.owner()) nodes.push(botTasks.cards());
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
   const goal = currentGoalStatus();
   const active = current.status === 'running' && !stateSyncing;
@@ -6838,6 +7024,13 @@ function selectWorkspace(folder) {
   $('message').focus();
 }
 
+function modelChoices(models, selected, choose) {
+  return models.map(model => ({
+    label: model.model, badge: model.provider, checked: sameModel(selected, model),
+    onSelect: () => choose(model),
+  }));
+}
+
 function openModelMenu(anchor) {
   if (current) {
     const models = current.session.available_models ?? [];
@@ -6896,23 +7089,23 @@ function openModelMenu(anchor) {
       items.push({ label: '配置 Provider', icon: 'settings', onSelect: () => openProviderEditor({ mode: 'add' }) });
     } else {
       items.push({ heading: '模型（新会话使用）' });
-      for (const model of models) {
-        items.push({
-          label: model.model,
-          badge: model.provider,
-          checked: (pendingModel ?? providerState.data?.resolved_default_model)?.provider === model.provider
-            && (pendingModel ?? providerState.data?.resolved_default_model)?.model === model.model,
-          onSelect: () => {
-            pendingModel = { provider: model.provider, model: model.model };
-            renderComposerMeta();
-            controls();
-            toast(`新会话将使用 ${model.model}`, { tone: 'info', holdMs: 1800 });
-          },
-        });
-      }
+      items.push(...modelChoices(models, pendingModel ?? providerState.data?.resolved_default_model, model => {
+        pendingModel = { provider: model.provider, model: model.model };
+        renderComposerMeta();
+        controls();
+        toast(`新会话将使用${model.model}`, { tone: 'info', holdMs: 1800 });
+      }));
     }
     openMenu({ anchor, items, width: 280, side: 'top', align: 'end' });
   })();
+}
+
+function permissionChoices(selected, choose, localize) {
+  return PERMISSION_MODES.map(([mode, label]) => ({
+    label: localize ? localize(mode) : label,
+    icon: mode === 'full_access' ? 'shieldCheck' : 'shield',
+    checked: selected === mode, onSelect: () => choose(mode),
+  }));
 }
 
 function openPermissionMenu(anchor) {
@@ -6920,17 +7113,12 @@ function openPermissionMenu(anchor) {
     if (!current) await createTask();
     openMenu({
       anchor, width: 300, side: 'top',
-      items: PERMISSION_MODES.map(([mode, label]) => ({
-        label,
-        icon: mode === 'full_access' ? 'shieldCheck' : 'shield',
-        checked: current.session.mode === mode,
-        onSelect: () => action(async () => {
-          if (uploadPending() || uncertain) throw new Error('请先处理当前未完成的操作');
-          const id = current.session.id;
-          await deliver(permissionCommand(id, mode));
-          await refreshMetadata();
-          if (!permissionConfirmed(current, id, mode)) throw new Error('Runtime 尚未确认权限模式切换');
-        }),
+      items: permissionChoices(current.session.mode, mode => action(async () => {
+        if (uploadPending() || uncertain) throw new Error('请先处理当前未完成的操作');
+        const id = current.session.id;
+        await deliver(permissionCommand(id, mode));
+        await refreshMetadata();
+        if (!permissionConfirmed(current, id, mode)) throw new Error('Runtime 尚未确认权限模式切换');
       })),
     });
   });
@@ -7050,6 +7238,9 @@ function commandCatalog() {
   // Commands implemented here remain discoverable even when their context
   // requirements are unmet. Terminal-only commands keep their instructions.
   const entries = [
+    ...(!botNav.owner() && !botNav.active() && current?.session.repository ? [
+      ['add', 'bot-transfer', botText('交给 Bot', 'Hand off to a Bot'), true, 'bot', null, null],
+    ] : []),
     ['add', 'file', '添加图片', true, 'paperclip', null, null, ['image', 'attach']],
     ['add', 'reference', '引用工作区文件', !!sessionFileRoot(), 'file', null, '请先打开有工作目录的会话'],
     ['add', 'secret', '安全粘贴凭据', session, 'shield', null, '请先选择或新建会话'],
@@ -7238,6 +7429,7 @@ function openCommandMenu(candidates = desktopCommandCandidates(), { query = null
     button.tabIndex = -1;
     button.id = `command-option-${buttons.size}`;
     button.dataset.commandId = command.id;
+    if (command.id === 'bot-transfer') button.id = command.id;
     button.setAttribute('role', 'option');
     button.setAttribute('aria-label', command.label);
     button.disabled = !command.enabled;
@@ -7369,6 +7561,11 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   const command = commandCatalog().find(item => item.id === id);
   if (!command?.enabled) { composerError(command?.reason ?? '命令当前不可用'); return; }
   closeComposerPopovers();
+  if (id === 'bot-transfer') {
+    botNav.transferDraft({ id: current.session.id, source: currentSource, workspace: current.session.repository,
+      text: preserveDraft ? $('message').value : argument, scroll: $('conversation-scroll').scrollTop, rightbarOpen });
+    return;
+  }
   if (command.kind === 'skill') {
     // A Skill takes optional arguments; insert the command and let the person
     // finish the instruction instead of sending a bare `/name` immediately.
@@ -7566,7 +7763,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   if (id === 'new') { void newSession(); return; }
   if (id === 'rename') { beginTitleEdit(); return; }
   if (id === 'fork') {
-    const task = tasks.find(item => item.id === current.session.id);
+    const task = tasks.find(selectedTask);
     if (!task) { composerError('当前会话尚未进入任务列表'); return; }
     await action(() => forkTask(task), { onError: composerError, clearGlobal: false });
     return;
@@ -7721,6 +7918,7 @@ async function createTask() {
     saveDrafts();
   }
   await refreshTasks();
+  if (current?.session.id !== result.session.id) return;
   if (settings.defaultPermission && settings.defaultPermission !== 'assisted') {
     try {
       await deliver(permissionCommand(current.session.id, settings.defaultPermission));
@@ -7760,7 +7958,7 @@ async function createTaskInWorkspace(path) {
   await createTask();
 }
 
-async function openTask(task) {
+async function openTask(task, { restoring = false } = {}) {
   if (uploadPending()) throw new Error('附件处理尚未完成，请先处理当前上传');
   dismissPage();
   closeFind();
@@ -7783,7 +7981,7 @@ async function openTask(task) {
     uncertain = null;
     resetSyncState();
     pendingSubmit = false;
-    revealSidebarProject(task.primary_workspace);
+    if (!restoring) revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
     if (priorSession && priorSession.session?.id !== result.session.id) suspendRunningState(priorSession);
     const replayed = projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded });
@@ -9115,7 +9313,7 @@ function loadRightbar(sessionKey) {
     rightbarExpanded = false;
     rightbarFloats = [];
   }
-  const singleton = new Set(['files', 'changes', 'plan', 'subagent']);
+  const singleton = new Set(['files', 'changes', 'plan', 'subagent', 'bot-tasks']);
   // A layout saved before a surface was removed must not resurrect it.
   for (const [id, tab] of Object.entries(rightbarTabs)) {
     if (!TAB_TITLES[tab.kind]) delete rightbarTabs[id];
@@ -9183,7 +9381,7 @@ function changesTabTitle() {
 }
 
 const TAB_TITLES = {
-  start: '开始', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更',
+  start: '开始', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
   preview: '预览', plan: '计划', subagent: '子智能体', review: '审查', 'tool-output': '完整输出',
 };
 
@@ -9225,6 +9423,10 @@ function normalizePanes() {
 
 function openRightbarTab(kind, extra = {}) {
   ensureRightbarSession();
+  if (kind === 'bot-tasks') {
+    const floating = rightbarFloats.find(item => rightbarTabs[item.tabId]?.kind === kind);
+    if (floating) dockFloat(floating);
+  }
   const confirmed = kind === 'changes' && extra.source === 'confirmed';
   if (kind === 'changes' && !confirmed && !hasWorkspace()) { toast('当前会话没有工作区', { tone: 'warning' }); return null; }
   const pane = activePane();
@@ -9236,9 +9438,10 @@ function openRightbarTab(kind, extra = {}) {
       ? Object.values(rightbarTabs).find(tab => tab.kind === 'tool-output' && tab.callId === extra.callId && !rightbarFloats.some(float => float.tabId === tab.id))
       : kind === 'review'
         ? Object.values(rightbarTabs).find(tab => tab.kind === 'review' && tab.reviewId === extra.reviewId && !rightbarFloats.some(float => float.tabId === tab.id))
-        : ['files', 'changes', 'plan', 'subagent'].includes(kind)
+        : ['files', 'changes', 'plan', 'subagent', 'bot-tasks'].includes(kind)
           ? Object.values(rightbarTabs).find(tab => tab.kind === kind && !rightbarFloats.some(float => float.tabId === tab.id)) : null;
   const tab = reusable ?? newTabRecord(kind, extra);
+  if (kind === 'bot-tasks') Object.assign(tab, extra);
   if (kind === 'changes') {
     tab.workerSessionId = extra.workerSessionId ?? null;
     tab.workerFile = extra.workerFile ?? null;
@@ -9716,6 +9919,7 @@ function updateRightbarButtons() {
 
 function renderTabView(tab, pane) {
   if (tab.kind === 'start') return startView();
+  if (tab.kind === 'bot-tasks') return botTasks.view(tab);
   if (tab.kind === 'files') return filesView(tab);
   if (tab.kind === 'terminal') return terminalView(tab);
   if (tab.kind === 'browser') return browserView(tab, pane);
@@ -15055,7 +15259,7 @@ function openPage(kind, route) {
     return;
   }
   if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
-  if (entryPage === kind) { closePage(); return; }
+  if (entryPage === kind && !(kind === 'bots' && route)) { closePage(); return; }
   if (entryPage === 'automation' && kind !== 'automation') stopSchedulePolling();
   if (entryPage === 'bots' && kind !== 'bots') botsPage.close();
   entryPage = kind;
@@ -15064,7 +15268,7 @@ function openPage(kind, route) {
   host.classList.toggle('bot-entry', kind === 'bots');
   if (kind === 'automation') openSchedulesPage();
   if (kind === 'bots') {
-    for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === 'bots' ? 'page' : 'false');
+    for (const button of document.querySelectorAll('.panel-row')) button.setAttribute('aria-current', button.dataset.panel === (route?.view === 'needs' ? 'needs' : route?.view === 'automations' ? 'automation' : 'bots') ? 'page' : 'false');
     void botsPage.open(host, route);
   } else {
     renderEntryPage();
@@ -15076,6 +15280,7 @@ function openPage(kind, route) {
 function closePage() {
   if (entryPage === 'bots') botsPage.close();
   entryPage = null;
+  for (const button of document.querySelectorAll('.panel-row[aria-current]')) button.removeAttribute('aria-current');
   const host = $('entry-page');
   host.hidden = true;
   host.classList.remove('bot-entry');
@@ -15099,17 +15304,21 @@ async function openBotSession(sessionId, workspace, route) {
   if (!sessionId) return;
   try {
     await refreshTasks();
-    let task = tasks.find(item => item.id === sessionId);
-    // source_id identifies the runtime database. A workspace path is never a source.
-    if (!task) {
-      const source = currentSource || (await api.runtimeInfo()).source_id;
-      if (source) task = { id: sessionId, title: route.label, source_id: source, primary_workspace: workspace };
-    }
+    const source = botNav.source() || currentSource;
+    const task = sessionInSource(tasks, sessionId, source) || (source && {
+      id: sessionId, title: route.label, source_id: source, primary_workspace: workspace,
+    });
     if (!task) { toast('无法定位 Bot 会话的来源工作区', { tone: 'error', holdMs: 4000 }); return; }
     if (route.shortcut ? !route.valid() : entryPage !== 'bots') return;
-    botReturn = { sessionId, label: route.label, view: route.view };
+    const origin = route.transfer;
+    if (origin && (origin.id !== current?.session.id || origin.source !== currentSource || origin.workspace !== workspace)) return;
+    const parent = route.view?.returnSession && route.view.returnSession === botReturn?.sessionId ? botReturn : null;
+    botReturn = { sessionId, source, label: route.label, view: route.view, parent, origin: origin && {
+      id: origin.id, source_id: origin.source, primary_workspace: origin.workspace, scroll: origin.scroll, rightbarOpen: origin.rightbarOpen,
+    } };
     await openTask(task);
-    if (current?.session.id !== sessionId) return;
+    if (!selectedTask(task)) return;
+    if (origin && current.session.repository === origin.workspace) appendBotDraft(origin.text);
     if (route.preview) openPreviewForPath(route.preview);
     if (route.diff) openRightbarTab('changes', {
       source: 'confirmed', workerSessionId: sessionId, workerFile: route.workerFile, title: 'Worker 历史变更',
@@ -15131,7 +15340,7 @@ const SCHEDULE_WEEKDAYS = [['mon', '一'], ['tue', '二'], ['wed', '三'], ['thu
 
 function emptyScheduleView() {
   return {
-    items: [], filter: 'all', status: null, doctor: null, doctorPending: false,
+    items: [], rules: [], owner: 'all', filter: 'all', status: null, doctor: null, doctorPending: false,
     selected: null, detail: null, runs: [], runsLoaded: false,
     loading: false, loaded: false, busy: false, error: null, notice: null,
     revealActionId: null, wakeupOpen: false, emailAccounts: null,
@@ -15212,7 +15421,30 @@ function refreshSchedules() {
   readSchedules({ silent: scheduleBoard.loaded });
 }
 
+let ruleRead = 0;
+async function readBotRules() {
+  const token = ++ruleRead;
+  const target = scheduleBoard;
+  if (entryPage !== 'automation') return;
+  const owners = botNav.bots().filter(b => b.accessible_here && b.lifecycle !== 'archived');
+  try {
+    const rows = await Promise.all(owners.map(async bot => {
+      const answer = await botNav.request({ type: 'automation_list', bot_ref: bot.id });
+      return answer.automations.map(rule => ({ ...rule, bot_id: bot.id }));
+    }));
+    if (token !== ruleRead || target !== scheduleBoard || entryPage !== 'automation') return;
+    target.rules = rows.flat();
+    target.rulesError = null;
+  } catch (error) {
+    if (token !== ruleRead || target !== scheduleBoard || entryPage !== 'automation') return;
+    target.rules = [];
+    target.rulesError = error.message;
+  }
+  paintSchedules();
+}
+
 function openSchedulesPage() {
+  void readBotRules();
   if (!scheduleSession()) return;
   if (!schedulePollTimer) {
     schedulePollTimer = setInterval(() => {
@@ -15439,7 +15671,8 @@ function scheduleChip(label, tone) {
 }
 
 function visibleSchedules() {
-  return scheduleBoard.items.filter(item => matchesScheduleFilter(scheduleBoard.filter, item));
+  const { items, rules, owner, filter } = scheduleBoard;
+  return automationRows(items, rules, owner, filter);
 }
 
 function scheduleIconName(item) {
@@ -15605,7 +15838,8 @@ function openScheduleMenu(item, anchor, { primary = true } = {}) {
 }
 
 function renderAutomationPage(page) {
-  const knownEmpty = scheduleBoard.loaded && scheduleBoard.items.length === 0;
+  const knownEmpty = scheduleBoard.loaded && !scheduleBoard.items.length && !scheduleBoard.rules.length;
+  const owners = botNav.bots().filter(b => b.accessible_here && b.lifecycle !== 'archived');
   page.classList.add('automation-page');
   if (knownEmpty && scheduleSession()) page.classList.add('is-empty');
   const head = el('div', 'entry-head');
@@ -15615,11 +15849,11 @@ function renderAutomationPage(page) {
     el('p', undefined, '系统提醒和按计划执行的任务，由同一个运行时保存'),
   );
   const summary = scheduleSummary(scheduleBoard.status, scheduleBoard.items);
-  if (summary && scheduleBoard.items.length > 0) copy.append(el('p', 'schedule-summary', summary));
+  if (summary && scheduleBoard.items.length > 0) copy.append(el('p', 'schedule-summary', (owners.length ? botText('定时任务 · ', 'Schedules · ') : '') + summary));
   const actions = el('div', 'settings-actions');
   const refresh = iconButton('refresh', '刷新', {
     tooltip: '刷新',
-    onClick: () => readSchedules(),
+    onClick: () => { readSchedules(); void readBotRules(); },
   });
   refresh.disabled = !scheduleSession() || scheduleBoard.loading;
   if (refresh.disabled) refresh.title = scheduleSession() ? '正在读取定时任务' : '先打开一个会话';
@@ -15627,7 +15861,24 @@ function renderAutomationPage(page) {
   create.type = 'button';
   create.disabled = !scheduleSession() || scheduleBoard.busy;
   if (create.disabled) create.title = scheduleSession() ? scheduleBusyTitle() : '先打开一个会话';
-  create.addEventListener('click', () => openScheduleEditor());
+  const startBotRule = bot => openPage('bots', { selectedBot: bot.id, view: 'automations',
+    modal: { type: 'new-rule', botId: bot.id, kind: 'daily', createTask: true } });
+  if (owners.length) {
+    const select = scheduleSelect([['all', botText('全部执行对象', 'All owners')], ['ordinary', botText('普通自动化', 'Ordinary')],
+      ['bots', botText('Bot 自动化', 'All Bots')], ...owners.map(b => [b.id, b.name])], scheduleBoard.owner);
+    select.classList.add('automation-owner');
+    select.setAttribute('aria-label', botText('执行对象', 'Owner'));
+    select.onchange = () => { scheduleBoard.owner = select.value; closeScheduleDetail(); };
+    actions.append(select);
+  }
+  create.addEventListener('click', () => {
+    if (!owners.length || scheduleBoard.owner === 'ordinary') return openScheduleEditor();
+    const selected = owners.find(b => b.id === scheduleBoard.owner);
+    if (selected) return startBotRule(selected);
+    const items = owners.map(bot => ({ label: bot.name, icon: 'bot', onSelect: () => startBotRule(bot) }));
+    if (scheduleBoard.owner === 'all') items.unshift({ label: botText('普通自动化', 'Ordinary automation'), icon: 'clock', onSelect: () => openScheduleEditor() });
+    openMenu({ anchor: create, align: 'end', items });
+  });
   actions.append(refresh, create);
   head.append(copy, actions);
   page.append(head);
@@ -15645,8 +15896,8 @@ function renderAutomationPage(page) {
   const stage = el('div', 'schedule-stage');
   const top = el('div', 'schedule-stage-top');
   top.append(renderScheduleWakeup());
-  if (scheduleBoard.error) {
-    const banner = el('div', 'schedule-banner error', scheduleBoard.error);
+  if (scheduleBoard.error || scheduleBoard.rulesError) {
+    const banner = el('div', 'schedule-banner error', scheduleBoard.error || scheduleBoard.rulesError);
     banner.setAttribute('role', 'alert');
     top.append(banner);
   }
@@ -15662,8 +15913,8 @@ function renderAutomationPage(page) {
     if (!scheduleBoard.error) stage.append(el('div', 'schedule-empty', '正在读取定时任务…'));
     return;
   }
-  if (!scheduleBoard.items.length) {
-    stage.append(renderScheduleZero());
+  if (knownEmpty) {
+    stage.append(renderScheduleZero(create));
     return;
   }
 
@@ -15691,7 +15942,11 @@ function renderAutomationPage(page) {
     empty.append(el('p', undefined, `没有符合「${filterLabel(scheduleBoard.filter)}」的任务`));
     const back = el('button', 'button ghost small', '查看全部');
     back.type = 'button';
-    back.addEventListener('click', () => setScheduleFilter('all'));
+    back.addEventListener('click', () => {
+      scheduleBoard.owner = 'all';
+      scheduleBoard.filter = 'all';
+      closeScheduleDetail();
+    });
     empty.append(back);
     listPane.append(empty);
   } else {
@@ -15704,7 +15959,7 @@ function renderAutomationPage(page) {
   stage.append(split);
 }
 
-function renderScheduleZero() {
+function renderScheduleZero(trigger) {
   const box = el('div', 'schedule-zero');
   const mark = el('span', 'schedule-zero-icon');
   mark.append(iconNode('clock', { size: 22 }));
@@ -15712,7 +15967,7 @@ function renderScheduleZero() {
   create.type = 'button';
   create.disabled = scheduleBoard.busy;
   if (create.disabled) create.title = scheduleBusyTitle();
-  create.addEventListener('click', () => openScheduleEditor());
+  create.addEventListener('click', () => trigger.click());
   box.append(
     mark,
     el('h2', undefined, '还没有自动化任务'),
@@ -15818,14 +16073,22 @@ function renderScheduleRow(item) {
   const mark = el('span', 'entry-row-icon');
   mark.append(iconNode(scheduleIconName(item), { size: 16 }));
   const main = el('span', 'schedule-row-main');
-  main.append(el('span', 'entry-row-title', item.name), el('span', 'entry-row-desc', scheduleListMeta(item)));
+  const owner = item.action?.kind === 'bot' && botNav.bots().find(b => b.id === item.action.bot_id);
+  const meta = item.rule ? (item.rule.trigger.kind === 'event' ? botText('事件触发', 'Event') : botText('定时执行', 'Scheduled')) : scheduleListMeta(item);
+  main.append(el('span', 'entry-row-title', item.name), el('span', 'entry-row-desc', owner ? owner.name + ' · ' + meta : meta));
   // Status chips are a trailing column centered on the row's cross axis, not
   // part of the title line. The row action is centered by the wrapper, so the
   // chips, the enabled state and the action share one horizontal centerline.
   const badges = el('span', 'schedule-row-badges');
-  for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
+  if (item.rule) {
+    const label = item.needs_attention ? botText('需要处理', 'Needs you') : item.running ? botText('运行中', 'Running')
+      : item.enabled && item.rule.state !== 'paused' ? botText('已启用', 'Enabled') : botText('已暂停', 'Paused');
+    badges.append(scheduleChip(label, item.needs_attention ? 'warn' : 'muted'));
+  } else for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
   row.append(mark, main, badges);
-  row.addEventListener('click', () => selectSchedule(item.id));
+  row.addEventListener('click', () => item.rule
+    ? openPage('bots', { selectedBot: item.action.bot_id, view: 'automations', ruleId: item.rule.id })
+    : selectSchedule(item.id));
   if (item.action?.kind === 'bot') {
     badges.append(scheduleChip('Bot', 'muted'));
     wrap.append(row);
@@ -17501,7 +17764,9 @@ api.onEvent(frame => {
     // History answers can arrive after a live PlanUpdated. Keep the plan the
     // current snapshot or event stream already projected.
     current.plan ??= replayed.plan;
-    renderGoalStatus();
+    // Durable history can turn a seemingly empty session into a conversation.
+    renderHeader();
+    renderComposerMeta();
     renderContextMeter();
     renderConversation();
     if (rightbarOpen) renderRightbar();
@@ -18061,7 +18326,7 @@ function boot() {
   $('sidebar-toggle').addEventListener('click', toggleSidebar);
   $('leading-toggle').addEventListener('click', toggleSidebar);
   $('nav-automation').addEventListener('click', () => openPage('automation'));
-  $('nav-bots').addEventListener('click', () => openPage('bots'));
+  $('nav-needs').addEventListener('click', () => openPage('bots', { view: 'needs' }));
   $('nav-knowledge').addEventListener('click', () => openPage('knowledge'));
   $('session-search').addEventListener('click', openSidebarSearch);
   $('view-options').addEventListener('click', event => openViewOptions(event.currentTarget));
@@ -18511,8 +18776,8 @@ refreshTasks().then(async () => {
   if (current) return;
   try {
     const remembered = await api.lastSession?.();
-    const task = remembered ? tasks.find(item => item.id === remembered) : null;
-    if (task && !current) await openTask(task);
+    const matches = remembered ? tasks.filter(item => item.id === remembered) : [];
+    if (matches.length === 1 && !current && !openingTask) await openTask(matches[0], { restoring: true });
   } catch { /* remembered session may no longer exist */ }
 }).catch(error => showError(error.message)).finally(() => {
   // Accept quotations after the restored conversation has populated its draft.

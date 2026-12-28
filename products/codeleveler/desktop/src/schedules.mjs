@@ -208,6 +208,24 @@ export function scheduleSummary(status, items) {
 }
 
 /** Same predicates as the runtime list filter. The flag is used as-is. */
+// Schedule actions remain authoritative for linked rows. Event rules and
+// rules without a registered schedule can only open the Bot editor.
+export function automationRows(schedules, rules, owner, filter) {
+  const linked = new Set(schedules.filter(s => s.action?.kind === 'bot').map(s => s.action.automation_id));
+  const extra = rules.filter(rule => !linked.has(rule.id)).map(rule => ({
+    id: rule.id, name: rule.name, rule, enabled: rule.enabled,
+    action: { kind: 'bot', bot_id: rule.bot_id, automation_id: rule.id },
+    running: ['running', 'waiting_workers'].includes(rule.last_run?.state),
+    needs_attention: rule.state === 'needs_grant' || rule.last_run?.stop === 'budget_exhausted',
+    run_state: rule.last_run?.state,
+  }));
+  return [...schedules, ...extra].filter(row => {
+    const bot = row.action?.kind === 'bot';
+    const match = owner === 'all' || (owner === 'ordinary' ? !bot : bot && (owner === 'bots' || row.action.bot_id === owner));
+    return match && matchesScheduleFilter(filter, row);
+  });
+}
+
 export function matchesScheduleFilter(filter, schedule) {
   switch (filter) {
     case 'enabled': return schedule.enabled === true;

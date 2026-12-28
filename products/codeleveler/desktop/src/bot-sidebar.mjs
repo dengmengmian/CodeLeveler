@@ -8,7 +8,7 @@ function preferences() {
   let value;
   try { value = JSON.parse(localStorage.getItem(prefsKey)); } catch { /* optional view state */ }
   const ids = list => Array.isArray(list) ? [...new Set(list.filter(id => typeof id === 'string'))] : [];
-  return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true };
+  return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true, groupsFolded: value?.groupsFolded ?? value?.folded === true };
 }
 
 export function orderedEntries(bots, groups, { pins, recent }) {
@@ -20,6 +20,25 @@ export function orderedEntries(bots, groups, { pins, recent }) {
     byId.delete(id);
   }
   return ordered.concat([...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+}
+
+export function shortcutSections(bots, groups, prefs) {
+  const items = orderedEntries(bots, groups, prefs);
+  const personal = items.filter(entry => !entry.members);
+  const teams = items.filter(entry => entry.members);
+  return { bots: personal.slice(0, 4), groups: teams.slice(0, 3), botCount: personal.length, groupCount: teams.length };
+}
+
+export function sessionInSource(rows, id, source) {
+  if (!source || !id) return undefined;
+  return rows.find(row => row.id === id && row.source_id === source);
+}
+
+export function transferTargets(bots, groups, workspace) {
+  if (!workspace) return [];
+  const active = bots.filter(bot => bot.accessible_here && bot.lifecycle === 'active' && bot.config.workspace === workspace);
+  const ids = new Set(active.map(bot => bot.id));
+  return [...active, ...groups.filter(g => g.leader ? ids.has(g.leader) : g.members.some(id => ids.has(id)))];
 }
 
 // A selected member is a durable session binding, never a parsed display name.
@@ -66,7 +85,7 @@ export function groupTaskUsage(group, taskId, locale) {
   return rows.join(' · ');
 }
 
-export function botSidebar({ api, locale, session, openSession, manage, repaint, busy, directoryChanged, consumeMention }) {
+export function botSidebar({ api, locale, session, openSession, manage, repaint, busy, directoryChanged, consumeMention, syncTasks, onDirectory, switchProject, appendDraft, headerChanged, workspace }) {
   const ui = (zh, en) => locale() === 'en' ? en : zh;
   const prefs = preferences();
   const quick = $('bot-shortcuts');
@@ -75,7 +94,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   let choice;
   let bots = [], groups = [], transcript = null, selected = null;
   let epoch = 0, navigating = 0, refreshTimer, connected = false, sessionId;
-  let liveDialog, listRender, requestVersion = 0;
+  let liveDialog, listRender, requestVersion = 0, attentionCount;
   const membersById = new Map(), duplicateNames = new Set();
   const bot = id => membersById.get(id);
   const memberName = id => bot(id)?.name || ui('已移除', 'Removed');
@@ -125,9 +144,26 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     node.setAttribute('aria-hidden', 'true');
     return node;
   }
-  async function visit(entry, recipient) {
-    if (!connected || attaching || busy()) return;
-    if (!entry.members && entry.lifecycle !== 'active') return manage({ selectedBot: entry.id });
+  let visiting = false;
+  async function visit(entry, recipient, transfer) {
+    if (!connected || attaching || visiting || busy()) return;
+    // A click during navigation must never edit the previous group or Bot.
+    visiting = true;
+    $('bot-controls').inert = $('header-crumbs').inert = true;
+    try { return await openEntry(entry, recipient, transfer); }
+    finally {
+      visiting = false;
+      $('bot-controls').inert = $('header-crumbs').inert = false;
+    }
+  }
+  async function openEntry(entry, recipient, transfer) {
+    if (!entry.members && !entry.accessible_here) {
+      if (transfer || !await switchProject(entry.config.workspace)) return;
+      await refresh();
+      entry = bot(entry.id);
+      if (!entry?.accessible_here) throw new Error(ui('请打开对应项目后重试', 'Open the matching project and retry'));
+    }
+    if (!entry.members && entry.lifecycle !== 'active') return manage({ selectedBot: entry.id, view: 'settings' });
     const member = entry.members ? recipient || entry.leader || entry.members.find(id => bot(id)?.lifecycle === 'active') : entry.id;
     const target = bot(member);
     if (!target?.accessible_here || target.lifecycle !== 'active') {
@@ -136,7 +172,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         : ui('当前没有可用成员', 'No available member')));
       return;
     }
-    const version = ++navigating, scope = epoch;
+    const version = ++navigating, scope = epoch, from = session();
     try {
       const result = await request(entry.members
         ? { type: 'group_open', group_id: entry.id, member }
@@ -153,26 +189,27 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       // The session can open before a newly created Home reaches the directory.
       opening = { sid, id: entry.id };
       const opened = await openSession(sid, target.config.workspace, {
-        label: entry.name, view: { selectedBot: member }, shortcut: true,
-        valid: () => version === navigating && scope === epoch,
+        label: entry.name, view: { selectedBot: member }, shortcut: true, transfer,
+        valid: () => version === navigating && scope === epoch && session() === from && !busy(),
       });
       if (!opened || version !== navigating) return;
       selected = entry.id;
       prefs.recent = [selected, ...prefs.recent.filter(id => id !== selected)].slice(0, 200);
       // Keep visible targets under the pointer. Promote a directory-only
       // entry immediately, and use the full recent order on the next launch.
-      if (![...quick.children].some(row => row.dataset.entryId === selected)) shortcutRecent = prefs.recent;
+      if (![...document.querySelectorAll('.bot-sections [data-entry-id]')].some(row => row.dataset.entryId === selected)) shortcutRecent = prefs.recent;
       save();
       if (result.group) renderRecipient(active());
       draw();
       $(needsRecipient() ? 'group-recipient' : 'message').focus();
+      return true;
     } catch (e) { error(e); }
     finally { if (version === navigating) opening = null; }
   }
   const cancellationNote = _group =>
     ui(' 系统将请求取消仍由 Bot 管理的活动交接 Worker。已接管的 Worker 不受影响。',
       ' Cancellation will be requested for active handoffs managed by Bots. Workers you took over are unaffected.');
-  function menu(anchor, entry) {
+  function menu(anchor, entry, point) {
     const pinned = prefs.pins.includes(entry.id);
     const items = [{
       label: pinned ? ui('取消置顶', 'Unpin') : ui('置顶', 'Pin'), icon: 'pin',
@@ -193,10 +230,19 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         catch (e) { error(e); }
       } });
     } else {
-      items.push({ label: ui('管理 Bot', 'Manage Bot'), icon: 'settings', onSelect: () => manage({ selectedBot: entry.id }) });
+      const settings = lifecycleAction => manage({ selectedBot: entry.id, view: 'settings', lifecycleAction });
+      const paused = entry.lifecycle !== 'active';
+      items.push(
+        { label: ui('编辑 Bot', 'Edit Bot'), icon: 'settings', onSelect: () => settings() },
+        { label: ui('历史会话', 'History'), icon: 'history', onSelect: () => manage({ selectedBot: entry.id, view: 'history' }) },
+        { label: ui('任务', 'Tasks'), icon: 'list', onSelect: () => manage({ selectedBot: entry.id, view: 'tasks' }) },
+        { label: ui('自动化', 'Automations'), icon: 'automation', onSelect: () => manage({ selectedBot: entry.id, view: 'automations' }) },
+        { label: paused ? ui('恢复', 'Resume') : ui('暂停', 'Pause'), onSelect: () => settings(paused ? 'resume-bot' : 'pause-bot') },
+        { label: ui('删除', 'Delete'), danger: true, onSelect: () => settings('delete-bot') },
+      );
       items.push({ label: ui('邀请其他 Bot 建群', 'Create group with Bots'), icon: 'plus', onSelect: () => edit(null, entry.id) });
     }
-    openMenu({ anchor, items, width: 188 });
+    openMenu({ anchor, items, point, width: 200 });
   }
 
   function row(entry, dialog, existing) {
@@ -210,6 +256,11 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     if (entry.id === selected) wrapper.setAttribute('aria-current', 'true');
     else wrapper.removeAttribute('aria-current');
     const contents = [avatar(entry), el('span', 'bot-quick-name', name)];
+    if (!entry.members && (!entry.accessible_here || entry.lifecycle !== 'active')) {
+      const note = el('span', 'bot-quick-note', !entry.accessible_here ? entry.config.workspace.split(/[\\/]/).pop() : entry.lifecycle === 'archived' ? ui('已归档', 'Archived') : ui('已暂停', 'Paused'));
+      note.title = entry.config.workspace;
+      contents.push(note);
+    }
     if (prefs.pins.includes(entry.id)) contents.push(iconNode('pin', { size: 13 }));
     const members = entry.members ? entry.members.map(bot).filter(Boolean) : [entry];
     const sessions = new Set(entry.members ? Object.values(entry.sessions) : groups.flatMap(g => Object.values(g.sessions)));
@@ -229,41 +280,60 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     }
     if (!existing) {
       wrapper.append(button);
-      if (!dialog) wrapper.append(iconButton('more', ui('更多操作', 'More'), { size: 14 }));
+      wrapper.append(iconButton('more', ui('更多操作', 'More'), { size: 14 }));
     }
-    if (!dialog) {
-      wrapper.lastElementChild.setAttribute('aria-label', ui('更多操作', 'More'));
-      wrapper.lastElementChild.onclick = () => menu(wrapper, entry);
-    }
-    button.onclick = () => { dialog?.close(); void visit(entry); };
-    button.oncontextmenu = event => { event.preventDefault(); if (!dialog) menu(wrapper, entry); };
+    const more = () => {
+      const rect = wrapper.getBoundingClientRect();
+      dialog?.close();
+      if (!entry.members && !entry.accessible_here) { void visit(entry).catch(error); return; }
+      menu(wrapper, entry, dialog && { x: rect.left, y: rect.top });
+    };
+    wrapper.lastElementChild.setAttribute('aria-label', ui('更多操作', 'More'));
+    wrapper.lastElementChild.onclick = more;
+    button.onclick = () => { dialog?.close(); void visit(entry).catch(error); };
+    button.oncontextmenu = event => { event.preventDefault(); more(); };
     return wrapper;
   }
 
   function draw() {
-    $('nav-bots').dataset.tooltip = ui('管理 Bots', 'Manage Bots');
-    $('bot-add').dataset.tooltip = ui('新建', 'New');
-    $('bot-add').setAttribute('aria-label', $('bot-add').dataset.tooltip);
-    const fold = $('bot-fold');
-    if (fold.getAttribute('aria-expanded') !== String(!prefs.folded)) {
-      fold.setAttribute('aria-expanded', String(!prefs.folded));
-      fold.replaceChildren(iconNode('bot'), el('span', '', 'Bots'), iconNode(prefs.folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
+    for (const [id, label] of [['nav-bots', ui('查看全部', 'View all')], ['bot-add', ui('创建 Bot', 'Create Bot')], ['group-add', ui('创建群组', 'Create group')]]) {
+      $(id).dataset.tooltip = label;
+      $(id).setAttribute('aria-label', label);
     }
-    quick.hidden = prefs.folded;
-    const all = orderedEntries(bots, groups, { pins: prefs.pins, recent: shortcutRecent });
-    const existing = new Map([...quick.children].map(node => [node.dataset.entryId, node]));
-    const rows = all.slice(0, 6).map(entry => row(entry, null, existing.get(entry.id)));
-    if (all.length > 6) {
-      const more = quick.querySelector('.bot-show-all') || el('button', 'bot-show-all');
-      const label = ui('查看全部', 'View all') + ' (' + all.length + ')';
-      if (more.textContent !== label) more.textContent = label;
-      more.onclick = showAll;
+    const pending = attentionCount ?? bots.filter(b => b.accessible_here).flatMap(b => b.pending || []).filter(n => n.state === 'pending').length;
+    const inbox = $('nav-needs');
+    const label = ui('待我处理', 'Needs you');
+    inbox.dataset.tooltip = attentionCount == null ? ui('打开查看全部事项，数字为实时会话请求', 'Open all items. Count shows live session requests.') : label;
+    if (inbox.dataset.count !== String(pending) || inbox.dataset.label !== label) {
+      inbox.dataset.count = String(pending);
+      inbox.dataset.label = label;
+      inbox.replaceChildren(iconNode('inbox'), el('span', '', label));
+      if (pending) inbox.append(el('span', 'bot-mini warn', String(pending)));
+    }
+    const sections = shortcutSections(bots, groups, { pins: prefs.pins, recent: shortcutRecent });
+    drawSection('bot', ui('我的 Bot', 'My Bots'), prefs.folded, sections.bots, sections.botCount);
+    drawSection('group', ui('群组', 'Groups'), prefs.groupsFolded, sections.groups, sections.groupCount);
+    listRender?.();
+  }
+
+  function drawSection(id, label, folded, entries, count) {
+    const fold = $(id + '-fold');
+    if (fold.getAttribute('aria-expanded') !== String(!folded) || fold.dataset.label !== label) {
+      fold.dataset.label = label;
+      fold.setAttribute('aria-expanded', String(!folded));
+      fold.replaceChildren(iconNode(id === 'bot' ? 'bot' : 'network'), el('span', '', label), iconNode(folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
+    }
+    const box = $(id + '-shortcuts');
+    box.hidden = folded;
+    const existing = new Map([...box.children].map(node => [node.dataset.entryId, node]));
+    const rows = entries.map(entry => row(entry, null, existing.get(entry.id)));
+    if (count > rows.length) {
+      const more = box.querySelector('.bot-show-all') || el('button', 'bot-show-all');
+      more.textContent = ui('查看全部', 'View all') + ' (' + count + ')';
+      more.onclick = () => showAll(id === 'bot' ? 1 : 2);
       rows.push(more);
     }
-    if (rows.length !== quick.children.length || rows.some((node, i) => node !== quick.children[i])) {
-      quick.replaceChildren(...rows);
-    }
-    listRender?.();
+    if (rows.length !== box.children.length || rows.some((node, i) => node !== box.children[i])) box.replaceChildren(...rows);
   }
 
   function dialogBox(id, title) {
@@ -289,7 +359,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     document.body.append(dialog);
     return dialog;
   }
-  function showAll() {
+  function showAll(kind = 0) {
     const dialog = dialogBox('bot-directory', 'Bots');
     const search = el('input');
     search.type = 'search';
@@ -297,15 +367,20 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     search.setAttribute('aria-label', search.placeholder);
     const filter = el('select');
     filter.setAttribute('aria-label', ui('类型', 'Type'));
-    for (const label of [ui('全部', 'All'), 'Bot', ui('群组', 'Groups')]) filter.append(el('option', '', label));
+    for (const label of [ui('全部', 'All'), 'Bot', ui('群组', 'Groups'), ui('已暂停', 'Paused'), ui('其他项目', 'Other projects'), ui('已归档', 'Archived')]) filter.append(el('option', '', label));
+    filter.selectedIndex = kind;
     const list = el('div', 'bot-sheet-list');
     const bar = el('div', 'bot-nav');
     bar.append(search, filter);
+    const add = el('button', 'button secondary small', ui('新建', 'New'));
+    add.onclick = () => { dialog.close(); if (filter.selectedIndex === 2) edit(null); else manage({ modal: { type: 'new-bot' } }); };
+    bar.append(add);
     dialog.append(bar, list);
     listRender = () => {
       const q = search.value.trim().toLowerCase();
-      const matches = entries().filter(item => (!filter.selectedIndex || !!item.members === (filter.selectedIndex === 2)) &&
-        [item.name, item.description, ...Object.values(item.roles || {})].join(' ').toLowerCase().includes(q));
+      const matches = entries().concat(bots.filter(b => !b.accessible_here || b.lifecycle === 'archived')).filter(item =>
+        [true, !item.members, !!item.members, item.lifecycle === 'paused', !item.members && !item.accessible_here, item.lifecycle === 'archived'][filter.selectedIndex] &&
+        [item.name, item.description, item.config?.workspace, ...Object.values(item.roles || {})].join(' ').toLowerCase().includes(q));
       list.replaceChildren(...matches.map(item => row(item, dialog)));
       if (!matches.length) list.textContent = ui('没有匹配项', 'No matches');
     };
@@ -318,7 +393,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const dialog = dialogBox('bot-group-create', group ? ui('群组设置', 'Group settings') : ui('创建群组', 'Create group'));
     const form = el('form');
     const name = el('input');
-    name.type = 'text'; name.required = true; name.maxLength = 80;
+    name.type = 'text'; name.required = !!group; name.maxLength = 80;
     name.placeholder = ui('群组名称', 'Group name');
     name.setAttribute('aria-label', name.placeholder);
     name.value = group?.name || '';
@@ -341,7 +416,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       role.maxLength = 256;
       role.value = group?.roles?.[item.id] || '';
       line.append(label);
-      if (group) line.append(role);
+      line.append(role);
       list.append(line);
       members.set(item.id, { check, role });
     }
@@ -362,7 +437,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const budget = el('details', 'group-budget');
     const budgetError = el('p', 'bot-error');
     budgetError.setAttribute('role', 'status');
-    if (group) {
+    {
       const fields = el('div', 'group-budget-fields');
       for (const [key, label, max] of [
         ['max_model_requests', ui('请求阈值', 'Request threshold'), 400],
@@ -370,7 +445,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         ['max_duration_secs', ui('有效执行时长（秒）', 'Active duration (s)'), 86400],
       ]) {
         const input = el('input');
-        Object.assign(input, { type: 'number', name: key, min: '1', max, placeholder: ui('未设置', 'Not set'), value: group.budget?.[key] ?? '' });
+        Object.assign(input, { type: 'number', name: key, min: '1', max, placeholder: ui('未设置', 'Not set'), value: group?.budget?.[key] ?? '' });
         const field = el('label', '', label);
         field.append(input);
         fields.append(field);
@@ -399,7 +474,8 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       budget.classList.toggle('invalid', !!invalid);
       budgetError.hidden = !invalid;
       if (invalid) budgetError.textContent = ui('请输入 1 到 ' + invalid.max + ' 之间的整数，或留空表示不设该维度。', 'Enter a whole number from 1 to ' + invalid.max + ', or leave blank for no limit.');
-      submit.disabled = !!invalid || !name.value.trim() || ids.length < 2 || ids.length > 12 || (!leader.hidden && !leader.value);
+      if (!group) name.placeholder = groupName() || ui('群组名称（可选）', 'Group name (optional)');
+      submit.disabled = !!invalid || (group && !name.value.trim()) || ids.length < 2 || ids.length > 12 || (!leader.hidden && !leader.value);
       note.textContent = ui('选择 2–12 个同项目成员。群聊内容向群成员共享，私聊独立。', 'Choose 2–12 project members. Group messages are shared. Private chats stay separate.');
       if (mode.value === 'leader') note.textContent += ui(' 仅负责人可向其他成员派发协作。', ' Only the leader may delegate to other members.');
       else if (mode.value === 'collaborative') note.textContent += ui(' 允许群内按任务派发协作 Worker。', ' Allows task-bound Worker delegation within the group.');
@@ -409,21 +485,23 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         || ids.some(id => !current.has(id) || members.get(id).role.value.trim() !== (group.roles?.[id] || ''))
       )) note.textContent += cancellationNote(group);
     }
-    form.append(name, note, list);
-    if (group) form.append(mode, leader);
-    if (group) form.append(budget);
+    const groupName = () => Array.from(chosen().map(display).join(ui('、', ', '))).slice(0, 64).join('');
+    form.append(name, note, list, mode, leader, budget);
     form.append(message, submit);
     form.oninput = update;
+    // GroupCreate is idempotent and creates a manual group. Other choices
+    // require a versioned GroupUpdate. Never create again after that first ACK.
+    let created;
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      const payload = { name: name.value.trim(), members: chosen() };
-      if (group) {
+      const payload = { name: name.value.trim() || groupName(), members: chosen() };
+      {
         const values = Object.fromEntries(budgetInputs.map(input => [
           input.name,
           input.value.trim() === '' ? null : input.valueAsNumber,
         ]));
-        const baseline = group.budget || {};
+        const baseline = group?.budget || {};
         if (budgetInputs.some(input => values[input.name] !== (baseline[input.name] ?? null))) {
           const limits = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null));
           if (Object.keys(limits).length) payload.budget = limits;
@@ -433,17 +511,23 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       submit.disabled = true;
       form.inert = true;
       try {
-        const result = await request(group ? { ...payload, type: 'group_update', group_id: group.id, expected_version: group.version,
-          roles: Object.fromEntries(payload.members.map(id => [id, members.get(id).role.value.trim()]).filter(([, value]) => value)),
-          mode: mode.value, leader: leader.hidden ? null : leader.value,
-        } : { ...payload, type: 'group_create', request_id });
+        const roles = Object.fromEntries(payload.members.map(id => [id, members.get(id).role.value.trim()]).filter(([, value]) => value));
+        if (!group && !created) {
+          created = (await request({ type: 'group_create', name: payload.name, members: payload.members, request_id })).group;
+        }
+        const target = group || created;
+        const change = group || mode.value !== target.mode || Object.keys(roles).length || payload.budget
+          || target.name !== payload.name || target.members.join() !== payload.members.join();
+        const result = change ? await request({ ...payload, type: 'group_update', group_id: target.id,
+          expected_version: target.version, roles, mode: mode.value, leader: leader.hidden ? null : leader.value,
+        }) : { group: target };
         if (!dialog.open) return;
         dialog.close();
-        prefs.folded = false;
+        prefs.groupsFolded = false; save();
         await refresh();
         if (!group) await visit(result.group);
       } catch (e) {
-        message.textContent = e.message;
+        message.textContent = (created ? ui('群组已创建，设置未确认。', 'Group created. Settings not confirmed. ') : '') + e.message;
         message.hidden = false;
       } finally { form.inert = false; update(); }
     };
@@ -459,12 +543,17 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     try {
       const [directory, membership] = await Promise.all([request({ type: 'list' }), request({ type: 'group_list' })]);
       if (token !== requestVersion) return;
-      const priorSessions = new Set(groups.flatMap(g => Object.values(g.sessions)));
+      const priorSessions = new Set(bots.flatMap(b => b.sessions.map(s => s.session_id)));
       setDirectory(directory.bots);
       groups = membership.groups;
       connected = true;
-      const sessions = groups.flatMap(g => Object.values(g.sessions));
-      if (sessions.length !== priorSessions.size || sessions.some(id => !priorSessions.has(id))) directoryChanged();
+      onDirectory();
+      const sessions = bots.flatMap(b => b.sessions.map(s => s.session_id));
+      if (sessions.length !== priorSessions.size || sessions.some(id => !priorSessions.has(id)) || searchQuery) directoryChanged();
+      if (searchQuery) {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { searchSnapshot = null; void searchTasks(searchQuery); }, 300);
+      }
       syncSession(true);
     } catch (e) {
       if (token === requestVersion) {
@@ -481,6 +570,9 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     ++epoch; ++requestVersion; ++navigating;
     clearTimeout(refreshTimer);
     connected = false;
+    attentionCount = undefined;
+    selected = null;
+    resetSearch();
     choice = null;
     opening = null;
     sourceId = undefined;
@@ -488,6 +580,9 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     liveDialog?.close();
     setDirectory([]);
     groups = []; transcript = null;
+    syncTasks({});
+    $('group-shortcuts').replaceChildren();
+    draw();
     quick.replaceChildren();
     $('group-recipient').hidden = true;
   }
@@ -520,6 +615,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       return;
     }
     if (attaching) return;
+    attentionCount = undefined;
     if (reason === 'resync') clear();
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(refresh, 100);
@@ -540,6 +636,10 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     renderRecipient(binding);
     selected = binding?.group.id || (opening?.sid === sessionId && opening?.id)
       || bots.find(b => b.sessions?.some(s => s.session_id === sessionId))?.id;
+    headerChanged();
+    const sync = () => syncTasks({ sessionId, bots, group: binding && (transcript?.id === binding.group.id ? transcript : binding.group), member: binding?.member });
+    const readGroup = binding && (force || opening?.sid !== sessionId || transcript?.id !== binding.group.id);
+    if (!readGroup) sync();
     if (!binding) {
       if (transcript) {
         transcript = null;
@@ -548,14 +648,16 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     }
     // group_open already returned this timeline. Keep the forced refresh
     // after the bridge reattaches to reconcile events in the handoff window.
-    else if (force || opening?.sid !== sessionId || transcript?.id !== binding.group.id) {
+    else if (readGroup) {
       const { group } = binding;
       if (transcript?.id !== group.id) transcript = null;
       const token = requestVersion;
       void request({ type: 'group_get', group_id: group.id }).then(result => {
         if (requestVersion !== token || active()?.group.id !== group.id) return;
+        const changed = JSON.stringify(transcript) !== JSON.stringify(result.group);
         transcript = result.group;
-        repaint();
+        sync();
+        if (changed) repaint();
       }).catch(error);
     }
     draw();
@@ -596,20 +698,150 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       { label: ui('群组设置', 'Group settings'), icon: 'settings', onSelect: () => edit(group) },
     ] });
   }
+  const owner = () => bot(active()?.member || selected);
+  async function openCreated(entry, route) {
+    if (!entry.accessible_here && !await switchProject(entry.config.workspace)) return false;
+    prefs.folded = false;
+    save();
+    await refresh();
+    const target = bot(entry.id);
+    if (!target?.accessible_here) return false;
+    return visit(target, null, route?.transfer);
+  }
+
+  function transferDraft(origin) {
+    const dialog = dialogBox('bot-transfer-dialog', ui('交给 Bot', 'Hand off to a Bot'));
+    const draft = el('textarea');
+    draft.rows = 5;
+    draft.value = origin.text;
+    draft.setAttribute('aria-label', ui('预览任务', 'Preview task'));
+    const hint = el('p', 'bot-muted', ui('仅将下方文字追加到目标草稿，由你发送。', 'Only this text is appended to the destination draft. You decide when to send.'));
+    const list = el('div', 'bot-sheet-list');
+    const warning = el('div', 'bot-error');
+    warning.hidden = true;
+    const choose = async (entry, recipient) => {
+      const text = draft.value;
+      if (!text.trim()) { draft.focus(); return; }
+      list.inert = true;
+      try {
+        const scan = await api.scanSecrets(text);
+        if (!Array.isArray(scan?.findings) || scan.findings.length)
+          throw new Error(ui('无法安全交接。请检查并移除凭据。', 'Check the text and remove any credentials before sharing.'));
+        if (!dialog.open || text !== draft.value || origin.id !== session() || origin.workspace !== workspace()) return;
+        const transfer = { ...origin, text };
+        if (entry) {
+          if (!transferTargets(bots, groups, workspace()).some(item => item.id === entry.id))
+            throw new Error(ui('目标已不可用', 'Destination unavailable'));
+          if (!await visit(entry, recipient, transfer)) return;
+        } else manage({ modal: { type: 'new-bot' }, transfer });
+        dialog.close();
+        $('message').focus();
+      } catch (e) {
+        warning.hidden = false;
+        warning.textContent = e.message;
+      } finally { list.inert = false; }
+    };
+    for (const entry of transferTargets(bots, groups, origin.workspace)) {
+      const recipients = entry.mode === 'manual' ? entry.members.filter(id => bot(id)?.lifecycle === 'active') : [null];
+      for (const id of recipients) {
+        const button = el('button', 'bot-quick');
+        button.append(avatar(entry), el('span', 'bot-quick-name', entry.name + (id ? ' · @' + display(id) : '')));
+        button.onclick = () => choose(entry, id);
+        list.append(button);
+      }
+    }
+    const add = el('button', 'button secondary', ui('为该项目创建 Bot', 'Create a Bot for this project'));
+    add.onclick = () => choose(null);
+    list.append(add);
+    dialog.append(hint, draft, el('p', 'bot-muted', origin.workspace), list, warning);
+    dialog.showModal();
+    draft.focus();
+  }
+
+  function welcome() {
+    const entry = owner();
+    if (!entry) return null;
+    const group = active()?.group;
+    const hero = el('section', 'bot-welcome');
+    hero.append(el('h2', '', group?.name || entry.name));
+    const description = group ? group.members.map(display).join(' · ') : entry.description;
+    if (description) hero.append(el('p', '', description));
+    hero.append(el('p', 'bot-muted', entry.config.workspace.split(/[\\/]/).pop()));
+    const actions = el('div', 'bot-actions');
+    for (const text of [ui('介绍这个项目', 'Explain this project'), ui('检查最近的改动', 'Review recent changes'), ui('运行项目测试', 'Run project tests')]) {
+      const button = el('button', 'button secondary small', text);
+      button.onclick = () => appendDraft(text);
+      actions.append(button);
+    }
+    hero.append(actions);
+    return hero;
+  }
+
+  // TaskList is scoped to one Bot. Share the snapshot across keystrokes
+  // until a directory change or search close invalidates it.
+  let searchSnapshot, searchTimer, searchQuery;
+  let searchRows = [];
+  let searchError = false;
+  const resetSearch = () => { clearTimeout(searchTimer); searchSnapshot = null; searchRows = []; searchError = false; };
+  async function searchTasks(q) {
+    searchQuery = q;
+    if (!q) { resetSearch(); return; }
+    if (searchSnapshot) return;
+    const snapshot = Promise.all(bots.filter(b => b.accessible_here).map(async b => {
+      const result = await request({ type: 'task_list', bot_ref: b.id, include_closed: true });
+      return result.tasks.map(task => ({ task, bot: b }));
+    }));
+    searchSnapshot = snapshot;
+    try {
+      const rows = await snapshot;
+      if (searchSnapshot !== snapshot) return;
+      searchError = false;
+      searchRows = rows.flat();
+    } catch {
+      if (searchSnapshot !== snapshot) return;
+      searchRows = [];
+      searchError = true;
+      searchSnapshot = null;
+    }
+    directoryChanged();
+  }
+  function search(list, q) {
+    const result = (title, type, icon, onClick) => {
+      const button = el('button', 'bot-search-result');
+      button.append(iconNode(icon, { size: 14 }), el('span', 'bot-quick-name', title), el('small', '', type));
+      button.title = title;
+      button.onclick = onClick;
+      list.append(button);
+    };
+    for (const item of entries().filter(x => [x.name,x.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
+      result(item.name, item.members ? ui('群组', 'Group') : 'Bot', item.members ? 'network' : 'bot', () => visit(item));
+    }
+    for (const {task, bot} of searchRows.filter(({task}) => [task.title, task.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
+      const groupId = groups.find(g => task.execution_session_id && g.sessions[bot.id] === task.execution_session_id)?.id;
+      result(task.title + ' · ' + bot.name, ui('任务', 'Task'), 'list', () => manage({
+        view: 'tasks', selectedBot: bot.id, taskId: task.id, groupId,
+      }));
+    }
+    if (searchError) list.append(el('p', 'sidebar-search-note', ui('未能读取任务，请重试。', 'Unable to load tasks. Try again.')));
+  }
+
   function init() {
     $('nav-bots').append(iconNode('grid', { size: 14 }));
     $('bot-add').append(iconNode('plus', { size: 16 }));
-    $('bot-add').onclick = event => openMenu({ anchor: event.currentTarget, align: 'end', width: 160, items: [
-      { label: ui('创建 Bot', 'Create Bot'), icon: 'bot', onSelect: () => manage({ modal: { type: 'new-bot' } }) },
-      { label: ui('创建群组', 'Create group'), icon: 'plus', onSelect: () => edit(null) },
-      { label: ui('查看全部', 'View all'), icon: 'grid', onSelect: showAll },
-    ] });
+    $('group-add').append(iconNode('plus', { size: 16 }));
+    $('nav-bots').onclick = () => showAll();
+    $('bot-add').onclick = () => manage({ modal: { type: 'new-bot' } });
+    $('group-add').onclick = () => edit(null);
+    $('group-fold').onclick = () => { prefs.groupsFolded = !prefs.groupsFolded; save(); draw(); };
     $('bot-fold').onclick = () => { prefs.folded = !prefs.folded; save(); draw(); };
     $('group-recipient').onclick = pickRecipient;
     draw();
     void connect();
   }
-  return { init, draw, invalidate, syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
+  return { init, draw, invalidate, openCreated, owner, transferDraft, welcome, visit, request,
+    setAttention(count) { attentionCount = count; draw(); },
+    entries, search, searchTasks, source: () => sourceId, bots: () => bots, manage, refresh,
+    isBotSession: id => bots.some(b => b.sessions?.some(s => s.session_id === id)), syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
     isGroupSession: id => !!groupRecipient(groups, id),
     messages: () => transcript?.id === active()?.group.id ? transcript?.messages || [] : [] };
 }

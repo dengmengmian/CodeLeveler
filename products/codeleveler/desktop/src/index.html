@@ -27,13 +27,21 @@
     </button>
     <nav class="sidebar-panels" aria-label="全局面板">
       <button id="nav-knowledge" class="panel-row" type="button" data-panel="knowledge" aria-label="知识空间"></button>
-      <div class="bot-nav">
-        <button id="bot-fold" class="panel-row" type="button" aria-controls="bot-shortcuts"></button>
-        <button id="nav-bots" class="icon-button" type="button" data-panel="bots" aria-label="Bots" data-tooltip="管理 Bots"></button>
-        <button id="bot-add" class="icon-button" type="button" aria-label="新建" data-tooltip="新建" aria-haspopup="menu"></button>
-      </div>
-      <div id="bot-shortcuts"></div>
+      <button id="nav-needs" class="panel-row" type="button" data-panel="needs"></button>
       <button id="nav-automation" class="panel-row" type="button" data-panel="automation"></button>
+      <div class="bot-sections">
+        <div class="bot-nav">
+          <button id="bot-fold" class="panel-row" type="button" aria-controls="bot-shortcuts"></button>
+          <button id="nav-bots" class="icon-button" type="button"></button>
+          <button id="bot-add" class="icon-button" type="button"></button>
+        </div>
+        <div id="bot-shortcuts"></div>
+        <div class="bot-nav">
+          <button id="group-fold" class="panel-row" type="button" aria-controls="group-shortcuts"></button>
+          <button id="group-add" class="icon-button" type="button"></button>
+        </div>
+        <div id="group-shortcuts"></div>
+      </div>
     </nav>
     <div class="sidebar-workspaces">
       <div class="workspace-section-head">
@@ -74,6 +82,7 @@
           <span id="conversation-status" class="conversation-status" role="status"></span>
         </div>
         <div class="header-actions">
+          <div id="bot-controls" hidden></div>
           <button id="header-session-menu" class="icon-button" type="button" aria-label="会话菜单" aria-haspopup="menu" data-tooltip="会话菜单"></button>
           <div id="open-in-app" class="header-open-in-app" hidden></div>
           <button id="header-right-toggle" class="icon-button" type="button" aria-label="打开右侧边栏" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>

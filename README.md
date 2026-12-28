@@ -59,9 +59,11 @@ Try asking “Find the test entry points for this project and run the smallest r
 
 ## Persistent Bots
 
-Open Bots on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
+Open **My Bots** on Desktop or enter `/bots` in the terminal UI. Tasks, Workers and automations share the local runtime. New Bots start without knowledge access. Existing grants remain in place.
 
-On Desktop, use **+** under Bots to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
+On Desktop, choose a project and click **+** next to **My Bots**. Create a general assistant or describe its role in one sentence. Chat opens immediately. Use the header for tasks, history and settings. In an ordinary chat, use **Hand off to a Bot** to preview text, append it to the destination draft and send it when ready.
+
+Use **+** next to **Groups** to group 2–12 active Bots in the same project. Choose a recipient above the composer or type `@` in an empty composer. In the terminal, select a group in `/bots`, use the arrow keys to choose a member, then press Enter to chat or `h` to see recent messages. Each group member has a separate session. Recent group text is shared. Images and private conversations stay in their original sessions.
 
 Groups start in manual mode. Open group settings to assign responsibilities or use Bot descriptions. Collaborative mode lets members delegate tasks. Leader mode limits delegation to one chosen member. Routing uses persistent member IDs and stays in the group. The originating task owns the isolated Worker, which uses the selected member’s role and model and the intersection of both Bots’ permissions. Supply a committed revision for code review. Local edits do not automatically reach the Worker. Verify task evidence after the Worker finishes.
 

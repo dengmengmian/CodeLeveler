@@ -65,3 +65,30 @@ test('an unbudgeted task reports real usage without fabricated limits or exotic 
   assert.match(format, /9\/120s active/);
   assert.match(format, /exhausted: duration/);
 });
+
+test('each section preserves pinned ordering without starving the other or the project tree', async () => {
+  const { shortcutSections } = await import('../src/bot-sidebar.mjs');
+  const many = Array.from({length: 20}, (_, i) => create(String(i), '2026'));
+  const sections = shortcutSections(many, [group], {pins:['18','team'], recent:['4']});
+  assert.deepEqual(sections.bots.slice(0,2).map(b => b.id), ['18','4']);
+  assert.equal(sections.bots.length, 4);
+  assert.deepEqual(sections.groups, [group]);
+  assert.equal(sections.botCount, 20);
+});
+
+test('transfer offers only active same-project recipients, including eligible groups', async () => {
+  const { transferTargets } = await import('../src/bot-sidebar.mjs');
+  const entries = [first, second].map(b => ({...b, config:{workspace:'/repo'}, lifecycle:'active'}));
+  entries.push({...entries[0], id:'other', config:{workspace:'/other'}}, {...entries[0], id:'paused', lifecycle:'paused'});
+  assert.deepEqual(transferTargets(entries, [group], '/repo').map(b => b.id), ['one','two','team']);
+  assert.deepEqual(transferTargets(entries, [group], ''), []);
+  assert.deepEqual(transferTargets(entries, [{...group, leader:'paused'}], '/repo').map(b => b.id), ['one','two']);
+});
+
+test('Bot navigation never picks a duplicate session in another store', async () => {
+  const { sessionInSource } = await import('../src/bot-sidebar.mjs');
+  const rows = ['other', 'here'].map(source_id => ({ source_id, id: 'shared' }));
+  assert.equal(sessionInSource(rows, 'shared', 'here'), rows[1]);
+  assert.equal(sessionInSource(rows, 'shared', 'unknown'), undefined);
+  assert.equal(sessionInSource(rows, 'shared', null), undefined);
+});

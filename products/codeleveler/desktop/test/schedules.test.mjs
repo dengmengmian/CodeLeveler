@@ -441,3 +441,21 @@ test('a sendable email with a grant is a normal enabled schedule', () => {
   assert.equal(attentionLabel(email), null);
   assert.match(actionSummary(email.action), /无主题/);
 });
+
+test('Bot rules keep their authority, with one row per linked schedule and an explicit owner filter', async () => {
+  const { automationRows } = await import('../src/schedules.mjs');
+  const ordinary = { id: 'normal', action: { kind:'notify' } };
+  const linked = { id: 'schedule', action: { kind:'bot', bot_id:'a', automation_id:'rule' } };
+  const rules = [
+    { bot_id:'a', id:'rule', enabled:true },
+    { bot_id:'a', id:'event', enabled:true, state:'needs_grant' },
+    { bot_id:'b', id:'other', enabled:false },
+  ];
+  const list = (owner, filter='all') => automationRows([ordinary,linked], rules, owner, filter);
+  assert.deepEqual(list('all').map(r=>r.id), ['normal','schedule','event','other']);
+  assert.deepEqual(list('ordinary'), [ordinary]);
+  assert.deepEqual(list('bots').map(r=>r.id), ['schedule','event','other']);
+  assert.deepEqual(list('a','needs_attention').map(r=>r.id), ['event']);
+  assert.deepEqual(list('b','paused').map(r=>r.id), ['other']);
+  assert.equal(list('a')[1].rule.id,'event');
+});

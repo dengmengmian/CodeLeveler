@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   // Static host fact for platform chrome (traffic-light clearance, vibrancy).
   platform:process.platform,
   listTasks:options=>invoke('desktop:list',options),
+  connectBotProject:selection=>invoke('desktop:connect-bot-project',selection),
   chooseFolder:()=>invoke('desktop:folder'),
   chooseMindspaceAsset:()=>invoke('desktop:mindspace-asset'),
   openMindspace:options=>invoke('desktop:mindspace-open',{settings:options?.settings===true}),
