@@ -22,6 +22,7 @@ use leveler_client_protocol::bot::{
     BOT_DESCRIPTION_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_ITEMS,
     BOT_MCP_NAME_MAX_CHARS, BOT_NAME_MAX_CHARS, BOT_SOUL_MAX_BYTES, BOT_TOOL_NAME_MAX_CHARS,
     BotConfig, BotId, BotInteractionKind, BotInteractionState, BotLifecycle, BotUpdate,
+    BotWorkspaceKind,
 };
 use leveler_core::SessionId;
 
@@ -51,6 +52,11 @@ pub struct StoredInteraction {
     pub interaction_id: String,
     pub bot_id: BotId,
     pub session_id: SessionId,
+    /// Fixed execution context the interaction belongs to. Only the owning
+    /// Host may invalidate its pending rows.
+    pub workspace: Option<String>,
+    pub workspace_kind: BotWorkspaceKind,
+    pub source_id: String,
     pub kind: BotInteractionKind,
     pub request_id: String,
     pub tool: Option<String>,
@@ -235,6 +241,8 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             max_model_tokens INTEGER NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
             schedule_id TEXT,
+            target_workspace TEXT,
+            target_kind TEXT NOT NULL DEFAULT 'project',
             definition_hash TEXT NOT NULL,
             failure_streak INTEGER NOT NULL DEFAULT 0,
             last_failure_at TEXT,
@@ -273,6 +281,9 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             budget_json TEXT NOT NULL,
             usage_json TEXT,
             session_id TEXT,
+            session_source TEXT,
+            target_workspace TEXT,
+            target_kind TEXT NOT NULL DEFAULT 'project',
             session_request_id TEXT NOT NULL,
             prompt_text TEXT NOT NULL,
             marker TEXT NOT NULL,
@@ -344,8 +355,26 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
         ("chain_json", "chain_json TEXT NOT NULL DEFAULT '[]'"),
         ("chain_depth", "chain_depth INTEGER NOT NULL DEFAULT 0"),
         ("execution_session_id", "execution_session_id TEXT"),
+        (
+            "workspace_kind",
+            "workspace_kind TEXT NOT NULL DEFAULT 'projectless'",
+        ),
+        ("execution_session_source", "execution_session_source TEXT"),
     ] {
         ensure_store_column(conn, "bot_tasks", column, ddl)?;
+    }
+    for (column, ddl) in [
+        ("target_workspace", "target_workspace TEXT"),
+        ("target_kind", "target_kind TEXT NOT NULL DEFAULT 'project'"),
+    ] {
+        ensure_store_column(conn, "bot_automations", column, ddl)?;
+    }
+    for (column, ddl) in [
+        ("session_source", "session_source TEXT"),
+        ("target_workspace", "target_workspace TEXT"),
+        ("target_kind", "target_kind TEXT NOT NULL DEFAULT 'project'"),
+    ] {
+        ensure_store_column(conn, "bot_automation_runs", column, ddl)?;
     }
     for (column, ddl) in [
         ("attempts", "attempts INTEGER NOT NULL DEFAULT 0"),
@@ -433,11 +462,11 @@ pub fn default_soul(name: &str, description: &str) -> String {
     let description = description.trim();
     if description.is_empty() {
         format!(
-            "# {name}\n\n## Identity\n\nYou are the persistent Bot \"{name}\".\n\n## Working style\n\n- Work within the user's project and permissions.\n- Ask when a decision belongs to the user.\n"
+            "# {name}\n\n## Identity\n\nYou are the persistent Bot \"{name}\".\n\n## Working style\n\n- Work within the current session's execution context and permissions.\n- Ask when a decision belongs to the user.\n"
         )
     } else {
         format!(
-            "# {name}\n\n## Identity\n\nYou are the persistent Bot \"{name}\".\n\n## Responsibility\n\n{description}\n\n## Working style\n\n- Work within the user's project and permissions.\n- Ask when a decision belongs to the user.\n"
+            "# {name}\n\n## Identity\n\nYou are the persistent Bot \"{name}\".\n\n## Responsibility\n\n{description}\n\n## Working style\n\n- Work within the current session's execution context and permissions.\n- Ask when a decision belongs to the user.\n"
         )
     }
 }
@@ -639,10 +668,18 @@ fn write_covers_list(write: &[String], read: &[String]) -> bool {
 
 /// Validate and normalize a complete Bot configuration.
 pub fn validate_config(mut config: BotConfig) -> Result<BotConfig, BotError> {
-    config.workspace = config.workspace.trim().to_owned();
-    if config.workspace.is_empty() {
-        return Err(BotError::invalid("Bot workspace must not be empty"));
-    }
+    config.default_workspace = match config.default_workspace {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(BotError::invalid(
+                    "Bot default workspace must be a non-empty path or absent (use Clear to remove it)",
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
     config.allowed_tools = validate_tool_names(&config.allowed_tools)?;
     config.allowed_skills = validate_skill_names(&config.allowed_skills)?;
     config.allowed_mcp = validate_mcp_names(&config.allowed_mcp)?;
@@ -676,6 +713,59 @@ pub fn default_allowed_tools() -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+/// Schema marker for the workspace-decoupled Bot store (BWD-R1).
+///
+/// Legacy stores are never migrated in place: opening one fails closed and
+/// leaves the original bytes untouched. A new isolated data directory starts
+/// directly with this schema.
+pub const BOT_STORE_SCHEMA_KEY: &str = "bot_store_schema";
+pub const BOT_STORE_SCHEMA_VERSION: &str = "2";
+
+fn reject_incompatible_store(db_path: &Path) -> Result<(), BotError> {
+    let metadata = match fs::symlink_metadata(db_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(BotError::internal(format!("Bot store metadata: {error}"))),
+    };
+    if metadata.len() == 0 {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let has_bots: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bots')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_bots {
+        return Ok(());
+    }
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    let version: Option<String> = if has_meta {
+        conn.query_row(
+            "SELECT value FROM bot_meta WHERE key = ?1",
+            params![BOT_STORE_SCHEMA_KEY],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    match version.as_deref() {
+        Some(BOT_STORE_SCHEMA_VERSION) => Ok(()),
+        _ => Err(BotError::Blocked(format!(
+            "this is a legacy Bot store ({}) from before workspace decoupling; it was left unchanged because legacy data is not migrated automatically. Run with an isolated LEVELER_HOME (or new data directory) to use Bots on the new model; ordinary Chat and projects remain available.",
+            db_path.display()
+        ))),
+    }
 }
 
 impl BotStore {
@@ -715,12 +805,25 @@ impl BotStore {
         set_private_dir(&root).ok();
         let db_path = root.join("bots.db");
         ensure_regular_or_missing(&db_path, "Bot store")?;
+        reject_incompatible_store(&db_path)?;
         let conn = Connection::open(&db_path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
+        // Write the schema marker before any new-model table is created, so a
+        // crash midway through first initialization can resume instead of
+        // looking like a legacy store.
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;
+            "CREATE TABLE IF NOT EXISTS bot_meta (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL
+             );",
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO bot_meta(key, value) VALUES(?1, ?2)",
+            params![BOT_STORE_SCHEMA_KEY, BOT_STORE_SCHEMA_VERSION],
+        )?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS bots (
                 id TEXT PRIMARY KEY NOT NULL,
                 name TEXT NOT NULL,
@@ -736,34 +839,57 @@ impl BotStore {
              );
              CREATE TABLE IF NOT EXISTS bot_groups (
                 id TEXT PRIMARY KEY NOT NULL,
-                workspace TEXT NOT NULL,
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 request_id TEXT UNIQUE NOT NULL,
                 fingerprint TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS bot_group_conversations (
+                id TEXT PRIMARY KEY NOT NULL,
+                group_id TEXT NOT NULL REFERENCES bot_groups(id),
+                workspace_key TEXT,
+                workspace_kind TEXT NOT NULL,
+                source_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_conversations_group
+                ON bot_group_conversations(group_id, created_at);
+             CREATE TABLE IF NOT EXISTS bot_group_conversation_members (
+                conversation_id TEXT NOT NULL REFERENCES bot_group_conversations(id),
+                bot_id TEXT NOT NULL,
+                session_id TEXT UNIQUE,
+                source_id TEXT NOT NULL DEFAULT '',
+                creation_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(conversation_id, bot_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_group_conversation_members_session
+                ON bot_group_conversation_members(session_id) WHERE session_id IS NOT NULL;
              CREATE TABLE IF NOT EXISTS bot_group_settings (
                 group_id TEXT PRIMARY KEY REFERENCES bot_groups(id),
                 version INTEGER NOT NULL,
                 dissolved INTEGER NOT NULL,
                 mode TEXT NOT NULL,
                 leader TEXT,
-                roles TEXT NOT NULL
+                roles TEXT NOT NULL,
+                budget_json TEXT,
+                policy_version INTEGER NOT NULL DEFAULT 1
              );
              CREATE TABLE IF NOT EXISTS bot_group_members (
                 group_id TEXT NOT NULL REFERENCES bot_groups(id),
                 bot_id TEXT NOT NULL,
                 position INTEGER NOT NULL,
                 creation_id TEXT UNIQUE NOT NULL,
-                session_id TEXT UNIQUE,
                 PRIMARY KEY(group_id,bot_id)
              );
              CREATE INDEX IF NOT EXISTS idx_group_bot ON bot_group_members(bot_id);
              CREATE TABLE IF NOT EXISTS bot_group_delegations (
                 worker_id TEXT PRIMARY KEY REFERENCES bot_workers(id),
                 group_id TEXT NOT NULL REFERENCES bot_groups(id),
-                source_session TEXT NOT NULL REFERENCES bot_group_members(session_id),
+                conversation_id TEXT,
+                source_session TEXT NOT NULL,
                 recipient TEXT NOT NULL,
+                group_version INTEGER,
                 FOREIGN KEY(group_id, recipient) REFERENCES bot_group_members(group_id, bot_id)
              );
              CREATE INDEX IF NOT EXISTS idx_group_delegations ON bot_group_delegations(group_id);
@@ -771,6 +897,9 @@ impl BotStore {
                 interaction_id TEXT PRIMARY KEY NOT NULL,
                 bot_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
+                workspace_key TEXT,
+                workspace_kind TEXT NOT NULL DEFAULT 'projectless',
+                source_id TEXT NOT NULL DEFAULT '',
                 kind TEXT NOT NULL,
                 request_id TEXT NOT NULL,
                 tool TEXT,
@@ -816,6 +945,8 @@ impl BotStore {
                 started_at TEXT,
                 completed_at TEXT,
                 workspace TEXT,
+                workspace_kind TEXT NOT NULL DEFAULT 'projectless',
+                execution_session_source TEXT,
                 completion_json TEXT
              );
              CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot ON bot_tasks(bot_id);
@@ -925,6 +1056,10 @@ impl BotStore {
                  );",
             )?;
             super::groups::migrate_group_budget_policy(&conn)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO bot_meta(key, value) VALUES(?1, ?2)",
+                params![BOT_STORE_SCHEMA_KEY, BOT_STORE_SCHEMA_VERSION],
+            )?;
         }
         store.recover_soul_staging()?;
         Ok(store)
@@ -1184,7 +1319,7 @@ impl BotStore {
                 params![
                     id.as_str(),
                     actor,
-                    serde_json::json!({"name": name, "workspace": config.workspace}).to_string(),
+                    serde_json::json!({"name": name, "default_workspace": config.default_workspace}).to_string(),
                     now
                 ],
             )?;
@@ -1377,7 +1512,21 @@ impl BotStore {
         next: BotLifecycle,
         actor: &str,
     ) -> Result<BotRecord, BotError> {
+        self.set_lifecycle_with_cancel(id, next, actor, false)
+    }
+
+    /// Change lifecycle and, for `Pause { cancel_active: true }`, atomically
+    /// record the durable cancellation intent observed by every Host driver.
+    /// Resume clears the intent; a late driver must never cancel later work.
+    pub fn set_lifecycle_with_cancel(
+        &self,
+        id: &BotId,
+        next: BotLifecycle,
+        actor: &str,
+        cancel_active: bool,
+    ) -> Result<BotRecord, BotError> {
         let now = now_rfc3339();
+        let cancel_key = format!("pause_cancel:{}", id.as_str());
         let mut conn = self
             .inner
             .conn
@@ -1396,8 +1545,17 @@ impl BotStore {
         };
         let lifecycle = BotLifecycle::parse(&lifecycle_raw)
             .ok_or_else(|| BotError::internal("stored Bot lifecycle is invalid"))?;
+        if next == BotLifecycle::Active {
+            tx.execute("DELETE FROM bot_meta WHERE key = ?1", params![cancel_key])?;
+        } else if next == BotLifecycle::Paused && cancel_active {
+            tx.execute(
+                "INSERT INTO bot_meta(key, value) VALUES(?1, '1')
+                 ON CONFLICT(key) DO UPDATE SET value='1'",
+                params![cancel_key],
+            )?;
+        }
         if lifecycle == next {
-            drop(tx);
+            tx.commit()?;
             drop(conn);
             return self.get(id)?.ok_or_else(|| BotError::not_found("Bot"));
         }
@@ -1421,7 +1579,7 @@ impl BotStore {
                 id.as_str(),
                 actor,
                 format!("lifecycle_{}", next.as_str()),
-                serde_json::json!({"from": lifecycle.as_str(), "to": next.as_str()}).to_string(),
+                serde_json::json!({"from": lifecycle.as_str(), "to": next.as_str(), "cancel_active": cancel_active}).to_string(),
                 now
             ],
         )?;
@@ -1429,6 +1587,27 @@ impl BotStore {
         drop(conn);
         self.get(id)?
             .ok_or_else(|| BotError::internal("Bot row disappeared after lifecycle change"))
+    }
+
+    /// Bots that are Paused with a durable `cancel_active` intent, for
+    /// per-Host reconciliation of work owned by that Host.
+    pub fn paused_cancel_bots(&self) -> Result<Vec<BotId>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT b.id FROM bots b JOIN bot_meta m
+               ON m.key = 'pause_cancel:' || b.id
+             WHERE b.lifecycle = 'paused' AND m.value = '1' ORDER BY b.id",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(BotId::new(row?));
+        }
+        Ok(out)
     }
 
     /// Remove only the files this store created for a Bot. Unexpected files in
@@ -1557,10 +1736,14 @@ impl BotStore {
 
     // ---- Pending interaction projection ----
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_interaction_pending(
         &self,
         bot_id: &BotId,
         session_id: &SessionId,
+        workspace: Option<&str>,
+        workspace_kind: BotWorkspaceKind,
+        source_id: &str,
         kind: BotInteractionKind,
         request_id: &str,
         tool: Option<&str>,
@@ -1578,11 +1761,14 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute(
-            "INSERT INTO bot_interactions(interaction_id, bot_id, session_id, kind, request_id, \
-             tool, summary, state, created_at, updated_at, resolved_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8, NULL) \
+            "INSERT INTO bot_interactions(interaction_id, bot_id, session_id, workspace_key, \
+             workspace_kind, source_id, kind, request_id, tool, summary, state, created_at, \
+             updated_at, resolved_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?11, NULL) \
              ON CONFLICT(session_id, request_id) DO UPDATE SET \
-               bot_id = excluded.bot_id, kind = excluded.kind, tool = excluded.tool, \
+               bot_id = excluded.bot_id, workspace_key = excluded.workspace_key, \
+               workspace_kind = excluded.workspace_kind, source_id = excluded.source_id, \
+               kind = excluded.kind, tool = excluded.tool, \
                summary = excluded.summary, state = 'pending', updated_at = excluded.updated_at, \
                resolved_at = NULL \
              WHERE bot_interactions.state = 'pending'",
@@ -1590,6 +1776,9 @@ impl BotStore {
                 id,
                 bot_id.as_str(),
                 session_id.as_str(),
+                workspace,
+                workspace_kind.as_str(),
+                source_id,
                 kind_str,
                 request_id,
                 tool,
@@ -1665,7 +1854,8 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
             "SELECT interaction_id, bot_id, session_id, kind, request_id, tool, summary, state, \
-             created_at, updated_at, resolved_at FROM bot_interactions \
+             created_at, updated_at, resolved_at, workspace_key, workspace_kind, source_id \
+             FROM bot_interactions \
              WHERE bot_id = ?1 \
              ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END, \
                       created_at DESC, interaction_id DESC LIMIT 200",
@@ -1673,6 +1863,13 @@ impl BotStore {
         let rows = stmt.query_map(params![bot_id.as_str()], |row| {
             let kind_raw: String = row.get(3)?;
             let state_raw: String = row.get(7)?;
+            let workspace_kind_raw: String = row.get(12)?;
+            let workspace_kind = match workspace_kind_raw.as_str() {
+                "project" => BotWorkspaceKind::Project,
+                "projectless" => BotWorkspaceKind::Projectless,
+                "managed" => BotWorkspaceKind::Managed,
+                _ => BotWorkspaceKind::Unknown,
+            };
             let kind = match kind_raw.as_str() {
                 "approval" => BotInteractionKind::Approval,
                 "clarification" => BotInteractionKind::Clarification,
@@ -1701,6 +1898,9 @@ impl BotStore {
                 interaction_id: row.get(0)?,
                 bot_id: BotId::new(row.get::<_, String>(1)?),
                 session_id: SessionId::new(row.get::<_, String>(2)?),
+                workspace: row.get(11)?,
+                workspace_kind,
+                source_id: row.get(13)?,
                 kind,
                 request_id: row.get(4)?,
                 tool: row.get(5)?,
@@ -1720,6 +1920,7 @@ impl BotStore {
     pub fn invalidate_missing(
         &self,
         bot_id: &BotId,
+        source_id: &str,
         live: &std::collections::HashSet<(BotInteractionKind, String)>,
     ) -> Result<usize, BotError> {
         let pending: Vec<(SessionId, BotInteractionKind, String)> = {
@@ -1730,9 +1931,9 @@ impl BotStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stmt = conn.prepare(
                 "SELECT session_id, kind, request_id FROM bot_interactions \
-                 WHERE bot_id = ?1 AND state = 'pending'",
+                 WHERE bot_id = ?1 AND state = 'pending' AND source_id = ?2",
             )?;
-            let mapped = stmt.query_map(params![bot_id.as_str()], |row| {
+            let mapped = stmt.query_map(params![bot_id.as_str(), source_id], |row| {
                 let session_id: String = row.get(0)?;
                 let kind_raw: String = row.get(1)?;
                 let kind = match kind_raw.as_str() {

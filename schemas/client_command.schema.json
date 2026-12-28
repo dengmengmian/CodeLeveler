@@ -4853,6 +4853,7 @@
       "required": [
         "name",
         "prompt",
+        "target",
         "trigger"
       ],
       "properties": {
@@ -4906,6 +4907,14 @@
         "prompt": {
           "description": "Instruction delivered to the Bot's proactive turn.",
           "type": "string"
+        },
+        "target": {
+          "description": "Explicit fixed execution target confirmed by the user. Never derived from or changed by the Bot's mutable default project.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotExecutionTarget"
+            }
+          ]
         },
         "task_title": {
           "description": "Task title used when the run creates a BotTask. Defaults to `name`.",
@@ -5073,6 +5082,17 @@
             "null"
           ]
         },
+        "target": {
+          "description": "A rule's execution target is immutable. Sending a value is rejected instead of silently ignored; delete/recreate with a fresh grant to intentionally retarget a rule.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotExecutionTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "task_title": {
           "type": [
             "string",
@@ -5095,8 +5115,7 @@
       "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
       "type": "object",
       "required": [
-        "permission_mode",
-        "workspace"
+        "permission_mode"
       ],
       "properties": {
         "allowed_mcp": {
@@ -5122,6 +5141,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "default_workspace": {
+          "description": "Optional default project used only to preselect/default the placement of NEW sessions. It never authorizes access and never changes the execution context of an existing Session, Task, Worker or Automation.\n\n`workspace` is accepted on input only as an explicit legacy-wire alias; output always emits the single authoritative `default_workspace` field.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "knowledge_read": {
           "description": "MindSpace relative path prefixes this Bot may read. `\"*\"` means all user knowledge; empty means none.",
@@ -5158,10 +5184,6 @@
               "$ref": "#/definitions/PermissionProfile"
             }
           ]
-        },
-        "workspace": {
-          "description": "Existing workspace directory this Bot works in.",
-          "type": "string"
         }
       }
     },
@@ -5198,6 +5220,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "default_workspace": {
+          "description": "Optional default project for new sessions. Omitted or `None` creates a projectless Bot; it never binds execution to the caller's workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "description": {
           "default": "",
@@ -5250,14 +5279,62 @@
             "string",
             "null"
           ]
-        },
-        "workspace": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       }
+    },
+    "BotDefaultWorkspaceChange": {
+      "description": "Explicit mutation of the optional default project. Kept separate from the full configuration replacement so \"omitted\" (Keep), \"set\" and \"clear\" are distinguishable and never encoded as an empty string.",
+      "oneOf": [
+        {
+          "description": "Keep the committed default project unchanged.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "keep"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Set the default project to a validated canonical directory.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "set"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Clear the default project; the Bot becomes projectless by default.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "clear"
+              ]
+            }
+          }
+        }
+      ]
     },
     "BotEventKind": {
       "description": "Registered Bot-domain event kinds an automation rule may subscribe to.\n\nThis is a closed set of internally produced event facts; external webhook or connector payloads are not part of R3 and cannot reach a rule.",
@@ -5341,6 +5418,43 @@
           }
         }
       }
+    },
+    "BotExecutionTarget": {
+      "description": "Fixed execution target of a Task or Automation rule. Project paths are canonical directories; Projectless is a first-class target, never an omitted field resolved from the Bot's default project.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "project"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "projectless"
+              ]
+            }
+          }
+        }
+      ]
     },
     "BotGroupMode": {
       "type": "string",
@@ -5549,11 +5663,33 @@
             "type"
           ],
           "properties": {
+            "conversation_id": {
+              "description": "Existing conversation to resume. Mutually exclusive with a new explicit placement unless they resolve to the same context.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "group_id": {
               "type": "string"
             },
             "member": {
               "type": "string"
+            },
+            "new_conversation": {
+              "description": "Create a new conversation even when one exists for the placement.",
+              "default": false,
+              "type": "boolean"
+            },
+            "placement": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BotSessionPlacement"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "type": "string",
@@ -5775,6 +5911,17 @@
             "new_session": {
               "default": false,
               "type": "boolean"
+            },
+            "placement": {
+              "description": "Placement applies only when creating a new session; an existing session always keeps its durable execution context.",
+              "default": {
+                "kind": "default"
+              },
+              "allOf": [
+                {
+                  "$ref": "#/definitions/BotSessionPlacement"
+                }
+              ]
             },
             "request_id": {
               "anyOf": [
@@ -6939,6 +7086,79 @@
         }
       ]
     },
+    "BotSessionPlacement": {
+      "description": "Execution placement requested when opening or creating a new Bot session.",
+      "oneOf": [
+        {
+          "description": "Resolve the Bot's optional default project; no default means projectless.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "default"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A specific validated project directory, served by that project's Host.",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "project"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Explicit projectless execution on the no-workspace Host.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "projectless"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Explicit human-selected managed session directory on the no-workspace Host.",
+          "type": "object",
+          "required": [
+            "base",
+            "kind"
+          ],
+          "properties": {
+            "base": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "session_workspace"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "BotTaskAcceptance": {
       "type": "object",
       "required": [
@@ -7303,7 +7523,23 @@
       ],
       "properties": {
         "config": {
-          "$ref": "#/definitions/BotConfig"
+          "description": "Complete replacement of the non-default-project configuration. The embedded `default_workspace` is ignored; `default_workspace_change` below is the only authority for changing or clearing it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotConfig"
+            }
+          ]
+        },
+        "default_workspace_change": {
+          "description": "Explicit default-project mutation. Defaults to `Keep`.",
+          "default": {
+            "kind": "keep"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotDefaultWorkspaceChange"
+            }
+          ]
         },
         "description": {
           "type": "string"
@@ -8039,8 +8275,7 @@
       "required": [
         "action",
         "name",
-        "trigger",
-        "workspace"
+        "trigger"
       ],
       "properties": {
         "action": {
@@ -8097,6 +8332,11 @@
             "null"
           ]
         },
+        "projectless": {
+          "description": "Explicitly target the no-project runtime (supported for actions that do not require a project workspace).",
+          "default": false,
+          "type": "boolean"
+        },
         "session_policy": {
           "description": "`continue` (default) or `fresh`.",
           "default": null,
@@ -8117,6 +8357,8 @@
           "$ref": "#/definitions/ScheduleTriggerWire"
         },
         "workspace": {
+          "description": "Project directory for a project-targeted schedule. Ignored when `projectless` is true (the schedule targets the no-project runtime).",
+          "default": "",
           "type": "string"
         }
       }
@@ -8199,6 +8441,13 @@
         "overlap": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "projectless": {
+          "description": "Explicitly switch the projection between project and projectless. Missing keeps the stored target kind.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

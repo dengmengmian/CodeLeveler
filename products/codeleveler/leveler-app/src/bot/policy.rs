@@ -83,10 +83,10 @@ pub(crate) struct BotRuntimeContext {
     pub(crate) specialist: Option<BotRecord>,
     pub(crate) soul: String,
     pub(crate) group: Option<leveler_client_protocol::bot::BotGroup>,
-    /// The directory file/command tools actually execute in. Equal to
-    /// `workspace` for an ordinary Bot chat; a Worker's isolated workspace for
-    /// a Worker session.
-    pub(crate) execution_root: PathBuf,
+    /// The directory file/command tools actually execute in. `None` is a
+    /// legitimate projectless conversation with no filesystem execution root;
+    /// a Worker session carries its isolated frozen workspace here.
+    pub(crate) execution_root: Option<PathBuf>,
     /// Effective configuration for this session: the Bot's current config,
     /// narrowed by a Worker's creation snapshot (never widened by it).
     pub(crate) effective_config: BotConfig,
@@ -357,7 +357,7 @@ pub(crate) fn delegated_worker_config(
     }
     BotConfig {
         model: recipient.model.clone().or_else(|| owner.model.clone()),
-        workspace: owner.workspace.clone(),
+        default_workspace: None,
         permission_mode: if mode_rank(recipient.permission_mode) < mode_rank(owner.permission_mode)
         {
             recipient.permission_mode
@@ -442,7 +442,7 @@ pub(crate) fn delegated_worker_effective_config(
             .clone()
             .or_else(|| snapshot.model.clone())
             .or_else(|| owner.model.clone()),
-        workspace: owner.workspace.clone(),
+        default_workspace: None,
         permission_mode: strictest,
         allowed_tools: tools,
         allowed_skills: skills,
@@ -493,7 +493,7 @@ pub(crate) fn effective_worker_config(
     }
     BotConfig {
         model: snapshot.model.clone().or_else(|| current.model.clone()),
-        workspace: current.workspace.clone(),
+        default_workspace: None,
         permission_mode: if mode_rank(snapshot.permission_mode) < mode_rank(current.permission_mode)
         {
             snapshot.permission_mode
@@ -633,7 +633,7 @@ mod tests {
         let paths: Vec<_> = prefixes.iter().map(|s| s.to_string()).collect();
         BotConfig {
             model: None,
-            workspace: ".".into(),
+            default_workspace: None,
             permission_mode: WireMode::Assisted,
             allowed_tools: vec!["read".to_owned()],
             allowed_skills: vec![],
@@ -646,7 +646,7 @@ mod tests {
     fn config_with(mode: WireMode, tools: &[&str], read: &[&str], write: &[&str]) -> BotConfig {
         BotConfig {
             model: None,
-            workspace: ".".into(),
+            default_workspace: None,
             permission_mode: mode,
             allowed_tools: tools.iter().map(|t| (*t).to_owned()).collect(),
             allowed_skills: Vec::new(),

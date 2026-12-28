@@ -42,7 +42,7 @@ pub struct BotForm {
     manual: bool,
     role: Composer,
     workspace: Composer,
-    locked: bool,
+    workspace_original: String,
     soul: Composer,
     model: Option<ModelRef>,
     permission: Option<PermissionProfile>,
@@ -70,8 +70,14 @@ impl BotForm {
             name: editor(bot.map_or("", |b| &b.name)),
             manual: bot.is_some(),
             role: editor(bot.map_or("", |b| &b.description)),
-            workspace: editor(config.map_or("", |c| &c.workspace)),
-            locked: bot.is_some_and(|b| !b.sessions.is_empty()),
+            workspace: editor(
+                config
+                    .and_then(|c| c.default_workspace.as_deref())
+                    .unwrap_or(""),
+            ),
+            workspace_original: config
+                .and_then(|c| c.default_workspace.clone())
+                .unwrap_or_default(),
             soul: Composer::new(),
             model: config.and_then(|c| c.model.clone()),
             permission: config.map(|c| c.permission_mode),
@@ -107,7 +113,7 @@ impl BotForm {
                 Some(&mut self.name)
             }
             Role => Some(&mut self.role),
-            Workspace if !self.locked => Some(&mut self.workspace),
+            Workspace => Some(&mut self.workspace),
             Soul => Some(&mut self.soul),
             _ => None,
         }
@@ -162,19 +168,8 @@ impl BotForm {
         let description = self.role.text().trim().to_owned();
         let workspace = self.workspace.text().trim().to_owned();
         let soul = self.soul.text().trim();
-        if (self.editing.is_some() && self.name.text().trim().is_empty())
-            || (workspace.is_empty()
-                && (self.editing.is_some()
-                    || state.repository.is_none() && state.runtime_connected))
-        {
-            self.error = Some(
-                tr(
-                    state,
-                    "Check the name and project directory",
-                    "请确认名称和项目目录",
-                )
-                .into(),
-            );
+        if self.editing.is_some() && self.name.text().trim().is_empty() {
+            self.error = Some(tr(state, "Check the name", "请确认名称").into());
             state.bots.form = Some(self);
             return vec![];
         }
@@ -195,6 +190,15 @@ impl BotForm {
         }
         let [tools, skills, mcp, read, write] = self.grants.clone();
         let request = if let Some((id, version)) = &self.editing {
+            let change = if workspace == self.workspace_original {
+                leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep
+            } else if workspace.is_empty() {
+                leveler_client_protocol::bot::BotDefaultWorkspaceChange::Clear
+            } else {
+                leveler_client_protocol::bot::BotDefaultWorkspaceChange::Set {
+                    path: workspace.clone(),
+                }
+            };
             BotRequest::Update {
                 bot_ref: id.clone(),
                 expected_version: *version,
@@ -202,7 +206,7 @@ impl BotForm {
                     name,
                     description,
                     config: leveler_client_protocol::bot::BotConfig {
-                        workspace,
+                        default_workspace: (!workspace.is_empty()).then_some(workspace.clone()),
                         model: self.model.clone(),
                         permission_mode: self.permission.expect("editing has an explicit profile"),
                         allowed_tools: tools.unwrap_or_default(),
@@ -211,6 +215,7 @@ impl BotForm {
                         knowledge_read: read.unwrap_or_default(),
                         knowledge_write: write.unwrap_or_default(),
                     },
+                    default_workspace_change: change,
                 },
             }
         } else {
@@ -219,7 +224,7 @@ impl BotForm {
                 create: BotCreate {
                     name,
                     description,
-                    workspace: (!workspace.is_empty()).then_some(workspace),
+                    default_workspace: (!workspace.is_empty()).then_some(workspace),
                     model: self.model.clone(),
                     permission_mode: self.permission,
                     soul: (!soul.is_empty()).then(|| soul.to_owned()),
@@ -242,7 +247,7 @@ fn label(state: &AppState, f: Field) -> &'static str {
     match f {
         Name => tr(state, "Name", "名称"),
         Role => tr(state, "Responsibility", "职责"),
-        Workspace => tr(state, "Workspace", "工作区"),
+        Workspace => tr(state, "Default project (optional)", "默认项目（可选）"),
         Model => tr(state, "Model", "模型"),
         Permission => tr(state, "Permission", "权限"),
         Tools => tr(state, "Tools", "工具"),
@@ -588,7 +593,7 @@ fn display(state: &AppState, form: &BotForm, field: Field, width: usize) -> Stri
             Name if form.editing.is_some() || !form.name.text().is_empty() => {
                 return input_line(&form.name, width);
             }
-            Workspace if !form.locked && !form.workspace.text().is_empty() => {
+            Workspace if !form.workspace.text().is_empty() => {
                 return input_line(&form.workspace, width);
             }
             Soul => return input_line(&form.soul, width),
@@ -597,13 +602,7 @@ fn display(state: &AppState, form: &BotForm, field: Field, width: usize) -> Stri
     }
     let value = value(state, form, field).replace(['\r', '\n', '\t'], " ");
     if field == Workspace {
-        let lead = if form.locked {
-            tr(state, "Fixed · ", "已锁定 · ")
-        } else if field == form.field() {
-            "▏"
-        } else {
-            ""
-        };
+        let lead = if field == form.field() { "▏" } else { "" };
         format!(
             "{lead}{}",
             fit_path(&value, width.saturating_sub(lead.width()))
@@ -621,10 +620,9 @@ fn value(state: &AppState, form: &BotForm, field: Field) -> String {
         Role => form.role.text().into(),
         Name if form.editing.is_some() => form.name.text().into(),
         Name => form.name(state),
-        Workspace if form.workspace.text().is_empty() => state
-            .repository
-            .clone()
-            .unwrap_or_else(|| tr(state, "Enter a project directory", "请输入项目目录").into()),
+        Workspace if form.workspace.text().is_empty() => {
+            tr(state, "No project (optional default)", "无项目（可选默认）").into()
+        }
         Workspace => form.workspace.text().into(),
         Model => form
             .model

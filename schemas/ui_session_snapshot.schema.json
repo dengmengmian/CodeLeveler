@@ -458,6 +458,12 @@
             "null"
           ]
         },
+        "conversation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "created_at": {
           "type": "string"
         },
@@ -489,6 +495,12 @@
             }
           ]
         },
+        "source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "summary": {
           "type": "string"
         },
@@ -514,6 +526,22 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotWorkspaceKind"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -753,6 +781,7 @@
         "runtime_state",
         "source",
         "state",
+        "target",
         "updated_at"
       ],
       "properties": {
@@ -829,6 +858,13 @@
             }
           ]
         },
+        "session_source": {
+          "description": "Runtime store that owns the run session, when attached.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "$ref": "#/definitions/BotAutomationSource"
         },
@@ -851,6 +887,14 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "target": {
+          "description": "Fixed target snapshot captured when the run was created.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotExecutionTarget"
+            }
           ]
         },
         "task_id": {
@@ -1061,6 +1105,7 @@
         "queued_runs",
         "revision",
         "state",
+        "target",
         "task_title",
         "trigger",
         "trigger_text",
@@ -1157,6 +1202,14 @@
           "description": "Derived effective state: `active`, `disabled`, `paused` (Bot paused), `archived`, `needs_grant` or `backoff`.",
           "type": "string"
         },
+        "target": {
+          "description": "Fixed target this rule executes in (project or projectless).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotExecutionTarget"
+            }
+          ]
+        },
         "task_title": {
           "type": "string"
         },
@@ -1182,10 +1235,15 @@
       "required": [
         "id",
         "lifecycle",
-        "name",
-        "workspace"
+        "name"
       ],
       "properties": {
+        "default_workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -1194,9 +1252,6 @@
         },
         "name": {
           "type": "string"
-        },
-        "workspace": {
-          "type": "string"
         }
       }
     },
@@ -1204,8 +1259,7 @@
       "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
       "type": "object",
       "required": [
-        "permission_mode",
-        "workspace"
+        "permission_mode"
       ],
       "properties": {
         "allowed_mcp": {
@@ -1231,6 +1285,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "default_workspace": {
+          "description": "Optional default project used only to preselect/default the placement of NEW sessions. It never authorizes access and never changes the execution context of an existing Session, Task, Worker or Automation.\n\n`workspace` is accepted on input only as an explicit legacy-wire alias; output always emits the single authoritative `default_workspace` field.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "knowledge_read": {
           "description": "MindSpace relative path prefixes this Bot may read. `\"*\"` means all user knowledge; empty means none.",
@@ -1267,10 +1328,6 @@
               "$ref": "#/definitions/PermissionProfile"
             }
           ]
-        },
-        "workspace": {
-          "description": "Existing workspace directory this Bot works in.",
-          "type": "string"
         }
       }
     },
@@ -1384,8 +1441,45 @@
         }
       }
     },
+    "BotExecutionTarget": {
+      "description": "Fixed execution target of a Task or Automation rule. Project paths are canonical directories; Projectless is a first-class target, never an omitted field resolved from the Bot's default project.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "project"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "projectless"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "BotGroup": {
-      "description": "Workspace-local membership. Each recipient has a dedicated ordinary Bot session. Only the Runtime transcript owns user messages and replies.",
+      "description": "Global group identity with execution context carried by [`BotGroupConversation`]. Each recipient has a dedicated ordinary Bot session per conversation. Only the Runtime transcript owns user messages and replies.",
       "type": "object",
       "required": [
         "created_at",
@@ -1409,6 +1503,13 @@
               "type": "null"
             }
           ]
+        },
+        "conversations": {
+          "description": "Conversations of this global Group. Each conversation binds exactly one execution context (project or projectless) and owns isolated member sessions, messages, tasks, delegations and budgets.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotGroupConversationView"
+          }
         },
         "created_at": {
           "type": "string"
@@ -1472,6 +1573,48 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        }
+      }
+    },
+    "BotGroupConversationView": {
+      "description": "One durable conversation of a global Group, bound to one execution context.",
+      "type": "object",
+      "required": [
+        "created_at",
+        "group_id",
+        "id",
+        "workspace_kind"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "member_sessions": {
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/SessionId"
+          }
+        },
+        "source_id": {
+          "default": "",
+          "type": "string"
+        },
+        "workspace": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "$ref": "#/definitions/BotWorkspaceKind"
         }
       }
     },
@@ -1704,6 +1847,10 @@
         "session_id": {
           "$ref": "#/definitions/SessionId"
         },
+        "source_id": {
+          "default": "",
+          "type": "string"
+        },
         "state": {
           "$ref": "#/definitions/BotInteractionState"
         },
@@ -1718,6 +1865,21 @@
         },
         "updated_at": {
           "type": "string"
+        },
+        "workspace": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotWorkspaceKind"
+            }
+          ]
         }
       }
     },
@@ -2233,6 +2395,11 @@
         "session_id": {
           "$ref": "#/definitions/SessionId"
         },
+        "source_id": {
+          "description": "Runtime store identity (database/source) that owns this session. A SessionId alone is not a cross-store routing authority.",
+          "default": "",
+          "type": "string"
+        },
         "status": {
           "description": "Durable session status as reported by the Runtime store.",
           "type": "string"
@@ -2257,6 +2424,23 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "workspace": {
+          "description": "Execution context of this session (project path or `None`). This is a durable session fact, distinct from the Bot's mutable default project.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "description": "Whether this session belongs to a project, is projectless, or owns a managed session directory.",
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotWorkspaceKind"
+            }
           ]
         }
       }
@@ -2658,6 +2842,13 @@
             }
           ]
         },
+        "execution_session_source": {
+          "description": "Source store that owns the bound direct-execution session, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "group_budget": {
           "description": "Present when this group task has an explicit budget snapshot. Absent means no Group business budget constrains it.",
           "anyOf": [
@@ -2737,9 +2928,19 @@
           }
         },
         "workspace": {
+          "description": "Fixed execution target project, or `None` for a projectless task.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "workspace_kind": {
+          "description": "Explicit target kind so `None` always means projectless for a v2 task rather than \"unknown\" or \"resolve from Bot default\".",
+          "default": "unknown",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BotWorkspaceKind"
+            }
           ]
         }
       }
@@ -3259,6 +3460,17 @@
         "task_id": {
           "type": "string"
         },
+        "task_target": {
+          "description": "Fixed task execution target from which this Worker's workspace was derived. Projectless tasks cannot create file/command Workers.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotExecutionTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "task_version": {
           "description": "Latest task version observed when this Worker view was projected; lets the model avoid an inspect round only to learn a Host projection bump.",
           "type": [
@@ -3378,6 +3590,16 @@
           "type": "string"
         }
       }
+    },
+    "BotWorkspaceKind": {
+      "description": "Durable execution context of a Runtime session. `Managed` is a session-owned directory, not a project.",
+      "type": "string",
+      "enum": [
+        "project",
+        "projectless",
+        "managed",
+        "unknown"
+      ]
     },
     "BuildIdentity": {
       "description": "The build a binary was produced from.",
@@ -10921,8 +11143,7 @@
         "session_policy",
         "timeout_secs",
         "trigger",
-        "trigger_text",
-        "workspace"
+        "trigger_text"
       ],
       "properties": {
         "action": {
@@ -11028,6 +11249,11 @@
         "overlap": {
           "type": "string"
         },
+        "projectless": {
+          "description": "True when this schedule targets the no-project runtime.",
+          "default": false,
+          "type": "boolean"
+        },
         "revision": {
           "description": "Changes whenever the definition changes; a client sends it back on update so a stale editor cannot overwrite a newer definition.",
           "type": "string"
@@ -11069,6 +11295,8 @@
           "type": "string"
         },
         "workspace": {
+          "description": "Project directory, or empty for a projectless target.",
+          "default": "",
           "type": "string"
         }
       }

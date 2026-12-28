@@ -9,9 +9,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use leveler_client_protocol::bot::{
-    BotConfig, BotCreate, BotId, BotInteractionKind, BotInteractionState, BotInteractionView,
-    BotLifecycle, BotMemoryResult, BotRequest, BotResponse, BotRuntimeState, BotSessionView,
-    BotUpdate, BotView,
+    BotConfig, BotCreate, BotDefaultWorkspaceChange, BotId, BotInteractionKind,
+    BotInteractionState, BotInteractionView, BotLifecycle, BotMemoryResult, BotRequest,
+    BotResponse, BotRuntimeState, BotSessionPlacement, BotSessionView, BotUpdate, BotView,
+    BotWorkspaceKind,
 };
 use leveler_client_protocol::{CommandId, PermissionProfile as WireMode, RuntimeEvent, SessionId};
 use leveler_local_transport::{
@@ -100,11 +101,16 @@ impl InProcessRuntimeClient {
             .filter(|s| s.id == scope.bot_id && s.lifecycle == BotLifecycle::Active)
             .ok_or_else(|| BotError::blocked("group identity unavailable"))?;
         let store = self.bot_store()?;
-        let group = self.app.local_group(&scope.group_id)?;
-        if group.version != scope.version
-            || group.sessions.get(&sender.id) != Some(session)
-            || store.group_for_session(session)?.as_ref() != Some(&group.id)
-        {
+        let (group_id, conversation_id, _) = store
+            .conversation_for_session(session)?
+            .ok_or_else(|| BotError::blocked("group session changed"))?;
+        if group_id != scope.group_id {
+            return Err(BotError::blocked("group session changed"));
+        }
+        let group = self
+            .app
+            .local_group_conversation(&group_id, &conversation_id)?;
+        if group.version != scope.version || group.sessions.get(&sender.id) != Some(session) {
             return Err(BotError::blocked("group session changed"));
         }
         let (mut value, _) =
@@ -263,10 +269,7 @@ impl InProcessRuntimeClient {
         }
         match request {
             BotRequest::GroupList => {
-                let groups = match self.app.bot_workspace_key() {
-                    Some(workspace) => self.bot_store()?.groups(&workspace, None)?,
-                    None => Vec::new(),
-                };
+                let groups = self.bot_store()?.groups(None)?;
                 Ok(BotResponse::Groups { groups })
             }
             BotRequest::GroupCreate {
@@ -274,13 +277,9 @@ impl InProcessRuntimeClient {
                 name,
                 members,
             } => {
-                let workspace = self
-                    .app
-                    .bot_workspace_key()
-                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
-                let id =
-                    self.bot_store()?
-                        .create_group(&workspace, &request_id, &name, &members)?;
+                let id = self
+                    .bot_store()?
+                    .create_group(&request_id, &name, &members)?;
                 Ok(BotResponse::Group {
                     group: self.app.local_group(&id)?,
                 })
@@ -314,11 +313,7 @@ impl InProcessRuntimeClient {
                 group.roles = roles;
                 group.mode = mode;
                 group.leader = leader;
-                let workspace = self
-                    .app
-                    .bot_workspace_key()
-                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
-                self.bot_store()?.update_group(&mut group, &workspace)?;
+                self.bot_store()?.update_group(&mut group)?;
                 Ok(BotResponse::Group {
                     group: self.app.local_group(&group_id)?,
                 })
@@ -330,11 +325,7 @@ impl InProcessRuntimeClient {
                 let mut group = self.app.local_group(&group_id)?;
                 group.version = expected_version;
                 group.dissolved = true;
-                let workspace = self
-                    .app
-                    .bot_workspace_key()
-                    .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
-                self.bot_store()?.update_group(&mut group, &workspace)?;
+                self.bot_store()?.update_group(&mut group)?;
                 Ok(BotResponse::Group { group })
             }
             BotRequest::GroupGet { group_id } => {
@@ -342,32 +333,121 @@ impl InProcessRuntimeClient {
                 self.app.project_group(&mut group).await?;
                 Ok(BotResponse::Group { group })
             }
-            BotRequest::GroupOpen { group_id, member } => {
+            BotRequest::GroupOpen {
+                group_id,
+                member,
+                conversation_id,
+                placement,
+                new_conversation,
+            } => {
                 let mut group = self.app.local_group(&group_id)?;
                 let store = self.bot_store()?;
                 if !group.members.contains(&member) {
                     return Err(BotError::not_found("not a group member"));
                 }
-                let creation = store.member_creation(&group.id, &member)?;
                 let record = store
                     .get(&member)?
                     .ok_or_else(|| BotError::not_found("member unavailable"))?;
-                self.require_accessible(&record, "open group")?;
                 if record.lifecycle != BotLifecycle::Active {
                     return Err(BotError::blocked(
                         "resume this Bot before opening a group conversation",
                     ));
                 }
                 store.read_soul(&record)?;
-                let ready = match group.sessions.get(&member) {
+                let source_id = self.app.host_source_id();
+                let selected = if let Some(conversation_id) = conversation_id {
+                    if new_conversation {
+                        return Err(BotError::invalid(
+                            "cannot combine an existing conversation id with new_conversation",
+                        ));
+                    }
+                    let conversation = store
+                        .group_conversation(&conversation_id)?
+                        .filter(|item| item.group_id == group.id)
+                        .ok_or_else(|| BotError::not_found("group conversation unavailable"))?;
+                    if let Some(placement) = placement.as_ref() {
+                        let target = self.resolve_placement_target_no_host(&record, placement)?;
+                        if target.workspace != conversation.workspace
+                            || target.kind != conversation.workspace_kind
+                        {
+                            return Err(BotError::invalid(
+                                "the requested placement does not match this conversation's execution context",
+                            ));
+                        }
+                        self.require_host_target(
+                            &format!("Group {}", group.id),
+                            &target.workspace,
+                            target.kind,
+                        )?;
+                    }
+                    self.require_host_target(
+                        &group.id,
+                        &conversation.workspace,
+                        conversation.workspace_kind,
+                    )?;
+                    conversation
+                } else {
+                    let placement = placement.unwrap_or(BotSessionPlacement::Default);
+                    if matches!(placement, BotSessionPlacement::SessionWorkspace { .. }) {
+                        return Err(BotError::invalid(
+                            "group conversations support an explicit project or projectless context, not a managed session directory",
+                        ));
+                    }
+                    let target = self.resolve_placement_target_no_host(&record, &placement)?;
+                    self.require_host_target(
+                        &format!("Group {}", group.id),
+                        &target.workspace,
+                        target.kind,
+                    )?;
+                    if new_conversation {
+                        store.create_group_conversation(
+                            &group.id,
+                            target.workspace.as_deref(),
+                            target.kind,
+                            &source_id,
+                        )?
+                    } else if let Some(existing) = store.latest_group_conversation(
+                        &group.id,
+                        target.workspace.as_deref(),
+                        target.kind,
+                    )? {
+                        existing
+                    } else {
+                        store.create_group_conversation(
+                            &group.id,
+                            target.workspace.as_deref(),
+                            target.kind,
+                            &source_id,
+                        )?
+                    }
+                };
+                let creation =
+                    store.conversation_member_creation_or_reserve(&selected.id, &member)?;
+                let ready = match selected.member_sessions.get(&member) {
                     Some(sid) => self.session_belongs_to_bot(sid, &member, &store).await?,
                     None => false,
                 };
                 if !ready {
-                    self.create_bound_bot_session(&record, Some(&creation), Some(&group_id))
-                        .await?;
-                    group = self.app.local_group(&group_id)?;
+                    let placement = match (selected.workspace.as_deref(), selected.workspace_kind) {
+                        (Some(path), _) => BotSessionPlacement::Project {
+                            path: path.to_owned(),
+                        },
+                        (None, BotWorkspaceKind::Projectless) => BotSessionPlacement::Projectless,
+                        _ => {
+                            return Err(BotError::blocked(
+                                "group conversation execution context cannot be served by this runtime",
+                            ));
+                        }
+                    };
+                    self.create_bot_session_for_placement(
+                        &record,
+                        Some(&creation),
+                        placement,
+                        Some((&selected.id, &creation)),
+                    )
+                    .await?;
                 }
+                group = self.app.local_group_conversation(&group_id, &selected.id)?;
                 self.app.project_group(&mut group).await?;
                 Ok(BotResponse::Group { group })
             }
@@ -378,10 +458,13 @@ impl InProcessRuntimeClient {
                 for record in &records {
                     bots.push(self.bot_view(&store, record).await?);
                 }
-                if actor == "user:local"
-                    && let Some(workspace) = self.app.bot_workspace_key()
-                {
-                    let rules = store.project_attention(&mut bots, &workspace)?;
+                if actor == "user:local" {
+                    let workspace = self.app.bot_workspace_key();
+                    let rules = store.project_attention(
+                        &mut bots,
+                        &self.app.host_source_id(),
+                        workspace.as_deref(),
+                    )?;
                     self.project_grants(&records, &mut bots, rules).await?;
                     for items in bots.iter_mut().filter_map(|b| b.attention.as_mut()) {
                         items.sort_by(|a, b| {
@@ -414,16 +497,7 @@ impl InProcessRuntimeClient {
             } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "update")?;
                 let update = self.validate_update(&record, update)?;
-                if update.config.workspace != record.config.workspace
-                    && !self.linked_sessions(&record).await?.is_empty()
-                {
-                    return Err(BotError::blocked(format!(
-                        "cannot change Bot {} workspace while it has session history;                          the history belongs to the current workspace",
-                        record.name
-                    )));
-                }
                 let principal = BotRuntimeContext::principal_id(&record);
                 // Narrowing must take effect before the config row commits;
                 // widening against an old, narrower config cannot leak either.
@@ -464,7 +538,6 @@ impl InProcessRuntimeClient {
             } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "update its SOUL")?;
                 let record = store.set_soul(
                     &record.id,
                     expected_version,
@@ -482,48 +555,31 @@ impl InProcessRuntimeClient {
             } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "pause")?;
-                if record.lifecycle != BotLifecycle::Paused {
-                    let record =
-                        store.set_lifecycle(&record.id, BotLifecycle::Paused, "user:local")?;
-                    if cancel_active {
-                        self.cancel_bot_workers_for_pause(&record)
-                            .await
-                            .map_err(|error| BotError::internal(error.to_string()))?;
-                        self.cancel_bot_automation_runs_for_pause(&store, &record)
-                            .await?;
-                        self.cancel_bot_turns(&record.id).await?;
-                    }
-                    self.app.bot_work_notify().notify_one();
-                    Ok(BotResponse::Bot {
-                        bot: Box::new(self.bot_view(&store, &record).await?),
-                    })
-                } else {
-                    if cancel_active {
-                        self.cancel_bot_workers_for_pause(&record)
-                            .await
-                            .map_err(|error| BotError::internal(error.to_string()))?;
-                        self.cancel_bot_automation_runs_for_pause(&store, &record)
-                            .await?;
-                        self.cancel_bot_turns(&record.id).await?;
-                    }
-                    self.app.bot_work_notify().notify_one();
-                    Ok(BotResponse::Bot {
-                        bot: Box::new(self.bot_view(&store, &record).await?),
-                    })
+                let record = store.set_lifecycle_with_cancel(
+                    &record.id,
+                    BotLifecycle::Paused,
+                    "user:local",
+                    cancel_active,
+                )?;
+                if cancel_active {
+                    self.cancel_bot_workers_for_pause(&record)
+                        .await
+                        .map_err(|error| BotError::internal(error.to_string()))?;
+                    self.cancel_bot_automation_runs_for_pause(&store, &record)
+                        .await?;
+                    self.cancel_bot_turns(&record.id).await?;
                 }
+                self.app.bot_work_notify().notify_one();
+                Ok(BotResponse::Bot {
+                    bot: Box::new(self.bot_view(&store, &record).await?),
+                })
             }
             BotRequest::Resume { bot_ref } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "resume")?;
-                let workspace = Path::new(&record.config.workspace);
-                if !workspace.is_dir() {
-                    return Err(BotError::blocked(format!(
-                        "Bot workspace {} is missing; update the Bot workspace before resuming",
-                        workspace.display()
-                    )));
-                }
+                // Resuming restores execution admission only. It must not
+                // require the (optional, mutable) default project to exist:
+                // existing sessions/tasks keep their own fixed contexts.
                 let record = store.set_lifecycle(&record.id, BotLifecycle::Active, "user:local")?;
                 self.app.bot_work_notify().notify_one();
                 Ok(BotResponse::Bot {
@@ -533,7 +589,6 @@ impl InProcessRuntimeClient {
             BotRequest::Archive { bot_ref } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "archive")?;
                 self.require_no_live_sessions(&store, &record, "archive")
                     .await?;
                 let record =
@@ -545,12 +600,6 @@ impl InProcessRuntimeClient {
             BotRequest::Delete { bot_ref } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                if !self.bot_accessible(&record) {
-                    return Err(BotError::wrong_workspace(format!(
-                        "Bot {} belongs to workspace {}; delete it from a runtime serving that workspace",
-                        record.name, record.config.workspace
-                    )));
-                }
                 self.require_no_live_sessions(&store, &record, "delete")
                     .await?;
                 let identity = SessionIdentity {
@@ -561,15 +610,39 @@ impl InProcessRuntimeClient {
                 // harmless (failing closed); a deleted Bot with live rules is
                 // not. A policy that cannot be removed refuses the deletion.
                 self.sync_policy_values(&BotRuntimeContext::principal_id(&record), &[], &[])?;
-                let db = self
+                let (paths, errors) =
+                    crate::global_task_index::discover_session_stores(self.app.layout.home());
+                if !errors.is_empty() {
+                    return Err(BotError::blocked(format!(
+                        "cannot delete Bot {}: {} Runtime store(s) could not be inventoried",
+                        record.name,
+                        errors.len()
+                    )));
+                }
+                let local_db_path = self.app.layout.database_path();
+                // Clear this Host's own store first: custom state directories
+                // are not necessarily part of the home-level store discovery.
+                let local_db = self
                     .app
                     .open_database()
                     .await
                     .map_err(|error| BotError::internal(error.to_string()))?;
-                SessionRepository::new(&db)
+                SessionRepository::new(&local_db)
                     .clear_identities_for(&identity)
                     .await
                     .map_err(|error| BotError::internal(error.to_string()))?;
+                for path in paths {
+                    if path == local_db_path {
+                        continue;
+                    }
+                    let db = leveler_storage::Database::connect(&path)
+                        .await
+                        .map_err(|error| BotError::internal(error.to_string()))?;
+                    SessionRepository::new(&db)
+                        .clear_identities_for(&identity)
+                        .await
+                        .map_err(|error| BotError::internal(error.to_string()))?;
+                }
                 {
                     let mut sessions = self.bot_sessions.lock().unwrap();
                     sessions.retain(|_, bot_id| bot_id != &record.id);
@@ -584,6 +657,7 @@ impl InProcessRuntimeClient {
                 bot_ref,
                 session_id,
                 new_session,
+                placement,
                 request_id,
             } => {
                 let store = self.bot_store()?;
@@ -591,16 +665,37 @@ impl InProcessRuntimeClient {
                 // Verify the identity authority before any session side effect:
                 // a tampered SOUL must never leave a created session behind.
                 store.read_soul(&record)?;
-                self.require_accessible(&record, "open")?;
-                if let Some(session_id) = session_id.as_ref()
-                    && !self
+                if let Some(session_id) = session_id.as_ref() {
+                    if !self
                         .session_belongs_to_bot(session_id, &record.id, &store)
                         .await?
-                {
-                    return Err(BotError::not_found(format!(
-                        "session {session_id} is not a conversation of Bot {}",
-                        record.name
-                    )));
+                    {
+                        return Err(BotError::not_found(format!(
+                            "session {session_id} is not a conversation of Bot {} in this runtime store",
+                            record.name
+                        )));
+                    }
+                    if !matches!(placement, BotSessionPlacement::Default) {
+                        let target = self.resolve_placement_target_no_host(&record, &placement)?;
+                        let session_context = self.session_context_of(session_id).await?;
+                        if session_context.0 != target.workspace || session_context.1 != target.kind
+                        {
+                            return Err(BotError::invalid(
+                                "an existing session keeps its durable execution context; open a new session for a different placement",
+                            ));
+                        }
+                    }
+                }
+                // Resolve a creation placement before any side effect. An
+                // existing session ignores placement and is routed by its own
+                // durable context stored in the owning Host database.
+                let target = if session_id.is_none() {
+                    Some(self.resolve_placement_target_no_host(&record, &placement)?)
+                } else {
+                    None
+                };
+                if let Some(target) = &target {
+                    self.require_host_target("the Bot", &target.workspace, target.kind)?;
                 }
                 let actor = "user:local";
                 let fingerprint = if request_id.is_some() {
@@ -609,6 +704,7 @@ impl InProcessRuntimeClient {
                         "bot_id": record.id,
                         "session_id": session_id.as_ref().map(ToString::to_string),
                         "new_session": new_session,
+                        "placement": placement,
                     }))?)
                 } else {
                     None
@@ -656,12 +752,29 @@ impl InProcessRuntimeClient {
                     if let Some(session_id) = session_id {
                         Ok((session_id, false))
                     } else if !new_session {
-                        match self.default_bot_session(&record.id).await? {
+                        match self
+                            .default_bot_session(&record.id, target.as_ref())
+                            .await?
+                        {
                             Some(session_id) => Ok((session_id, false)),
-                            None => self.create_bot_session(&record, request_id.as_ref()).await,
+                            None => {
+                                self.create_bound_bot_session_with_target(
+                                    &record,
+                                    request_id.as_ref(),
+                                    target.as_ref().expect("resolved for new session"),
+                                    None,
+                                )
+                                .await
+                            }
                         }
                     } else {
-                        self.create_bot_session(&record, request_id.as_ref()).await
+                        self.create_bound_bot_session_with_target(
+                            &record,
+                            request_id.as_ref(),
+                            target.as_ref().expect("resolved for new session"),
+                            None,
+                        )
+                        .await
                     }
                 }
                 .await;
@@ -715,7 +828,6 @@ impl InProcessRuntimeClient {
                         record.lifecycle.as_str()
                     )));
                 }
-                self.require_accessible(&record, "contribute knowledge")?;
                 // Contributions act as the persistent identity, so their
                 // authority file must pass its integrity check first.
                 store.read_soul(&record)?;
@@ -760,9 +872,7 @@ impl InProcessRuntimeClient {
     }
 
     pub(super) fn bot_store(&self) -> Result<std::sync::Arc<BotStore>, BotError> {
-        self.app
-            .bot_store()
-            .map_err(|error| BotError::internal(error.to_string()))
+        self.app.bot_store()
     }
 
     pub(super) fn mark_bot_session(&self, session_id: &SessionId, bot_id: &BotId) {
@@ -772,14 +882,157 @@ impl InProcessRuntimeClient {
             .insert(session_id.clone(), bot_id.clone());
     }
 
+    /// Whether this Host serves the Bot's optional default placement. It is
+    /// a navigation hint only: management commands are global and execution
+    /// is routed by the explicit session/task/rule context.
     pub(super) fn bot_accessible(&self, record: &BotRecord) -> bool {
-        let Some(workspace) = self.app.layout.primary_workspace() else {
-            return false;
-        };
-        let left = dunce::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-        let right = dunce::canonicalize(&record.config.workspace)
-            .unwrap_or_else(|_| PathBuf::from(&record.config.workspace));
-        left == right
+        match self.app.layout.primary_workspace() {
+            Some(primary) => {
+                let Some(default) = record.config.default_workspace.as_deref() else {
+                    return false;
+                };
+                let left = dunce::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
+                let right = dunce::canonicalize(default).unwrap_or_else(|_| PathBuf::from(default));
+                left == right
+            }
+            None => record.config.default_workspace.is_none(),
+        }
+    }
+
+    /// Resolve a placement against the Bot and filesystem without comparing
+    /// it to this Host yet. `Default` reads only the optional default project;
+    /// it never falls back to the process cwd, HOME or a recent project.
+    pub(super) fn resolve_placement_target_no_host(
+        &self,
+        record: &BotRecord,
+        placement: &BotSessionPlacement,
+    ) -> Result<BotSessionTarget, BotError> {
+        let app_home = self.app.layout.home().root();
+        match placement {
+            BotSessionPlacement::Default => match record.config.default_workspace.as_deref() {
+                Some(path) => {
+                    let canonical = canonical_workspace(Path::new(path), app_home)?;
+                    let text = canonical.to_string_lossy().into_owned();
+                    Ok(BotSessionTarget {
+                        workspace: Some(text.clone()),
+                        kind: BotWorkspaceKind::Project,
+                        selection: CreateWorkspaceSelection::Workspace { path: text },
+                    })
+                }
+                None => Ok(BotSessionTarget {
+                    workspace: None,
+                    kind: BotWorkspaceKind::Projectless,
+                    selection: CreateWorkspaceSelection::None,
+                }),
+            },
+            BotSessionPlacement::Project { path } => {
+                let canonical = canonical_workspace(Path::new(path), app_home)?;
+                let text = canonical.to_string_lossy().into_owned();
+                Ok(BotSessionTarget {
+                    workspace: Some(text.clone()),
+                    kind: BotWorkspaceKind::Project,
+                    selection: CreateWorkspaceSelection::Workspace { path: text },
+                })
+            }
+            BotSessionPlacement::Projectless => Ok(BotSessionTarget {
+                workspace: None,
+                kind: BotWorkspaceKind::Projectless,
+                selection: CreateWorkspaceSelection::None,
+            }),
+            BotSessionPlacement::SessionWorkspace { base } => {
+                let canonical = canonical_workspace(Path::new(base), app_home)?;
+                Ok(BotSessionTarget {
+                    workspace: None,
+                    kind: BotWorkspaceKind::Managed,
+                    selection: CreateWorkspaceSelection::Managed {
+                        base: canonical.to_string_lossy().into_owned(),
+                    },
+                })
+            }
+        }
+    }
+
+    /// Fail closed before side effects when the resolved target is not this
+    /// Host's execution context. The client routes to the owning Host.
+    pub(super) fn require_host_target(
+        &self,
+        subject: &str,
+        workspace: &Option<String>,
+        kind: BotWorkspaceKind,
+    ) -> Result<(), BotError> {
+        match (self.app.layout.primary_workspace(), workspace) {
+            (Some(primary), Some(target)) => {
+                let primary =
+                    dunce::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
+                let target = dunce::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
+                if kind != BotWorkspaceKind::Project || primary != target {
+                    return Err(BotError::wrong_workspace(format!(
+                        "{subject} targets project {}, but this runtime serves {}; open the project runtime for that target",
+                        target.display(),
+                        primary.display()
+                    )));
+                }
+            }
+            (None, None)
+                if matches!(
+                    kind,
+                    BotWorkspaceKind::Projectless | BotWorkspaceKind::Managed
+                ) => {}
+            (None, Some(target)) => {
+                return Err(BotError::wrong_workspace(format!(
+                    "{subject} targets project {target}, but this runtime has no project; connect to that project's runtime"
+                )));
+            }
+            (Some(primary), None) => {
+                return Err(BotError::wrong_workspace(format!(
+                    "{subject} is projectless and must run on the no-project runtime, but this runtime serves {}",
+                    primary.display()
+                )));
+            }
+            _ => {
+                return Err(BotError::wrong_workspace(format!(
+                    "{subject} targets an unsupported execution context for this runtime"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Durable execution context of a session in this Host store.
+    pub(super) async fn session_context_of(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<(Option<String>, BotWorkspaceKind), BotError> {
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        if db
+            .session_execution_workspace(session_id)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?
+            .is_some()
+        {
+            return Ok((None, BotWorkspaceKind::Managed));
+        }
+        let session = SessionRepository::new(&db)
+            .get(session_id)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?
+            .ok_or_else(|| BotError::not_found(format!("session {session_id} not found")))?;
+        Ok(match session.repository {
+            Some(repository) => (
+                Some(
+                    dunce::canonicalize(&repository)
+                        .unwrap_or_else(|_| PathBuf::from(repository))
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                BotWorkspaceKind::Project,
+            ),
+            None => (None, BotWorkspaceKind::Projectless),
+        })
     }
 
     async fn session_belongs_to_bot(
@@ -806,6 +1059,7 @@ impl InProcessRuntimeClient {
     pub(super) async fn default_bot_session(
         &self,
         bot_id: &BotId,
+        target: Option<&BotSessionTarget>,
     ) -> Result<Option<SessionId>, BotError> {
         let db = self
             .app
@@ -834,49 +1088,52 @@ impl InProcessRuntimeClient {
         );
         for linked in sessions {
             let sid = SessionId::new(linked.session.id);
-            if !linked.archived
-                && !background_sessions.contains(&sid)
-                && store.group_for_session(&sid)?.is_none()
+            if linked.archived
+                || background_sessions.contains(&sid)
+                || store.group_for_session(&sid)?.is_some()
             {
-                return Ok(Some(sid));
+                continue;
             }
+            if let Some(target) = target {
+                let (workspace, kind) = self.session_context_of(&sid).await?;
+                if workspace != target.workspace || kind != target.kind {
+                    continue;
+                }
+            }
+            return Ok(Some(sid));
         }
         Ok(None)
     }
 
-    pub(super) async fn create_bot_session(
+    pub(super) async fn create_bot_session_for_placement(
         &self,
         record: &BotRecord,
         request_id: Option<&CommandId>,
+        placement: BotSessionPlacement,
+        group: Option<(&str, &CommandId)>,
     ) -> Result<(SessionId, bool), BotError> {
-        self.create_bound_bot_session(record, request_id, None)
+        let target = self.resolve_placement_target_no_host(record, &placement)?;
+        self.require_host_target(
+            &format!("Bot {}", record.name),
+            &target.workspace,
+            target.kind,
+        )?;
+        self.create_bound_bot_session_with_target(record, request_id, &target, group)
             .await
     }
 
-    async fn create_bound_bot_session(
+    pub(super) async fn create_bound_bot_session_with_target(
         &self,
         record: &BotRecord,
         request_id: Option<&CommandId>,
-        group: Option<&str>,
+        target: &BotSessionTarget,
+        group: Option<(&str, &CommandId)>,
     ) -> Result<(SessionId, bool), BotError> {
         if record.lifecycle != BotLifecycle::Active {
             return Err(BotError::blocked(format!(
                 "Bot {} is {}; resume it before starting a new conversation",
                 record.name,
                 record.lifecycle.as_str()
-            )));
-        }
-        if !self.bot_accessible(record) {
-            return Err(BotError::wrong_workspace(format!(
-                "Bot {} belongs to workspace {}; this runtime serves {}. Run the command from \
-                 the Bot's workspace (or update the Bot workspace on its runtime)",
-                record.name,
-                record.config.workspace,
-                self.app
-                    .layout
-                    .primary_workspace()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "(none)".to_owned())
             )));
         }
         // Reuse the caller's logical command identity for the Runtime's own
@@ -898,7 +1155,7 @@ impl InProcessRuntimeClient {
         let session_request_id = request_id.cloned().unwrap_or_else(CommandId::generate);
         let request = CreateSessionRequest {
             request_id: Some(session_request_id),
-            workspace: CreateWorkspaceSelection::RuntimeDefault,
+            workspace: target.selection.clone(),
             goal: "interactive session".to_owned(),
             model: record.config.model.clone(),
             mode: record.config.permission_mode,
@@ -910,9 +1167,19 @@ impl InProcessRuntimeClient {
             BotError::internal(format!("could not create Bot session: {error}"))
         })?;
         let session_id = bootstrap.session.id;
-        if let Some(group) = group {
-            self.bot_store()?
-                .bind_group_session(group, &record.id, &session_id)?;
+        if let Some((conversation_id, creation_id)) = group
+            && let Err(error) = self.bot_store()?.bind_group_conversation_session(
+                conversation_id,
+                &record.id,
+                &session_id,
+                &self.app.host_source_id(),
+                creation_id,
+            )
+        {
+            if !had_creation_receipt {
+                self.discard_session(&session_id).await;
+            }
+            return Err(error);
         }
         let attached = self.attach_bot_identity(&session_id, &record.id).await;
         if let Err(error) = attached {
@@ -928,7 +1195,12 @@ impl InProcessRuntimeClient {
                 &record.id,
                 "user:local",
                 "session_created",
-                serde_json::json!({"session_id": session_id}),
+                serde_json::json!({
+                    "session_id": session_id,
+                    "workspace": target.workspace,
+                    "workspace_kind": target.kind.as_str(),
+                    "source_id": self.app.host_source_id(),
+                }),
             );
         }
         Ok((session_id, !had_creation_receipt))
@@ -971,7 +1243,7 @@ impl InProcessRuntimeClient {
         }
     }
 
-    async fn cancel_bot_turns(&self, bot_id: &BotId) -> Result<(), BotError> {
+    pub(super) async fn cancel_bot_turns(&self, bot_id: &BotId) -> Result<(), BotError> {
         let db = self
             .app
             .open_database()
@@ -1027,9 +1299,9 @@ impl InProcessRuntimeClient {
                 live_pending.insert(session_id.clone());
             }
         }
-        // Reconcile stale durable rows before deciding: only a live Runtime
-        // waiter blocks archival; an unreachable row is marked Invalidated.
-        store.invalidate_missing(&record.id, &live_set)?;
+        // Reconcile stale durable rows owned by THIS Host before deciding;
+        // rows owned by another Host keep their persistent state.
+        store.invalidate_missing(&record.id, &self.app.host_source_id(), &live_set)?;
         for (session_id, _) in &linked {
             if live_pending.contains(session_id) {
                 return Err(BotError::blocked(format!(
@@ -1037,6 +1309,64 @@ impl InProcessRuntimeClient {
                     record.name
                 )));
             }
+        }
+        // Another Host may own running sessions or still-pending interactions.
+        // Do not archive/delete from a local-only view: inspect every known
+        // Runtime store and fail closed when inspection is incomplete.
+        match crate::global_task_index::query_bot_sessions(
+            self.app.layout.home(),
+            record.id.as_str(),
+        )
+        .await
+        {
+            Ok((refs, errors)) => {
+                if !errors.is_empty() {
+                    return Err(BotError::blocked(format!(
+                        "cannot {action} Bot {}: {} Runtime store(s) holding Bot history could not be inspected; restore access or retry after the other Host is reachable",
+                        record.name,
+                        errors.len()
+                    )));
+                }
+                let local_source = self.app.host_source_id();
+                for reference in refs {
+                    if reference.source_id == local_source {
+                        continue;
+                    }
+                    if reference.status == "running" {
+                        return Err(BotError::blocked(format!(
+                            "cannot {action} Bot {}: session {} in project {} is still running on another runtime; cancel it or wait for it to settle",
+                            record.name,
+                            reference.session_id,
+                            reference.workspace.as_deref().unwrap_or("(no project)")
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(BotError::blocked(format!(
+                    "cannot {action} Bot {}: global session index is unavailable ({error}); refusing a local-only safety decision",
+                    record.name
+                )));
+            }
+        }
+        // Any durable pending interaction whose owner has not settled blocks
+        // archival/deletion. Local stale rows were invalidated above; rows
+        // owned by an unreachable Host remain pending and fail closed here.
+        if let Some(pending) = store
+            .list_interactions(&record.id)?
+            .into_iter()
+            .find(|item| item.state == BotInteractionState::Pending)
+        {
+            return Err(BotError::blocked(format!(
+                "cannot {action} Bot {}: interaction {} from {} is still pending; the owning runtime must resolve or invalidate it first",
+                record.name,
+                pending.interaction_id,
+                if pending.source_id.is_empty() {
+                    "an unknown runtime"
+                } else {
+                    pending.source_id.as_str()
+                }
+            )));
         }
         if let Ok(runs) = store.non_terminal_runs_for_bot(&record.id)
             && let Some(run) = runs.first()
@@ -1075,9 +1405,6 @@ impl InProcessRuntimeClient {
         &self,
         record: &BotRecord,
     ) -> Result<Vec<(SessionId, BotRuntimeState)>, BotError> {
-        if !self.bot_accessible(record) {
-            return Ok(Vec::new());
-        }
         let db = self
             .app
             .open_database()
@@ -1194,31 +1521,24 @@ impl InProcessRuntimeClient {
             }
         };
         let accessible = self.bot_accessible(record);
+        let local_source = self.app.host_source_id();
         let db = self
             .app
             .open_database()
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
-        // Read the candidates before collecting live waiters. A request
-        // registered during an await belongs to the next projection. Never
-        // settle an interaction from a possibly stale read-only snapshot.
-        let interactions = if accessible {
-            store.list_interactions(&record.id)?
-        } else {
-            Vec::new()
+        // Every Host projects the interactions and sessions it owns. Rows
+        // from another source stay in their persistent state and are never
+        // invalidated by a Host that does not own their live waiter.
+        let interactions = store.list_interactions(&record.id)?;
+        let identity = SessionIdentity {
+            kind: BOT_IDENTITY_KIND.to_owned(),
+            id: record.id.to_string(),
         };
-        let sessions = if accessible {
-            let identity = SessionIdentity {
-                kind: BOT_IDENTITY_KIND.to_owned(),
-                id: record.id.to_string(),
-            };
-            SessionRepository::new(&db)
-                .list_all_by_identity(&identity)
-                .await
-                .map_err(|error| BotError::internal(error.to_string()))?
-        } else {
-            Vec::new()
-        };
+        let sessions = SessionRepository::new(&db)
+            .list_all_by_identity(&identity)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
         let mut session_views = Vec::with_capacity(sessions.len());
         let mut live_set = HashSet::new();
         let mut aggregate = BotRuntimeState::Idle;
@@ -1251,12 +1571,36 @@ impl InProcessRuntimeClient {
             let worker = store
                 .worker_for_session(&sid)
                 .map_err(|error| BotError::internal(error.to_string()))?;
+            let (workspace_kind, workspace) = if db
+                .session_execution_workspace(&sid)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?
+                .is_some()
+            {
+                (BotWorkspaceKind::Managed, None)
+            } else {
+                match linked.session.repository.as_deref() {
+                    Some(repository) => (
+                        BotWorkspaceKind::Project,
+                        Some(
+                            dunce::canonicalize(repository)
+                                .unwrap_or_else(|_| PathBuf::from(repository))
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
+                    ),
+                    None => (BotWorkspaceKind::Projectless, None),
+                }
+            };
             let title = linked.session.title.clone().or_else(|| {
                 (linked.session.goal == "interactive session")
                     .then(|| format!("{} chat", record.name))
             });
             session_views.push(BotSessionView {
                 session_id: sid,
+                workspace,
+                workspace_kind,
+                source_id: local_source.clone(),
                 title,
                 goal: linked.session.goal,
                 status: linked.session.status.as_str().to_owned(),
@@ -1273,35 +1617,122 @@ impl InProcessRuntimeClient {
                 worker_title: worker.as_ref().map(|item| item.title.clone()),
             });
         }
-        if accessible {
-            if any_unknown && aggregate == BotRuntimeState::Idle {
-                aggregate = BotRuntimeState::Unknown;
+        // Merge read-only references from other Runtime stores so history and
+        // attention are complete without starting those Hosts. Diagnostics of
+        // another source can never claim actionable live state here.
+        match crate::global_task_index::query_bot_sessions(
+            self.app.layout.home(),
+            record.id.as_str(),
+        )
+        .await
+        {
+            Ok((refs, errors)) => {
+                if !errors.is_empty() {
+                    tracing::warn!(
+                        bot = %record.id,
+                        stores = errors.len(),
+                        "some Runtime stores could not be inspected for Bot session history"
+                    );
+                }
+                for reference in refs {
+                    if reference.source_id == local_source {
+                        continue;
+                    }
+                    let remote_pending_count = interactions
+                        .iter()
+                        .filter(|item| {
+                            item.session_id == reference.session_id
+                                && item.source_id == reference.source_id
+                                && item.state == BotInteractionState::Pending
+                        })
+                        .count() as u32;
+                    let worker = store
+                        .worker_for_session(&reference.session_id)
+                        .map_err(|error| BotError::internal(error.to_string()))?;
+                    let runtime_state = if remote_pending_count > 0 {
+                        BotRuntimeState::NeedsUser
+                    } else if reference.status == "running" {
+                        BotRuntimeState::Unknown
+                    } else {
+                        BotRuntimeState::Idle
+                    };
+                    if runtime_state == BotRuntimeState::NeedsUser
+                        && aggregate != BotRuntimeState::Running
+                    {
+                        aggregate = BotRuntimeState::NeedsUser;
+                    } else if runtime_state == BotRuntimeState::Unknown
+                        && aggregate == BotRuntimeState::Idle
+                    {
+                        aggregate = BotRuntimeState::Unknown;
+                    }
+                    let title = reference.title.or_else(|| {
+                        (reference.goal == "interactive session")
+                            .then(|| format!("{} chat", record.name))
+                    });
+                    session_views.push(BotSessionView {
+                        session_id: reference.session_id,
+                        workspace: reference.workspace,
+                        workspace_kind: reference.workspace_kind,
+                        source_id: reference.source_id,
+                        title,
+                        goal: reference.goal,
+                        status: reference.status,
+                        model: reference
+                            .model
+                            .as_deref()
+                            .and_then(leveler_model::ModelRef::parse),
+                        runtime_state,
+                        pending_count: remote_pending_count,
+                        updated_at: reference.updated_at,
+                        archived: reference.archived,
+                        worker_id: worker.as_ref().map(|item| item.id.clone()),
+                        worker_title: worker.as_ref().map(|item| item.title.clone()),
+                    });
+                }
             }
-        } else {
+            Err(error) => {
+                tracing::warn!(%error, bot = %record.id, "could not inspect Bot session history stores");
+            }
+        }
+        session_views.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        if aggregate == BotRuntimeState::Idle && any_unknown {
+            aggregate = BotRuntimeState::Unknown;
+        }
+        if session_views.is_empty() && !accessible {
             aggregate = BotRuntimeState::Unknown;
         }
         let pending = interactions
             .into_iter()
-            .map(|mut item| {
-                if accessible
-                    && item.state == BotInteractionState::Pending
+            .map(|item| {
+                let mut state = item.state;
+                let remote_source = !item.source_id.is_empty() && item.source_id != local_source;
+                if state == BotInteractionState::Pending
+                    && !remote_source
                     && !live_set.contains(&(
                         item.session_id.clone(),
                         item.kind,
                         item.request_id.clone(),
                     ))
                 {
-                    item.state = BotInteractionState::Invalidated;
+                    state = BotInteractionState::Invalidated;
+                } else if remote_source && state == BotInteractionState::Pending {
+                    // Another Host owns liveness; never claim its pending row
+                    // is still actionable or stale from here. The client sees
+                    // its exact source and must route to that Host.
+                    state = BotInteractionState::Pending;
                 }
                 BotInteractionView {
                     interaction_id: item.interaction_id,
                     bot_id: item.bot_id,
                     session_id: item.session_id,
+                    workspace: item.workspace,
+                    workspace_kind: item.workspace_kind,
+                    source_id: item.source_id,
                     kind: item.kind,
                     request_id: item.request_id,
                     tool: item.tool,
                     summary: item.summary,
-                    state: item.state,
+                    state,
                     created_at: item.created_at,
                     updated_at: item.updated_at,
                     resolved_at: item.resolved_at,
@@ -1337,16 +1768,16 @@ impl InProcessRuntimeClient {
         request_id: Option<&CommandId>,
     ) -> Result<BotRecord, BotError> {
         let app_home = self.app.layout.home().root();
-        let workspace = match create.workspace.as_deref() {
-            Some(raw) => canonical_workspace(Path::new(raw), app_home)?,
-            None => {
-                let root = self.app.layout.primary_workspace().ok_or_else(|| {
-                    BotError::invalid(
-                        "this runtime has no workspace; pass an explicit Bot workspace directory",
-                    )
-                })?;
-                canonical_workspace(root, app_home)?
-            }
+        // Zero-required-field creation: no project, no default project and
+        // no workspace are all legal. A supplied default project is validated
+        // as a directory but confers no execution authority.
+        let default_workspace = match create.default_workspace.as_deref() {
+            Some(raw) => Some(
+                canonical_workspace(Path::new(raw), app_home)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            None => None,
         };
         let permission_mode = create.permission_mode.unwrap_or(WireMode::RequestApproval);
         let allowed_tools = create
@@ -1355,7 +1786,7 @@ impl InProcessRuntimeClient {
         validate_configured_tools(&allowed_tools)?;
         let config = BotConfig {
             model: create.model,
-            workspace: workspace.to_string_lossy().into_owned(),
+            default_workspace,
             permission_mode,
             allowed_tools,
             allowed_skills: create.allowed_skills.unwrap_or_default(),
@@ -1424,46 +1855,23 @@ impl InProcessRuntimeClient {
 
     fn validate_update(
         &self,
-        _existing: &BotRecord,
+        existing: &BotRecord,
         update: BotUpdate,
     ) -> Result<BotUpdate, BotError> {
-        let workspace = canonical_workspace(
-            Path::new(&update.config.workspace),
-            self.app.layout.home().root(),
-        )?;
         let mut update = update;
-        update.config.workspace = workspace.to_string_lossy().into_owned();
+        update.config.default_workspace = match &update.default_workspace_change {
+            BotDefaultWorkspaceChange::Keep => existing.config.default_workspace.clone(),
+            BotDefaultWorkspaceChange::Set { path } => Some(
+                canonical_workspace(Path::new(path), self.app.layout.home().root())?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            BotDefaultWorkspaceChange::Clear => None,
+        };
         update.config = crate::bot::store::validate_config(update.config)?;
         validate_configured_tools(&update.config.allowed_tools)?;
         self.validate_model(&update.config)?;
         Ok(update)
-    }
-
-    pub(super) fn require_accessible(
-        &self,
-        record: &BotRecord,
-        action: &str,
-    ) -> Result<(), BotError> {
-        if self.bot_accessible(record) {
-            return Ok(());
-        }
-        Err(BotError::wrong_workspace(format!(
-            "Bot {} belongs to workspace {}; this runtime serves {}. Run the command from the Bot's workspace (or open its runtime)",
-            record.name,
-            record.config.workspace,
-            self.app
-                .layout
-                .primary_workspace()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "(none)".to_owned())
-        )))
-        .map_err(|error| match error {
-            // Keep the action in the diagnostic without changing the stable code.
-            BotError::WrongWorkspace(message) => BotError::WrongWorkspace(format!(
-                "{message} (cannot {action})"
-            )),
-            other => other,
-        })
     }
 
     fn sync_policy_values(
@@ -1492,6 +1900,13 @@ impl InProcessRuntimeClient {
             tracing::error!(%error, bot = %record.id, "could not restore Bot MindSpace access policy after a failed update");
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct BotSessionTarget {
+    pub(super) workspace: Option<String>,
+    pub(super) kind: BotWorkspaceKind,
+    pub(super) selection: CreateWorkspaceSelection,
 }
 
 struct LivePending {
@@ -1525,7 +1940,7 @@ pub(super) fn resolve_bot(store: &BotStore, bot_ref: &str) -> Result<BotRecord, 
                     id: record.id.clone(),
                     name: record.name.clone(),
                     lifecycle: record.lifecycle,
-                    workspace: record.config.workspace.clone(),
+                    default_workspace: record.config.default_workspace.clone(),
                 })
                 .collect();
             Err(BotError::Ambiguous {

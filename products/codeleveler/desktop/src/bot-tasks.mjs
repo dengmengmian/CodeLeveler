@@ -64,7 +64,7 @@ export function createBotTasks(ctx) {
   let lists = new Map();
   let panel;
   let cardRevision = 0;
-  const getBot = id => scope.bots?.find(bot => bot.id === id && bot.accessible_here);
+  const getBot = id => scope.bots?.find(bot => bot.id === id);
   const activeGroup = () => scope.group && Object.values(scope.group.sessions).includes(ctx.session()) ? scope.group : null;
   const unavailable = () => ui('此项目中的任务不可用。', 'Task unavailable in this project.');
 
@@ -101,7 +101,7 @@ export function createBotTasks(ctx) {
     const session = ctx.session();
     const valid = () => token === cardRevision && ctx.session() === session;
     const group = activeGroup();
-    const bot = session && scope.bots?.find(b => b.accessible_here && b.sessions?.some(s => s.session_id === session));
+    const bot = session && scope.bots?.find(b => b.sessions?.some(s => s.session_id === session));
     if (!session || session !== scope.sessionId || (!group && !bot)) {
       cards.replaceChildren();
       return;
@@ -162,6 +162,12 @@ export function createBotTasks(ctx) {
     pending: ui('准备中', 'Preparing'), ready: ui('就绪', 'Ready'), released: ui('已释放', 'Released'), failed: ui('失败', 'Failed'),
   }[value] || ui('状态未知', 'Unknown'));
   const workerBadge = s => badge(workerLabels[s] || workerLabels.unknown);
+  const taskTargetLabel = t => t.workspace_kind === 'projectless' || (!t.workspace && t.workspace_kind !== 'project')
+    ? ui('无项目', 'No project')
+    : t.workspace_kind === 'managed' ? ui('会话工作目录', 'Session folder') + ' · ' + (t.workspace || '')
+    : workspaceLabel(t.workspace || '');
+  const workerTargetLabel = (w, t) => w.task_target?.kind === 'projectless' ? ui('无项目', 'No project')
+    : workspaceLabel(w.task_target?.path || t.workspace || '');
 
   function taskBudgetHtml(task) {
     const budget = task.group_budget;
@@ -209,6 +215,11 @@ export function createBotTasks(ctx) {
       const owner = getBot(id);
       return owner ? owner.name + (scope.bots.some(b => b.name === owner.name && b.id !== id) ? ' · ' + id.slice(-6) : '')
         : ui('已移除成员', 'Removed member');
+    };
+    const chatTarget = () => {
+      const current = bot?.sessions?.find(item => item.session_id === ctx.session());
+      if (current?.workspace_kind === 'project' && current.workspace) return { workspace: current.workspace, workspace_kind: 'project' };
+      return { workspace: null, workspace_kind: 'projectless' };
     };
     async function load() {
       const token = ++revision;
@@ -285,7 +296,7 @@ export function createBotTasks(ctx) {
     function fileButton(path, executor) {
       const target = executor ? executor.session_id : task.execution_session_id;
       const isolated = executor && executor.workspace.kind !== 'shared';
-      if (!target || (!isolated && task.workspace !== bot.config.workspace)) return esc(path);
+      if (!target || (!isolated && !task.workspace)) return esc(path);
       return `<button class="button secondary small" data-bot-act="open-session" data-session="${esc(target)}" data-file="${esc(path)}"${isolated ? ' data-diff="1"' : ''}>
         ${esc(path)}${isolated ? esc(ui(' · 历史变更', ' · Change history')) : ''}</button>`;
     }
@@ -334,7 +345,9 @@ export function createBotTasks(ctx) {
       if (task.execution_session_id && task.execution_session_id !== session) {
         buttons.push(action('open-session', ui('继续对话', 'Continue in chat'), 'secondary', `data-session="${esc(task.execution_session_id)}"`));
       }
-      if (runnable && (planned || started) && !task.origin_run_id) buttons.push(action('new-worker', ui('分派工作', 'Delegate work')));
+      if (runnable && (planned || started) && !task.origin_run_id && task.workspace_kind !== 'projectless') {
+        buttons.push(action('new-worker', ui('分派工作', 'Delegate work')));
+      }
       if (canAcceptTask(task)) buttons.push(action('task-accept', ui('人工验收', 'Accept'), 'primary'));
       if (['done', 'failed'].includes(task.state)) buttons.push(action('task-reopen', ui('重新打开', 'Reopen')));
       const boundToGroup = task.execution_session_id && group()?.sessions[bot.id] === task.execution_session_id;
@@ -361,7 +374,7 @@ export function createBotTasks(ctx) {
         : task.state === 'blocked' ? ui('请检查执行记录与验收条件，阻塞原因见技术详情。', 'Review executions and acceptance. See technical details for blockers.')
         : task.state === 'failed' ? ui('请查看技术详情，解决问题后可重新打开。', 'Review technical details and reopen after resolving the issue.') : null;
       const extras = [
-        task.workspace || bot.config.workspace,
+        task.workspace || taskTargetLabel(task),
         ...(task.reason ? [task.reason] : []),
         ...task.completion_blockers || [],
         ...(task.completion?.checks || []).map(c => c.description + ' · ' + c.detail),
@@ -371,7 +384,7 @@ export function createBotTasks(ctx) {
         ${back('task-list', ui('全部任务', 'All tasks'))}
         <div class="bot-detail-head"><div><h3>${esc(task.title)} ${taskBadge(task.state)}</h3>
           <small>${esc(memberName(bot.id))} · ${esc(start)} ${esc(fmtTime(task.started_at || task.created_at))}</small>
-          <small>${esc(workspaceLabel(task.workspace || bot.config.workspace))}</small></div></div>
+          <small>${esc(taskTargetLabel(task))}</small></div></div>
         <p class="bot-prose">${esc(task.description)}</p>
         ${reason ? `<p class="bot-error warn">${esc(reason)}</p>` : ''}
         <div class="bot-actions">${pendingActions()}${taskActions()}</div>
@@ -415,7 +428,7 @@ export function createBotTasks(ctx) {
         ${back('back-task', task.title)}
         <div class="bot-detail-head"><div><h3>${esc(w.title)} ${workerBadge(w.state)}</h3>
           <small>${esc(handoff(w) || memberName(w.bot_id))} · ${esc(ui('第 ' + w.attempt + ' 次执行', 'Attempt ' + w.attempt))} · ${esc(fmtTime(w.finished_at || w.started_at || w.created_at))}</small>
-          <small>${esc([workspaceKind(w.workspace.kind), workspaceState(w.workspace.state), permLabel(w.permission_mode), w.read_only && ui('只读', 'Read only'), w.controlled_by !== 'bot' && ui('你控制', 'You control')].filter(Boolean).join(' · '))}</small>
+          <small>${esc([workspaceKind(w.workspace.kind), workspaceState(w.workspace.state), workerTargetLabel(w, task), permLabel(w.permission_mode), w.read_only && ui('只读', 'Read only'), w.controlled_by !== 'bot' && ui('你控制', 'You control')].filter(Boolean).join(' · '))}</small>
         </div></div>
         <p class="bot-prose">${esc(w.brief)}</p>
         ${w.cancel_requested && active ? `<p class="bot-muted">${esc(ui('已请求取消，等待执行结束。', 'Cancellation requested. Waiting for settlement.'))}</p>` : ''}
@@ -450,6 +463,7 @@ export function createBotTasks(ctx) {
         <div class="bot-field"><label>${esc(ui('描述', 'Description'))}</label><textarea rows="3" data-bot-field="taskDescription">${esc(m.description || '')}</textarea></div>
         <div class="bot-field"><label>${esc(ui('验收条件（每行一条；留空表示人工验收）', 'Acceptance (one per line; empty means human acceptance)'))}</label><textarea rows="2" data-bot-field="taskAcceptance">${esc(m.acceptance || '')}</textarea></div>
         <div class="bot-field"><label>${esc(ui('工作区交付文件（每行一个相对路径，至少 1 字节）', 'Workspace files (one relative path per line, minimum 1 byte)'))}<textarea rows="2" data-bot-field="taskFiles"></textarea></label></div>
+        <p class="bot-muted">${esc(ui('执行范围', 'Execution scope') + ': ' + taskTargetLabel(chatTarget()))}</p>
         <div class="bot-actions"><button class="button primary" data-bot-act="create-task" data-id="${esc(m.botId)}">${esc(ui('创建任务', 'Create task'))}</button></div></div>`;
       if (m.type === 'task-budget') { const t = m.task; const b = t.group_budget || {}; return `<div class="bot-work-form">
         <div class="bot-modal-head"><h3>${esc(ui('调整任务预算', 'Adjust task budget'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('取消', 'Cancel'))}</button></div>
@@ -462,13 +476,14 @@ export function createBotTasks(ctx) {
       </div>`; }
       if (m.type === 'new-worker') return `<div class="bot-work-form">
         <div class="bot-modal-head"><h3>${esc(ui('分派工作', 'Delegate work'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('取消', 'Cancel'))}</button></div>
+        ${m.task.workspace_kind === 'projectless' ? `<p class="bot-error warn">${esc(ui('此任务没有项目工作区，不能分派 Worker。请先为任务选择项目或直接在无项目会话中处理。', 'This task has no project workspace and cannot dispatch a Worker. Run it in the projectless chat or start a task in a project.'))}</p>` : `
         ${field('workerTitle', ui('标题', 'Title'), m.task.title)}
         <div class="bot-field"><label>${esc(ui('执行说明', 'Instructions'))}<textarea rows="5" data-bot-field="workerBrief">${esc(m.task.description)}</textarea></label></div>
         ${select('workerWorkspace', ui('隔离方式', 'Workspace'), [['default', ui('自动选择隔离工作区', 'Automatic isolation')], ['worktree', 'Git worktree']], 'default')}
         <label class="bot-check-line"><input type="checkbox" data-bot-field="workerReadOnly" checked>${esc(ui('只读', 'Read only'))}</label>
         ${capabilityFields('workerRequiredTools', ui('必需工具（可选）', 'Required tools (optional)'), bot.config.allowed_tools || [], draft.workerRequiredTools || [], ui)}
         <p class="bot-muted">${esc(ui('分派后将使用模型额度。工具使用范围受 Bot 授权、任务要求和权限模式共同限制。', 'Delegation uses model credits. Tools are limited by the Bot grant, task scope and permission mode.'))}</p>
-        <div class="bot-actions"><button class="button primary" data-bot-act="create-worker">${esc(ui('确认分派', 'Dispatch'))}</button></div>
+        <div class="bot-actions"><button class="button primary" data-bot-act="create-worker">${esc(ui('确认分派', 'Dispatch'))}</button></div>`}
       </div>`;
     }
 
@@ -498,10 +513,14 @@ export function createBotTasks(ctx) {
         return;
       }
       const diff = options.diff === '1';
-      const view = { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace() };
-      await ctx.openSession(id, bot.config.workspace, {
+      const sessionView = bot.sessions?.find(s => s.session_id === id);
+      const workspace = sessionView ? (sessionView.workspace ?? null) : (task.workspace ?? null);
+      const kind = sessionView?.workspace_kind || (task.workspace_kind === 'projectless' ? 'projectless' : 'project');
+      const source = sessionView?.source_id || route.source;
+      const view = { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace(), returnWorkspaceKind: kind, returnSource: source };
+      await ctx.openSession(id, workspace, {
         shortcut: true, valid: visible, view, label: worker?.title || task.title,
-        diff, preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
+        kind, source, diff, preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
       });
     }
 
@@ -539,7 +558,8 @@ export function createBotTasks(ctx) {
           if (/^(?:[\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes('..')) throw new Error(ui('请填写工作区内的相对路径。', 'Use a relative workspace path.'));
           acceptance.push({ id: `req-${acceptance.length + 1}`, description: path, check: { kind: 'workspace_file', path, min_bytes: 1 } });
         }
-        const create = { title, description: input('taskDescription').trim(), acceptance, workspace: null };
+        const target = chatTarget();
+        const create = { title, description: input('taskDescription').trim(), acceptance, workspace: target.workspace };
         if (group()) create.session_id = group().sessions[bot.id];
         const response = await call({ type: 'task_create', bot_ref, request_id, create });
         draft.search = draft.filter = '';
@@ -555,6 +575,7 @@ export function createBotTasks(ctx) {
         return showSession(chat.session_id);
       }
       if (name === 'create-worker') {
+        if (task.workspace_kind === 'projectless') throw new Error(ui('此任务没有项目工作区，不能分派 Worker。', 'This task has no project workspace and cannot dispatch a Worker.'));
         const title = input('workerTitle').trim();
         const brief = input('workerBrief').trim();
         if (!title || !brief) throw new Error(ui('请输入标题和执行说明。', 'Enter a title and instructions.'));

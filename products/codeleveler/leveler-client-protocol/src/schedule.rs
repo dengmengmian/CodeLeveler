@@ -134,7 +134,14 @@ pub enum ScheduleTriggerWire {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ScheduleDraft {
     pub name: String,
+    /// Project directory for a project-targeted schedule. Ignored when
+    /// `projectless` is true (the schedule targets the no-project runtime).
+    #[serde(default)]
     pub workspace: String,
+    /// Explicitly target the no-project runtime (supported for actions that
+    /// do not require a project workspace).
+    #[serde(default)]
+    pub projectless: bool,
     pub action: ScheduleActionWire,
     pub trigger: ScheduleTriggerWire,
     /// `continue` (default) or `fresh`.
@@ -173,6 +180,10 @@ pub struct SchedulePatch {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Explicitly switch the projection between project and projectless.
+    /// Missing keeps the stored target kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projectless: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ScheduleActionWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,7 +429,12 @@ pub struct ScheduleView {
     pub description: String,
     pub action_kind: String,
     pub action: ScheduleActionWire,
+    /// Project directory, or empty for a projectless target.
+    #[serde(default)]
     pub workspace: String,
+    /// True when this schedule targets the no-project runtime.
+    #[serde(default)]
+    pub projectless: bool,
     pub trigger: ScheduleTriggerWire,
     /// The rule in words: `每天 18:00 (Asia/Shanghai)`.
     pub trigger_text: String,

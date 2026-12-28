@@ -92,6 +92,9 @@ pub enum Command {
         /// a new one. Prefer this over `leveler resume` for interactive TUI chats.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
+        /// Attach the TUI to the no-project Runtime instead of a repository host.
+        #[arg(long)]
+        no_workspace: bool,
     },
 
     /// Run the long-lived local runtime daemon for this repository.
@@ -1949,8 +1952,12 @@ pub enum ScheduleCommand {
         name: String,
         /// Workspace whose runtime executes the action (defaults to the
         /// current repository).
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", conflicts_with = "no_project")]
         workspace: Option<PathBuf>,
+        /// Explicitly target the no-project runtime (supported for Bot,
+        /// agent and reminder actions).
+        #[arg(long = "no-project")]
+        no_project: bool,
         /// The exact shell command (a shell action).
         #[arg(long, group = "action_kind")]
         command: Option<String>,
@@ -3058,7 +3065,9 @@ mod tests {
                 in_process,
                 socket,
                 session,
+                no_workspace,
             }) => {
+                assert!(!no_workspace);
                 assert_eq!(model.as_deref(), Some("deepseek/v4"));
                 assert!(matches!(mode, Some(RunMode::Assisted)));
                 assert!(auto_approve);
@@ -3334,7 +3343,7 @@ mod browser_profile_command_tests {
 
 #[derive(Debug, Subcommand)]
 pub enum BotCommand {
-    /// Manage groups in the current workspace. Members are persistent Bot IDs.
+    /// Manage global groups. Members are persistent Bot IDs; open a conversation per project or projectless context.
     Group {
         #[command(subcommand)]
         command: BotGroupCommand,
@@ -3357,9 +3366,17 @@ pub enum BotCommand {
         /// Explicit model reference; omitted follows the configured default.
         #[arg(long)]
         model: Option<String>,
-        /// Workspace directory; defaults to the current repository.
-        #[arg(long, value_name = "PATH")]
+        /// Default project for new sessions (alias --project; optional).
+        #[arg(
+            long,
+            visible_alias = "project",
+            value_name = "PATH",
+            conflicts_with = "no_project"
+        )]
         workspace: Option<PathBuf>,
+        /// Create a projectless Bot with no default project.
+        #[arg(long = "no-project")]
+        no_project: bool,
         /// Permission ceiling for this Bot (default request-approval).
         #[arg(long, value_enum)]
         mode: Option<RunMode>,
@@ -3405,8 +3422,13 @@ pub enum BotCommand {
         /// Clear the explicit model (follow the configured default).
         #[arg(long = "clear-model")]
         clear_model: bool,
-        #[arg(long, value_name = "PATH")]
+        /// Set the default project for new sessions (alias --project; does not
+        /// change existing sessions, tasks or automations).
+        #[arg(long, visible_alias = "project", value_name = "PATH", conflicts_with_all = ["clear_default_workspace"])]
         workspace: Option<PathBuf>,
+        /// Clear the default project (new sessions become projectless).
+        #[arg(long = "clear-default-workspace")]
+        clear_default_workspace: bool,
         #[arg(long, value_enum)]
         mode: Option<RunMode>,
         #[arg(long = "tool", value_name = "NAME")]
@@ -3449,6 +3471,15 @@ pub enum BotCommand {
         /// Open a specific existing Bot session.
         #[arg(long, value_name = "ID")]
         session: Option<String>,
+        /// Explicit project execution context for a new Bot session.
+        #[arg(long = "project", value_name = "PATH", conflicts_with_all = ["no_project", "managed_base", "session"])]
+        project: Option<PathBuf>,
+        /// Explicit projectless execution context for a new Bot session.
+        #[arg(long = "no-project", conflicts_with_all = ["project", "managed_base"])]
+        no_project: bool,
+        /// Explicit human-selected managed session directory base (no-project runtime).
+        #[arg(long = "managed-base", value_name = "PATH")]
+        managed_base: Option<PathBuf>,
     },
     /// Open a specific Bot session in the interactive TUI.
     Open {
@@ -3545,6 +3576,17 @@ pub enum BotAutomationCommand {
         /// Grants default to the version observed when this command starts.
         #[arg(long)]
         expected_bot_version: Option<u64>,
+        /// Fixed project target for this rule (default: Bot's default project, else projectless).
+        #[arg(
+            long = "project",
+            visible_alias = "target-project",
+            value_name = "PATH",
+            conflicts_with = "no_project"
+        )]
+        project: Option<PathBuf>,
+        /// Fixed projectless target for this rule (Event or schedule when supported).
+        #[arg(long = "no-project")]
+        no_project: bool,
         #[arg(long)]
         name: String,
         #[arg(long, default_value = "")]
@@ -3831,6 +3873,18 @@ pub enum BotGroupCommand {
         group: String,
         #[arg(long, value_name = "BOT_ID")]
         member: String,
+        /// Existing conversation to resume.
+        #[arg(long = "conversation", value_name = "ID")]
+        conversation: Option<String>,
+        /// Create a new conversation for the selected placement.
+        #[arg(long = "new-conversation")]
+        new_conversation: bool,
+        /// Explicit project context for this group conversation.
+        #[arg(long = "project", value_name = "PATH", conflicts_with_all = ["no_project", "conversation"])]
+        project: Option<PathBuf>,
+        /// Explicit projectless context for this group conversation.
+        #[arg(long = "no-project", conflicts_with_all = ["project", "conversation"])]
+        no_project: bool,
         #[arg(long)]
         json: bool,
     },
@@ -3932,9 +3986,18 @@ pub enum BotTaskCommand {
         /// JSON array of structured acceptance requirements.
         #[arg(long = "acceptance-json", value_name = "JSON")]
         acceptance_json: Option<String>,
-        /// Optional task directory (trusted local user only, must exist).
-        #[arg(long, value_name = "PATH")]
+        /// Fixed task project (trusted local user only, must exist). Omitted
+        /// resolves to the Bot's configured default project, else projectless.
+        #[arg(
+            long,
+            visible_alias = "project",
+            value_name = "PATH",
+            conflicts_with = "no_project"
+        )]
         workspace: Option<PathBuf>,
+        /// Create an explicitly projectless task.
+        #[arg(long = "no-project")]
+        no_project: bool,
         #[arg(long)]
         json: bool,
         /// Stable id for retrying this command after a lost response.

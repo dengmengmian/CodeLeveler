@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use leveler_core::SessionId;
 
-use crate::bot::{BotId, BotInteractionKind, BotInteractionState, BotRuntimeState};
+use crate::bot::{
+    BotExecutionTarget, BotId, BotInteractionKind, BotInteractionState, BotRuntimeState,
+};
 use crate::bot_work::{BotTaskId, BotTaskState, BotWorkerId, BotWorkerState};
 use crate::schedule::ScheduleTriggerWire;
 
@@ -259,6 +261,9 @@ pub struct BotAutomationCreate {
     /// reject a stale scope before making any changes to the schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_bot_version: Option<u64>,
+    /// Explicit fixed execution target confirmed by the user. Never derived
+    /// from or changed by the Bot's mutable default project.
+    pub target: BotExecutionTarget,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -300,6 +305,11 @@ pub struct BotAutomationUpdate {
     /// reject a stale scope before making any changes to the schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_bot_version: Option<u64>,
+    /// A rule's execution target is immutable. Sending a value is rejected
+    /// instead of silently ignored; delete/recreate with a fresh grant to
+    /// intentionally retarget a rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<BotExecutionTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +488,8 @@ pub struct BotAutomationUsage {
 pub struct BotAutomationView {
     pub id: BotAutomationId,
     pub bot_id: BotId,
+    /// Fixed target this rule executes in (project or projectless).
+    pub target: BotExecutionTarget,
     pub name: String,
     pub description: String,
     pub trigger: BotAutomationTrigger,
@@ -523,10 +535,15 @@ pub struct BotAutomationRunView {
     pub bot_id: BotId,
     pub automation_id: BotAutomationId,
     pub automation_name: String,
+    /// Fixed target snapshot captured when the run was created.
+    pub target: BotExecutionTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<BotTaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// Runtime store that owns the run session, when attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_source: Option<String>,
     pub state: BotAutomationRunState,
     pub source: BotAutomationSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]

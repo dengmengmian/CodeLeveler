@@ -432,8 +432,14 @@ impl InProcessRuntimeClient {
             .strip_prefix("bot:")
             .map(BotId::new)
             .ok_or_else(|| BotError::blocked("missing Bot identity"))?;
-        if let Some(id) = store.group_for_session(session)? {
-            if self.app.local_group(&id)?.sessions.get(&bot) != Some(session) {
+        if let Some((id, conversation_id, _)) = store.conversation_for_session(session)? {
+            if self
+                .app
+                .local_group_conversation(&id, &conversation_id)?
+                .sessions
+                .get(&bot)
+                != Some(session)
+            {
                 return Err(BotError::blocked("group membership has changed"));
             }
             if matches!(&request, BotRequest::TaskCreate { .. }) {
@@ -775,8 +781,8 @@ impl InProcessRuntimeClient {
     ) -> Result<(Arc<crate::bot::BotStore>, BotRecord), BotError> {
         let store = self.bot_store()?;
         let record = super::bot_host::resolve_bot(&store, bot_ref)?;
+        let _ = action;
         authorize_actor(&record, actor)?;
-        self.require_accessible(&record, action)?;
         Ok((store, record))
     }
 
@@ -799,7 +805,11 @@ impl InProcessRuntimeClient {
             false,
         )?;
         validate_acceptance(&create.acceptance)?;
-        let workspace = match create.workspace.as_deref() {
+        // Fix the execution target at creation. Never read the Bot's mutable
+        // default project. An explicit project wins only for a trusted human;
+        // a bound session supplies its durable project (or projectless); with
+        // neither, the task is explicitly projectless.
+        let explicit_workspace = match create.workspace.as_deref() {
             Some(raw) => {
                 if !is_human(actor) {
                     return Err(BotError::invalid(
@@ -815,10 +825,54 @@ impl InProcessRuntimeClient {
                         path.display()
                     )));
                 }
-                Some(path.to_string_lossy().into_owned())
+                Some(path)
             }
             None => None,
         };
+        let session_target = match &create.session_id {
+            Some(session) => {
+                self.validate_direct_task_session(&store, &record, session)
+                    .await?;
+                let (workspace, kind) = self.session_context_of(session).await?;
+                Some((workspace, kind))
+            }
+            None => None,
+        };
+        let (workspace, workspace_kind) = match (explicit_workspace, session_target) {
+            (Some(path), Some((session_workspace, kind))) => {
+                if kind != leveler_client_protocol::bot::BotWorkspaceKind::Project
+                    || session_workspace.as_deref() != Some(path.to_string_lossy().as_ref())
+                {
+                    return Err(BotError::blocked(
+                        "the explicit task workspace does not match the bound session's durable execution context",
+                    ));
+                }
+                (
+                    Some(path.to_string_lossy().into_owned()),
+                    leveler_client_protocol::bot::BotWorkspaceKind::Project,
+                )
+            }
+            (Some(path), None) => (
+                Some(path.to_string_lossy().into_owned()),
+                leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            ),
+            (None, Some((workspace, kind)))
+                if kind == leveler_client_protocol::bot::BotWorkspaceKind::Project =>
+            {
+                (
+                    workspace,
+                    leveler_client_protocol::bot::BotWorkspaceKind::Project,
+                )
+            }
+            (None, _) => (
+                None,
+                leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+            ),
+        };
+        let execution_session_source = create
+            .session_id
+            .as_ref()
+            .map(|_| self.app.host_source_id());
         let fingerprint = if request_id.is_some() {
             Some(super::bot_host::command_fingerprint(&serde_json::json!({
                 "action": "task_create",
@@ -827,23 +881,20 @@ impl InProcessRuntimeClient {
                 "description": description,
                 "acceptance": create.acceptance,
                 "workspace": workspace,
+                "workspace_kind": workspace_kind,
                 "session_id": create.session_id.as_ref().map(SessionId::as_str),
             }))?)
         } else {
             None
         };
-        if let Some(session) = &create.session_id {
-            self.validate_direct_task_session(&store, &record, session)
-                .await?;
-        }
         let (task, created) = store.insert_task_with_receipt(
             &record.id,
             &title,
             &description,
             &create.acceptance,
-            workspace
-                .as_deref()
-                .or(Some(record.config.workspace.as_str())),
+            workspace.as_deref(),
+            workspace_kind,
+            execution_session_source.as_deref(),
             create.session_id.as_ref(),
             actor,
             request_id
@@ -1133,7 +1184,26 @@ impl InProcessRuntimeClient {
                     record.id
                 ))
             })?;
+        self.app
+            .session_context_matches_host(session)
+            .await
+            .map_err(BotError::blocked)?;
         Ok(())
+    }
+
+    /// The task's fixed project target. A projectless task has no filesystem
+    /// execution root and cannot create file/command Workers.
+    fn task_project_root(&self, task: &BotTaskRecord) -> Result<PathBuf, BotError> {
+        if task.workspace_kind != leveler_client_protocol::bot::BotWorkspaceKind::Project {
+            return Err(BotError::blocked(format!(
+                "task {} is projectless and has no fixed project workspace; Workers require a project target",
+                task.id
+            )));
+        }
+        let path = task.workspace.as_deref().ok_or_else(|| {
+            BotError::blocked(format!("task {} has no durable project target", task.id))
+        })?;
+        canonical_existing_dir(Path::new(path), "task workspace")
     }
 
     /// An edit may verify an existing binding but cannot establish ownership.
@@ -1166,7 +1236,37 @@ impl InProcessRuntimeClient {
             }
         }
         self.validate_direct_task_session(store, record, session_id)
+            .await?;
+        self.ensure_session_matches_task_target(task, session_id)
             .await
+    }
+
+    /// A bound session executes in exactly one durable context. Direct task
+    /// execution/evidence requires it to equal the task's fixed target.
+    async fn ensure_session_matches_task_target(
+        &self,
+        task: &BotTaskRecord,
+        session: &SessionId,
+    ) -> Result<(), BotError> {
+        let (workspace, kind) = self.session_context_of(session).await?;
+        let expected_kind =
+            if task.workspace_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project {
+                leveler_client_protocol::bot::BotWorkspaceKind::Project
+            } else {
+                leveler_client_protocol::bot::BotWorkspaceKind::Projectless
+            };
+        if workspace != task.workspace
+            || (kind == leveler_client_protocol::bot::BotWorkspaceKind::Project)
+                != (expected_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project)
+        {
+            return Err(BotError::blocked(format!(
+                "task {} targets workspace {}, but session {session} executes in workspace {}; a session can only execute a task with the same fixed target",
+                task.id,
+                task.workspace.as_deref().unwrap_or("no project"),
+                workspace.as_deref().unwrap_or("no project")
+            )));
+        }
+        Ok(())
     }
 
     /// Verify the task's trusted direct-execution session.
@@ -1180,6 +1280,8 @@ impl InProcessRuntimeClient {
     ) -> Result<BotTaskRecord, BotError> {
         if let Some(existing) = &task.execution_session_id {
             self.validate_direct_task_session(store, record, existing)
+                .await?;
+            self.ensure_session_matches_task_target(task, existing)
                 .await?;
             if (session_id.is_some() || !is_human(actor)) && session_id != Some(existing) {
                 return Err(BotError::blocked(
@@ -2092,6 +2194,12 @@ impl InProcessRuntimeClient {
             ));
         }
         let task = require_task(&store, &record.id, &create.task_id)?;
+        self.require_host_target(
+            &format!("task {}", task.id),
+            &task.workspace,
+            task.workspace_kind,
+        )?;
+        let task_workspace = self.task_project_root(&task)?;
         match &create.workspace {
             BotWorkerWorkspaceRequest::Directory { .. } | BotWorkerWorkspaceRequest::Shared
                 if !is_human(actor) =>
@@ -2195,9 +2303,8 @@ impl InProcessRuntimeClient {
             ));
         }
         let worker_id = BotWorkerId::generate();
-        let bot_workspace = self.worker_bot_workspace(&record)?;
         let plan = self
-            .resolve_worker_workspace(&record, &bot_workspace, &create, actor, &worker_id)
+            .resolve_worker_workspace(&record, &task_workspace, &create, actor, &worker_id)
             .await?;
         let snapshot = match &delegation {
             Some(d) => {
@@ -2483,7 +2590,7 @@ impl InProcessRuntimeClient {
             });
         }
         // Takeover changes cancellation and attribution, never membership.
-        if let Some((group, source, target)) = store.delegated_worker(&fresh.id)? {
+        if let Some((group, _conversation, source, target)) = store.delegated_worker(&fresh.id)? {
             self.app
                 .resolve_delegation(&group, &source, &record.id, &target)?;
         }
@@ -2925,10 +3032,16 @@ impl InProcessRuntimeClient {
                 // User-provided directory: never delete user data; release ownership only.
             }
             BotWorkerWorkspaceKind::Worktree => {
-                let repo = fresh
-                    .workspace_repo
-                    .clone()
-                    .unwrap_or_else(|| record.config.workspace.clone());
+                let repo =
+                    match fresh.workspace_repo.clone() {
+                        Some(repo) => repo,
+                        None => self
+                            .task_project_root(&store.task(&fresh.task_id)?.ok_or_else(|| {
+                                BotError::blocked("Worker task no longer exists")
+                            })?)?
+                            .to_string_lossy()
+                            .into_owned(),
+                    };
                 let repo_workflow = GitWorkflow::with_environment(
                     PathBuf::from(&repo),
                     self.app.environment.clone(),
@@ -3073,6 +3186,8 @@ impl InProcessRuntimeClient {
             started_at: task.started_at.clone(),
             completed_at: task.completed_at.clone(),
             workspace: task.workspace.clone(),
+            workspace_kind: task.workspace_kind,
+            execution_session_source: task.execution_session_source.clone(),
             completion: task.completion.clone(),
             workers: worker_views,
             pending,
@@ -3300,8 +3415,19 @@ impl InProcessRuntimeClient {
         } else {
             None
         };
-        let task_version = store.task(&worker.task_id)?.map(|task| task.version);
+        let task_record = store.task(&worker.task_id)?;
+        let task_version = task_record.as_ref().map(|task| task.version);
+        let task_target = task_record.as_ref().map(|task| {
+            if task.workspace_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project {
+                leveler_client_protocol::bot::BotExecutionTarget::Project {
+                    path: task.workspace.clone().unwrap_or_default(),
+                }
+            } else {
+                leveler_client_protocol::bot::BotExecutionTarget::Projectless
+            }
+        });
         Ok(BotWorkerView {
+            task_target,
             usage,
             attributed_usage,
             id: worker.id.clone(),
@@ -3799,23 +3925,21 @@ impl InProcessRuntimeClient {
 
     fn direct_workspace_root(
         &self,
-        record: &BotRecord,
+        _record: &BotRecord,
         task: &BotTaskRecord,
     ) -> Result<PathBuf, BotError> {
-        // Both paths were canonicalized at admission. Re-resolving both
-        // before comparing them would let one redirected root match itself.
-        let bot_workspace = PathBuf::from(&record.config.workspace);
-        if let Some(task_workspace) = &task.workspace {
-            let task_workspace = Path::new(task_workspace);
-            if task_workspace != bot_workspace {
-                return Err(BotError::blocked(format!(
-                    "task workspace {} differs from Bot workspace {}; direct workspace evidence is unavailable (use Worker evidence)",
-                    task_workspace.display(),
-                    bot_workspace.display()
-                )));
-            }
+        // The task's fixed target is the only workspace root. Never derive a
+        // comparison root from the Bot's mutable default project.
+        if task.workspace_kind != leveler_client_protocol::bot::BotWorkspaceKind::Project {
+            return Err(BotError::blocked(format!(
+                "task {} is projectless and has no main filesystem workspace; direct file evidence is unavailable (use explicit trusted-user acceptance)",
+                task.id
+            )));
         }
-        Ok(bot_workspace)
+        let workspace = task.workspace.as_deref().ok_or_else(|| {
+            BotError::blocked(format!("task {} has no fixed project workspace", task.id))
+        })?;
+        canonical_existing_dir(Path::new(workspace), "task workspace")
     }
 
     async fn verify_acceptance_item(
@@ -4059,10 +4183,6 @@ impl InProcessRuntimeClient {
 
     // ── Worker creation and attempt delivery ────────────────────────────────
 
-    fn worker_bot_workspace(&self, record: &BotRecord) -> Result<PathBuf, BotError> {
-        canonical_existing_dir(Path::new(&record.config.workspace), "Bot workspace")
-    }
-
     async fn resolve_worker_workspace(
         &self,
         _record: &BotRecord,
@@ -4250,6 +4370,21 @@ impl InProcessRuntimeClient {
         let mut current = store
             .worker(&worker.id)?
             .ok_or_else(|| BotError::not_found(format!("worker {} not found", worker.id)))?;
+        // A Worker's execution target is frozen from its Task. A Host that
+        // does not own that target must not prepare, create a session or
+        // transition the Worker.
+        let task = store.task(&current.task_id)?.ok_or_else(|| {
+            BotError::blocked(format!(
+                "Worker {} belongs to task {}, which no longer exists",
+                current.id, current.task_id
+            ))
+        })?;
+        self.require_host_target(
+            &format!("Worker {}", current.id),
+            &task.workspace,
+            task.workspace_kind,
+        )?;
+        let _ = self.task_project_root(&task)?;
         for _ in 0..6 {
             if current.state.is_settled()
                 || matches!(
@@ -4495,12 +4630,18 @@ impl InProcessRuntimeClient {
 
     async fn prepare_worker_workspace(
         &self,
-        bot: &BotRecord,
+        _bot: &BotRecord,
         worker: &BotWorkerRecord,
     ) -> Result<(), String> {
-        let bot_workspace =
-            canonical_existing_dir(Path::new(&bot.config.workspace), "Bot workspace")
-                .map_err(|error| error.to_string())?;
+        let task = self
+            .bot_store()
+            .map_err(|error| error.to_string())?
+            .task(&worker.task_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Worker task {} no longer exists", worker.task_id))?;
+        let bot_workspace = self
+            .task_project_root(&task)
+            .map_err(|error| error.to_string())?;
         let path = PathBuf::from(&worker.workspace_path);
         match worker.workspace_kind {
             BotWorkerWorkspaceKind::Shared => {
@@ -4633,9 +4774,26 @@ impl InProcessRuntimeClient {
         bot: &BotRecord,
         worker: &BotWorkerRecord,
     ) -> Result<SessionId, String> {
+        let task = self
+            .bot_store()
+            .map_err(|error| error.to_string())?
+            .task(&worker.task_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Worker task {} no longer exists", worker.task_id))?;
+        self.require_host_target(
+            &format!("Worker {}", worker.id),
+            &task.workspace,
+            task.workspace_kind,
+        )
+        .map_err(|error| error.to_string())?;
+        let task_workspace = self
+            .task_project_root(&task)
+            .map_err(|error| error.to_string())?;
         let request = CreateSessionRequest {
             request_id: Some(CommandId::new(worker.session_request_id.clone())),
-            workspace: CreateWorkspaceSelection::RuntimeDefault,
+            workspace: CreateWorkspaceSelection::Workspace {
+                path: task_workspace.to_string_lossy().into_owned(),
+            },
             goal: clip_chars(&format!("Worker: {}", worker.title), 200),
             model: worker.model.clone(),
             mode: worker.permission_mode,
@@ -6019,9 +6177,7 @@ impl InProcessRuntimeClient {
     }
 
     async fn drive_bot_work(self: &Arc<Self>) {
-        let Some(workspace) = self.app.bot_workspace_key() else {
-            return;
-        };
+        let workspace = self.app.bot_workspace_key();
         let store = match self.bot_store() {
             Ok(store) => store,
             Err(error) => {
@@ -6029,7 +6185,82 @@ impl InProcessRuntimeClient {
                 return;
             }
         };
-        match store.active_workers(&workspace) {
+        // A Pause{cancel_active} intent is durable and global. Every owning
+        // Host reconciles the Bot turns it holds on its next driver pass; a
+        // Host that did not receive the Pause command still stops its work.
+        match store.paused_cancel_bots() {
+            Ok(bots) => {
+                for bot_id in bots {
+                    if let Err(error) = self.cancel_bot_turns(&bot_id).await {
+                        tracing::warn!(%error, bot = %bot_id, "could not reconcile paused Bot cancellation");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "could not list paused cancel intents"),
+        }
+        if let Some(workspace) = workspace.as_deref() {
+            self.drive_project_work(&store, workspace).await;
+        }
+        // Explicit group budgets are observed continuously on the Host that
+        // owns the task's fixed target, including group tasks with no Worker.
+        match store.active_group_budget_tasks() {
+            Ok(tasks) => {
+                for task in tasks {
+                    let on_host = match (workspace.as_deref(), task.workspace.as_deref()) {
+                        (Some(host), Some(target)) => host == target,
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !on_host {
+                        continue;
+                    }
+                    let Some(session) = task.execution_session_id.clone() else {
+                        continue;
+                    };
+                    if store
+                        .conversation_for_session(&session)
+                        .ok()
+                        .flatten()
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    if !task.cancel_requested
+                        && matches!(
+                            task.state,
+                            BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser
+                        )
+                    {
+                        self.ensure_session_watcher(&session);
+                    }
+                    if let Err(error) = self.group_budget_exhausted(&store, &task, false).await {
+                        tracing::warn!(
+                            %error,
+                            task = %task.id,
+                            "Bot work driver could not observe explicit group budget"
+                        );
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "Bot work driver: could not list explicit-budget group tasks"
+            ),
+        }
+        if let Err(error) = self
+            .drive_bot_automations(&store, workspace.as_deref())
+            .await
+        {
+            tracing::warn!(%error, "Bot work driver: automation pass failed");
+        }
+    }
+
+    async fn drive_project_work(
+        self: &Arc<Self>,
+        store: &Arc<crate::bot::BotStore>,
+        workspace: &str,
+    ) {
+        match store.active_workers(workspace) {
             Ok(active) => {
                 let mut observed = HashSet::new();
                 for worker in active {
@@ -6080,42 +6311,7 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list active Workers"),
         }
-        // Explicit group budgets are observed continuously, including group
-        // tasks that currently have no Worker (for example a running group
-        // turn). No watcher/polling is installed for tasks without an explicit
-        // group budget.
-        match store.active_group_budget_tasks() {
-            Ok(tasks) => {
-                for task in tasks {
-                    let Some(session) = task.execution_session_id.clone() else {
-                        continue;
-                    };
-                    if store.group_for_session(&session).ok().flatten().is_none() {
-                        continue;
-                    }
-                    if !task.cancel_requested
-                        && matches!(
-                            task.state,
-                            BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser
-                        )
-                    {
-                        self.ensure_session_watcher(&session);
-                    }
-                    if let Err(error) = self.group_budget_exhausted(&store, &task, false).await {
-                        tracing::warn!(
-                            %error,
-                            task = %task.id,
-                            "Bot work driver could not observe explicit group budget"
-                        );
-                    }
-                }
-            }
-            Err(error) => tracing::warn!(
-                %error,
-                "Bot work driver: could not list explicit-budget group tasks"
-            ),
-        }
-        match store.pending_event_bots(&workspace) {
+        match store.pending_event_bots(workspace) {
             Ok(bots) => {
                 for bot_id in bots {
                     if let Err(error) = self.deliver_pending_events_for_bot(&store, &bot_id).await {
@@ -6128,9 +6324,6 @@ impl InProcessRuntimeClient {
                 }
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list pending events"),
-        }
-        if let Err(error) = self.drive_bot_automations(&store, &workspace).await {
-            tracing::warn!(%error, "Bot work driver: automation pass failed");
         }
     }
 
@@ -6403,14 +6596,17 @@ impl InProcessRuntimeClient {
                 retry.extend(ids);
             }
         }
-        let origin = if let Some(group) = store.group_for_session(&main_session)? {
-            if self.app.bot_workspace_key().as_deref() != Some(bot.config.workspace.as_str()) {
-                return Ok(());
-            }
-            let active = store
-                .groups(&bot.config.workspace, Some(&group))?
-                .iter()
-                .any(|g| g.sessions.get(bot_id) == Some(&main_session));
+        let origin = if let Some((group_id, conversation_id, _)) =
+            store.conversation_for_session(&main_session)?
+        {
+            let active = self
+                .app
+                .local_group_conversation(&group_id, &conversation_id)
+                .is_ok_and(|group| {
+                    !group.dissolved
+                        && group.members.contains(bot_id)
+                        && group.sessions.get(bot_id) == Some(&main_session)
+                });
             if !active {
                 for event in events {
                     store.ignore_events_for_task(&event.task_id)?;

@@ -15,7 +15,10 @@ use crate::mindspace::access::canonical_best;
 
 #[derive(Debug)]
 pub(crate) struct BotFileAccess {
-    workspace: PathBuf,
+    /// Explicit execution root (project session or managed session directory).
+    /// `None` for a projectless conversation: only authorized MindSpace reads
+    /// are possible and every filesystem write is refused.
+    workspace: Option<PathBuf>,
     vault: Option<PathBuf>,
     allowed_roots: Vec<PathBuf>,
     store: Arc<BotStore>,
@@ -25,14 +28,14 @@ pub(crate) struct BotFileAccess {
 
 impl BotFileAccess {
     pub(crate) fn resource(
-        workspace: PathBuf,
+        workspace: Option<PathBuf>,
         vault: Option<PathBuf>,
         allowed_roots: Vec<PathBuf>,
         store: Arc<BotStore>,
         bot_id: BotId,
         worker_id: Option<BotWorkerId>,
     ) -> MemoryAccessResource {
-        let workspace = canonical_best(&workspace);
+        let workspace = workspace.map(|workspace| canonical_best(&workspace));
         MemoryAccessResource(Arc::new(Self {
             workspace,
             vault,
@@ -56,16 +59,22 @@ impl BotFileAccess {
             return Ok(false);
         }
         if let Some(worker) = &self.worker_id
-            && let Some((id, source, target)) = self.store.delegated_worker(worker)?
+            && let Some((id, conversation, source, target)) = self.store.delegated_worker(worker)?
         {
-            let Some(group) = self.store.groups(&owner.config.workspace, Some(&id))?.pop() else {
+            let Some(group) = self.store.groups(Some(&id))?.pop() else {
                 return Ok(false);
             };
+            let conversation_ok = self
+                .store
+                .group_conversation(&conversation)?
+                .is_some_and(|item| item.group_id == group.id);
+            if !conversation_ok {
+                return Ok(false);
+            }
             let member = self
                 .store
                 .current_recipient(&group, &source, &owner.id, &target)?;
-            return Ok(member.config.workspace == owner.config.workspace
-                && permits(&member.config.knowledge_read));
+            return Ok(permits(&member.config.knowledge_read));
         }
         Ok(true)
     }
@@ -112,7 +121,11 @@ impl MemoryAccess for BotFileAccess {
         {
             return Ok(true);
         }
-        if resolved.starts_with(&self.workspace) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| resolved.starts_with(workspace))
+        {
             return Ok(false);
         }
         Err(self.outside_denial(&resolved))
@@ -135,13 +148,20 @@ impl MemoryAccess for BotFileAccess {
                     .to_owned(),
             );
         }
-        if resolved.starts_with(&self.workspace) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| resolved.starts_with(workspace))
+        {
             return Ok(false);
         }
-        Err(format!(
-            "{} is outside this Bot's workspace; writes are confined to the Bot workspace",
-            resolved.display()
-        ))
+        Err(match &self.workspace {
+            Some(_) => format!(
+                "{} is outside this Bot's workspace; writes are confined to the Bot workspace",
+                resolved.display()
+            ),
+            None => "a projectless Bot has no filesystem execution root; choose a project or managed session directory before writing files".to_owned(),
+        })
     }
 
     fn write(&self, path: &Path, _contents: &[u8]) -> Result<MemoryWrite, String> {
@@ -153,19 +173,27 @@ impl MemoryAccess for BotFileAccess {
         {
             return Err("the shared MindSpace Vault is write-protected for tools".to_owned());
         }
-        if resolved.starts_with(&self.workspace) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| resolved.starts_with(workspace))
+        {
             return Ok(MemoryWrite::Outside);
         }
-        Err(format!(
-            "{} is outside this Bot's workspace; writes are confined to the Bot workspace",
-            resolved.display()
-        ))
+        Err(match &self.workspace {
+            Some(_) => format!(
+                "{} is outside this Bot's workspace; writes are confined to the Bot workspace",
+                resolved.display()
+            ),
+            None => "a projectless Bot has no filesystem execution root; choose a project or managed session directory before writing files".to_owned(),
+        })
     }
 
     fn scope_roots(&self) -> [PathBuf; 2] {
+        let workspace = self.workspace.clone().unwrap_or_default();
         [
-            self.vault.clone().unwrap_or_else(|| self.workspace.clone()),
-            self.workspace.clone(),
+            self.vault.clone().unwrap_or_else(|| workspace.clone()),
+            workspace,
         ]
     }
 }

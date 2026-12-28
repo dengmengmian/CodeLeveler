@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use leveler_client_protocol::bot::{
     BotAttentionItem as Item, BotAttentionKind as Kind, BotInteractionKind, BotInteractionState,
-    BotLifecycle, BotView,
+    BotLifecycle, BotView, BotWorkspaceKind,
 };
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskState, BotWorkerState,
@@ -23,6 +23,9 @@ struct Task {
     manual: bool,
     exhausted: bool,
     session: Option<String>,
+    session_source: Option<String>,
+    workspace: Option<String>,
+    workspace_kind: BotWorkspaceKind,
     automation: Option<String>,
     mirrors_automation: bool,
     workers: Vec<Worker>,
@@ -42,6 +45,9 @@ impl Task {
     fn annotate(&self, item: &mut Item, worker: Option<&Worker>) {
         item.task_id = Some(self.id.clone());
         item.task_title = Some(self.title.clone());
+        item.workspace = self.workspace.clone();
+        item.workspace_kind = Some(self.workspace_kind);
+        item.source_id = self.session_source.clone();
         item.automation_id = self.automation.clone();
         if let Some(w) = worker {
             item.worker_id = Some(w.id.clone());
@@ -95,7 +101,8 @@ fn open_tasks(conn: &Connection, visible: &str) -> Result<HashMap<String, Task>,
     let mut query = conn.prepare(
         "SELECT t.id,t.bot_id,t.title,t.updated_at,t.state,t.acceptance_json,
         t.group_exhausted_at IS NOT NULL,coalesce(t.execution_session_id,r.session_id),t.origin_automation_id,
-        t.origin_automation_id IS NOT NULL AND t.reason IS ?2
+        t.origin_automation_id IS NOT NULL AND t.reason IS ?2,t.workspace,t.workspace_kind,
+        coalesce(t.execution_session_source,r.session_source)
         FROM bot_tasks t LEFT JOIN bot_automation_runs r ON r.id=t.origin_run_id AND r.bot_id=t.bot_id AND r.task_id=t.id
         WHERE t.bot_id IN (SELECT value FROM json_each(?1))
         AND t.state NOT IN ('done','cancelled','failed','cancelling') AND t.cancel_requested=0")?;
@@ -127,6 +134,14 @@ fn open_tasks(conn: &Connection, visible: &str) -> Result<HashMap<String, Task>,
                 session: row.get(7)?,
                 automation: row.get(8)?,
                 mirrors_automation: row.get(9)?,
+                workspace: row.get(10)?,
+                workspace_kind: match row.get::<_, String>(11)?.as_str() {
+                    "project" => BotWorkspaceKind::Project,
+                    "managed" => BotWorkspaceKind::Managed,
+                    "projectless" => BotWorkspaceKind::Projectless,
+                    _ => BotWorkspaceKind::Unknown,
+                },
+                session_source: row.get(12)?,
                 workers: vec![],
             },
         );
@@ -182,6 +197,10 @@ fn item(kind: Kind, key: String, summary: String, created_at: String) -> Item {
         worker_id: None,
         worker_title: None,
         session_id: None,
+        workspace: None,
+        workspace_kind: None,
+        source_id: None,
+        conversation_id: None,
         automation_id: None,
     }
 }
@@ -190,29 +209,30 @@ impl BotStore {
     pub(crate) fn project_attention(
         &self,
         bots: &mut [BotView],
-        workspace: &str,
+        host_source_id: &str,
+        _host_workspace: Option<&str>,
     ) -> Result<Vec<BotAutomationRecord>, BotError> {
         let mut visible = HashMap::new();
         let mut active = Vec::new();
-        for (index, bot) in bots
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, b)| b.accessible_here)
-        {
-            let pending = bot
+        for (index, bot) in bots.iter_mut().enumerate() {
+            // A local-source registration crossing the read boundary must not
+            // publish a false zero. Remote-source rows are durable facts from
+            // another Host and do not have a local session count.
+            let local_pending = bot
                 .pending
                 .iter()
-                .filter(|p| p.state == BotInteractionState::Pending)
+                .filter(|p| {
+                    p.state == BotInteractionState::Pending && p.source_id == host_source_id
+                })
                 .count();
-            if pending
-                != bot
-                    .sessions
-                    .iter()
-                    .map(|s| s.pending_count as usize)
-                    .sum::<usize>()
-            {
-                // Registration crossed the read boundary. Do not publish a
-                // false zero or synthesize a request from an aggregate count.
+            let local_sessions = bot
+                .sessions
+                .iter()
+                .filter(|s| s.source_id == host_source_id)
+                .map(|s| s.pending_count as usize)
+                .sum::<usize>();
+            if local_pending != local_sessions {
+                bot.attention = None;
                 continue;
             }
             bot.attention = Some(vec![]);
@@ -230,17 +250,35 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction()?;
+        // Map each group member session to (group, conversation, workspace,
+        // workspace kind, source). Conversations are isolated domains; the
+        // same global Group can own sessions in multiple projects.
         let mut groups = HashMap::new();
         {
             let mut query = tx.prepare(
-                "SELECT m.session_id,m.bot_id,m.group_id FROM bot_group_members m
-                JOIN bot_groups g ON g.id=m.group_id LEFT JOIN bot_group_settings s ON s.group_id=g.id
-                WHERE g.workspace=?1 AND m.position>=0 AND m.session_id IS NOT NULL AND coalesce(s.dissolved,0)=0")?;
-            let mut rows = query.query([workspace])?;
+                "SELECT cm.session_id,cm.bot_id,c.group_id,c.id,c.workspace_key,c.workspace_kind,cm.source_id
+                 FROM bot_group_conversation_members cm
+                 JOIN bot_group_conversations c ON c.id=cm.conversation_id
+                 JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id AND m.position>=0
+                 LEFT JOIN bot_group_settings s ON s.group_id=c.group_id
+                 WHERE cm.session_id IS NOT NULL AND coalesce(s.dissolved,0)=0")?;
+            let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
+                let kind = match row.get::<_, String>(5)?.as_str() {
+                    "project" => BotWorkspaceKind::Project,
+                    "managed" => BotWorkspaceKind::Managed,
+                    "projectless" => BotWorkspaceKind::Projectless,
+                    _ => BotWorkspaceKind::Unknown,
+                };
                 groups.insert(
                     (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                    row.get::<_, String>(2)?,
+                    (
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        kind,
+                        row.get::<_, String>(6)?,
+                    ),
                 );
             }
         }
@@ -288,15 +326,27 @@ impl BotStore {
                     pending.created_at.clone(),
                 );
                 entry.session_id = Some(pending.session_id.clone());
+                entry.workspace = pending.workspace.clone();
+                entry.workspace_kind = Some(pending.workspace_kind);
+                entry.source_id = Some(pending.source_id.clone());
                 let key = (owner.as_str(), pending.session_id.as_str());
                 let context = by_session.get(&key).filter(|_| !shared.contains(&key));
                 let source = context
                     .and_then(|(task, _)| task.session.as_deref())
                     .unwrap_or(key.1);
-                entry.group_id = groups.get(&(source.to_owned(), owner.clone())).cloned();
+                if let Some((group, conversation, workspace, kind, source_id)) =
+                    groups.get(&(source.to_owned(), owner.clone()))
+                {
+                    entry.group_id = Some(group.clone());
+                    entry.conversation_id = Some(conversation.clone());
+                    entry.workspace = workspace.clone();
+                    entry.workspace_kind = Some(*kind);
+                    entry.source_id = Some(source_id.clone());
+                }
                 if let Some((task, worker)) = context {
                     waiting.insert(task.id.as_str());
                     task.annotate(&mut entry, *worker);
+                    entry.source_id = task.session_source.clone().or(entry.source_id);
                 }
                 items.push(entry);
             }
@@ -317,7 +367,10 @@ impl BotStore {
                     task.updated.clone(),
                 );
                 task.annotate(&mut entry, None);
-                entry.group_id = group.cloned();
+                if let Some((group_id, conversation_id, _, _, _)) = group {
+                    entry.group_id = Some(group_id.clone());
+                    entry.conversation_id = Some(conversation_id.clone());
+                }
                 items.push(entry);
             }
             for w in &task.workers {
@@ -331,7 +384,10 @@ impl BotStore {
                         w.title.clone(),
                         w.updated.clone(),
                     );
-                    entry.group_id = group.cloned();
+                    if let Some((group_id, conversation_id, _, _, _)) = group {
+                        entry.group_id = Some(group_id.clone());
+                        entry.conversation_id = Some(conversation_id.clone());
+                    }
                     task.annotate(&mut entry, Some(w));
                     items.push(entry);
                 }

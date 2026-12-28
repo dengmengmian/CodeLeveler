@@ -101,6 +101,7 @@ pub async fn cmd_schedule(
         ScheduleCommand::Add {
             name,
             workspace,
+            no_project,
             command,
             native_action,
             native_input,
@@ -131,12 +132,15 @@ pub async fn cmd_schedule(
             misfire_grace,
             json,
         } => {
-            let workspace = match workspace {
-                Some(workspace) => workspace,
-                None => layout
-                    .primary_workspace()
-                    .map(Path::to_path_buf)
-                    .context("this command has no workspace; pass --workspace")?,
+            let workspace = if no_project {
+                None
+            } else {
+                Some(match workspace {
+                    Some(workspace) => workspace,
+                    None => layout.primary_workspace().map(Path::to_path_buf).context(
+                        "this command has no workspace; pass --workspace or --no-project",
+                    )?,
+                })
             };
             let action = build_action(
                 command,
@@ -195,7 +199,14 @@ pub async fn cmd_schedule(
             } else {
                 println!("added schedule {}", definition.id);
                 println!("  name:       {}", definition.name);
-                println!("  workspace:  {}", definition.workspace.display());
+                println!(
+                    "  workspace:  {}",
+                    definition
+                        .workspace
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "(no project)".into())
+                );
                 println!("  action:     {}", action_text(&definition.action));
                 println!("  trigger:    {}", trigger_text(&definition.trigger));
                 println!("  session:    {}", definition.session_policy.as_str());
@@ -251,7 +262,11 @@ pub async fn cmd_schedule(
                     );
                     println!(
                         "  workspace: {}  overlap: {}  grant: {}",
-                        definition.workspace.display(),
+                        definition
+                            .workspace
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "(no project)".into()),
                         definition.overlap.as_str(),
                         grant_text(&definition),
                     );
@@ -292,7 +307,14 @@ pub async fn cmd_schedule(
                 }))?;
             } else {
                 println!("{}  {}", definition.id, definition.name);
-                println!("  workspace:  {}", definition.workspace.display());
+                println!(
+                    "  workspace:  {}",
+                    definition
+                        .workspace
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "(no project)".into())
+                );
                 println!("  action:     {}", action_text(&definition.action));
                 println!("  trigger:    {}", trigger_text(&definition.trigger));
                 println!("  next:       {}", next.unwrap_or_else(|| "none".into()));
@@ -434,7 +456,9 @@ pub async fn cmd_schedule(
                     DefinitionUpdate {
                         name: name.unwrap_or_else(|| existing.name.clone()),
                         permission_contract: existing.permission_contract,
-                        workspace: workspace.unwrap_or_else(|| existing.workspace.clone()),
+                        workspace: workspace
+                            .map(Some)
+                            .unwrap_or_else(|| existing.workspace.clone()),
                         action,
                         trigger,
                         session_policy: session_policy
@@ -614,7 +638,7 @@ pub async fn cmd_schedule(
             // terminal fact. A generic pass could be consumed by an unrelated
             // overdue slot, leaving the requested run pending while the
             // command appears to have succeeded.
-            let state = dispatcher(config_dir, store.clone())
+            let state = dispatcher(config_dir, layout.home().clone(), store.clone())
                 .with_follow(true)
                 .dispatch_occurrence(&occurrence.id)
                 .await?;
@@ -704,7 +728,8 @@ pub async fn cmd_schedule(
         } => {
             if let Some(occurrence) = occurrence {
                 let occurrence = OccurrenceId::from(occurrence);
-                let dispatcher = dispatcher(config_dir, store).with_follow(follow);
+                let dispatcher =
+                    dispatcher(config_dir, layout.home().clone(), store).with_follow(follow);
                 let state = dispatcher.dispatch_occurrence(&occurrence).await?;
                 let run = dispatcher.store().run_for_occurrence(&occurrence).await?;
                 if json {
@@ -722,14 +747,14 @@ pub async fn cmd_schedule(
                     }
                 }
             } else {
-                let summary = dispatcher(config_dir, store)
+                let summary = dispatcher(config_dir, layout.home().clone(), store)
                     .dispatch_due_with_source(max, wake_source(source))
                     .await?;
                 print_summary(&summary, json)?;
             }
         }
         ScheduleCommand::Serve { max, poll_secs } => {
-            serve(config_dir, store, max, poll_secs).await?;
+            serve(config_dir, layout.home().clone(), store, max, poll_secs).await?;
         }
         ScheduleCommand::Enable { json } => {
             let spec = wakeup_spec(&layout, config_dir.as_deref())?;
@@ -852,11 +877,12 @@ async fn next_run_text(
 
 async fn serve(
     config_dir: Option<PathBuf>,
+    home: leveler_core::LevelerHome,
     store: ScheduleStore,
     max: usize,
     poll_secs: u64,
 ) -> anyhow::Result<()> {
-    let dispatcher = dispatcher(config_dir, store);
+    let dispatcher = dispatcher(config_dir, home, store);
     let poll = Duration::from_secs(poll_secs.max(1));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
@@ -883,9 +909,14 @@ async fn serve(
     }
 }
 
-fn dispatcher(config_dir: Option<PathBuf>, store: ScheduleStore) -> Dispatcher {
+fn dispatcher(
+    config_dir: Option<PathBuf>,
+    home: leveler_core::LevelerHome,
+    store: ScheduleStore,
+) -> Dispatcher {
     let connector = DaemonConnector {
         config_dir: config_dir.clone(),
+        home: home.clone(),
         launch: DetachedRuntimeLaunch {
             executable: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("leveler")),
             ready_prefix: "leveler-schedule-ready".into(),
@@ -893,7 +924,7 @@ fn dispatcher(config_dir: Option<PathBuf>, store: ScheduleStore) -> Dispatcher {
     };
     Dispatcher::new(store, Arc::new(connector))
         .with_native_executor(Arc::new(NativeExecutor::new()))
-        .with_usage_reader(Arc::new(SessionUsage { config_dir }))
+        .with_usage_reader(Arc::new(SessionUsage { config_dir, home }))
         .with_notifications(leveler_schedule::platform_gateway())
         .with_lease(DISPATCH_LEASE)
 }
@@ -1067,15 +1098,12 @@ impl NativeActionExecutor for NativeExecutor {
 /// continue-session run is not credited with earlier turns.
 struct SessionUsage {
     config_dir: Option<PathBuf>,
+    home: leveler_core::LevelerHome,
 }
 
-#[async_trait]
-impl UsageReader for SessionUsage {
-    async fn usage(&self, workspace: &Path, session: &SessionId) -> Result<UsageSnapshot, String> {
-        let layout = Layout::resolve(workspace.to_path_buf(), self.config_dir.clone());
+impl SessionUsage {
+    async fn read(&self, layout: &Layout, session: &SessionId) -> Result<UsageSnapshot, String> {
         let path = layout.database_path();
-        // A workspace with no database has no recorded model requests. That is
-        // zero usage, not an unobserved baseline.
         if !path.is_file() {
             return Ok(UsageSnapshot::default());
         }
@@ -1099,8 +1127,22 @@ impl UsageReader for SessionUsage {
     }
 }
 
+#[async_trait]
+impl UsageReader for SessionUsage {
+    async fn usage(&self, workspace: &Path, session: &SessionId) -> Result<UsageSnapshot, String> {
+        let layout = Layout::resolve(workspace.to_path_buf(), self.config_dir.clone());
+        self.read(&layout, session).await
+    }
+
+    async fn usage_projectless(&self, session: &SessionId) -> Result<UsageSnapshot, String> {
+        let layout = Layout::no_workspace(self.home.clone(), self.config_dir.clone());
+        self.read(&layout, session).await
+    }
+}
+
 struct DaemonConnector {
     config_dir: Option<PathBuf>,
+    home: leveler_core::LevelerHome,
     launch: DetachedRuntimeLaunch,
 }
 
@@ -1108,6 +1150,14 @@ struct DaemonConnector {
 impl RuntimeConnector for DaemonConnector {
     async fn connect(&self, workspace: &Path) -> Result<Arc<dyn LocalRuntimeService>, String> {
         let layout = Layout::resolve(workspace.to_path_buf(), self.config_dir.clone());
+        let client = ensure_default_runtime(&layout, &self.launch, NonInteractiveHandoffUi::new())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Arc::new(client))
+    }
+
+    async fn connect_projectless(&self) -> Result<Arc<dyn LocalRuntimeService>, String> {
+        let layout = Layout::no_workspace(self.home.clone(), self.config_dir.clone());
         let client = ensure_default_runtime(&layout, &self.launch, NonInteractiveHandoffUi::new())
             .await
             .map_err(|error| error.to_string())?;
@@ -2119,7 +2169,7 @@ mod tests {
         let workspace = PathBuf::from("/tmp/schedule-display");
         let grant = UnattendedGrant::new(
             id.clone(),
-            workspace.clone(),
+            Some(workspace.clone()),
             PermissionProfile::Assisted,
             leveler_client_protocol::PermissionContract::V2,
             &action,
@@ -2134,7 +2184,7 @@ mod tests {
         ScheduleDefinition {
             id,
             name: "probe".into(),
-            workspace,
+            workspace: Some(workspace),
             action,
             trigger,
             session_policy: SessionPolicy::Continue,

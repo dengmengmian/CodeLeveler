@@ -13,7 +13,9 @@ use leveler_core::SessionId;
 use leveler_model::ModelRef;
 
 use crate::PermissionProfile;
-use crate::bot::{BotId, BotInteractionView, BotRuntimeState};
+use crate::bot::{
+    BotExecutionTarget, BotId, BotInteractionView, BotRuntimeState, BotWorkspaceKind,
+};
 
 pub const BOT_TASK_TITLE_MAX_CHARS: usize = 160;
 pub const BOT_TASK_DESCRIPTION_MAX_CHARS: usize = 16_000;
@@ -567,6 +569,10 @@ pub struct BotWorkerResultView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotWorkerView {
+    /// Fixed task execution target from which this Worker's workspace was
+    /// derived. Projectless tasks cannot create file/command Workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_target: Option<BotExecutionTarget>,
     /// Recorded Runtime usage across attempts of this Worker session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::bot_automation::BotAutomationUsage>,
@@ -668,8 +674,16 @@ pub struct BotTaskView {
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
+    /// Fixed execution target project, or `None` for a projectless task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Explicit target kind so `None` always means projectless for a v2 task
+    /// rather than "unknown" or "resolve from Bot default".
+    #[serde(default)]
+    pub workspace_kind: BotWorkspaceKind,
+    /// Source store that owns the bound direct-execution session, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_session_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<BotTaskCompletionView>,
     #[serde(default)]

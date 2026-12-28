@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use leveler_client_protocol::bot::{
     BotCreate, BotInteractionState, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
-    BotUpdate, BotView,
+    BotSessionPlacement, BotUpdate, BotView,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, PermissionProfile, SessionId};
 
@@ -111,6 +111,19 @@ fn tr(state: &AppState, en: &'static str, zh: &'static str) -> &'static str {
     }
 }
 
+/// Explicit execution context of the Runtime this TUI is attached to. Bot
+/// defaults never choose the context of an opened conversation.
+pub(crate) fn host_placement(state: &AppState) -> BotSessionPlacement {
+    state
+        .repository
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(|path| BotSessionPlacement::Project {
+            path: path.to_owned(),
+        })
+        .unwrap_or(BotSessionPlacement::Projectless)
+}
+
 pub(crate) fn list_effect(state: &mut AppState) -> Effect {
     let query_id = CommandId::generate();
     state.bots.list_query = Some(query_id.clone());
@@ -201,6 +214,7 @@ pub fn slash_bot(state: &mut AppState, command: &str) -> Vec<Effect> {
             bot_ref: bot_ref.to_owned(),
             session_id: None,
             new_session: false,
+            placement: host_placement(state),
             request_id: Some(CommandId::generate()),
         },
     )]
@@ -315,10 +329,7 @@ pub fn apply_response(
             state.bots.list_query = None;
             state.bots.confirm_delete = None;
             state.bots.error = None;
-            if was_create
-                && state.active_screen == Screen::Bots
-                && state.bots.selected_bot().is_some_and(|b| b.accessible_here)
-            {
+            if was_create && state.active_screen == Screen::Bots {
                 state.bots.created = Some(id.clone());
             }
             state.bots.notice = Some(if was_create {
@@ -444,6 +455,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
                 bot_ref,
                 new_session: false,
                 session_id: None,
+                placement: host_placement(state),
                 request_id: Some(CommandId::generate()),
             },
         ));
@@ -654,17 +666,6 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 let Some(bot) = state.bots.selected_bot() else {
                     return vec![];
                 };
-                if !bot.accessible_here {
-                    state.bots.error = Some(
-                        tr(
-                            state,
-                            "Open the Bot's workspace first",
-                            "请先打开 Bot 所属项目",
-                        )
-                        .into(),
-                    );
-                    return vec![];
-                }
                 let id = bot.id.to_string();
                 state.bots.destination = None;
                 select_by_id(state, &id);
@@ -750,6 +751,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 bot_ref: bot.id.to_string(),
                 session_id: Some(session.session_id.clone()),
                 new_session: false,
+                placement: BotSessionPlacement::Default,
                 request_id: None,
             };
             vec![chat_effect(state, request)]
@@ -845,25 +847,11 @@ fn open_chat_selected(state: &mut AppState, new_session: bool) -> Vec<Effect> {
     if state.bots.chat_query.is_some() {
         return Vec::new();
     }
-    if !bot.accessible_here {
-        state.notification = Some(Notification {
-            level: leveler_client_protocol::NotificationLevel::Warning,
-            message: format!(
-                "{} ({})",
-                tr(
-                    state,
-                    "This runtime does not serve the Bot's workspace; open it from that workspace",
-                    "当前 Runtime 不服务该 Bot 的工作空间，请在对应工作空间打开"
-                ),
-                bot.config.workspace
-            ),
-        });
-        return Vec::new();
-    }
     let request = BotRequest::OpenChat {
         bot_ref: bot.id.to_string(),
         session_id: None,
         new_session,
+        placement: host_placement(state),
         request_id: Some(CommandId::generate()),
     };
     vec![chat_effect(state, request)]
@@ -1037,11 +1025,6 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             }
         };
         let line = lines.len();
-        let marker = if bot.accessible_here {
-            marker
-        } else {
-            format!("{marker} [{}]", tr(state, "Other project", "其他项目"))
-        };
         let width = area.width.saturating_sub(2) as usize;
         let lifecycle = lifecycle_label(state, bot.lifecycle);
         let runtime = runtime_state_label(state, bot.runtime_state);
@@ -1069,17 +1052,22 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                 "    {}",
                 if names[&bot.name] > 1 {
                     bot.id.to_string()
-                } else if bot.accessible_here {
-                    if bot.description.is_empty() || bot.description == bot.name {
+                } else {
+                    let project = bot
+                        .config
+                        .default_workspace
+                        .as_deref()
+                        .map(|path| fit_path(path, 24))
+                        .unwrap_or_else(|| tr(state, "No project", "无项目").to_owned());
+                    let detail = if bot.description.is_empty() || bot.description == bot.name {
                         format!("{} · {}", tr(state, "Sessions", "会话"), bot.sessions.len())
                     } else {
-                        crate::render::truncate_display(
-                            &bot.description,
-                            area.width.saturating_sub(4) as usize,
-                        )
-                    }
-                } else {
-                    fit_path(&bot.config.workspace, area.width.saturating_sub(4) as usize)
+                        bot.description.clone()
+                    };
+                    crate::render::truncate_display(
+                        &format!("{project} · {detail}"),
+                        area.width.saturating_sub(4) as usize,
+                    )
                 }
             ),
             Style::default().fg(theme.text.muted),
@@ -1123,7 +1111,9 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offse
     let c = &bot.config;
     let mut rows = vec![
         format!("{} · {} · v{}", bot.name, bot.id, bot.config_version),
-        c.workspace.clone(),
+        c.default_workspace
+            .clone()
+            .unwrap_or_else(|| tr(state, "No project", "无项目").into()),
         format!(
             "{} · {}",
             c.permission_mode.as_str(),
@@ -1156,15 +1146,17 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offse
             session.title.as_deref().unwrap_or_default()
         ));
     }
-    if bot.accessible_here {
-        for interaction in &bot.pending {
-            rows.push(format!(
-                "{} · {} · {}",
-                interaction.updated_at,
-                interaction_label(state, interaction.state),
-                attention::display_text(&interaction.summary).unwrap_or_default()
-            ));
-        }
+    for interaction in &bot.pending {
+        rows.push(format!(
+            "{} · {} · {} · {}",
+            interaction.updated_at,
+            interaction_label(state, interaction.state),
+            fit_path(
+                interaction.workspace.as_deref().unwrap_or("—"),
+                area.width.saturating_sub(4) as usize
+            ),
+            attention::display_text(&interaction.summary).unwrap_or_default()
+        ));
     }
     let lines = rows
         .into_iter()
@@ -1204,15 +1196,17 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
         lines.push(Line::from(bot.description.replace(['\n', '\r'], " ")));
     }
     lines.push(Line::from(fit_path(
-        &bot.config.workspace,
+        bot.config.default_workspace.as_deref().unwrap_or("—"),
         area.width as usize,
     )));
-    if !bot.accessible_here {
+    if let Some(workspace) = bot.config.default_workspace.as_deref()
+        && state.repository.as_deref() != Some(workspace)
+    {
         lines.push(Line::styled(
             tr(
                 state,
-                "This runtime does not serve this Bot's workspace.",
-                "当前 Runtime 不服务该 Bot 的工作空间。",
+                "This is the default project for new chats only. Use its own project runtime to work there.",
+                "默认项目仅用于新会话预选；要在该项目执行，请在对应项目 Runtime 打开会话。",
             ),
             Style::default().fg(theme.status.warning),
         ));

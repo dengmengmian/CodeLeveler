@@ -36,7 +36,7 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
         .to_string_lossy()
         .into_owned();
     let config = BotConfig {
-        workspace: workspace.clone(),
+        default_workspace: Some(workspace.clone()),
         model: None,
         permission_mode: PermissionProfile::RequestApproval,
         allowed_tools: vec![],
@@ -56,6 +56,8 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
             "",
             &[],
             Some(&workspace),
+            leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            None,
             None,
             USER_ACTOR,
             None,
@@ -119,6 +121,9 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
                 bot_id: bot.id,
                 automation_id: BotAutomationId::generate(),
                 automation_name: "Report".into(),
+                target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                    path: workspace.clone(),
+                },
                 source: BotAutomationSource::Manual,
                 source_key: "manual:test".into(),
                 trigger_detail: None,
@@ -136,7 +141,13 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
         .unwrap()
         .run;
     assert_eq!(store.active_workers(&workspace).unwrap().len(), 1);
-    assert_eq!(store.pending_automation_runs(&workspace).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .pending_automation_runs(Some(&workspace))
+            .unwrap()
+            .len(),
+        1
+    );
     host.drive_bot_work().await;
     let after = store.worker(&prepared.id).unwrap().unwrap();
     let run_after = store.automation_run(&run.id).unwrap().unwrap();
@@ -171,7 +182,7 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
     let store = host.bot_store().unwrap();
     let workspace = root.to_str().unwrap();
     let config = BotConfig {
-        workspace: workspace.into(),
+        default_workspace: Some(workspace.into()),
         model: None,
         permission_mode: PermissionProfile::RequestApproval,
         allowed_tools: vec!["read".into(), "worker_create".into()],
@@ -190,17 +201,33 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
         .0;
     let id = store
         .create_group(
-            workspace,
             &CommandId::generate(),
             "Team",
             &[bot.id.clone(), peer.id.clone()],
         )
         .unwrap();
+    let conversation = store
+        .create_group_conversation(
+            &id,
+            Some(workspace),
+            leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            "test",
+        )
+        .unwrap();
     let sid = SessionId::generate();
-    store.bind_group_session(&id, &bot.id, &sid).unwrap();
-    let mut group = host.app.local_group(&id).unwrap();
+    let creation = CommandId::generate();
+    store
+        .conversation_member_creation_or_reserve(&conversation.id, &bot.id)
+        .unwrap();
+    store
+        .bind_group_conversation_session(&conversation.id, &bot.id, &sid, "test", &creation)
+        .unwrap();
+    let mut group = host
+        .app
+        .local_group_conversation(&id, &conversation.id)
+        .unwrap();
     group.mode = BotGroupMode::Collaborative;
-    store.update_group(&mut group, workspace).unwrap();
+    store.update_group(&mut group).unwrap();
     let (delegation, _) = host
         .app
         .resolve_delegation(&id, &sid, &bot.id, &peer.id)
@@ -220,6 +247,8 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
             "",
             &[check],
             Some(workspace),
+            leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            Some("test"),
             Some(&sid),
             USER_ACTOR,
             None,
@@ -361,11 +390,11 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
     assert!(!created);
     assert_eq!(replayed.id, worker.id);
     group.name = "Renamed".into();
-    store.update_group(&mut group, workspace).unwrap();
+    store.update_group(&mut group).unwrap();
     assert!(store.delegated_worker(&worker.id).unwrap().is_some());
     for mode in [BotGroupMode::Manual, BotGroupMode::Collaborative] {
         group.mode = mode;
-        store.update_group(&mut group, workspace).unwrap();
+        store.update_group(&mut group).unwrap();
         assert!(store.delegated_worker(&worker.id).is_err());
     }
 }

@@ -289,6 +289,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         Some(Command::Serve {
             no_workspace: true,
             ..
+        }) | Some(Command::Tui {
+            no_workspace: true,
+            ..
         })
     );
     let knowledge_tui = matches!(
@@ -297,7 +300,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     );
     let layout = if no_workspace || knowledge_tui {
         if no_workspace && args.repo.is_some() {
-            anyhow::bail!("--repo cannot be combined with serve --no-workspace");
+            anyhow::bail!("--repo cannot be combined with --no-workspace");
         }
         Layout::no_workspace(
             leveler_core::LevelerHome::resolve(leveler_core::environment()),
@@ -374,6 +377,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             in_process,
             socket,
             session,
+            no_workspace: _,
         } => {
             cmd_tui(
                 layout,

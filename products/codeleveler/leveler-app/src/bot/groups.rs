@@ -8,7 +8,7 @@ use super::{
 };
 use leveler_client_protocol::bot::{
     BotGroup, BotGroupHandoff, BotGroupMessage, BotGroupMode, BotId, BotLifecycle, BotRequest,
-    GroupBudgetLimits,
+    BotWorkspaceKind, GroupBudgetLimits,
 };
 use leveler_client_protocol::bot_automation::{
     BOT_AUTOMATION_MAX_DURATION_SECS, BOT_AUTOMATION_MAX_MODEL_REQUESTS,
@@ -268,9 +268,10 @@ pub(super) fn ensure_group_columns(conn: &rusqlite::Connection) -> Result<(), Bo
 }
 
 impl BotStore {
+    /// Groups are global identities. Member default projects play no role in
+    /// membership: every existing Active Bot may join, regardless of project.
     pub(crate) fn create_group(
         &self,
-        workspace: &str,
         request: &CommandId,
         name: &str,
         members: &[BotId],
@@ -287,11 +288,7 @@ impl BotStore {
         {
             return Err(BotError::invalid("choose 2–12 distinct Bots"));
         }
-        let fingerprint = sha256_hex(
-            serde_json::json!([workspace, name, members])
-                .to_string()
-                .as_bytes(),
-        );
+        let fingerprint = sha256_hex(serde_json::json!([name, members]).to_string().as_bytes());
         let mut conn = self
             .inner
             .conn
@@ -314,33 +311,20 @@ impl BotStore {
         }
         let id = format!("bgroup_{}", leveler_core::ids::new_uuid_string());
         tx.execute(
-            "INSERT INTO bot_groups(id,workspace,name,created_at,request_id,fingerprint)
-             VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
-                id,
-                workspace,
-                name,
-                now_rfc3339(),
-                request.as_str(),
-                fingerprint
-            ],
+            "INSERT INTO bot_groups(id,name,created_at,request_id,fingerprint)
+             VALUES(?1,?2,?3,?4,?5)",
+            params![id, name, now_rfc3339(), request.as_str(), fingerprint],
         )?;
         for (index, bot) in members.iter().enumerate() {
             let rows = tx.execute(
                 "INSERT INTO bot_group_members(group_id,bot_id,position,creation_id)
                  SELECT ?1,id,?2,?3 FROM bots
-                 WHERE id=?4 AND lifecycle='active' AND json_extract(config_json,'$.workspace')=?5",
-                params![
-                    id,
-                    index,
-                    CommandId::generate().as_str(),
-                    bot.as_str(),
-                    workspace
-                ],
+                 WHERE id=?4 AND lifecycle='active'",
+                params![id, index, CommandId::generate().as_str(), bot.as_str(),],
             )?;
             if rows != 1 {
                 return Err(BotError::blocked(
-                    "every member must be an active Bot in this workspace",
+                    "every member must be an existing active Bot",
                 ));
             }
         }
@@ -348,40 +332,87 @@ impl BotStore {
         Ok(id)
     }
 
-    pub(crate) fn groups(
-        &self,
-        workspace: &str,
-        id: Option<&str>,
-    ) -> Result<Vec<BotGroup>, BotError> {
+    fn fill_group_conversations(
+        conn: &rusqlite::Connection,
+        group: &mut BotGroup,
+    ) -> Result<(), BotError> {
+        let mut stmt = conn.prepare(
+            "SELECT id,group_id,workspace_key,workspace_kind,source_id,created_at
+             FROM bot_group_conversations WHERE group_id=?1
+             ORDER BY created_at DESC,id DESC",
+        )?;
+        let mut rows = stmt.query([group.id.as_str()])?;
+        let mut conversations = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let kind_raw: String = row.get(3)?;
+            let workspace_kind = match kind_raw.as_str() {
+                "project" => leveler_client_protocol::bot::BotWorkspaceKind::Project,
+                "managed" => leveler_client_protocol::bot::BotWorkspaceKind::Managed,
+                "projectless" => leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+                _ => BotWorkspaceKind::Unknown,
+            };
+            let mut member_sessions = BTreeMap::new();
+            {
+                let mut members = conn.prepare(
+                    "SELECT bot_id,session_id FROM bot_group_conversation_members
+                     WHERE conversation_id=?1 AND session_id IS NOT NULL",
+                )?;
+                let mut member_rows = members.query([id.as_str()])?;
+                while let Some(member) = member_rows.next()? {
+                    let bot_id = BotId::new(member.get::<_, String>(0)?);
+                    let session = SessionId::new(member.get::<_, String>(1)?);
+                    member_sessions.insert(bot_id, session);
+                }
+            }
+            conversations.push(leveler_client_protocol::bot::BotGroupConversationView {
+                id,
+                group_id: row.get(1)?,
+                workspace: row.get(2)?,
+                workspace_kind,
+                source_id: row.get(4)?,
+                created_at: row.get(5)?,
+                member_sessions,
+            });
+        }
+        if let Some(latest) = conversations.first() {
+            group.sessions = latest.member_sessions.clone();
+        }
+        group.conversations = conversations;
+        Ok(())
+    }
+
+    pub(crate) fn groups(&self, id: Option<&str>) -> Result<Vec<BotGroup>, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
-            "SELECT g.id,g.name,g.created_at,m.bot_id,m.session_id,coalesce(s.version,1),s.mode,s.leader,s.roles,s.budget_json
+            "SELECT g.id,g.name,g.created_at,m.bot_id,coalesce(s.version,1),s.mode,s.leader,s.roles,s.budget_json
              FROM bot_groups g JOIN bot_group_members m ON g.id=m.group_id
              LEFT JOIN bot_group_settings s ON g.id=s.group_id
-             WHERE g.workspace=?1 AND (?2 IS NULL OR g.id=?2)
+             WHERE (?1 IS NULL OR g.id=?1)
              AND m.position>=0 AND coalesce(s.dissolved,0)=0
-             ORDER BY g.created_at DESC,g.id,m.position")?;
-        let mut rows = stmt.query(params![workspace, id])?;
+             ORDER BY g.created_at DESC,g.id,m.position",
+        )?;
+        let mut rows = stmt.query([id])?;
         let mut groups: Vec<BotGroup> = Vec::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             if groups.last().is_none_or(|g| g.id != id) {
                 groups.push(BotGroup {
-                    version: row.get(5)?,
-                    budget: parse_group_budget_json(row.get::<_, Option<String>>(9)?.as_deref())?,
+                    version: row.get(4)?,
+                    budget: parse_group_budget_json(row.get::<_, Option<String>>(8)?.as_deref())?,
                     task_usage: vec![],
-                    mode: match row.get::<_, Option<String>>(6)? {
+                    mode: match row.get::<_, Option<String>>(5)? {
                         Some(value) => serde_json::from_str(&value)
                             .map_err(|_| BotError::internal("invalid group mode"))?,
                         None => BotGroupMode::Manual,
                     },
-                    leader: row.get::<_, Option<String>>(7)?.map(BotId::new),
+                    leader: row.get::<_, Option<String>>(6)?.map(BotId::new),
                     roles: serde_json::from_str(
-                        row.get::<_, Option<String>>(8)?.as_deref().unwrap_or("{}"),
+                        row.get::<_, Option<String>>(7)?.as_deref().unwrap_or("{}"),
                     )
                     .map_err(|_| BotError::internal("invalid group roles"))?,
                     dissolved: false,
@@ -392,23 +423,20 @@ impl BotStore {
                     sessions: BTreeMap::new(),
                     messages: Vec::new(),
                     handoffs: Vec::new(),
+                    conversations: Vec::new(),
                 });
             }
             let group = groups.last_mut().expect("current group");
             let member = BotId::new(row.get::<_, String>(3)?);
-            if let Some(sid) = row.get::<_, Option<String>>(4)? {
-                group.sessions.insert(member.clone(), SessionId::new(sid));
-            }
             group.members.push(member);
+        }
+        for group in &mut groups {
+            Self::fill_group_conversations(&conn, group)?;
         }
         Ok(groups)
     }
 
-    pub(crate) fn update_group(
-        &self,
-        group: &mut BotGroup,
-        workspace: &str,
-    ) -> Result<(), BotError> {
+    pub(crate) fn update_group(&self, group: &mut BotGroup) -> Result<(), BotError> {
         group.name = validate_name(&group.name)?;
         let members = &group.members;
         if !(2..=12).contains(&members.len())
@@ -440,8 +468,8 @@ impl BotStore {
             .query_row(
                 "SELECT coalesce(s.version,1) FROM bot_groups g
              LEFT JOIN bot_group_settings s ON s.group_id=g.id
-             WHERE g.id=?1 AND g.workspace=?2 AND coalesce(s.dissolved,0)=0",
-                params![group.id, workspace],
+             WHERE g.id=?1 AND coalesce(s.dissolved,0)=0",
+                params![group.id],
                 |r| r.get(0),
             )
             .optional()?
@@ -492,14 +520,14 @@ impl BotStore {
             for (index, id) in members.iter().enumerate() {
                 let n = tx.execute(
                     "INSERT INTO bot_group_members(group_id,bot_id,position,creation_id)
-                     SELECT ?1,id,?2,?3 FROM bots WHERE id=?4 AND json_extract(config_json,'$.workspace')=?5
+                     SELECT ?1,id,?2,?3 FROM bots WHERE id=?4
                      AND (lifecycle='active' OR EXISTS (
                         SELECT 1 FROM bot_group_members WHERE group_id=?1 AND bot_id=?4 AND position>=0))
                      ON CONFLICT(group_id,bot_id) DO UPDATE SET position=excluded.position",
-                    params![group.id,index,CommandId::generate().as_str(),id.as_str(),workspace],
+                    params![group.id,index,CommandId::generate().as_str(),id.as_str()],
                 )?;
                 if n != 1 {
-                    return Err(BotError::blocked("member unavailable in this workspace"));
+                    return Err(BotError::blocked("member unavailable"));
                 }
             }
         }
@@ -507,10 +535,147 @@ impl BotStore {
         Ok(())
     }
 
+    /// Create or select a conversation for one global Group under exactly one
+    /// execution context. Multiple topic conversations per context are allowed.
+    pub(crate) fn create_group_conversation(
+        &self,
+        group_id: &str,
+        workspace: Option<&str>,
+        workspace_kind: BotWorkspaceKind,
+        source_id: &str,
+    ) -> Result<leveler_client_protocol::bot::BotGroupConversationView, BotError> {
+        let id = format!("bgconv_{}", leveler_core::ids::new_uuid_string());
+        let now = now_rfc3339();
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_groups g
+              LEFT JOIN bot_group_settings s ON s.group_id=g.id
+              WHERE g.id=?1 AND coalesce(s.dissolved,0)=0)",
+            [group_id],
+            |row| row.get(0),
+        )?;
+        if !valid {
+            return Err(BotError::not_found("group unavailable"));
+        }
+        conn.execute(
+            "INSERT INTO bot_group_conversations(id,group_id,workspace_key,workspace_kind,source_id,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, group_id, workspace, workspace_kind.as_str(), source_id, now],
+        )?;
+        Ok(leveler_client_protocol::bot::BotGroupConversationView {
+            id,
+            group_id: group_id.to_owned(),
+            workspace: workspace.map(str::to_owned),
+            workspace_kind,
+            source_id: source_id.to_owned(),
+            created_at: now,
+            member_sessions: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn latest_group_conversation(
+        &self,
+        group_id: &str,
+        workspace: Option<&str>,
+        workspace_kind: BotWorkspaceKind,
+    ) -> Result<Option<leveler_client_protocol::bot::BotGroupConversationView>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM bot_group_conversations
+                 WHERE group_id=?1 AND workspace_key IS ?2 AND workspace_kind=?3
+                 ORDER BY created_at DESC,id DESC LIMIT 1",
+                params![group_id, workspace, workspace_kind.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(None) };
+        drop(conn);
+        self.group_conversation(&id)
+    }
+
+    pub(crate) fn group_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<leveler_client_protocol::bot::BotGroupConversationView>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let row: Option<(String, String, Option<String>, String, String, String)> = conn
+            .query_row(
+                "SELECT id,group_id,workspace_key,workspace_kind,source_id,created_at
+                 FROM bot_group_conversations WHERE id=?1",
+                [conversation_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, group_id, workspace, kind_raw, source_id, created_at)) = row else {
+            return Ok(None);
+        };
+        let workspace_kind = match kind_raw.as_str() {
+            "project" => BotWorkspaceKind::Project,
+            "managed" => BotWorkspaceKind::Managed,
+            "projectless" => BotWorkspaceKind::Projectless,
+            _ => BotWorkspaceKind::Unknown,
+        };
+        let mut member_sessions = BTreeMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT bot_id,session_id FROM bot_group_conversation_members
+             WHERE conversation_id=?1 AND session_id IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([id.as_str()])?;
+        while let Some(row) = rows.next()? {
+            member_sessions.insert(
+                BotId::new(row.get::<_, String>(0)?),
+                SessionId::new(row.get::<_, String>(1)?),
+            );
+        }
+        Ok(Some(
+            leveler_client_protocol::bot::BotGroupConversationView {
+                id,
+                group_id,
+                workspace,
+                workspace_kind,
+                source_id,
+                created_at,
+                member_sessions,
+            },
+        ))
+    }
+
     pub(crate) fn group_for_session(
         &self,
         session: &SessionId,
     ) -> Result<Option<String>, BotError> {
+        Ok(self
+            .conversation_for_session(session)?
+            .map(|(group, _, _)| group))
+    }
+
+    /// Map a session to `(group_id, conversation_id, source_id)`.
+    pub(crate) fn conversation_for_session(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<(String, String, String)>, BotError> {
         let conn = self
             .inner
             .conn
@@ -518,75 +683,197 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(conn
             .query_row(
-                "SELECT group_id FROM bot_group_members WHERE session_id=?1",
+                "SELECT c.group_id,c.id,c.source_id FROM bot_group_conversation_members m
+                 JOIN bot_group_conversations c ON c.id=m.conversation_id
+                 WHERE m.session_id=?1",
                 [session.as_str()],
-                |r| r.get(0),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?)
     }
 
-    pub(crate) fn member_creation(&self, group: &str, bot: &BotId) -> Result<CommandId, BotError> {
+    pub(crate) fn conversation_member_creation(
+        &self,
+        conversation_id: &str,
+        bot: &BotId,
+    ) -> Result<CommandId, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.query_row(
-            "SELECT creation_id FROM bot_group_members WHERE group_id=?1 AND bot_id=?2 AND position>=0",
-            params![group, bot.as_str()],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .map(CommandId::new)
-        .ok_or_else(|| BotError::not_found("not a group member"))
+        let creation: Option<(String, bool)> = conn
+            .query_row(
+                "SELECT m.creation_id, EXISTS(SELECT 1 FROM bot_group_members g
+                    WHERE g.group_id=c.group_id AND g.bot_id=m.bot_id AND g.position>=0)
+                 FROM bot_group_conversation_members m
+                 JOIN bot_group_conversations c ON c.id=m.conversation_id
+                 WHERE m.conversation_id=?1 AND m.bot_id=?2",
+                params![conversation_id, bot.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match creation {
+            Some((id, true)) => Ok(CommandId::new(id)),
+            _ => Err(BotError::not_found("not a group member")),
+        }
     }
 
     /// Reserve the session before attaching its Bot identity. A crash or a
     /// concurrent Home lookup can never adopt this session as private chat.
-    pub(crate) fn bind_group_session(
+    pub(crate) fn bind_group_conversation_session(
         &self,
-        group: &str,
+        conversation_id: &str,
         bot: &BotId,
         session: &SessionId,
+        source_id: &str,
+        creation_id: &CommandId,
     ) -> Result<(), BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = conn.execute(
-            "UPDATE bot_group_members SET session_id=?3 WHERE group_id=?1 AND bot_id=?2 AND position>=0
-             AND (session_id IS NULL OR session_id=?3)
-             AND NOT EXISTS (SELECT 1 FROM bot_group_settings WHERE group_id=?1 AND dissolved=1)",
-            params![group,bot.as_str(),session.as_str()],
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_group_conversations c
+               JOIN bot_groups g ON g.id=c.group_id
+               LEFT JOIN bot_group_settings s ON s.group_id=g.id
+               JOIN bot_group_members m ON m.group_id=g.id AND m.position>=0
+               WHERE c.id=?1 AND m.bot_id=?2 AND coalesce(s.dissolved,0)=0)",
+            params![conversation_id, bot.as_str()],
+            |row| row.get(0),
         )?;
-        if changed != 1 {
-            return Err(BotError::conflict("group session changed", None));
+        if !valid {
+            return Err(BotError::not_found("group conversation is unavailable"));
         }
+        conn.execute(
+            "INSERT INTO bot_group_conversation_members(conversation_id,bot_id,session_id,source_id,creation_id,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(conversation_id,bot_id) DO UPDATE SET
+               session_id=CASE WHEN session_id IS NULL OR session_id=excluded.session_id
+                               THEN excluded.session_id ELSE session_id END,
+               source_id=excluded.source_id
+             WHERE session_id IS NULL OR session_id=excluded.session_id",
+            params![
+                conversation_id,
+                bot.as_str(),
+                session.as_str(),
+                source_id,
+                creation_id.as_str(),
+                now_rfc3339()
+            ],
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(_, Some(message))
+                if message.contains("UNIQUE") =>
+            {
+                BotError::conflict("session already belongs to another conversation", None)
+            }
+            other => BotError::from(other),
+        })?;
         Ok(())
+    }
+
+    /// Ensure one member has a conversation row (creation id durable before
+    /// session creation). Returns the member's durable creation identity.
+    pub(crate) fn conversation_member_creation_or_reserve(
+        &self,
+        conversation_id: &str,
+        bot: &BotId,
+    ) -> Result<CommandId, BotError> {
+        if let Ok(existing) = self.conversation_member_creation(conversation_id, bot) {
+            return Ok(existing);
+        }
+        let creation = CommandId::generate();
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.execute(
+            "INSERT OR IGNORE INTO bot_group_conversation_members(conversation_id,bot_id,source_id,creation_id,created_at)
+             SELECT ?1,?2,'',?3,?4
+             WHERE EXISTS (SELECT 1 FROM bot_group_conversations c
+               JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=?2 AND m.position>=0
+               WHERE c.id=?1)",
+            params![conversation_id, bot.as_str(), creation.as_str(), now_rfc3339()],
+        )?;
+        drop(conn);
+        self.conversation_member_creation(conversation_id, bot)
     }
 }
 
 impl crate::Application {
     pub(crate) fn local_group(&self, id: &str) -> Result<BotGroup, BotError> {
-        let workspace = self
-            .bot_workspace_key()
-            .ok_or_else(|| BotError::wrong_workspace("open a project first"))?;
         self.bot_store()?
-            .groups(&workspace, Some(id))?
+            .groups(Some(id))?
             .pop()
-            .ok_or_else(|| BotError::not_found("group unavailable in this workspace"))
+            .ok_or_else(|| BotError::not_found("group unavailable"))
+    }
+
+    /// Load a group whose compatibility `sessions` projection is exactly the
+    /// given conversation's member sessions.
+    pub(crate) fn local_group_conversation(
+        &self,
+        group_id: &str,
+        conversation_id: &str,
+    ) -> Result<BotGroup, BotError> {
+        let mut group = self.local_group(group_id)?;
+        let conversation = self
+            .bot_store()?
+            .group_conversation(conversation_id)?
+            .filter(|conversation| conversation.group_id == group_id)
+            .ok_or_else(|| BotError::not_found("group conversation unavailable"))?;
+        group.sessions = conversation.member_sessions.clone();
+        let position = group
+            .conversations
+            .iter()
+            .position(|item| item.id == conversation_id)
+            .unwrap_or(0);
+        if position > 0 {
+            let selected = group.conversations.remove(position);
+            group.conversations.insert(0, selected);
+        }
+        Ok(group)
     }
 
     pub(crate) async fn project_group(&self, group: &mut BotGroup) -> Result<(), BotError> {
         let store = self.bot_store()?;
+        let source_id = self.host_source_id();
+        let (host_workspace, host_kind) = self.host_execution_context();
+        // Only a conversation owned by THIS Host can project live messages,
+        // handoffs and usage from this Host's session database. A global
+        // Group lists other conversations by metadata only, never by reading
+        // another project's transcript.
+        let selected = group.conversations.iter().position(|conversation| {
+            conversation.source_id == source_id
+                && conversation.workspace == host_workspace
+                && conversation.workspace_kind == host_kind
+        });
+        let Some(index) = selected else {
+            group.sessions.clear();
+            group.messages.clear();
+            group.handoffs.clear();
+            group.task_usage.clear();
+            return Ok(());
+        };
+        let conversation = group.conversations.remove(index);
+        group.sessions = conversation.member_sessions.clone();
+        let conversation_id = conversation.id.clone();
+        group.conversations.insert(0, conversation);
         group.messages = self.group_messages(group).await?;
-        group.handoffs = store.handoffs(&group.id)?;
+        group.handoffs = store.handoffs(&group.id, Some(&conversation_id))?;
         let db = self
             .open_database()
             .await
             .map_err(|e| BotError::internal(e.to_string()))?;
-        for task in store.group_tasks(&group.id)? {
+        for task in store.group_tasks(&group.id, Some(&conversation_id))? {
             group.task_usage.push(store.group_usage(&db, &task).await?);
         }
         Ok(())
@@ -662,6 +949,7 @@ pub(crate) struct GroupRoute {
 
 pub(crate) struct Delegation {
     pub group_id: String,
+    pub conversation_id: String,
     pub version: u64,
     pub source: SessionId,
     pub recipient: super::store::BotRecord,
@@ -724,9 +1012,10 @@ impl BotStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stmt = conn.prepare(
                 "SELECT t.id FROM bot_tasks t
-                 LEFT JOIN bot_group_members m ON m.session_id=t.execution_session_id
-                 WHERE t.bot_id=?1 AND ((?2=0 AND m.session_id IS NULL)
-                    OR (?2=1 AND m.session_id=?3 AND m.bot_id=?1 AND m.position>=0))",
+                 LEFT JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id
+                 WHERE t.bot_id=?1 AND ((?2=0 AND cm.session_id IS NULL)
+                    OR (?2=1 AND cm.session_id=?3 AND cm.bot_id=?1
+                       AND cm.conversation_id=(SELECT conversation_id FROM bot_group_conversation_members WHERE session_id=?3)))",
             )?;
             stmt.query_map(params![bot.as_str(), grouped, session.as_str()], |r| {
                 r.get::<_, String>(0).map(BotTaskId::new)
@@ -797,9 +1086,6 @@ impl BotStore {
             let Some(member) = self.get(id)? else {
                 continue;
             };
-            if member.config.workspace != sender.config.workspace {
-                continue;
-            }
             let active = member.lifecycle == BotLifecycle::Active;
             if active
                 && id != &sender.id
@@ -830,7 +1116,11 @@ impl BotStore {
         Ok((roster, route))
     }
 
-    pub(crate) fn handoffs(&self, group_id: &str) -> Result<Vec<BotGroupHandoff>, BotError> {
+    pub(crate) fn handoffs(
+        &self,
+        group_id: &str,
+        conversation_id: Option<&str>,
+    ) -> Result<Vec<BotGroupHandoff>, BotError> {
         let conn = self
             .inner
             .conn
@@ -839,9 +1129,10 @@ impl BotStore {
         let mut stmt = conn.prepare(
             "SELECT w.bot_id,d.recipient,w.task_id,w.id,w.state,w.workspace_base_commit,w.create_request_id,d.group_version
              FROM bot_group_delegations d JOIN bot_workers w ON w.id=d.worker_id
-             WHERE d.group_id=?1 ORDER BY w.created_at DESC,w.id DESC LIMIT 32",
+             WHERE d.group_id=?1 AND (?2 IS NULL OR d.conversation_id=?2)
+             ORDER BY w.created_at DESC,w.id DESC LIMIT 32",
         )?;
-        let mut rows = stmt.query([group_id])?;
+        let mut rows = stmt.query(params![group_id, conversation_id])?;
         let mut items = vec![];
         while let Some(row) = rows.next()? {
             items.push(BotGroupHandoff {
@@ -862,19 +1153,20 @@ impl BotStore {
     pub(crate) fn delegated_worker(
         &self,
         worker: &BotWorkerId,
-    ) -> Result<Option<(String, SessionId, BotId)>, BotError> {
+    ) -> Result<Option<(String, String, SessionId, BotId)>, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.query_row(
-            "SELECT d.group_id,d.source_session,d.recipient,coalesce(d.group_version,1) >= coalesce(s.policy_version,1) AND s.group_id IS NOT NULL
+            "SELECT d.group_id,d.conversation_id,d.source_session,d.recipient,coalesce(d.group_version,1) >= coalesce(s.policy_version,1) AND s.group_id IS NOT NULL
              FROM bot_group_delegations d LEFT JOIN bot_group_settings s ON s.group_id=d.group_id WHERE worker_id=?1",
-            [worker.as_str()], |r|Ok((r.get(0)?,SessionId::new(r.get::<_,String>(1)?),BotId::new(r.get::<_,String>(2)?),r.get::<_,bool>(3)?)))
-            .optional()?.map(|(group,source,target,valid)| {
+            [worker.as_str()], |r|Ok((r.get(0)?,r.get::<_,Option<String>>(1)?,SessionId::new(r.get::<_,String>(2)?),BotId::new(r.get::<_,String>(3)?),r.get::<_,bool>(4)?)))
+            .optional()?.map(|(group,conversation,source,target,valid)| {
                 if !valid { return Err(BotError::blocked("group assignment expired; request a new handoff")); }
-                Ok((group,source,target))
+                let conversation = conversation.ok_or_else(|| BotError::blocked("group assignment has no conversation"))?;
+                Ok((group,conversation,source,target))
             }).transpose()
     }
 
@@ -885,8 +1177,26 @@ impl BotStore {
         sender: &BotId,
         target: &BotId,
     ) -> Result<super::store::BotRecord, BotError> {
+        let member_in_conversation: bool = {
+            let conn = self
+                .inner
+                .conn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            conn.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM bot_group_conversation_members cm
+                    JOIN bot_group_conversations c ON c.id=cm.conversation_id
+                    JOIN bot_group_settings s ON s.group_id=c.group_id
+                    WHERE cm.session_id=?1 AND cm.bot_id=?2 AND c.group_id=?3
+                      AND coalesce(s.dissolved,0)=0
+                      AND (cm.session_id IS NULL OR cm.bot_id IS NOT NULL))",
+                params![source.as_str(), sender.as_str(), group.id],
+                |row| row.get(0),
+            )?
+        };
         if sender == target
-            || group.sessions.get(sender) != Some(source)
+            || !member_in_conversation
             || !can_delegate(group, sender)
             || !group.members.contains(target)
         {
@@ -908,16 +1218,21 @@ impl crate::Application {
         sender: &BotId,
         target: &BotId,
     ) -> Result<(Delegation, String), BotError> {
-        let group = self.local_group(group_id)?;
+        let conversation_id = self
+            .bot_store()?
+            .conversation_for_session(source)?
+            .filter(|(group, _, _)| group == group_id)
+            .map(|(_, conversation, _)| conversation)
+            .ok_or_else(|| BotError::blocked("this group session does not belong to the group"))?;
+        let group = self.local_group_conversation(group_id, &conversation_id)?;
         let recipient = self
             .bot_store()?
             .current_recipient(&group, source, sender, target)?;
-        self.bot_workspace_matches(&recipient)
-            .map_err(BotError::wrong_workspace)?;
         let role = public_role(&group, &recipient);
         Ok((
             Delegation {
                 group_id: group.id,
+                conversation_id,
                 version: group.version,
                 source: source.clone(),
                 recipient,
@@ -935,22 +1250,24 @@ impl Delegation {
         worker: &super::work_store::NewBotWorker,
     ) -> Result<(), BotError> {
         let changed = tx.execute(
-            "INSERT INTO bot_group_delegations(worker_id,group_id,source_session,recipient,group_version)
-             SELECT ?1,g.id,m.session_id,r.bot_id,s.version FROM bot_groups g
+            "INSERT INTO bot_group_delegations(worker_id,group_id,conversation_id,source_session,recipient,group_version)
+             SELECT ?1,g.id,cm.conversation_id,cm.session_id,r.bot_id,s.version FROM bot_groups g
              JOIN bot_group_settings s ON s.group_id=g.id
-             JOIN bot_group_members m ON m.group_id=g.id AND m.position>=0
-             JOIN bot_group_members r ON r.group_id=g.id AND r.position>=0
+             JOIN bot_group_conversations c ON c.id=?9 AND c.group_id=g.id
+             JOIN bot_group_conversation_members cm ON cm.conversation_id=c.id AND cm.bot_id=?6 AND cm.session_id=?5
+             JOIN bot_group_members m ON m.group_id=g.id AND m.bot_id=cm.bot_id AND m.position>=0
+             JOIN bot_group_members r ON r.group_id=g.id AND r.bot_id=?7 AND r.position>=0
              JOIN bots b ON b.id=r.bot_id AND b.lifecycle='active'
              JOIN bots a ON a.id=m.bot_id AND a.lifecycle='active'
-             JOIN bot_tasks t ON t.id=?2 AND t.bot_id=m.bot_id AND t.execution_session_id=m.session_id
-             WHERE g.id=?3 AND s.version=?4 AND s.dissolved=0 AND m.session_id=?5 AND m.bot_id=?6
+             JOIN bot_tasks t ON t.id=?2 AND t.bot_id=m.bot_id AND t.execution_session_id=cm.session_id
+             WHERE g.id=?3 AND s.version=?4 AND s.dissolved=0
                AND r.bot_id=?7 AND b.config_version=?8 AND t.origin_run_id IS NULL
                AND t.cancel_requested=0 AND t.state IN ('planned','working','waiting','needs_user')
                AND NOT EXISTS (SELECT 1 FROM bot_group_delegations old
                    JOIN bot_workers w ON w.id=old.worker_id WHERE w.task_id=t.id
                    AND old.recipient=r.bot_id AND w.state IN ('created','preparing','running','waiting_user'))",
             params![worker.id.as_str(),worker.task_id.as_str(),self.group_id,self.version,
-                self.source.as_str(),worker.bot_id.as_str(),self.recipient.id.as_str(),self.recipient.config_version])?;
+                self.source.as_str(),worker.bot_id.as_str(),self.recipient.id.as_str(),self.recipient.config_version,self.conversation_id])?;
         if changed != 1 {
             return Err(BotError::blocked(
                 "group or task changed, or this member already has an active Worker for the task",
@@ -975,7 +1292,7 @@ mod tests {
         let workspace = home.path().to_str().unwrap();
         let create = |description: &str, mcp: &str| {
             let config = BotConfig {
-                workspace: workspace.into(),
+                default_workspace: Some(workspace.into()),
                 model: None,
                 permission_mode: PermissionProfile::Assisted,
                 allowed_tools: vec!["read".into(), "worker_create".into(), "web_search".into()],
@@ -1002,15 +1319,23 @@ mod tests {
         let open = |other: &BotId| {
             let id = store
                 .create_group(
-                    workspace,
                     &CommandId::generate(),
                     "Review",
                     &[sender.id.clone(), other.clone()],
                 )
                 .unwrap();
+            let conv = store
+                .create_group_conversation(&id, Some(workspace), BotWorkspaceKind::Project, "test")
+                .unwrap();
             let sid = SessionId::generate();
-            store.bind_group_session(&id, &sender.id, &sid).unwrap();
-            store.groups(workspace, Some(&id)).unwrap().pop().unwrap()
+            let creation = CommandId::generate();
+            store
+                .conversation_member_creation_or_reserve(&conv.id, &sender.id)
+                .unwrap();
+            store
+                .bind_group_conversation_session(&conv.id, &sender.id, &sid, "test", &creation)
+                .unwrap();
+            store.groups(Some(&id)).unwrap().pop().unwrap()
         };
         let mut group = open(&target.id);
         let other = open(&outsider.id);
@@ -1042,6 +1367,8 @@ mod tests {
                     name: "Renamed".into(),
                     description: "Global".into(),
                     config: target.config.clone(),
+                    default_workspace_change:
+                        leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep,
                 },
                 "user:local",
             )
@@ -1049,7 +1376,7 @@ mod tests {
         group.mode = BotGroupMode::Leader;
         group.leader = Some(sender.id.clone());
         group.roles.insert(renamed.id.clone(), "Local role".into());
-        store.update_group(&mut group, workspace).unwrap();
+        store.update_group(&mut group).unwrap();
         let (roster, route) = store
             .group_roster(&group, &sender, |name| name == "read")
             .unwrap();
@@ -1072,7 +1399,7 @@ mod tests {
         );
         group.members[1] = outsider.id;
         group.roles.clear();
-        store.update_group(&mut group, workspace).unwrap();
+        store.update_group(&mut group).unwrap();
         assert!(
             store
                 .current_recipient(&group, &group.sessions[&sender.id], &sender.id, &target.id)

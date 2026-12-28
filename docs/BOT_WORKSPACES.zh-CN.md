@@ -1,0 +1,47 @@
+# Bot 跨项目使用
+
+[English](BOT_WORKSPACES.md) · [文档](README.zh-CN.md)
+
+Bot 是长期存在的助手身份（`<home>/bots/bots.db`、`bots/<id>/SOUL.md`、MindSpace principal `bot:<id>`）。项目是一次对话、任务或自动化所选择的执行上下文，而不是 Bot 的归属属性。
+
+## 身份与默认项目
+
+- 创建 Bot 不需要项目。`default_workspace` 只是新会话的可选预选值，不授予项目权限，也不会修改已有会话、任务、Worker、规则或授权；可随时设置、替换或清除。
+- 归档或删除 Bot 会检查所有已知运行时存储中的运行中会话、待处理交互与活动工作。历史记录与用户文件保留，只清除各存储中的 Bot 身份关联。
+- Group 同样拥有全局身份；协作发生在绑定一个项目或无项目上下文的 **GroupConversation** 中，成员会话、消息、任务、委派与预算相互隔离。
+
+## 执行上下文
+
+| 上下文 | 所在 Runtime | 说明 |
+| --- | --- | --- |
+| 项目 | 对应项目的 Host | 创建会话时由显式项目或 Bot 默认项目解析 |
+| 无项目 | 无项目 Host | 一等执行上下文；不回退到 HOME、cwd 或虚假工作区 |
+| Managed 会话工作目录 | 无项目 Host | 用户显式选择基础目录，每个会话独立目录，不成为正式项目 |
+
+已有会话始终按自身持久化上下文恢复。切换项目会创建或恢复该项目的独立会话，不会改写原会话。Desktop 在每个客户端的 Bot 最近会话中记录导航位置；Bot 对话的项目选择器显示真实范围（无项目、项目或会话工作目录），可切换范围、在当前范围新建对话、查看历史或选择本地目录。
+
+## 工具、任务、Worker 与自动化
+
+- 无项目对话只暴露不依赖工作区的工具；文件、Shell、Git、项目 Skills 与项目 MCP 不可用，Full Access 也不例外。Full Access 跳过审批与沙箱限制，但不会凭空创建执行根目录。
+- Task 在创建时固定执行目标（显式项目、已验证绑定会话的上下文，或显式无项目）。Worker 从 Task 目标派生工作区；无项目 Task 在创建 Worker、会话或模型请求之前即明确拒绝。
+- 自动化规则创建时固定执行目标（项目或 `projectless`），复用现有 Scheduler。修改 Bot 默认项目不会改变规则目标或使其授权失效；更换目标需要新规则和新授权。
+
+## 客户端
+
+```bash
+leveler bot create "助手"                        # 默认无项目
+leveler bot create "审查助手" --project /path/to/repo
+leveler bot update "助手" --clear-default-workspace
+leveler bot chat "助手" --no-project
+leveler bot chat "助手" --project /path/to/repo
+leveler bot chat "助手" --managed-base /path/to/base
+leveler bot task create "助手" "思考" --no-project
+leveler bot automation create ... --no-project
+leveler tui --no-workspace                       # TUI 连接无项目 Host
+```
+
+TUI 默认按启动布局连接项目 Host（`--repo` 或当前目录），`--no-workspace` 连接无项目 Host。普通 Coding 会话与项目不受影响。
+
+## 旧数据
+
+工作区解耦之前创建的 Bot 数据库**不会原地迁移**。Runtime 会拒绝对它的 Bot 操作并给出明确诊断，原文件保持不变；普通 Chat、项目与会话仍可使用。请使用新的隔离 `LEVELER_HOME` 使用新 Bot 模型。

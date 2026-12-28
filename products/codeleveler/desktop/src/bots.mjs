@@ -5,6 +5,7 @@ import { iconNode, toast, confirmDialog, trapTab } from './ui.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
+import { workspaceLabel } from './presentation.mjs';
 import {
   suggestedBotName, createBotInput, createBotDialog, editorHtml, settingsFor,
   configUpdate, discoverEditor, handleCapabilityInput,
@@ -201,21 +202,21 @@ async function load({ silent = false } = {}) {
       return;
     }
     const bot_ref = selected?.id;
-    const [definitions, history] = state.view === 'automations' && selected?.accessible_here
+    const [definitions, history] = state.view === 'automations' && selected
       ? await Promise.all([call({ type: 'automation_list', bot_ref }), call({ type: 'automation_runs', bot_ref, limit: 50 })])
       : [];
     if (token !== snapshot) return;
     const rules = definitions?.automations || [], runs = history?.runs || [];
     setState({ bots, rules, runs, selectedBot: selected?.id, loading: false, disconnected: false, error: null,
-      notice: selected && !selected.accessible_here ? ui('请在该 Bot 所属的工作区打开项目后再管理任务和自动化。', 'Open the Bot workspace to manage tasks and automations.') : null });
+      notice: null });
     if (selected) {
       const m = state.modal;
       if (m?.type === 'new-rule' && m.grantVersion != null &&
-        (m.botId !== selected.id || m.grantVersion !== selected.config_version || !selected.accessible_here)) {
+        (m.botId !== selected.id || m.grantVersion !== selected.config_version)) {
         invalidateGrant(m);
       }
       refreshSettings(selected);
-      if (state.view === 'settings' && selected.accessible_here
+      if (state.view === 'settings'
         && (!state.catalogRequest || state.catalogWorkspace !== state.settings.workspace)) {
         loadCatalog();
       }
@@ -299,9 +300,8 @@ function paint(silent = false) {
     if (node) node.scrollTop = top;
   }
   const selected = selectedBot();
-  if (selected && (!selected.accessible_here || selected.lifecycle !== 'active')) {
-    const blocked = ['chat-bot', 'rule-trigger'];
-    if (!selected.accessible_here) blocked.push('new-rule');
+  if (selected && selected.lifecycle !== 'active') {
+    const blocked = ['chat-bot', 'new-rule', 'rule-trigger'];
     for (const button of host.querySelectorAll('[data-bot-act]')) {
       if (blocked.includes(button.dataset.botAct)) button.disabled = true;
     }
@@ -347,14 +347,19 @@ function botMainHtml(bot) {
 
 
 function historyHtml(bot) {
-  const sessions = bot.sessions.filter(s => !ctx.isGroupSession(s.session_id));
+  const sessions = bot.sessions
+    .filter(s => !s.worker_id && !ctx.isGroupSession(s.session_id))
+    .filter((s, index, all) => all.findIndex(other => other.session_id === s.session_id && other.source_id === s.source_id) === index);
+  const context = s => s.workspace_kind === 'managed'
+    ? ui('会话工作目录', 'Session folder')
+    : s.workspace ? workspaceLabel(s.workspace) : ui('无项目', 'No project');
   const list = sessions.map(s => {
-    const title = s.worker_id ? s.worker_title : botSessionTitle(s.title || s.goal, ui('zh', 'en'));
-    return `<div class="bot-history-line"><button class="bot-row" data-bot-act="open-session" data-session="${esc(s.session_id)}">
-      ${iconNode(s.worker_id ? 'terminal' : 'chat', { size: 15 }).outerHTML}
+    const title = botSessionTitle(s.title || s.goal, ui('zh', 'en'));
+    return `<div class="bot-history-line"><button class="bot-row" data-bot-act="open-session" data-session="${esc(s.session_id)}" data-source="${esc(s.source_id || '')}" data-workspace="${esc(s.workspace || '')}" data-kind="${esc(s.workspace_kind || '')}" data-bot="${esc(bot.id)}">
+      ${iconNode('chat', { size: 15 }).outerHTML}
       <span class="bot-row-body"><strong>${esc(title || ui('Bot 对话', 'Bot conversation'))}</strong>
-      <small>${s.worker_id ? ui('执行记录 · ', 'Worker · ') : ''}${esc(runtimeLabel(s.runtime_state))} · ${esc(fmtTime(s.updated_at))}</small></span></button>
-      <button class="button secondary small" data-bot-act="archive-session" data-session="${esc(s.session_id)}" data-archived="${!!s.archived}">${esc(s.archived ? ui('取消归档', 'Restore') : ui('归档', 'Archive'))}</button></div>`;
+      <small>${esc(context(s))} · ${esc(runtimeLabel(s.runtime_state))} · ${esc(fmtTime(s.updated_at))}</small></span></button>
+      <button class="button secondary small" data-bot-act="archive-session" data-session="${esc(s.session_id)}" data-source="${esc(s.source_id || '')}" data-archived="${!!s.archived}">${esc(s.archived ? ui('取消归档', 'Restore') : ui('归档', 'Archive'))}</button></div>`;
   }).join('');
   return `<div class="bot-pane"><div class="bot-pane-head"><h3>${esc(ui('历史会话', 'Conversations'))}</h3>
     <button class="button secondary" data-bot-act="chat-bot" data-new="1" data-id="${esc(bot.id)}">${esc(ui('新建会话', 'New conversation'))}</button></div>
@@ -366,7 +371,7 @@ function automationsHtml(bot) {
   const rules = state.rules; const runs = state.runs || [];
   const selected = state.ruleId ? rules.find(r => r.id === state.ruleId) : rules[0];
   return `<div class="bot-pane"><div class="bot-pane-head"><div><h3>${esc(ui('自动化', 'Automations'))}</h3><p>${esc(ui('管理触发条件、授权和运行记录。', 'Manage triggers, grants and run history.'))}</p></div><button class="button primary" data-bot-act="new-rule" data-id="${esc(bot.id)}">+ ${esc(ui('新建自动化', 'New automation'))}</button></div>
-    <div class="bot-task-grid"><div class="bot-task-list">${rules.length ? rules.map(r => { const st = ruleState(r); return `<div class="bot-rule-row ${selected?.id === r.id ? 'active' : ''}"><button class="bot-toggle ${r.enabled ? 'on' : ''}" data-bot-act="rule-toggle" data-id="${esc(r.id)}" aria-label="${esc(ui('启停规则', 'Toggle rule'))}"></button><button class="bot-rule-main" data-bot-act="open-rule" data-id="${esc(r.id)}"><strong>${esc(r.name)} ${badge(st)}</strong><small>${esc(triggerLabel(r.trigger))}${r.next_run_at ? ` · ${esc(ui('下一次', 'Next'))} ${esc(fmtTime(r.next_run_at))}` : ''}</small></button></div>`; }).join('') : `<div class="bot-empty"><strong>${esc(ui('还没有自动化', 'No automations yet'))}</strong><p>${esc(ui('例如：每天 9 点检查未完成工作并整理简报。', 'Example: every day at 9:00 review unfinished work.'))}</p></div>`}</div>
+    <div class="bot-task-grid"><div class="bot-task-list">${rules.length ? rules.map(r => { const st = ruleState(r); return `<div class="bot-rule-row ${selected?.id === r.id ? 'active' : ''}"><button class="bot-toggle ${r.enabled ? 'on' : ''}" data-bot-act="rule-toggle" data-id="${esc(r.id)}" aria-label="${esc(ui('启停规则', 'Toggle rule'))}"></button><button class="bot-rule-main" data-bot-act="open-rule" data-id="${esc(r.id)}"><strong>${esc(r.name)} ${badge(st)}</strong><small>${esc(triggerLabel(r.trigger))} · ${esc(r.target?.kind === 'projectless' ? ui('无项目', 'No project') : workspaceLabel(r.target?.path || ''))}${r.next_run_at ? ` · ${esc(ui('下一次', 'Next'))} ${esc(fmtTime(r.next_run_at))}` : ''}</small></button></div>`; }).join('') : `<div class="bot-empty"><strong>${esc(ui('还没有自动化', 'No automations yet'))}</strong><p>${esc(ui('例如：每天 9 点检查未完成工作并整理简报。', 'Example: every day at 9:00 review unfinished work.'))}</p></div>`}</div>
     <div class="bot-detail">${selected ? ruleDetailHtml(bot, selected, runs.filter(r => r.automation_id === selected.id)) : ''}</div></div></div>`;
 }
 function ruleVersions(bot, rule) {
@@ -379,8 +384,12 @@ function ruleVersions(bot, rule) {
 function ruleScopeHtml(bot, rule) {
   const c = bot.config;
   const knowledge = paths => paths?.map(path => path === '*' ? ui('整个知识空间', 'Entire MindSpace') : path);
+  const targetText = rule?.target
+    ? (rule.target.kind === 'projectless' ? ui('无项目', 'No project') : rule.target.path)
+    : null;
   const rows = [
-    [ui('工作区', 'Workspace'), c.workspace],
+    [ui('默认项目（仅预选）', 'Default project (preselect only)'), c.default_workspace || ui('无项目', 'No project')],
+    ...(targetText ? [[ui('执行目标', 'Execution target'), targetText]] : []),
     [ui('权限', 'Permission'), permLabel(c.permission_mode)],
     [ui('模型', 'Model'), c.model ? c.model.model + ' · ' + c.model.provider : ui('跟随默认模型', 'Use default model')],
     [ui('工具', 'Tools'), c.allowed_tools],
@@ -435,14 +444,14 @@ function needsHtml() {
   const index = attentionIndex(state.bots);
   const owner = state.attentionOwner;
   const rows = owner ? index.rows.filter(n => n.owner === owner) : index.rows;
-  const names = new Map(state.bots.filter(b => b.accessible_here).map(b => [b.id, entryName(b)]));
+  const names = new Map(state.bots.map(b => [b.id, entryName(b)]));
   const groupName = id => ctx.groupName?.(id) || ui('群组', 'Group');
   const title = id => names.get(id) || groupName(id);
   const options = [...index.counts.keys()];
   if (owner && !options.includes(owner)) options.push(owner);
   const filter = options.length > 1 || owner ? select('attentionOwner', ui('查看范围', 'Show'),
     [['', ui('全部', 'All')], ...options.map(id => [id, title(id)])], owner || '') : '';
-  const history = owner ? [] : state.bots.filter(b => b.accessible_here)
+  const history = owner ? [] : state.bots
     .flatMap(bot => (bot.pending || []).filter(n => n.state !== 'pending').map(n => ({ ...n, bot })));
   const unavailable = !index.complete || state.disconnected || state.error;
   return `<div class="bot-pane"><div class="bot-pane-head">
@@ -452,18 +461,20 @@ function needsHtml() {
       const member = n.group_id ? names.get(n.member_id || n.bot.id) || ui('已移除成员', 'Removed member') : null;
       const reason = attentionLabels[n.kind] ? ui(...attentionLabels[n.kind]) : needKind(n.kind);
       const summary = attentionText(n.summary) || reason;
-      const detail = [...new Set([title(n.owner), member, n.bot.config.workspace.split(/[\\/]/).pop(),
+      const itemContext = n.workspace_kind === 'managed' ? ui('会话工作目录', 'Session folder')
+        : n.workspace ? workspaceLabel(n.workspace) : ui('无项目', 'No project');
+      const detail = [...new Set([title(n.owner), member, itemContext,
         attentionText(n.task_title), attentionText(n.worker_title), reason, fmtTime(n.created_at)])].filter(value => value && value !== summary).join(' · ');
       const rule = n.kind === 'grant' || n.kind === 'automation_budget';
       const action = n.session_id ? 'open-session' : rule ? 'select-bot-rule' : 'select-bot-task';
       const destination = n.kind === 'clarification' ? ui('回答问题', 'Answer')
         : n.kind === 'approval' ? ui('查看并处理', 'Review request')
         : n.kind === 'grant' ? ui('查看授权', 'Review grant') : ui('查看', 'Review');
-      const route = `data-bot="${esc(n.bot.id)}" data-id="${esc(rule ? n.automation_id : n.task_id)}" data-worker="${esc(n.worker_id)}" data-group="${esc(n.group_id)}"`;
+      const route = `data-bot="${esc(n.bot.id)}" data-id="${esc(rule ? n.automation_id : n.task_id)}" data-worker="${esc(n.worker_id || '')}" data-group="${esc(n.group_id || '')}" data-member="${esc(n.member_id || '')}" data-conversation="${esc(n.conversation_id || '')}" data-kind="${esc(n.workspace_kind || '')}" data-source="${esc(n.source_id || '')}" data-workspace="${esc(n.workspace || '')}"`;
       return `<div class="bot-need-row"><div class="bot-row-icon warn">!</div>
         <div class="bot-row-body"><strong>${esc(summary)}</strong><small>${esc(detail)}</small></div>
-        ${n.session_id && n.task_id ? `<button class="button secondary small" data-bot-act="select-bot-task" ${route}>${esc(ui('查看任务', 'View task'))}</button>` : ''}
-        <button class="button secondary small" data-bot-act="${action}" ${route} data-session="${esc(n.session_id)}">${esc(destination)}</button></div>`;
+        ${n.session_id && n.task_id ? `<button class="button secondary small" data-bot-act="select-bot-task" ${route} data-session="${esc(n.session_id || '')}">${esc(ui('查看任务', 'View task'))}</button>` : ''}
+        <button class="button secondary small" data-bot-act="${action}" ${route} data-session="${esc(n.session_id || '')}">${esc(destination)}</button></div>`;
     }).join('')}
     ${!rows.length && !unavailable ? `<p class="bot-muted">${esc(ui('暂无待处理事项。', 'Nothing needs your attention.'))}</p>` : ''}
     ${history.length ? `<section><h4>${esc(ui('历史记录', 'History'))}</h4>${history.map(n => `<div class="bot-need-row"><span class="bot-row-body">${esc(entryName(n.bot))} · ${esc(attentionText(n.summary) || needKind(n.kind))}</span>${badge(needState(n.state))}</div>`).join('')}</section>` : ''}
@@ -544,7 +555,7 @@ async function verifyGrantScope(botId, version, modal) {
   // Keep the preflight for older Hosts. Always send the version reviewed
   // by the user for the Host's atomic check at grant time.
   const { bot } = await call({ type: 'get', bot_ref: botId });
-  const matches = b => b?.id === botId && b.accessible_here && b.config_version === version;
+  const matches = b => b?.id === botId && b.config_version === version;
   if (Number.isSafeInteger(version) && matches(bot) && matches(selectedBot()) && !state.disconnected && !state.error
     && (!modal || (modal === state.modal && modal.grantVersion === version))) {
     return { expected_bot_version: version, grant_unattended: true, allow_external_side_effects: true };
@@ -562,6 +573,10 @@ function modalHtml() {
     <div class="bot-field"><label>${esc(ui('名称', 'Name'))}</label><input data-bot-field="ruleName" value="${esc(m.name || '')}" autofocus></div>
     <div class="bot-field"><label>${esc(ui('任务指令', 'Instruction'))}</label><textarea rows="3" data-bot-field="rulePrompt">${esc(m.prompt || '')}</textarea></div>
     <strong>${esc(entryName(selectedBot()))}</strong>
+    ${m.rule ? `<div class="bot-field"><label>${esc(ui('执行目标（创建后固定）', 'Execution target (fixed after creation)'))}</label><b>${esc(m.rule.target?.kind === 'projectless' ? ui('无项目', 'No project') : (m.rule.target?.path || ''))}</b></div>` : `<div class="bot-field"><label>${esc(ui('执行范围（必选，创建后固定）', 'Execution target (required, fixed after creation)'))}</label>
+      <select data-bot-field="ruleTargetKind"><option value="projectless" ${m.targetKind === 'project' ? '' : 'selected'}>${esc(ui('无项目', 'No project'))}</option><option value="project" ${m.targetKind === 'project' ? 'selected' : ''}>${esc(ui('指定项目', 'Project'))}</option></select>
+      <input data-bot-field="ruleTargetPath" value="${esc(m.targetPath || '')}" placeholder="${esc(ui('项目绝对路径（仅项目范围必填）', 'Absolute project path (project target only)'))}">
+      <small>${esc(ui('默认项目仅用于预选，可在提交前修改；提交后规则目标独立保存，不再随 Bot 默认项目变化。', 'The default project only preselects this value and can be changed before submission. Rule targets are fixed afterwards.'))}</small></div>`}
     ${ruleFields(m)}
     <div class="bot-field"><label class="bot-check-line"><input type="checkbox" data-bot-field="ruleTask" ${m.createTask ? 'checked' : ''}> ${esc(ui('每次运行创建一个任务', 'Create a task for each run'))}</label></div>
     ${m.kind !== 'event' && m.grantChanged ? `<p class="bot-error warn" role="alert">${esc(ui('Bot 范围已变化，原授权已清除。请检查新范围并重新勾选。', 'Bot scope changed. Previous selections were cleared. Review the new scope and grant access again.'))}</p>` : ''}
@@ -569,11 +584,11 @@ function modalHtml() {
     <div class="bot-actions"><button class="button primary" data-bot-act="create-rule" data-id="${esc(m.botId)}">${esc(m.rule ? ui('保存修改', 'Save changes') : ui('创建自动化', 'Create automation'))}</button></div></div></div>`;
   if (m.type === 'run') { const run = m.run; if (!run) return ''; return `<div class="bot-modal-backdrop"><div class="bot-modal"><div class="bot-modal-head"><h3>${esc(ui('运行详情', 'Run details'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('关闭', 'Close'))}</button></div>
     <div class="bot-inline">${runBadge(run)}<span>${esc(sourceLabel(run.source?.kind))}</span><span>${esc(fmtTime(run.created_at))}</span></div>
-    <div class="bot-kv"><span>${esc(ui('任务', 'Task'))}</span><b>${run.task_id ? `<button class="button secondary small" data-bot-act="open-task" data-id="${esc(run.task_id)}">${esc(ui('查看任务', 'View task'))}</button>` : esc(ui('未创建任务', 'No task'))}</b>${run.usage ? `<span>${esc(ui('已观测用量', 'Observed usage'))}</span><b>${run.usage.requests} req · ${Number(run.usage.input_tokens + run.usage.output_tokens + (run.usage.estimated_tokens || 0)).toLocaleString()} tokens${(run.usage.unmeasured_requests || 0) + (run.usage.unknown_requests || 0) > 0 ? ` · ${esc(ui('用量不完整', 'usage incomplete'))}` : ''}</b>` : ''}</div>
+    <div class="bot-kv"><span>${esc(ui('任务', 'Task'))}</span><b>${run.task_id ? `<button class="button secondary small" data-bot-act="open-task" data-id="${esc(run.task_id)}" data-bot="${esc(selectedBot()?.id || '')}" data-workspace="${esc(run.target?.kind === 'project' ? (run.target.path || '') : '')}" data-kind="${esc(run.target?.kind === 'projectless' ? 'projectless' : 'project')}" data-source="${esc(run.session_source || '')}">${esc(ui('查看任务', 'View task'))}</button>` : esc(ui('未创建任务', 'No task'))}</b>${run.usage ? `<span>${esc(ui('已观测用量', 'Observed usage'))}</span><b>${run.usage.requests} req · ${Number(run.usage.input_tokens + run.usage.output_tokens + (run.usage.estimated_tokens || 0)).toLocaleString()} tokens${(run.usage.unmeasured_requests || 0) + (run.usage.unknown_requests || 0) > 0 ? ` · ${esc(ui('用量不完整', 'usage incomplete'))}` : ''}</b>` : ''}</div>
     ${run.budget ? `<p class="bot-muted">${esc(ui('本次预算', 'Run budget'))} · ${run.budget.max_model_requests} req · ${run.budget.max_model_tokens} tokens · ${run.budget.max_duration_secs}s</p>${budgetNote()}` : ''}
     <p class="bot-prose">${esc(run.error || (budgetStop(run) ? ui('运行已停止，请检查预算和用量。', 'Run stopped. Review the budget and usage.') : run.reason || run.summary || ''))}</p>
     ${run.cancel_requested && !run.finished_at ? `<p class="bot-muted">${esc(ui('已请求取消，等待结算。', 'Cancellation requested. Waiting for settlement.'))}</p>` : ''}
-    <div class="bot-actions">${!run.cancel_requested && ['queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'].includes(run.state) ? `<button class="button danger" data-bot-act="run-cancel" data-id="${esc(run.id)}">${esc(ui('取消运行', 'Cancel run'))}</button>` : ''}${run.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(run.session_id)}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}</div></div></div>`; }
+    <div class="bot-actions">${!run.cancel_requested && ['queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'].includes(run.state) ? `<button class="button danger" data-bot-act="run-cancel" data-id="${esc(run.id)}">${esc(ui('取消运行', 'Cancel run'))}</button>` : ''}${run.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(run.session_id)}" data-source="${esc(run.session_source || '')}" data-workspace="${esc(run.target?.kind === 'project' ? (run.target.path || '') : '')}" data-kind="${esc(run.target?.kind === 'projectless' ? 'projectless' : 'project')}" data-bot="${esc(selectedBot()?.id || '')}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}</div></div></div>`; }
   return '';
 }
 function modalError(error) { toast(error.message || String(error), { tone: 'error', holdMs: 4500 }); }
@@ -607,9 +622,18 @@ async function openSession(bot, sessionId, options = {}) {
   // The file bridge is rooted in the parent repository. Never open a
   // same-named parent file for an isolated Worker deliverable.
   const diff = options.diff === '1';
-  await ctx.openSession(sessionId, bot.config.workspace, {
-    label, view, diff, preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
+  const sessionView = bot.sessions?.find(s => s.session_id === sessionId && (!options.source || s.source_id === options.source))
+    || bot.sessions?.find(s => s.session_id === sessionId);
+  const workspace = options.workspace !== undefined
+    ? (options.workspace || null)
+    : (sessionView?.workspace ?? bot.config.default_workspace ?? null);
+  const source = options.source || sessionView?.source_id;
+  const kind = options.kind || sessionView?.workspace_kind || (workspace ? 'project' : 'projectless');
+  const opened = await ctx.openSession(sessionId, workspace, {
+    label, view, diff, source, kind,
+    preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
   });
+  if (opened) ctx.recordBotContext?.(bot.id, sessionId, workspace, kind, source);
 }
 
 async function act(name, data, anchor) {
@@ -620,7 +644,19 @@ async function act(name, data, anchor) {
     if (name === 'refresh') { await subscribe(); await load(); return; }
     if (name === 'close-bots') { ctx.close(); return; }
     if (name === 'select-bot-task' || name === 'open-task' || (name === 'view' && data.view === 'tasks')) {
-      await ctx.openTasks({ selectedBot: data.bot || bot.id, taskId: data.id, workerId: data.worker, groupId: data.group || undefined });
+      const route = { selectedBot: data.bot || bot.id, taskId: data.id, workerId: data.worker || undefined, groupId: data.group || undefined };
+      if (Object.hasOwn(data, 'workspace')) {
+        route.workspace = data.workspace || null;
+        route.workspaceKind = data.kind || undefined;
+        route.source = data.source || undefined;
+        route.conversationId = data.conversation || undefined;
+        route.member = data.member || undefined;
+        route.sessionId = data.session || undefined;
+      }
+      if (route.workspace !== undefined && ctx.routeTarget) {
+        await ctx.routeTarget(route.workspace, route.workspaceKind);
+      }
+      await ctx.openTasks(route);
       return;
     }
     if (name === 'view') {
@@ -632,13 +668,29 @@ async function act(name, data, anchor) {
       setState({ view: 'automations', ruleId: data.id });
       await load(); return;
     }
-    if (name === 'new-bot') { setState({ modal: { type: 'new-bot', workspace: ctx.workspace() || '' } }); paint(); return; }
+    if (name === 'new-bot') {
+      setState({ modal: { type: 'new-bot', workspace: state.transfer?.workspace || '' } });
+      paint(); return;
+    }
     if (name === 'close-modal') { closeModal(); return; }
     if (name === 'suggest-role') {
       const description = formNode('newDescription');
       description.value = data.value;
       readDraft({ target: description, type: 'input' });
       description.focus();
+      return;
+    }
+    if (name === 'choose-bot-recent') {
+      ctx.pickRecentProject?.(anchor, folder => {
+        if (!folder || page !== generation) return;
+        if (state.modal) state.modal.workspace = folder.path;
+        else if (state.settings) {
+          state.settings.workspace = folder.path;
+          state.configDirty = true;
+          loadCatalog();
+        }
+        paint();
+      });
       return;
     }
     if (name === 'choose-bot-folder') {
@@ -651,6 +703,16 @@ async function act(name, data, anchor) {
         loadCatalog();
       }
       paint(); return;
+    }
+    if (name === 'clear-bot-default-workspace') {
+      if (state.modal) state.modal.workspace = '';
+      else if (state.settings) {
+        state.settings.workspace = '';
+        state.configDirty = true;
+        loadCatalog();
+        paint();
+      }
+      return;
     }
     if (name === 'bot-model' || name === 'bot-permission') {
       const key = name === 'bot-model' ? 'model' : 'permission';
@@ -671,8 +733,7 @@ async function act(name, data, anchor) {
     if (name === 'create-bot') {
       const m = state.modal;
       if (!m.created) {
-        if (!m.workspace) throw new Error(ui('请先选择项目。', 'Choose a project first.'));
-        const create = createBotInput(m.draft || {}, m.workspace, ui('zh', 'en'));
+        const create = createBotInput(m.draft || {}, m.workspace || '', ui('zh', 'en'));
         await verifyEditorText(create.name + '\n' + create.description);
         const response = await call({ type: 'create', request_id: crypto.randomUUID(), create });
         m.created = response.bot;
@@ -687,15 +748,25 @@ async function act(name, data, anchor) {
       return;
     }
     if (name === 'chat-bot') {
-      const response = await call({ type: 'open_chat', bot_ref: data.id, session_id: null, new_session: data.new === '1', request_id: crypto.randomUUID() });
-      await openSession(bot, response.session_id); return;
+      // Navigation goes through the shared Bot route so the connected Runtime
+      // is the one serving this Bot's default placement.
+      await ctx.openCreated(bot, { newSession: data.new === '1' });
+      return;
     }
     if (name === 'archive-session') {
-      await ctx.archiveSession(data.session, data.archived === 'true');
+      await ctx.archiveSession(data.session, data.archived === 'true', data.source || undefined);
       if (page === generation) await load();
       return;
     }
-    if (name === 'open-session') { await openSession(data.bot ? state.bots.find(b => b.id === data.bot) : bot, data.session, data); return; }
+    if (name === 'open-session') {
+      await openSession(data.bot ? state.bots.find(b => b.id === data.bot) : bot, data.session, {
+        ...data,
+        source: data.source || undefined,
+        kind: data.kind || undefined,
+        workspace: Object.hasOwn(data, 'workspace') ? (data.workspace || null) : undefined,
+      });
+      return;
+    }
     if (name === 'pause-bot') {
       const target = state.bots.find(b => b.id === data.id);
       const ok = await confirmDialog({ title: ui('暂停这个 Bot？', 'Pause this Bot?'), body: ui(`暂停“${target?.name || ''}”会阻止新对话、任务派发和自动化触发。已运行的 Worker 默认保留。`, `Pausing “${target?.name || ''}” blocks new chats, dispatch and triggers. Running Workers stay active.`), confirm: ui('暂停 Bot', 'Pause Bot') });
@@ -706,7 +777,13 @@ async function act(name, data, anchor) {
     if (name === 'new-rule' || name === 'edit-rule') {
       const rule = name === 'edit-rule' ? state.rules.find(r => r.id === data.id) : null;
       const kind = rule?.trigger?.trigger?.kind || rule?.trigger?.kind || 'daily';
-      setState({ modal: { type: 'new-rule', rule, botId: bot.id, kind, name: rule?.name, prompt: rule?.prompt, createTask: rule?.create_task ?? true } });
+      const defaultTarget = bot.config.default_workspace || '';
+      setState({ modal: {
+        type: 'new-rule', rule, botId: bot.id, kind, name: rule?.name, prompt: rule?.prompt,
+        createTask: rule?.create_task ?? true,
+        targetKind: rule?.target?.kind || (defaultTarget ? 'project' : 'projectless'),
+        targetPath: rule?.target?.path || defaultTarget,
+      } });
       paint(); return;
     }
     if (name === 'create-rule') {
@@ -727,9 +804,20 @@ async function act(name, data, anchor) {
         Object.assign(fields, await verifyGrantScope(m.botId, m.grantVersion, m));
         if (!checked('ruleGrant') || !checked('ruleExternal')) return;
       }
+      let target;
+      if (!m.rule) {
+        const kind = input('ruleTargetKind') || 'projectless';
+        if (kind === 'project') {
+          const path = input('ruleTargetPath').trim();
+          if (!path) throw new Error(ui('请填写项目执行目标路径。', 'Enter the project target path.'));
+          target = { kind: 'project', path };
+        } else {
+          target = { kind: 'projectless' };
+        }
+      }
       const response = await call(m.rule
         ? { type: 'automation_update', bot_ref: m.botId, automation_id: m.rule.id, expected_version: m.rule.version, update: fields }
-        : { type: 'automation_create', bot_ref: m.botId, request_id: crypto.randomUUID(), create: { ...fields, description: '', enabled: true } });
+        : { type: 'automation_create', bot_ref: m.botId, request_id: crypto.randomUUID(), create: { ...fields, target, description: '', enabled: true } });
       setState({ modal: null, ruleId: response.automation?.id || state.ruleId });
       await load(); toast(ui('自动化已保存', 'Automation saved'), { tone: 'success' }); return;
     }
@@ -756,6 +844,8 @@ async function act(name, data, anchor) {
     }
     if (name === 'rule-trigger') {
       const rule = (state.rules || []).find(r => r.id === data.id);
+      if (!rule?.target) throw new Error(ui('规则缺少固定执行目标。', 'Rule has no fixed execution target.'));
+      if (ctx.routeTarget) await ctx.routeTarget(rule.target.kind === 'project' ? rule.target.path : null, rule.target.kind);
       const response = await call({ type: 'automation_trigger', bot_ref: bot.id, automation_id: rule.id, request_id: crypto.randomUUID(), origin: { kind: 'manual' } });
       setState({ modal: { type: 'run', run: response.run } }); paint(false); return;
     }
@@ -765,6 +855,9 @@ async function act(name, data, anchor) {
     }
     if (name === 'run-cancel') {
       const run = state.modal?.run; if (!await confirmDialog({ title: ui('取消这次运行？', 'Cancel this run?'), body: ui('运行会收到取消请求；只有真实终态结算后才显示已取消。', 'The run receives a cancel request; Cancelled appears only after real settlement.'), confirm: ui('取消运行', 'Cancel run'), danger: true })) return;
+      if (run?.target && ctx.routeTarget) {
+        await ctx.routeTarget(run.target.kind === 'project' ? run.target.path : null, run.target.kind);
+      }
       await call({ type: 'automation_cancel_run', bot_ref: bot.id, run_id: run.id, request_id: crypto.randomUUID(), reason: 'cancelled from Desktop' });
       setState({ modal: null }); await load(); return;
     }
@@ -969,7 +1062,7 @@ export function createBotsPage(context) {
       paint();
       await subscribe();
       if (page === generation) await load();
-      if (page === generation && route.lifecycleAction && selectedBot()?.accessible_here) {
+      if (page === generation && route.lifecycleAction && selectedBot()) {
         await act(route.lifecycleAction, { id: route.selectedBot });
       }
     },

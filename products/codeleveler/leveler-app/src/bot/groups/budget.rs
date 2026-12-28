@@ -102,7 +102,10 @@ impl BotStore {
             "SELECT m.position>=0 AND coalesce(s.dissolved,0)=0 AND t.cancel_requested=0
              AND t.group_exhausted_at IS NULL AND t.state IN ('planned','working','waiting','needs_user')
              AND t.bot_id=m.bot_id
-             FROM bot_tasks t JOIN bot_group_members m ON t.execution_session_id=m.session_id
+             FROM bot_tasks t
+             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id AND t.bot_id=cm.bot_id
+             JOIN bot_group_conversations c ON c.id=cm.conversation_id
+             JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
              LEFT JOIN bot_group_settings s ON s.group_id=m.group_id WHERE t.id=?1",
             [task.as_str()], |r| r.get::<_,bool>(0)).optional()?;
         match valid {
@@ -155,18 +158,27 @@ impl BotStore {
         Ok(())
     }
 
-    pub(crate) fn group_tasks(&self, group: &str) -> Result<Vec<BotTaskId>, BotError> {
+    pub(crate) fn group_tasks(
+        &self,
+        group: &str,
+        conversation_id: Option<&str>,
+    ) -> Result<Vec<BotTaskId>, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt=conn.prepare(
-            "SELECT t.id FROM bot_tasks t JOIN bot_group_members m ON m.session_id=t.execution_session_id
-             WHERE m.group_id=?1 AND m.bot_id=t.bot_id AND m.position>=0 AND t.origin_run_id IS NULL
+            "SELECT DISTINCT t.id FROM bot_tasks t
+             JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.bot_id=t.bot_id
+             JOIN bot_group_conversations c ON c.id=cm.conversation_id
+             JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
+             WHERE c.group_id=?1 AND (?2 IS NULL OR c.id=?2) AND m.position>=0 AND t.origin_run_id IS NULL
              ORDER BY t.updated_at DESC,t.id DESC LIMIT 32")?;
         Ok(stmt
-            .query_map([group], |r| r.get::<_, String>(0).map(BotTaskId::new))?
+            .query_map(params![group, conversation_id], |r| {
+                r.get::<_, String>(0).map(BotTaskId::new)
+            })?
             .collect::<Result<_, _>>()?)
     }
 
@@ -252,10 +264,14 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.execute("INSERT INTO bot_group_task_turns(session_id,turn_id,task_id)
-             SELECT ?1,?2,t.id FROM bot_tasks t JOIN bot_group_members m ON t.execution_session_id=m.session_id
-             WHERE t.id=?3 AND m.session_id=?1 AND m.bot_id=t.bot_id AND t.origin_run_id IS NULL
-             ON CONFLICT(session_id,turn_id) DO NOTHING",params![session.as_str(),turn,task.as_str()])?;
+        conn.execute(
+            "INSERT INTO bot_group_task_turns(session_id,turn_id,task_id)
+             SELECT ?1,?2,t.id FROM bot_tasks t
+             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id
+             WHERE t.id=?3 AND cm.session_id=?1 AND cm.bot_id=t.bot_id AND t.origin_run_id IS NULL
+             ON CONFLICT(session_id,turn_id) DO NOTHING",
+            params![session.as_str(), turn, task.as_str()],
+        )?;
         Ok(())
     }
 
@@ -370,7 +386,10 @@ impl BotStore {
             "UPDATE bot_tasks SET group_budget_json=?2, version=version+1, \
              host_projection_base=NULL, updated_at=?3 WHERE id=?1 AND version=?4 \
              AND origin_run_id IS NULL AND execution_session_id IN \
-             (SELECT m.session_id FROM bot_group_members m JOIN bot_tasks t ON t.bot_id=m.bot_id \
+             (SELECT cm.session_id FROM bot_group_conversation_members cm \
+              JOIN bot_group_conversations c ON c.id=cm.conversation_id \
+              JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
+              JOIN bot_tasks t ON t.bot_id=cm.bot_id \
               WHERE t.id=?1 AND m.position>=0)",
             params![task.as_str(), budget_json, now, expected_version as i64],
         )?;
@@ -410,7 +429,8 @@ impl BotStore {
             let (source, raw_budget, created_at, started_at, ended, exhausted) = conn.query_row(
                 "SELECT m.session_id,t.group_budget_json,t.created_at,t.started_at,
                   coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL
-                 FROM bot_tasks t JOIN bot_group_members m ON t.execution_session_id=m.session_id
+                 FROM bot_tasks t
+                 JOIN bot_group_conversation_members m ON t.execution_session_id=m.session_id
                  WHERE t.id=?1 AND t.bot_id=m.bot_id AND t.origin_run_id IS NULL",
                 [task.as_str()],
                 |r| {

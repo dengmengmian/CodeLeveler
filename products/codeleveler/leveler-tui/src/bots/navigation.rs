@@ -85,7 +85,7 @@ fn can_group(state: &AppState) -> bool {
         .bots
         .list
         .iter()
-        .filter(|b| b.accessible_here && b.lifecycle == BotLifecycle::Active)
+        .filter(|b| b.lifecycle == BotLifecycle::Active)
         .take(2)
         .count()
         == 2

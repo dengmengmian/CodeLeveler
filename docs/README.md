@@ -18,6 +18,7 @@
 | Run a read-only review | [Review](USAGE.md#review) |
 | Connect a browser, search, or MCP server | [Browser and search](USAGE.md#browser-and-search) · [MCP servers](USAGE.md#mcp-servers) |
 | Manage cross-session memory | [Memory](MEMORY.md) |
+| Use Bots across projects | [Bots across projects](BOT_WORKSPACES.md) |
 | Run as a single-instance HTTP/SSE server | [Server Mode](SERVER_MODE.md) · [Container deployment](DEPLOYMENT.md) · [Deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md) |
 | Diagnose setup and runtime issues | [Troubleshooting](USAGE.md#troubleshooting) |
 

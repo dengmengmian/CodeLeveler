@@ -119,6 +119,7 @@ let openingTask = null;
 let sourceErrors = [];
 let current = null;
 let currentSource = null;
+let currentExecutionKind = null;
 let selection = null;
 let history = [];
 // False while an opened session's durable history query is in flight; until
@@ -229,13 +230,21 @@ function appendBotDraft(text) {
   input.focus();
 }
 async function switchBotProject(path) {
-  if (!path) return false;
-  let folder = chosenWorkspaces.get(workspaceKey(path)) || (selection?.path === path && selection);
-  if (!folder && tasks.some(t => t.primary_workspace === path)) folder = await api.chooseRecentWorkspace(path);
-  if (!folder) throw new Error(botText('请先打开项目 ', 'Open the project first ') + path);
-  // A native picker handle can attach the Runtime without creating an
-  // unrelated ordinary session or consuming the user's home draft.
-  const connection = await api.connectBotProject(folder.id);
+  if (!connectionUsable(connectionState) || connectionState?.runtime?.state !== 'ready') {
+    throw new Error(botText('Runtime 尚未连接', 'Runtime is not connected'));
+  }
+  const target = path || null;
+  let folder = null;
+  if (target) {
+    folder = chosenWorkspaces.get(workspaceKey(target)) || (selection?.path === target && selection);
+    if (!folder && tasks.some(t => t.primary_workspace === target)) {
+      try { folder = await api.chooseRecentWorkspace(target); } catch { /* default project may have no recent task yet */ }
+    }
+  }
+  // projectless (null) attaches the no-project Runtime; a project path is
+  // validated by Main and attaches that project's Runtime. No ordinary
+  // session is created and the current draft is stashed before the switch.
+  const connection = await api.connectBotProject(target ? (folder ? folder.id : { workspace: target }) : null);
   if (current) {
     stashDraft();
     current = null;
@@ -245,32 +254,53 @@ async function switchBotProject(path) {
   }
   currentSource = connection.source_id;
   selection = folder;
+  botNav.noteRuntimeSwitch(target, connection.source_id);
   render();
-  return true;
+  return connection.source_id;
 }
 async function openBotTasks(route) {
   if (entryPage) closePage();
   const owner = botNav.bots().find(b => b.id === route.selectedBot);
-  if (!owner?.accessible_here) return;
+  if (!owner) return;
   const activeGroup = botNav.active()?.group;
   const groupId = route.groupId || (route.handoff && activeGroup?.id) || (route.executionSession &&
     botNav.entries().find(g => g.sessions?.[owner.id] === route.executionSession)?.id);
-  if (owner.lifecycle !== 'active') {
+  let routed = false;
+  if (route.workspace !== undefined && owner.lifecycle === 'active') {
+    const entry = groupId
+      ? botNav.entries().find(g => g.id === groupId && g.members?.includes(owner.id))
+      : owner;
+    if (!entry) return;
+    const visited = await botNav.visit(entry, route.member || (groupId ? owner.id : null), undefined, false, {
+      workspace: route.workspace, workspaceKind: route.workspaceKind,
+      conversationId: route.conversationId, sourceId: route.source,
+    });
+    if (!visited) return;
+    routed = true;
+  }
+  if (!routed && owner.lifecycle !== 'active') {
     // Inspection must not create a new chat or change a paused Bot's state.
+    const candidates = owner.sessions.filter(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id));
+    const matching = candidates.find(s => route.workspace !== undefined
+      ? (s.source_id === route.source && (s.workspace ?? null) === (route.workspace ?? null)) : true);
     const existing = groupId ? botNav.entries().find(g => g.id === groupId)?.sessions[owner.id]
-      : owner.sessions.find(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id))?.session_id;
+      : (matching || candidates[0])?.session_id;
     if (existing && existing !== current?.session.id) {
       const previous = current;
-      if (!await openBotSession(existing, owner.config.workspace, {
-        label: owner.name, shortcut: true, valid: () => previous === current && !openingTask,
+      const existingSession = owner.sessions?.find(s => s.session_id === existing);
+      if (!await openBotSession(existing, existingSession?.workspace ?? null, {
+        label: owner.name, shortcut: true,
+        source: existingSession?.source_id,
+        kind: existingSession?.workspace_kind,
+        valid: () => previous === current && !openingTask,
       })) return;
     }
-  } else if (groupId) {
+  } else if (!routed && groupId) {
     if (activeGroup?.id !== groupId) {
       const group = botNav.entries().find(g => g.id === groupId && g.members?.includes(owner.id));
       if (!group || !await botNav.visit(group)) return;
     }
-  } else if (activeGroup || !current || botNav.owner()?.id !== owner.id || isHome()) {
+  } else if (!routed && (activeGroup || !current || botNav.owner()?.id !== owner.id || isHome())) {
     if (!await botNav.visit(owner)) return;
   }
   botTasks.open({ ...route, groupId });
@@ -283,7 +313,7 @@ const botNav = botSidebar({
   busy: () => !!openingTask || composerSubmitting || uploadPending(),
   manage(route) {
     if (route.view === 'tasks') return openBotTasks(route);
-    if (route.modal) route.modal.workspace = current?.session.repository || selection?.path || '';
+    if (route.modal?.type === 'new-bot' && route.modal.workspace === undefined) route.modal.workspace = route.transfer?.workspace || '';
     if (entryPage === 'bots') closePage();
     openPage('bots', route);
   },
@@ -301,11 +331,11 @@ const botsPage = createBotsPage({
   sharedSubscription: true, entryName: botNav.entryName,
   openTasks: openBotTasks, isGroupSession: botNav.isGroupSession,
   groupName: botNav.groupName,
-  async archiveSession(id, archived) {
-    const source = botNav.source() || currentSource;
+  async archiveSession(id, archived, requestedSource) {
+    const source = requestedSource || botNav.source() || currentSource;
     const index = await api.listTasks({ include_archived: true });
     const task = sessionInSource(index.tasks, id, source);
-    if (!task || source !== (botNav.source() || currentSource)) throw new Error(botText('会话已不可用', 'Session no longer available'));
+    if (!task) throw new Error(botText('会话已不可用', 'Session no longer available'));
     if (archived) await unarchiveTask(task);
     else await archiveTask(task);
     await botNav.refresh();
@@ -322,6 +352,31 @@ const botsPage = createBotsPage({
     return folder;
   },
   openCreated: (bot, route) => botNav.openCreated(bot, route),
+  recordBotContext: (...args) => botNav.recordBotContext(...args),
+  pickRecentProject(anchor, onPick) {
+    const spaces = recentWorkspaces(tasks).filter(space => !workspacePreference(space.path)?.removed).slice(0, 12);
+    const items = spaces.map(space => ({
+      label: workspaceDisplayName(space.path), icon: 'folder',
+      onSelect: async () => {
+        try {
+          const folder = chosenWorkspaces.get(workspaceKey(space.path)) || await api.chooseRecentWorkspace(space.path);
+          if (folder) onPick(folder);
+        } catch (error) { toast(error.message, { tone: 'error', holdMs: 4000 }); }
+      },
+    }));
+    if (!items.length) items.push({ label: botText('暂无最近项目', 'No recent projects'), disabled: true });
+    items.push({ divider: true }, {
+      label: botText('选择本地文件夹…', 'Choose a local folder…'), icon: 'folderPlus',
+      onSelect: async () => { const folder = await api.chooseFolder(); if (folder) onPick(folder); },
+    });
+    openMenu({ anchor, items, width: 280 });
+  },
+  async routeTarget(workspace, kind) {
+    const target = kind === 'projectless' || kind === 'managed' ? null : (workspace || null);
+    const source = await switchBotProject(target);
+    await botNav.refresh();
+    return source;
+  },
   pickModel(anchor, models, selected, onSelect, defaultLabel) {
     const items = [{ label: defaultLabel, checked: !selected, onSelect: () => onSelect(null) },
       ...modelChoices(models, selected, onSelect)];
@@ -2389,6 +2444,7 @@ function renderHeaderCrumbs(text) {
         const view = route.view;
         const restored = await openBotSession(view.returnSession, view.returnWorkspace, {
           label: route.label, view: { selectedBot: view.selectedBot }, shortcut: true,
+          kind: view.returnWorkspaceKind, source: view.returnSource,
           valid: () => current?.session.id === route.sessionId,
         });
         if (restored) {
@@ -2407,12 +2463,12 @@ function renderHeaderCrumbs(text) {
     const name = botNav.entryName(binding?.group || owner);
     const back = el('button', 'header-crumb bot-return', name);
     back.type = 'button';
-    back.title = [name, owner.config.workspace].join(' · ');
+    back.title = [name, owner.config.default_workspace || botText('无项目', 'No project')].join(' · ');
     back.onclick = edit;
     nav.insertBefore(back, title);
     const mode = { leader: botText('负责人协调', 'Leader'), collaborative: botText('自主协作', 'Collaborative'), manual: botText('手动指定', 'Manual') };
     title.textContent = binding ? binding.group.members.length + ' · ' + mode[binding.group.mode]
-      : [workspaceDisplayName(owner.config.workspace), owner.lifecycle === 'paused' ? botText('已暂停', 'Paused')
+      : [owner.config.default_workspace ? workspaceDisplayName(owner.config.default_workspace) : botText('无项目', 'No project'), owner.lifecycle === 'paused' ? botText('已暂停', 'Paused')
         : current.status === 'running' ? botText('正在处理', 'Working')
         : current.approvals.length || current.clarifications.length ? botText('待我处理', 'Needs you') : ''].filter(Boolean).join(' · ');
     buttons.push(add('bot-tasks', 'list', botText('任务', 'Tasks'), () => botNav.manage({
@@ -2760,16 +2816,31 @@ function placeModePicker() {
   else composerTools.insertBefore(trigger, $('permission-picker'));
 }
 
+function placeWorkspacePicker() {
+  const trigger = $('workspace-picker');
+  const homeSlot = $('home-context');
+  const tools = document.querySelector('.composer-tools');
+  if (!trigger || !homeSlot || !tools) return;
+  const botSession = !!current && botNav.isBotSession(current.session.id);
+  const target = botSession ? tools : homeSlot;
+  if (trigger.parentElement === target) return;
+  if (botSession) tools.insertBefore(trigger, $('attachment-add'));
+  else homeSlot.append(trigger);
+}
+
 function renderComposerMeta() {
   const workspacePath = current?.session.repository || selection?.path || '';
-  const managedWorkspace = current?.session.execution_workspace;
+  const managedWorkspace = current?.session.execution_workspace || (currentExecutionKind === 'managed' ? 'managed' : null);
   const workspace = $('workspace-picker');
+  const botSession = !!current && botNav.isBotSession(current.session.id);
   workspace.replaceChildren(
     iconNode('folder', { size: 16 }),
-    el('span', 'trigger-label', workspacePath ? workspaceDisplayName(workspacePath) : managedWorkspace ? '会话工作目录' : '选择工作区'),
+    el('span', 'trigger-label', workspacePath ? workspaceDisplayName(workspacePath)
+      : managedWorkspace ? '会话工作目录' : botSession ? '无项目' : '选择工作区'),
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
-  workspace.dataset.tooltip = workspacePath || managedWorkspace || '选择或打开工作区';
+  workspace.dataset.tooltip = workspacePath || managedWorkspace || (botSession ? '无项目 · 选择执行范围' : '选择或打开工作区');
+  placeWorkspacePicker();
   const mode = current?.session.mode;
   const permission = $('permission-picker');
   permission.replaceChildren(
@@ -6983,6 +7054,79 @@ function openDirectoryPicker(onPicked = selectWorkspace) {
   });
 }
 
+function openBotProjectMenu(anchor) {
+  if (!current) return;
+  const active = botNav.active();
+  const owner = (active && botNav.bots().find(b => b.id === active.member))
+    || botNav.bots().find(b => b.sessions?.some(s => s.session_id === current.session.id));
+  if (!owner) return;
+  const group = active?.group || null;
+  const entry = group || owner;
+  const recipient = group ? active.member : null;
+  const target = (workspace, extra = {}) => ({
+    workspace: workspace || null,
+    workspaceKind: workspace ? 'project' : 'projectless',
+    ...extra,
+  });
+  const visitTarget = (workspace, extra) => botNav.visit(entry, recipient, undefined, false, target(workspace, extra));
+  const spaces = recentWorkspaces(tasks).filter(space => !workspacePreference(space.path)?.removed);
+  const checkedPath = current.session.repository || null;
+  const managed = !!current.session.execution_workspace || currentExecutionKind === 'managed';
+  const items = [{ heading: botText('当前对话的执行范围', 'Execution scope of this conversation') }];
+  items.push({
+    label: botText('无项目', 'No project'), icon: 'chat',
+    checked: !checkedPath && !managed,
+    onSelect: () => { void visitTarget(null); },
+  });
+  if (!managed) {
+    items.push({
+      label: botText('在当前范围新建对话', 'New conversation in current scope'), icon: 'plus',
+      onSelect: () => { void visitTarget(checkedPath, { newSession: true, newConversation: true }); },
+    });
+  }
+  for (const space of spaces.slice(0, 12)) {
+    const name = workspaceDisplayName(space.path);
+    items.push({
+      label: name, icon: 'folder', checked: checkedPath === space.path,
+      onSelect: () => { void visitTarget(space.path); },
+    });
+    if (checkedPath === space.path) {
+      items.push({
+        label: botText(`在 ${name} 新建对话`, `New conversation in ${name}`), icon: 'plus',
+        onSelect: () => { void visitTarget(space.path, { newSession: true, newConversation: true }); },
+      });
+    }
+  }
+  items.push({ divider: true });
+  items.push({
+    label: botText('打开其他项目…', 'Open another project folder…'), icon: 'folderPlus',
+    onSelect: () => action(async () => {
+      const folder = await api.chooseFolder();
+      if (!folder) return;
+      chosenWorkspaces.set(workspaceKey(folder.path), folder);
+      await visitTarget(folder.path);
+    }),
+  });
+  if (!group) {
+    items.push({
+      label: botText('选择会话工作目录…', 'Choose a session folder…'), icon: 'folder',
+      onSelect: () => action(async () => {
+        const folder = await api.chooseFolder();
+        if (!folder) return;
+        await botNav.visit(entry, recipient, undefined, false, {
+          workspace: null, workspaceKind: 'managed', managedBase: folder.path,
+        });
+      }),
+    });
+  }
+  items.push({ divider: true });
+  items.push({
+    label: botText('查看历史会话…', 'View conversation history…'), icon: 'history',
+    onSelect: () => botNav.manage({ selectedBot: owner.id, view: 'history' }),
+  });
+  openMenu({ anchor, items, width: 320, side: 'top' });
+}
+
 function openWorkspaceMenu(anchor) {
   const spaces = recentWorkspaces(tasks).filter(space => !workspacePreference(space.path)?.removed);
   const items = [];
@@ -7967,6 +8111,7 @@ async function createTaskInWorkspace(path) {
 
 async function openTask(task, { restoring = false } = {}) {
   if (uploadPending()) throw new Error('附件处理尚未完成，请先处理当前上传');
+  currentExecutionKind = null;
   dismissPage();
   closeFind();
   stashDraft();
@@ -15311,8 +15456,25 @@ function renderEntryPage() {
 async function openBotSession(sessionId, workspace, route) {
   if (!sessionId) return;
   try {
+    // A Bot session is owned by the runtime that serves its durable execution
+    // context. Route by the session's real source (project host, or the
+    // no-project host for projectless and managed sessions), never by the
+    // Bot's mutable default project.
+    if (route.source && route.source !== currentSource) {
+      const target = route.kind === 'projectless' || route.kind === 'managed' ? null : (workspace || null);
+      let switched;
+      try { switched = await switchBotProject(target); }
+      catch (error) { throw new Error(botText('原项目不可用或会话已失效：', 'The original project is unavailable or the session expired: ') + (error?.message || error)); }
+      if (!switched || switched !== route.source) {
+        throw new Error(botText('无法定位 Bot 会话的来源工作区，请重新选择项目。', 'Could not locate the source workspace for this Bot session. Choose the project again.'));
+      }
+      await botNav.refresh();
+      if (route.shortcut && route.valid) {
+        try { if (!route.valid()) return; } catch { /* navigation changed during the switch */ }
+      }
+    }
     await refreshTasks();
-    const source = botNav.source() || currentSource;
+    const source = route.source || botNav.source() || currentSource;
     const task = sessionInSource(tasks, sessionId, source) || (source && {
       id: sessionId, title: route.label, source_id: source, primary_workspace: workspace,
     });
@@ -15326,6 +15488,8 @@ async function openBotSession(sessionId, workspace, route) {
     } };
     await openTask(task);
     if (!selectedTask(task)) return;
+    currentExecutionKind = route.kind || (workspace ? 'project' : null);
+    renderComposerMeta();
     if (origin && current.session.repository === origin.workspace) appendBotDraft(origin.text);
     if (route.preview) openPreviewForPath(route.preview);
     if (route.diff) openRightbarTab('changes', {
@@ -15434,7 +15598,7 @@ async function readBotRules() {
   const token = ++ruleRead;
   const target = scheduleBoard;
   if (entryPage !== 'automation') return;
-  const owners = botNav.bots().filter(b => b.accessible_here && b.lifecycle !== 'archived');
+  const owners = botNav.bots().filter(b => b.lifecycle !== 'archived');
   try {
     const rows = await Promise.all(owners.map(async bot => {
       const answer = await botNav.request({ type: 'automation_list', bot_ref: bot.id });
@@ -15847,7 +16011,7 @@ function openScheduleMenu(item, anchor, { primary = true } = {}) {
 
 function renderAutomationPage(page) {
   const knownEmpty = scheduleBoard.loaded && !scheduleBoard.items.length && !scheduleBoard.rules.length;
-  const owners = botNav.bots().filter(b => b.accessible_here && b.lifecycle !== 'archived');
+  const owners = botNav.bots().filter(b => b.lifecycle !== 'archived');
   page.classList.add('automation-page');
   if (knownEmpty && scheduleSession()) page.classList.add('is-empty');
   const head = el('div', 'entry-head');
@@ -18342,7 +18506,10 @@ function boot() {
     selectWorkspace(folder);
   }));
   $('account-menu').addEventListener('click', event => openAccountMenu(event.currentTarget));
-  $('workspace-picker').addEventListener('click', event => openWorkspaceMenu(event.currentTarget));
+  $('workspace-picker').addEventListener('click', event => {
+    if (current && botNav.isBotSession(current.session.id)) openBotProjectMenu(event.currentTarget);
+    else openWorkspaceMenu(event.currentTarget);
+  });
   $('model-picker').addEventListener('click', event => openModelMenu(event.currentTarget));
   $('mode-picker').addEventListener('click', event => openCollaborationMenu(event.currentTarget));
   $('permission-picker').addEventListener('click', event => openPermissionMenu(event.currentTarget));

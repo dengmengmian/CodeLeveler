@@ -208,10 +208,9 @@ impl ScheduleManager {
         if draft.name.trim().is_empty() {
             return Err(ScheduleError::Invalid("the schedule name is empty".into()));
         }
-        if draft.workspace.trim().is_empty() {
+        if !draft.projectless && draft.workspace.trim().is_empty() {
             return Err(ScheduleError::Invalid(
-                "the schedule workspace is empty; name the directory whose runtime owns the \
-                 action"
+                "the schedule workspace is empty; choose a project directory or target the no-project runtime explicitly"
                     .into(),
             ));
         }
@@ -241,7 +240,11 @@ impl ScheduleManager {
             .create_definition(NewScheduleDefinition {
                 name: draft.name,
                 permission_contract: leveler_client_protocol::PermissionContract::V2,
-                workspace: PathBuf::from(draft.workspace),
+                workspace: if draft.projectless {
+                    None
+                } else {
+                    Some(PathBuf::from(draft.workspace))
+                },
                 action,
                 trigger: trigger_from_wire(draft.trigger)?,
                 session_policy: draft
@@ -315,10 +318,22 @@ impl ScheduleManager {
         let update = DefinitionUpdate {
             name: patch.name.unwrap_or_else(|| existing.name.clone()),
             permission_contract: existing.permission_contract,
-            workspace: patch
-                .workspace
-                .map(PathBuf::from)
-                .unwrap_or_else(|| existing.workspace.clone()),
+            workspace: match (patch.projectless, patch.workspace) {
+                (Some(true), _) => None,
+                (Some(false) | None, Some(workspace)) => {
+                    if workspace.trim().is_empty() {
+                        existing.workspace.clone()
+                    } else {
+                        Some(PathBuf::from(workspace))
+                    }
+                }
+                (Some(false), None) => Some(existing.workspace.clone().ok_or_else(|| {
+                    ScheduleError::Invalid(
+                        "switching a projectless schedule to project mode needs a workspace".into(),
+                    )
+                })?),
+                (None, None) => existing.workspace.clone(),
+            },
             action,
             trigger,
             session_policy: patch
@@ -932,7 +947,12 @@ fn project(
         description: describe(&definition.action),
         action_kind: definition.action.kind().as_str().to_string(),
         action: action_wire(&definition.action)?,
-        workspace: definition.workspace.display().to_string(),
+        workspace: definition
+            .workspace
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        projectless: definition.workspace.is_none(),
         trigger: trigger_wire(&definition.trigger),
         trigger_text: definition.trigger.describe(),
         timezone: definition

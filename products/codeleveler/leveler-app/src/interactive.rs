@@ -6841,11 +6841,45 @@ impl InProcessRuntimeClient {
     ) -> Option<Arc<dyn crate::prompt_bridge::InteractionRecorder>> {
         let bot_id = self.bot_sessions.lock().ok()?.get(session_id).cloned()?;
         let store = self.app.bot_store().ok()?;
+        let (workspace, workspace_kind) = match self.app.bot_workspace_key() {
+            Some(workspace) => (
+                Some(workspace),
+                leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            ),
+            None => {
+                let managed = rusqlite::Connection::open_with_flags(
+                    self.app.layout.database_path(),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM session_execution_workspaces WHERE session_id = ?1)",
+                        [session_id.as_str()],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or(false);
+                (
+                    None,
+                    if managed {
+                        leveler_client_protocol::bot::BotWorkspaceKind::Managed
+                    } else {
+                        leveler_client_protocol::bot::BotWorkspaceKind::Projectless
+                    },
+                )
+            }
+        };
         Some(Arc::new(
             crate::bot::service::StoreInteractionRecorder::new(
                 store,
                 bot_id,
                 self.app.bot_work_notify(),
+                workspace,
+                workspace_kind,
+                self.app.host_source_id(),
             ),
         ))
     }
@@ -15809,7 +15843,12 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
             )),
             CreateWorkspaceSelection::Workspace { path } => {
                 let root = std::fs::canonicalize(path).map_err(|error| ClientError::Runtime(error.to_string()))?;
-                if self.app.layout.primary_workspace() != Some(root.as_path()) {
+                let primary = self
+                    .app
+                    .layout
+                    .primary_workspace()
+                    .and_then(|primary| std::fs::canonicalize(primary).ok());
+                if primary.as_deref() != Some(root.as_path()) {
                     return Err(ClientError::Runtime("workspace belongs to a different runtime source; connect to its owner".into()));
                 }
             },

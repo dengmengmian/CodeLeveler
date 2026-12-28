@@ -82,6 +82,13 @@ const OBSERVE_RETRY_GRACE: Duration = Duration::from_secs(300);
 #[async_trait]
 pub trait RuntimeConnector: Send + Sync {
     async fn connect(&self, workspace: &Path) -> Result<Arc<dyn LocalRuntimeService>, String>;
+
+    /// Open the no-project runtime source for a projectless schedule target.
+    /// Connectors that cannot reach one fail closed instead of substituting a
+    /// directory.
+    async fn connect_projectless(&self) -> Result<Arc<dyn LocalRuntimeService>, String> {
+        Err("this runtime connector does not support a projectless schedule target".into())
+    }
 }
 
 /// How one native action behaves, observed before any process starts.
@@ -157,6 +164,10 @@ pub trait NativeActionExecutor: Send + Sync {
 #[async_trait]
 pub trait UsageReader: Send + Sync {
     async fn usage(&self, workspace: &Path, session: &SessionId) -> Result<UsageSnapshot, String>;
+
+    async fn usage_projectless(&self, _session: &SessionId) -> Result<UsageSnapshot, String> {
+        Err("this usage reader does not support a projectless schedule target".into())
+    }
 }
 
 /// What one dispatch pass did.
@@ -217,6 +228,15 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+    async fn connect_definition(
+        &self,
+        definition: &ScheduleDefinition,
+    ) -> Result<Arc<dyn LocalRuntimeService>, String> {
+        match &definition.workspace {
+            Some(workspace) => self.connector.connect(workspace).await,
+            None => self.connector.connect_projectless().await,
+        }
+    }
     pub fn new(store: ScheduleStore, connector: Arc<dyn RuntimeConnector>) -> Self {
         Self {
             store,
@@ -751,7 +771,7 @@ impl Dispatcher {
                 )
                 .await;
         }
-        let client = match self.connector.connect(&definition.workspace).await {
+        let client = match self.connect_definition(definition).await {
             Ok(client) => client,
             Err(error) => {
                 return self
@@ -1289,7 +1309,7 @@ impl Dispatcher {
                 .await;
         }
 
-        let client = match self.connector.connect(&definition.workspace).await {
+        let client = match self.connect_definition(&definition).await {
             Ok(client) => client,
             Err(error) => {
                 return self
@@ -1592,7 +1612,7 @@ impl Dispatcher {
                 .settle(&claim.run_id, RunOutcome::Blocked { error: reason })
                 .await;
         }
-        let client = match self.connector.connect(&definition.workspace).await {
+        let client = match self.connect_definition(&definition).await {
             Ok(client) => client,
             Err(error) => {
                 return self
@@ -1729,7 +1749,7 @@ impl Dispatcher {
                 }
                 continue;
             };
-            let client = match self.connector.connect(&definition.workspace).await {
+            let client = match self.connect_definition(&definition).await {
                 Ok(client) => client,
                 Err(error) => {
                     if let Some(state) = self
@@ -2017,7 +2037,7 @@ impl Dispatcher {
                 .run
                 .deadline_at
                 .is_some_and(|deadline| now >= deadline);
-            let client = match self.connector.connect(&observed.definition.workspace).await {
+            let client = match self.connect_definition(&observed.definition).await {
                 Ok(client) => client,
                 Err(error) => {
                     if past_deadline {
@@ -2175,7 +2195,7 @@ impl Dispatcher {
                 );
                 continue;
             };
-            let client = match self.connector.connect(&definition.workspace).await {
+            let client = match self.connect_definition(&definition).await {
                 Ok(client) => client,
                 Err(error) => {
                     if let Some(state) = self
@@ -2378,7 +2398,11 @@ impl Dispatcher {
         session: &SessionId,
     ) -> Option<UsageSnapshot> {
         let reader = self.usage.as_ref()?;
-        match reader.usage(&definition.workspace, session).await {
+        let usage = match &definition.workspace {
+            Some(workspace) => reader.usage(workspace, session).await,
+            None => reader.usage_projectless(session).await,
+        };
+        match usage {
             Ok(usage) => Some(usage),
             Err(error) => {
                 tracing::warn!(
@@ -2622,8 +2646,11 @@ async fn create_session(
     Ok(client
         .create_session(CreateSessionRequest {
             request_id: Some(CommandId::new(request_id)),
-            workspace: CreateWorkspaceSelection::Workspace {
-                path: definition.workspace.display().to_string(),
+            workspace: match &definition.workspace {
+                Some(workspace) => CreateWorkspaceSelection::Workspace {
+                    path: workspace.display().to_string(),
+                },
+                None => CreateWorkspaceSelection::None,
             },
             goal: definition.session_goal(),
             model: definition.model.clone(),

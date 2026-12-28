@@ -434,8 +434,16 @@ app.whenReady().then(async()=>{
     return {ok:true};
   });
   handle('desktop:connect-bot-project',async selection=>{
-    const workspace=folders.get(selection);
-    if(!workspace)throw new Error('请重新选择 Workspace 文件夹');
+    let workspace=null;
+    if(selection!==null){
+      if(typeof selection==='string'){workspace=folders.get(selection);}
+      else if(selection&&typeof selection==='object'&&!Array.isArray(selection)
+        &&Object.keys(selection).length===1&&Object.hasOwn(selection,'workspace')
+        &&typeof selection.workspace==='string'&&selection.workspace.length>0&&selection.workspace.length<=4096){
+        try{const resolved=realpathSync(selection.workspace);if(statSync(resolved).isDirectory())workspace=resolved;}catch{/* unavailable project stays unavailable */}
+      }
+      if(!workspace)throw new Error('请重新选择 Workspace 文件夹');
+    }
     const connection=await bridge.request('connect',{workspace});
     selectedSource=connection.source_id;
     attachments.activate(null);

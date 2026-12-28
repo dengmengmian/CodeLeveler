@@ -190,6 +190,118 @@ pub async fn resolve_global_task_source(
     Ok((path, workspace))
 }
 
+/// Read-only reference to one Bot-owned session in a discovered Runtime store.
+/// Cross-store routing needs both the SessionId and the owning store source.
+#[derive(Debug, Clone)]
+pub struct BotSessionReference {
+    pub session_id: SessionId,
+    pub source_id: String,
+    pub workspace: Option<String>,
+    pub workspace_kind: leveler_client_protocol::bot::BotWorkspaceKind,
+    pub title: Option<String>,
+    pub goal: String,
+    pub status: String,
+    pub model: Option<String>,
+    pub updated_at: String,
+    pub archived: bool,
+}
+
+/// Enumerate one Bot's sessions across discovered Runtime stores without
+/// starting daemons or mutating any database. Store errors are returned so a
+/// caller can fail closed instead of showing a partial history as complete.
+pub async fn query_bot_sessions(
+    home: &LevelerHome,
+    bot_id: &str,
+) -> Result<(Vec<BotSessionReference>, Vec<UiGlobalTaskSourceError>), ClientError> {
+    let (paths, mut errors) = discover_session_stores(home);
+    let identity = leveler_storage::SessionIdentity {
+        kind: "bot".to_owned(),
+        id: bot_id.to_owned(),
+    };
+    let mut out = Vec::new();
+    for path in paths {
+        let db = match Database::connect_read_only(&path).await {
+            Ok(db) => db,
+            Err(error) => {
+                errors.push(source_error(
+                    &path,
+                    UiGlobalTaskSourceErrorKind::Storage,
+                    error,
+                ));
+                continue;
+            }
+        };
+        let repo = leveler_storage::SessionRepository::new(&db);
+        let sessions = match repo.list_all_by_identity(&identity).await {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                errors.push(source_error(
+                    &path,
+                    UiGlobalTaskSourceErrorKind::Storage,
+                    error,
+                ));
+                continue;
+            }
+        };
+        let source_id = path.display().to_string();
+        for linked in sessions {
+            let session_id = SessionId::new(linked.session.id.clone());
+            let managed = match db.session_execution_workspace(&session_id).await {
+                Ok(value) => value.is_some(),
+                Err(error) => {
+                    errors.push(source_error(
+                        &path,
+                        UiGlobalTaskSourceErrorKind::Storage,
+                        error,
+                    ));
+                    continue;
+                }
+            };
+            let (workspace_kind, workspace) = if managed {
+                (
+                    leveler_client_protocol::bot::BotWorkspaceKind::Managed,
+                    None,
+                )
+            } else {
+                match linked.session.repository.as_deref() {
+                    Some(repository) => (
+                        leveler_client_protocol::bot::BotWorkspaceKind::Project,
+                        Some(
+                            std::fs::canonicalize(repository)
+                                .unwrap_or_else(|_| PathBuf::from(repository))
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
+                    ),
+                    None => (
+                        leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+                        None,
+                    ),
+                }
+            };
+            out.push(BotSessionReference {
+                session_id,
+                source_id: source_id.clone(),
+                workspace,
+                workspace_kind,
+                title: linked.session.title.clone(),
+                goal: linked.session.goal.clone(),
+                status: linked.session.status.as_str().to_owned(),
+                model: linked.session.model.clone(),
+                updated_at: linked.session.updated_at.clone(),
+                archived: linked.archived,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.source_id.cmp(&b.source_id))
+            .then_with(|| a.session_id.as_str().cmp(b.session_id.as_str()))
+    });
+    Ok((out, errors))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

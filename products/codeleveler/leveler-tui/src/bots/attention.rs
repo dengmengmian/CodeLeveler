@@ -21,7 +21,6 @@ fn entries<'a>(bots: &'a BotsState, scope: Option<&str>) -> Vec<Entry<'a>> {
     let mut seen = HashSet::new();
     bots.list
         .iter()
-        .filter(|b| b.accessible_here)
         .flat_map(|bot| bot.attention.iter().flatten().map(move |item| (bot, item)))
         .filter(|&e| scope.is_none_or(|id| id == owner(e)) && seen.insert(&e.1.key))
         .collect()
@@ -36,11 +35,7 @@ pub(super) fn counts(bots: &BotsState) -> HashMap<&str, usize> {
 }
 
 fn partial(bots: &BotsState) -> bool {
-    bots.stale
-        || bots
-            .list
-            .iter()
-            .any(|b| b.accessible_here && b.attention.is_none())
+    bots.stale || bots.list.iter().any(|b| b.attention.is_none())
 }
 
 pub(super) fn badge(state: &AppState) -> Option<String> {
@@ -277,7 +272,6 @@ fn source(state: &AppState, (bot, item): Entry<'_>, width: usize) -> String {
         .bots
         .list
         .iter()
-        .filter(|b| b.accessible_here)
         .map(|b| (b.id.as_str(), b.name.as_str()));
     let Some(group_id) = &item.group_id else {
         return identity(bot.id.as_str(), bots, "Bot", width);
@@ -364,11 +358,21 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &AppState) {
                 if selected { accent } else { Style::default() },
             ));
         }
-        let project = std::path::Path::new(&bot.config.workspace)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(display_text)
-            .unwrap_or_default();
+        use leveler_client_protocol::bot::BotWorkspaceKind;
+        let project = match item.workspace_kind {
+            Some(BotWorkspaceKind::Projectless) => tr(state, "No project", "无项目").to_owned(),
+            Some(BotWorkspaceKind::Managed) => {
+                tr(state, "Session folder", "会话工作目录").to_owned()
+            }
+            _ => item
+                .workspace
+                .as_deref()
+                .or(bot.config.default_workspace.as_deref())
+                .and_then(|path| std::path::Path::new(path).file_name())
+                .and_then(|s| s.to_str())
+                .and_then(display_text)
+                .unwrap_or_default(),
+        };
         let at = chrono::DateTime::parse_from_rfc3339(&item.created_at)
             .map(|at| {
                 at.with_timezone(&chrono::Local)

@@ -102,9 +102,10 @@ pub use approval::{
 pub use bot::{
     BOT_DESCRIPTION_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_ITEMS,
     BOT_MCP_NAME_MAX_CHARS, BOT_NAME_MAX_CHARS, BOT_SESSION_PAGE_MAX, BOT_SOUL_MAX_BYTES,
-    BOT_TOOL_NAME_MAX_CHARS, BotCandidate, BotConfig, BotCreate, BotId, BotInteractionKind,
-    BotInteractionState, BotInteractionView, BotLifecycle, BotMemoryResult, BotRequest,
-    BotResponse, BotRuntimeState, BotSessionView, BotUpdate, BotView, UiSessionIdentity,
+    BOT_TOOL_NAME_MAX_CHARS, BotCandidate, BotConfig, BotCreate, BotDefaultWorkspaceChange,
+    BotExecutionTarget, BotGroupConversationView, BotId, BotInteractionKind, BotInteractionState,
+    BotInteractionView, BotLifecycle, BotMemoryResult, BotRequest, BotResponse, BotRuntimeState,
+    BotSessionPlacement, BotSessionView, BotUpdate, BotView, BotWorkspaceKind, UiSessionIdentity,
 };
 pub use client::{ClientError, InteractiveRuntimeClient, SteerConflict};
 pub use command::{ClientCommand, RestartReason, UserShellPtyInput};

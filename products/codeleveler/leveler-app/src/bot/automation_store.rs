@@ -8,7 +8,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use leveler_client_protocol::bot::{BotId, BotInteractionKind, BotInteractionState};
+use leveler_client_protocol::bot::{
+    BotExecutionTarget, BotId, BotInteractionKind, BotInteractionState, BotWorkspaceKind,
+};
 use leveler_client_protocol::bot_automation::{
     BOT_AUTOMATION_MAX_PER_BOT, BotAutomationBudget, BotAutomationId, BotAutomationRunId,
     BotAutomationRunState, BotAutomationSource, BotAutomationTrigger, BotAutomationUsage,
@@ -39,6 +41,8 @@ pub const BOT_EVENT_LOG_RETENTION: usize = 500;
 pub struct BotAutomationRecord {
     pub id: BotAutomationId,
     pub bot_id: BotId,
+    /// Fixed execution target selected at creation; immutable thereafter.
+    pub target: BotExecutionTarget,
     pub name: String,
     pub description: String,
     pub trigger: BotAutomationTrigger,
@@ -64,6 +68,7 @@ pub struct BotAutomationRecord {
 pub struct NewAutomation {
     pub id: BotAutomationId,
     pub bot_id: BotId,
+    pub target: BotExecutionTarget,
     pub name: String,
     pub description: String,
     pub trigger: BotAutomationTrigger,
@@ -100,6 +105,9 @@ pub struct BotAutomationRunRecord {
     pub bot_id: BotId,
     pub automation_id: BotAutomationId,
     pub automation_name: String,
+    /// Snapshot of the rule's fixed target at run creation.
+    pub target: BotExecutionTarget,
+    pub session_source: Option<String>,
     pub task_id: Option<BotTaskId>,
     pub source: BotAutomationSource,
     /// Durable idempotency key of the trigger; the row's UNIQUE index is what
@@ -152,6 +160,7 @@ pub struct NewAutomationRun {
     pub bot_id: BotId,
     pub automation_id: BotAutomationId,
     pub automation_name: String,
+    pub target: BotExecutionTarget,
     pub source: BotAutomationSource,
     pub source_key: String,
     pub trigger_detail: Option<String>,
@@ -167,7 +176,9 @@ pub struct NewAutomationRun {
 /// Optional BotTask created atomically with an accepted run.
 #[derive(Debug, Clone)]
 pub struct NewRunTask {
-    pub workspace: String,
+    /// Explicit fixed target: `None` is projectless, never Bot default.
+    pub workspace: Option<String>,
+    pub workspace_kind: BotWorkspaceKind,
     pub id: BotTaskId,
     pub title: String,
     pub description: String,
@@ -245,10 +256,38 @@ fn chain_json(chain: &[String]) -> String {
     serde_json::to_string(chain).unwrap_or_else(|_| "[]".into())
 }
 
+fn target_from_columns(
+    workspace: Option<String>,
+    kind: &str,
+) -> Result<BotExecutionTarget, rusqlite::Error> {
+    match kind {
+        "project" => workspace
+            .filter(|path| !path.is_empty())
+            .map(|path| BotExecutionTarget::Project { path })
+            .ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::other(
+                        "stored project automation target has no workspace",
+                    )),
+                )
+            }),
+        "projectless" => Ok(BotExecutionTarget::Projectless),
+        _ => Err(rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::other(
+                "stored automation target kind is unknown",
+            )),
+        )),
+    }
+}
+
 pub(super) const AUTOMATION_COLUMNS: &str = "id, bot_id, name, description, trigger_json, prompt, \
     task_title, create_task, max_duration_secs, max_model_requests, max_model_tokens, enabled, \
     schedule_id, definition_hash, failure_streak, last_failure_at, last_error, last_run_at, \
-    created_by, created_at, updated_at, version";
+    created_by, created_at, updated_at, version, target_workspace, target_kind";
 
 const RUN_COLUMNS: &str = "id, bot_id, automation_id, automation_name, task_id, source_kind, \
     source_key, source_json, trigger_detail, chain_json, chain_depth, state, outcome, stop, \
@@ -256,7 +295,8 @@ const RUN_COLUMNS: &str = "id, bot_id, automation_id, automation_name, task_id, 
     session_id, session_request_id, prompt_text, marker, baseline_sequence, \
     baseline_turn_ordinal, turn_ordinal, baseline_message_count, baseline_requests, \
     baseline_input_tokens, baseline_output_tokens, attempt, retry_at, submitted_at, \
-    started_at, finished_at, created_at, updated_at, waited_secs";
+    started_at, finished_at, created_at, updated_at, waited_secs, target_workspace, target_kind, \
+    session_source";
 
 const EVENT_COLUMNS: &str = "id, bot_id, task_id, worker_id, run_id, kind, source, payload_json, \
     origin_run_id, origin_automation_id, chain_json, chain_depth, state, reason, matched_runs, \
@@ -326,6 +366,7 @@ impl BotStore {
             created_at: row.get(19)?,
             updated_at: row.get(20)?,
             version: row.get::<_, i64>(21)? as u64,
+            target: target_from_columns(row.get(22)?, &row.get::<_, String>(23)?)?,
         })
     }
 
@@ -362,6 +403,8 @@ impl BotStore {
             })?;
         let session: Option<String> = row.get(21)?;
         Ok(BotAutomationRunRecord {
+            target: target_from_columns(row.get(40)?, &row.get::<_, String>(41)?)?,
+            session_source: row.get(42)?,
             id: BotAutomationRunId::new(row.get::<_, String>(0)?),
             bot_id: BotId::new(row.get::<_, String>(1)?),
             automation_id: BotAutomationId::new(row.get::<_, String>(2)?),
@@ -555,9 +598,10 @@ impl BotStore {
              trigger_json, prompt, task_title, create_task, max_duration_secs, \
              max_model_requests, max_model_tokens, enabled, schedule_id, definition_hash, \
              failure_streak, last_failure_at, last_error, last_run_at, created_by, created_at, \
-             updated_at, version, create_request_id, create_fingerprint) \
+             updated_at, version, create_request_id, create_fingerprint, target_workspace, \
+             target_kind) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, 0, NULL, \
-             NULL, NULL, ?15, ?16, ?16, 1, ?17, ?18)",
+             NULL, NULL, ?15, ?16, ?16, 1, ?17, ?18, ?19, ?20)",
             params![
                 new.id.as_str(),
                 new.bot_id.as_str(),
@@ -577,6 +621,11 @@ impl BotStore {
                 now,
                 new.create_request_id,
                 new.create_fingerprint,
+                new.target.workspace_key(),
+                match new.target {
+                    BotExecutionTarget::Project { .. } => "project",
+                    BotExecutionTarget::Projectless => "projectless",
+                },
             ],
         )?;
         tx.execute(
@@ -957,10 +1006,10 @@ impl BotStore {
             tx.execute(
                 "INSERT INTO bot_tasks(id, bot_id, title, description, acceptance_json, state, \
                  version, cancel_requested, reason, created_by, created_at, updated_at, \
-                 started_at, completed_at, workspace, completion_json, origin_run_id, \
-                 origin_automation_id, chain_json, chain_depth) \
+                 started_at, completed_at, workspace, workspace_kind, completion_json, \
+                 origin_run_id, origin_automation_id, chain_json, chain_depth) \
                  VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, 'host', ?6, ?6, NULL, NULL, \
-                 ?11, NULL, ?7, ?8, ?9, ?10)",
+                 ?11, ?12, NULL, ?7, ?8, ?9, ?10)",
                 params![
                     id.as_str(),
                     new.bot_id.as_str(),
@@ -973,6 +1022,7 @@ impl BotStore {
                     chain_json(&task_chain),
                     task_chain.len() as i64,
                     task.workspace,
+                    task.workspace_kind.as_str(),
                 ],
             )?;
             tx.execute(
@@ -1006,9 +1056,10 @@ impl BotStore {
              chain_depth, state, outcome, stop, reason, error, cancel_requested, cancel_reason, \
              cancel_origin, budget_json, usage_json, session_id, session_request_id, \
              prompt_text, marker, attempt, retry_at, submitted_at, started_at, finished_at, \
-             created_at, updated_at) \
+             created_at, updated_at, target_workspace, target_kind) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, NULL, \
-             0, NULL, NULL, ?15, NULL, NULL, ?16, ?17, ?18, 1, NULL, NULL, NULL, ?19, ?20, ?20)",
+             0, NULL, NULL, ?15, NULL, NULL, ?16, ?17, ?18, 1, NULL, NULL, NULL, ?19, ?20, ?20, \
+             ?21, ?22)",
             params![
                 new.id.as_str(),
                 new.bot_id.as_str(),
@@ -1030,6 +1081,11 @@ impl BotStore {
                 new.marker,
                 finished_at,
                 now,
+                new.target.workspace_key(),
+                match new.target {
+                    BotExecutionTarget::Project { .. } => "project",
+                    BotExecutionTarget::Projectless => "projectless",
+                },
             ],
         )?;
         tx.execute(
@@ -1155,7 +1211,7 @@ impl BotStore {
     /// yet delivered plus every active row. Used by the driver and recovery.
     pub fn pending_automation_runs(
         &self,
-        workspace: &str,
+        workspace: Option<&str>,
     ) -> Result<Vec<BotAutomationRunRecord>, BotError> {
         let conn = self
             .inner
@@ -1165,8 +1221,7 @@ impl BotStore {
         let sql = format!(
             "SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE state IN \
              ('queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers') \
-             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_automation_runs.bot_id \
-                         AND json_extract(b.config_json, '$.workspace') = ?1) \
+             AND ((?1 IS NULL AND target_kind = 'projectless') OR target_workspace = ?1) \
              ORDER BY created_at ASC, id ASC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1215,7 +1270,7 @@ impl BotStore {
     }
 
     /// Bots that currently hold at least one paused event.
-    pub fn held_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {
+    pub fn held_event_bots(&self, workspace: Option<&str>) -> Result<Vec<BotId>, BotError> {
         let conn = self
             .inner
             .conn
@@ -1223,8 +1278,9 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
             "SELECT DISTINCT bot_id FROM bot_event_log WHERE state = 'held' \
-             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_event_log.bot_id \
-                         AND json_extract(b.config_json, '$.workspace') = ?1) ORDER BY bot_id",
+             AND EXISTS (SELECT 1 FROM bot_automations a WHERE a.bot_id = bot_event_log.bot_id \
+                         AND ((?1 IS NULL AND a.target_kind = 'projectless') \
+                              OR a.target_workspace = ?1)) ORDER BY bot_id",
         )?;
         let rows = stmt.query_map([workspace], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -1281,6 +1337,7 @@ impl BotStore {
         &self,
         id: &BotAutomationRunId,
         session_id: &SessionId,
+        session_source: Option<&str>,
     ) -> Result<bool, BotError> {
         let now = now_rfc3339();
         let conn = self
@@ -1289,9 +1346,9 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
-            "UPDATE bot_automation_runs SET session_id = ?2, updated_at = ?3 \
+            "UPDATE bot_automation_runs SET session_id = ?2, session_source = ?4, updated_at = ?3 \
              WHERE id = ?1 AND (session_id IS NULL OR session_id = ?2)",
-            params![id.as_str(), session_id.as_str(), now],
+            params![id.as_str(), session_id.as_str(), now, session_source],
         )?;
         Ok(changed > 0)
     }
@@ -1702,7 +1759,7 @@ impl BotStore {
     /// backoff is skipped until its `next_attempt_at`.
     pub fn pending_event_log(
         &self,
-        workspace: &str,
+        workspace: Option<&str>,
         limit: usize,
     ) -> Result<Vec<BotEventLogRecord>, BotError> {
         let conn = self
@@ -1714,8 +1771,9 @@ impl BotStore {
         let sql = format!(
             "SELECT {EVENT_COLUMNS} FROM bot_event_log WHERE state = 'pending' \
              AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
-             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_event_log.bot_id \
-                         AND json_extract(b.config_json, '$.workspace') = ?3) \
+             AND EXISTS (SELECT 1 FROM bot_automations a WHERE a.bot_id = bot_event_log.bot_id \
+                         AND ((?3 IS NULL AND a.target_kind = 'projectless') \
+                              OR a.target_workspace = ?3)) \
              ORDER BY created_at ASC, id ASC LIMIT ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -2234,6 +2292,9 @@ mod tests {
             bot_id: BotId::new("bot_test"),
             automation_id: BotAutomationId::new("bauto_1"),
             automation_name: "Rule".into(),
+            target: BotExecutionTarget::Project {
+                path: "/fixture".into(),
+            },
             source: BotAutomationSource::Manual,
             source_key: key.into(),
             trigger_detail: Some("manual".into()),
@@ -2266,7 +2327,8 @@ mod tests {
     fn cancelled_run_commits_task_projection_before_host_acknowledgement() {
         let (_tmp, store) = new_store();
         let task = NewRunTask {
-            workspace: "/fixture".into(),
+            workspace: Some("/fixture".into()),
+            workspace_kind: BotWorkspaceKind::Project,
             id: BotTaskId::new("btask_cancel"),
             title: "Task".into(),
             description: "work".into(),
@@ -2310,7 +2372,8 @@ mod tests {
     fn run_source_key_is_idempotent_and_queue_overflow_is_recorded() {
         let (_tmp, store) = new_store();
         let task = |id: &str| NewRunTask {
-            workspace: "/fixture".into(),
+            workspace: Some("/fixture".into()),
+            workspace_kind: BotWorkspaceKind::Project,
             id: BotTaskId::new(id),
             title: "Task".into(),
             description: "work".into(),

@@ -131,8 +131,14 @@ pub struct BotConfig {
     /// Explicit model for new Bot sessions; `None` follows the configured default.
     #[serde(default)]
     pub model: Option<ModelRef>,
-    /// Existing workspace directory this Bot works in.
-    pub workspace: String,
+    /// Optional default project used only to preselect/default the placement
+    /// of NEW sessions. It never authorizes access and never changes the
+    /// execution context of an existing Session, Task, Worker or Automation.
+    ///
+    /// `workspace` is accepted on input only as an explicit legacy-wire alias;
+    /// output always emits the single authoritative `default_workspace` field.
+    #[serde(default, alias = "workspace", skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<String>,
     /// Maximum permission tier for Bot sessions. Default: RequestApproval.
     pub permission_mode: PermissionProfile,
     /// Allowlisted capability tools. Harness lifecycle controls are separate
@@ -169,8 +175,10 @@ pub struct BotCreate {
     pub soul: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    /// Optional default project for new sessions. Omitted or `None` creates a
+    /// projectless Bot; it never binds execution to the caller's workspace.
+    #[serde(default, alias = "workspace", skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,13 +193,95 @@ pub struct BotCreate {
     pub knowledge_write: Option<Vec<String>>,
 }
 
+/// Explicit mutation of the optional default project. Kept separate from the
+/// full configuration replacement so "omitted" (Keep), "set" and "clear" are
+/// distinguishable and never encoded as an empty string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotDefaultWorkspaceChange {
+    /// Keep the committed default project unchanged.
+    #[default]
+    Keep,
+    /// Set the default project to a validated canonical directory.
+    Set { path: String },
+    /// Clear the default project; the Bot becomes projectless by default.
+    Clear,
+}
+
 /// Complete configuration replacement under an expected config version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotUpdate {
     pub name: String,
     pub description: String,
+    /// Complete replacement of the non-default-project configuration. The
+    /// embedded `default_workspace` is ignored; `default_workspace_change`
+    /// below is the only authority for changing or clearing it.
     pub config: BotConfig,
+    /// Explicit default-project mutation. Defaults to `Keep`.
+    #[serde(default)]
+    pub default_workspace_change: BotDefaultWorkspaceChange,
+}
+
+/// Execution placement requested when opening or creating a new Bot session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotSessionPlacement {
+    /// Resolve the Bot's optional default project; no default means projectless.
+    #[default]
+    Default,
+    /// A specific validated project directory, served by that project's Host.
+    Project { path: String },
+    /// Explicit projectless execution on the no-workspace Host.
+    Projectless,
+    /// Explicit human-selected managed session directory on the no-workspace Host.
+    SessionWorkspace { base: String },
+}
+
+/// Durable execution context of a Runtime session. `Managed` is a
+/// session-owned directory, not a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotWorkspaceKind {
+    Project,
+    Projectless,
+    Managed,
+    #[default]
+    Unknown,
+}
+
+impl BotWorkspaceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Projectless => "projectless",
+            Self::Managed => "managed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Fixed execution target of a Task or Automation rule. Project paths are
+/// canonical directories; Projectless is a first-class target, never an
+/// omitted field resolved from the Bot's default project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BotExecutionTarget {
+    Project { path: String },
+    Projectless,
+}
+
+impl BotExecutionTarget {
+    pub fn workspace_key(&self) -> Option<&str> {
+        match self {
+            Self::Project { path } => Some(path),
+            Self::Projectless => None,
+        }
+    }
 }
 
 /// How a Bot relates to one Runtime session.
@@ -199,6 +289,18 @@ pub struct BotUpdate {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotSessionView {
     pub session_id: SessionId,
+    /// Execution context of this session (project path or `None`). This is a
+    /// durable session fact, distinct from the Bot's mutable default project.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Whether this session belongs to a project, is projectless, or owns a
+    /// managed session directory.
+    #[serde(default)]
+    pub workspace_kind: BotWorkspaceKind,
+    /// Runtime store identity (database/source) that owns this session. A
+    /// SessionId alone is not a cross-store routing authority.
+    #[serde(default)]
+    pub source_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub goal: String,
@@ -302,6 +404,12 @@ pub struct BotInteractionView {
     pub interaction_id: String,
     pub bot_id: BotId,
     pub session_id: SessionId,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub workspace_kind: BotWorkspaceKind,
+    #[serde(default)]
+    pub source_id: String,
     pub kind: BotInteractionKind,
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +461,14 @@ pub struct BotAttentionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_kind: Option<BotWorkspaceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_id: Option<String>,
 }
 
@@ -397,7 +513,8 @@ pub struct BotCandidate {
     pub id: BotId,
     pub name: String,
     pub lifecycle: BotLifecycle,
-    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<String>,
 }
 
 /// Result of a Bot-initiated MindSpace note contribution through the existing
@@ -482,8 +599,10 @@ impl GroupBudgetDimension {
     }
 }
 
-/// Workspace-local membership. Each recipient has a dedicated ordinary Bot
-/// session. Only the Runtime transcript owns user messages and replies.
+/// Global group identity with execution context carried by
+/// [`BotGroupConversation`]. Each recipient has a dedicated ordinary Bot
+/// session per conversation. Only the Runtime transcript owns user messages
+/// and replies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotGroup {
@@ -508,6 +627,27 @@ pub struct BotGroup {
     pub messages: Vec<BotGroupMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handoffs: Vec<BotGroupHandoff>,
+    /// Conversations of this global Group. Each conversation binds exactly
+    /// one execution context (project or projectless) and owns isolated
+    /// member sessions, messages, tasks, delegations and budgets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversations: Vec<BotGroupConversationView>,
+}
+
+/// One durable conversation of a global Group, bound to one execution context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotGroupConversationView {
+    pub id: String,
+    pub group_id: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    pub workspace_kind: BotWorkspaceKind,
+    #[serde(default)]
+    pub source_id: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub member_sessions: std::collections::BTreeMap<BotId, SessionId>,
 }
 
 /// One aggregate per root task, independent of the number of handoffs.
@@ -598,6 +738,15 @@ pub enum BotRequest {
     GroupOpen {
         group_id: String,
         member: BotId,
+        /// Existing conversation to resume. Mutually exclusive with a new
+        /// explicit placement unless they resolve to the same context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<BotSessionPlacement>,
+        /// Create a new conversation even when one exists for the placement.
+        #[serde(default)]
+        new_conversation: bool,
     },
     List,
     Get {
@@ -642,6 +791,10 @@ pub enum BotRequest {
         session_id: Option<SessionId>,
         #[serde(default)]
         new_session: bool,
+        /// Placement applies only when creating a new session; an existing
+        /// session always keeps its durable execution context.
+        #[serde(default)]
+        placement: BotSessionPlacement,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<CommandId>,
     },

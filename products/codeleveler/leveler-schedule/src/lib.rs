@@ -779,7 +779,10 @@ impl GrantedTrigger {
 pub struct UnattendedGrant {
     pub version: u8,
     pub definition_id: ScheduleId,
-    pub workspace: PathBuf,
+    /// `None` binds the grant to the no-project runtime, never to a guessed
+    /// directory. Legacy serialized project paths deserialize as `Some`.
+    #[serde(default)]
+    pub workspace: Option<PathBuf>,
     pub permission_mode: PermissionProfile,
     /// The contract the grant was issued under. A v3 grant lacks the field
     /// and fails the version check, so an old authorization can never cover
@@ -811,7 +814,7 @@ impl UnattendedGrant {
 
     pub fn new(
         definition_id: ScheduleId,
-        workspace: PathBuf,
+        workspace: Option<PathBuf>,
         permission_mode: PermissionProfile,
         permission_contract: PermissionContract,
         action: &ScheduleAction,
@@ -1004,7 +1007,8 @@ pub struct WakeRecord {
 #[derive(Debug, Clone)]
 pub struct NewScheduleDefinition {
     pub name: String,
-    pub workspace: PathBuf,
+    /// Fixed execution target: a project directory or `None` (projectless).
+    pub workspace: Option<PathBuf>,
     pub action: ScheduleAction,
     pub trigger: ScheduleTrigger,
     /// Reuse one session or create a fresh one per run.
@@ -1030,7 +1034,7 @@ impl NewScheduleDefinition {
     pub fn validate(&self) -> Result<(), ScheduleError> {
         validate_declaration(
             &self.name,
-            &self.workspace,
+            self.workspace.as_deref(),
             &self.action,
             &self.trigger,
             self.session_policy,
@@ -1049,7 +1053,7 @@ impl NewScheduleDefinition {
 #[derive(Debug, Clone)]
 pub struct DefinitionUpdate {
     pub name: String,
-    pub workspace: PathBuf,
+    pub workspace: Option<PathBuf>,
     pub action: ScheduleAction,
     pub trigger: ScheduleTrigger,
     pub session_policy: SessionPolicy,
@@ -1072,7 +1076,7 @@ impl DefinitionUpdate {
     pub fn validate(&self) -> Result<(), ScheduleError> {
         validate_declaration(
             &self.name,
-            &self.workspace,
+            self.workspace.as_deref(),
             &self.action,
             &self.trigger,
             self.session_policy,
@@ -1087,7 +1091,7 @@ impl DefinitionUpdate {
 #[allow(clippy::too_many_arguments)]
 fn validate_declaration(
     name: &str,
-    workspace: &std::path::Path,
+    workspace: Option<&std::path::Path>,
     action: &ScheduleAction,
     trigger: &ScheduleTrigger,
     session_policy: SessionPolicy,
@@ -1110,9 +1114,16 @@ fn validate_declaration(
             "the schedule name contains a control character".into(),
         ));
     }
-    if !workspace.is_absolute() {
+    if let Some(workspace) = workspace {
+        if !workspace.is_absolute() {
+            return Err(ScheduleError::Invalid(
+                "the schedule workspace must be an absolute path".into(),
+            ));
+        }
+    } else if matches!(action.kind(), ActionKind::Shell | ActionKind::Email) {
         return Err(ScheduleError::Invalid(
-            "the schedule workspace must be an absolute path".into(),
+            "this schedule action requires a project workspace; choose one before scheduling it"
+                .into(),
         ));
     }
     action.validate()?;
@@ -1165,7 +1176,8 @@ fn validate_declaration(
 pub struct ScheduleDefinition {
     pub id: ScheduleId,
     pub name: String,
-    pub workspace: PathBuf,
+    /// Fixed execution target: `Some(project)` or `None` (projectless runtime).
+    pub workspace: Option<PathBuf>,
     pub action: ScheduleAction,
     pub trigger: ScheduleTrigger,
     pub session_policy: SessionPolicy,

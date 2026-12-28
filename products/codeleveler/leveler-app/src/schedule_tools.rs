@@ -1145,6 +1145,7 @@ fn request_from_input(
             (
                 ScheduleRequest::Create {
                     draft: ScheduleDraft {
+                        projectless: false,
                         name,
                         workspace,
                         action: work.into(),
@@ -1184,6 +1185,7 @@ fn request_from_input(
             let patch = SchedulePatch {
                 name: input.name,
                 workspace: input.workspace,
+                projectless: None,
                 action: input.work.map(Into::into),
                 trigger: input.trigger.map(Into::into),
                 session_policy: input

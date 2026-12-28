@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use leveler_client_protocol::UiSessionIdentity;
-use leveler_client_protocol::bot::{BotId, BotLifecycle};
+use leveler_client_protocol::bot::{BotId, BotLifecycle, BotWorkspaceKind};
 use leveler_core::SessionId;
 use leveler_storage::{SessionIdentity, SessionRepository};
 
@@ -124,17 +124,19 @@ impl Application {
         };
         match self
             .bot_store()
-            .and_then(|s| s.group_for_session(session_id))
+            .and_then(|s| s.conversation_for_session(session_id))
         {
             Err(e) => return Some(e.to_string()),
-            Ok(Some(id))
-                if !self
-                    .local_group(&id)
-                    .is_ok_and(|g| g.sessions.get(&record.id) == Some(session_id)) =>
-            {
-                return Some("this group membership is no longer active".into());
+            Ok(Some((group_id, conversation_id, _))) => {
+                match self.local_group_conversation(&group_id, &conversation_id) {
+                    Ok(group)
+                        if !group.dissolved
+                            && group.sessions.get(&record.id) == Some(session_id) => {}
+                    Ok(_) => return Some("this group membership is no longer active".into()),
+                    Err(error) => return Some(error.to_string()),
+                }
             }
-            _ => {}
+            Ok(None) => {}
         }
         match record.lifecycle {
             BotLifecycle::Active => {}
@@ -156,7 +158,7 @@ impl Application {
         {
             return Some(error.to_string());
         }
-        if let Err(reason) = self.bot_workspace_matches(&record) {
+        if let Err(reason) = self.session_context_matches_host(session_id).await {
             return Some(reason);
         }
         if let Ok(store) = self.bot_store()
@@ -184,30 +186,63 @@ impl Application {
         None
     }
 
-    /// Whether this runtime serves the workspace the Bot configuration names.
-    pub(crate) fn bot_workspace_matches(&self, record: &BotRecord) -> Result<PathBuf, String> {
-        let workspace = self
-            .layout
-            .primary_workspace()
-            .ok_or_else(|| {
-                format!(
-                    "Bot {} requires a workspace; this runtime has no primary workspace",
-                    record.name
-                )
-            })?
-            .to_path_buf();
-        let workspace = dunce::canonicalize(&workspace).unwrap_or(workspace);
-        let configured = dunce::canonicalize(&record.config.workspace)
-            .unwrap_or_else(|_| std::path::PathBuf::from(&record.config.workspace));
-        if configured != workspace {
-            return Err(format!(
-                "Bot {} belongs to workspace {}, but this runtime serves {}; open it from the runtime that owns its workspace",
-                record.name,
-                configured.display(),
-                workspace.display()
-            ));
+    /// Durable identity of this Runtime store, used as the cross-store source
+    /// reference in Bot session/interaction/task projections.
+    pub(crate) fn host_source_id(&self) -> String {
+        self.layout.database_path().display().to_string()
+    }
+
+    /// Execution context this Host serves: a project path or projectless.
+    pub(crate) fn host_execution_context(&self) -> (Option<String>, BotWorkspaceKind) {
+        match self.bot_workspace_key() {
+            Some(workspace) => (Some(workspace), BotWorkspaceKind::Project),
+            None => (None, BotWorkspaceKind::Projectless),
         }
-        Ok(workspace)
+    }
+
+    /// Whether a persisted session belongs to the context this Host serves.
+    pub(crate) async fn session_context_matches_host(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<(), String> {
+        let db = self
+            .open_database()
+            .await
+            .map_err(|error| error.to_string())?;
+        let session = SessionRepository::new(&db)
+            .get(session_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("session {session_id} does not exist in this runtime store"))?;
+        match self.layout.primary_workspace() {
+            Some(primary) => {
+                let primary =
+                    dunce::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
+                let Some(repository) = session.repository.as_deref() else {
+                    return Err(format!(
+                        "session {session_id} is projectless and belongs to the no-project runtime, not project {}",
+                        primary.display()
+                    ));
+                };
+                let repo =
+                    dunce::canonicalize(repository).unwrap_or_else(|_| PathBuf::from(repository));
+                if repo != primary {
+                    return Err(format!(
+                        "session {session_id} belongs to project {}, but this runtime serves {}; connect to the runtime that owns it",
+                        repo.display(),
+                        primary.display()
+                    ));
+                }
+            }
+            None => {
+                if session.repository.is_some() {
+                    return Err(format!(
+                        "session {session_id} belongs to a project and cannot run on the no-project runtime"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Apply the Bot's current configured MindSpace read/write prefixes to
@@ -258,24 +293,17 @@ impl Application {
         let mut soul = store
             .read_soul(&record)
             .map_err(|error| AppError::Bot(error.to_string()))?;
-        let workspace = self.bot_workspace_matches(&record).map_err(AppError::Bot)?;
-        let db = self.open_database().await?;
-        let session = SessionRepository::new(&db)
-            .get(session_id)
+        self.session_context_matches_host(session_id)
+            .await
+            .map_err(AppError::Bot)?;
+        let managed_root = self
+            .managed_execution_workspace(Some(session_id.as_str()))
             .await?
-            .ok_or_else(|| AppError::NotFound(session_id.to_string()))?;
-        if let Some(repository) = session.repository.as_deref() {
-            let recorded = dunce::canonicalize(repository)
-                .unwrap_or_else(|_| std::path::PathBuf::from(repository));
-            if recorded != workspace {
-                return Err(AppError::Bot(format!(
-                    "Bot session {session_id} belongs to workspace {}, but this runtime serves {}; \
-                     open it from the runtime that owns its workspace",
-                    recorded.display(),
-                    workspace.display()
-                )));
-            }
-        }
+            .map(|workspace| workspace.root().to_path_buf());
+        let host_root: Option<PathBuf> = match self.layout.primary_workspace() {
+            Some(root) => Some(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
+            None => managed_root.clone(),
+        };
         let principal = BotRuntimeContext::principal_id(&record);
         // Knowledge access must be synchronized before a turn can recall or
         // use the shared Vault. If this fails, the turn fails closed instead
@@ -331,7 +359,7 @@ impl Application {
                     worker.read_only,
                 );
                 let mut brief = worker.brief.clone();
-                if let Some((group, source, target)) = store
+                if let Some((group, conversation, source, target)) = store
                     .delegated_worker(&worker.id)
                     .map_err(|e| AppError::Bot(e.to_string()))?
                 {
@@ -343,6 +371,9 @@ impl Application {
                     let (delegation, role) = self
                         .resolve_delegation(&group, &source, &record.id, &target)
                         .map_err(|e| AppError::Bot(e.to_string()))?;
+                    if delegation.conversation_id != conversation {
+                        return Err(AppError::Bot("valid group conversation mismatch".into()));
+                    }
                     effective = policy::delegated_worker_effective_config(
                         &record.config,
                         &delegation.recipient.config,
@@ -371,18 +402,18 @@ impl Application {
                     workspace_root: root.clone(),
                     read_only: worker.read_only,
                 };
-                (root, effective, Some(context))
+                (Some(root), effective, Some(context))
             }
-            None => (workspace.clone(), record.config.clone(), None),
+            None => (host_root, record.config.clone(), None),
         };
-        let group = if let Some(id) = store
-            .group_for_session(session_id)
+        let group = if let Some((group_id, conversation_id, _)) = store
+            .conversation_for_session(session_id)
             .map_err(|e| AppError::Bot(e.to_string()))?
         {
             let group = self
-                .local_group(&id)
+                .local_group_conversation(&group_id, &conversation_id)
                 .map_err(|e| AppError::Bot(e.to_string()))?;
-            if group.sessions.get(&record.id) != Some(session_id) {
+            if group.dissolved || group.sessions.get(&record.id) != Some(session_id) {
                 return Err(AppError::Bot("group identity mismatch".into()));
             }
             effective_config.allowed_tools.push("group_inspect".into());
@@ -460,6 +491,9 @@ pub(crate) struct StoreInteractionRecorder {
     store: std::sync::Arc<super::store::BotStore>,
     bot_id: BotId,
     notify: std::sync::Arc<tokio::sync::Notify>,
+    workspace: Option<String>,
+    workspace_kind: BotWorkspaceKind,
+    source_id: String,
 }
 
 impl StoreInteractionRecorder {
@@ -467,11 +501,17 @@ impl StoreInteractionRecorder {
         store: std::sync::Arc<super::store::BotStore>,
         bot_id: BotId,
         notify: std::sync::Arc<tokio::sync::Notify>,
+        workspace: Option<String>,
+        workspace_kind: BotWorkspaceKind,
+        source_id: String,
     ) -> Self {
         Self {
             store,
             bot_id,
             notify,
+            workspace,
+            workspace_kind,
+            source_id,
         }
     }
 }
@@ -488,6 +528,9 @@ impl crate::prompt_bridge::InteractionRecorder for StoreInteractionRecorder {
         if let Err(error) = self.store.record_interaction_pending(
             &self.bot_id,
             session_id,
+            self.workspace.as_deref(),
+            self.workspace_kind,
+            &self.source_id,
             kind,
             request_id,
             tool,

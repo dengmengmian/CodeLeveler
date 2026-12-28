@@ -1768,6 +1768,7 @@ fn submit_form(state: &mut AppState) -> Vec<Effect> {
                         form.action_kind,
                         ScheduleActionKind::Shell | ScheduleActionKind::Agent
                     ),
+                projectless: false,
             };
             if let Some(form) = state.schedule.form.as_mut() {
                 form.submitting = true;
@@ -1792,6 +1793,7 @@ fn submit_form(state: &mut AppState) -> Vec<Effect> {
                 timeout_secs: None,
                 misfire: None,
                 misfire_grace_secs: None,
+                projectless: None,
             };
             if let Some(form) = state.schedule.form.as_mut() {
                 form.submitting = true;
@@ -2754,6 +2756,7 @@ mod tests {
                 command: "echo hi".into(),
             },
             workspace: "/tmp/work".into(),
+            projectless: false,
             trigger: ScheduleTriggerWire::Daily {
                 time: "09:00".into(),
                 timezone: Some("Asia/Shanghai".into()),

@@ -8,12 +8,13 @@
 //! those authorities together and never implements a second agent loop,
 //! scheduler, approval path or memory engine.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_client_protocol::bot::{
-    BotAttentionItem, BotAttentionKind, BotId, BotInteractionKind, BotLifecycle, BotRequest,
-    BotResponse, BotRuntimeState, BotView,
+    BotAttentionItem, BotAttentionKind, BotExecutionTarget, BotId, BotInteractionKind,
+    BotLifecycle, BotRequest, BotResponse, BotRuntimeState, BotView, BotWorkspaceKind,
 };
 use leveler_client_protocol::bot_automation::{
     BOT_AUTOMATION_DESCRIPTION_MAX_CHARS, BOT_AUTOMATION_LIST_LIMIT, BOT_AUTOMATION_LIST_MAX_LIMIT,
@@ -251,6 +252,40 @@ fn validate_grant_flags(
     Ok(())
 }
 
+fn validate_target(target: &BotExecutionTarget) -> Result<BotExecutionTarget, BotError> {
+    match target {
+        BotExecutionTarget::Project { path } => {
+            if !Path::new(path).is_absolute() {
+                return Err(BotError::invalid(
+                    "automation target project must be an absolute directory path",
+                ));
+            }
+            let canonical = dunce::canonicalize(path).map_err(|error| {
+                BotError::invalid(format!(
+                    "automation target project {path} is not accessible: {error}"
+                ))
+            })?;
+            if !canonical.is_dir() {
+                return Err(BotError::invalid(format!(
+                    "automation target project {} is not a directory",
+                    canonical.display()
+                )));
+            }
+            Ok(BotExecutionTarget::Project {
+                path: canonical.to_string_lossy().into_owned(),
+            })
+        }
+        BotExecutionTarget::Projectless => Ok(BotExecutionTarget::Projectless),
+    }
+}
+
+fn target_has_host_kind(target: &BotExecutionTarget) -> BotWorkspaceKind {
+    match target {
+        BotExecutionTarget::Project { .. } => BotWorkspaceKind::Project,
+        BotExecutionTarget::Projectless => BotWorkspaceKind::Projectless,
+    }
+}
+
 /// Stable hash over the rule's execution declaration and the Bot's current
 /// permission scope. The linked schedule's action carries this revision, so a
 /// rule edit or a Bot permission/model/workspace change invalidates the old
@@ -259,6 +294,7 @@ fn validate_grant_flags(
 fn definition_hash(
     record: &BotRecord,
     automation_id: &BotAutomationId,
+    target: &BotExecutionTarget,
     name: &str,
     trigger: &BotAutomationTrigger,
     prompt: &str,
@@ -268,6 +304,7 @@ fn definition_hash(
 ) -> Result<String, BotError> {
     command_fingerprint(&json!({
         "automation_id": automation_id.as_str(),
+        "target": target,
         "name": name,
         "trigger": trigger,
         "prompt": prompt,
@@ -275,7 +312,6 @@ fn definition_hash(
         "create_task": create_task,
         "budget": budget,
         "scope": {
-            "workspace": record.config.workspace,
             "permission_mode": record.config.permission_mode.as_str(),
             "model": record.config.model.as_ref().map(ToString::to_string),
             "allowed_tools": record.config.allowed_tools,
@@ -305,6 +341,7 @@ fn scope_matches(record: &BotRecord, automation: &BotAutomationRecord) -> Result
         == definition_hash(
             record,
             &automation.id,
+            &automation.target,
             &automation.name,
             &automation.trigger,
             &automation.prompt,
@@ -560,7 +597,6 @@ impl InProcessRuntimeClient {
                 require_human(actor)?;
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "list automations")?;
                 let rules = store.automations_for_bot(&record.id)?;
                 let mut automations = Vec::with_capacity(rules.len());
                 for rule in &rules {
@@ -575,7 +611,6 @@ impl InProcessRuntimeClient {
                 require_human(actor)?;
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "show an automation")?;
                 let rule = require_automation(&store, &record, &automation_id)?;
                 Ok(BotResponse::Automation {
                     automation: Box::new(self.automation_view(&store, &record, &rule).await?),
@@ -629,7 +664,6 @@ impl InProcessRuntimeClient {
                 require_human(actor)?;
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "list automation runs")?;
                 let limit = limit
                     .unwrap_or(BOT_AUTOMATION_LIST_LIMIT)
                     .clamp(1, BOT_AUTOMATION_LIST_MAX_LIMIT);
@@ -645,7 +679,6 @@ impl InProcessRuntimeClient {
                 require_human(actor)?;
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "show an automation run")?;
                 let run = require_run(&store, &record, &run_id)?;
                 Ok(BotResponse::AutomationRun {
                     run: Box::new(self.automation_run_view(&run).await?),
@@ -664,7 +697,6 @@ impl InProcessRuntimeClient {
                 require_human(actor)?;
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                self.require_accessible(&record, "list automation events")?;
                 let limit = limit
                     .unwrap_or(BOT_AUTOMATION_LIST_LIMIT)
                     .clamp(1, BOT_AUTOMATION_LIST_MAX_LIMIT);
@@ -692,7 +724,6 @@ impl InProcessRuntimeClient {
         let _guard = self.bot_automation_lock.lock().await;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "create an automation")?;
         if record.lifecycle == BotLifecycle::Archived {
             return Err(BotError::blocked(format!(
                 "Bot {} is archived; unarchive it before configuring automations",
@@ -733,10 +764,12 @@ impl InProcessRuntimeClient {
             create.grant_unattended,
             create.allow_external_side_effects,
         )?;
+        let target = validate_target(&create.target)?;
         let automation_id = BotAutomationId::generate();
         let hash = definition_hash(
             &record,
             &automation_id,
+            &target,
             &name,
             &trigger,
             &prompt,
@@ -748,6 +781,7 @@ impl InProcessRuntimeClient {
             Some(_) => Some(command_fingerprint(&json!({
                 "action": "automation_create",
                 "bot_id": record.id,
+                "target": target,
                 "name": name,
                 "description": description,
                 "trigger": trigger,
@@ -774,6 +808,7 @@ impl InProcessRuntimeClient {
         let new = NewAutomation {
             id: automation_id,
             bot_id: record.id.clone(),
+            target: target.clone(),
             name,
             description,
             trigger: trigger.clone(),
@@ -828,7 +863,12 @@ impl InProcessRuntimeClient {
             .map_err(|error| BotError::internal(error.to_string()))?;
         let draft = ScheduleDraft {
             name: schedule_name(record, automation),
-            workspace: record.config.workspace.clone(),
+            workspace: automation
+                .target
+                .workspace_key()
+                .unwrap_or_default()
+                .to_owned(),
+            projectless: matches!(automation.target, BotExecutionTarget::Projectless),
             action: ScheduleActionWire::Bot {
                 bot_id: record.id.to_string(),
                 automation_id: automation.id.to_string(),
@@ -945,6 +985,7 @@ impl InProcessRuntimeClient {
         let patch = SchedulePatch {
             name: Some(schedule_name(record, automation)),
             workspace: None,
+            projectless: None,
             action: Some(ScheduleActionWire::Bot {
                 bot_id: record.id.to_string(),
                 automation_id: automation.id.to_string(),
@@ -1037,10 +1078,15 @@ impl InProcessRuntimeClient {
         let _guard = self.bot_automation_lock.lock().await;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "update an automation")?;
         check_confirmed_bot(&record, update.expected_bot_version)?;
         store.read_soul(&record)?;
         let existing = require_automation(&store, &record, automation_id)?;
+        if update.target.is_some() {
+            return Err(BotError::invalid(
+                "an automation rule's execution target is immutable; delete and recreate the rule with a new grant to retarget it",
+            ));
+        }
+        let target = existing.target.clone();
         if existing.version != expected_version {
             return Err(BotError::conflict(
                 format!(
@@ -1124,6 +1170,7 @@ impl InProcessRuntimeClient {
         let hash = definition_hash(
             &record,
             automation_id,
+            &target,
             &name,
             &trigger,
             &prompt,
@@ -1136,6 +1183,7 @@ impl InProcessRuntimeClient {
         let merged = BotAutomationRecord {
             id: existing.id.clone(),
             bot_id: existing.bot_id.clone(),
+            target: target.clone(),
             name: name.clone(),
             description: description.clone(),
             trigger: trigger.clone(),
@@ -1264,14 +1312,6 @@ impl InProcessRuntimeClient {
         let _guard = self.bot_automation_lock.lock().await;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(
-            &record,
-            if enabled {
-                "enable an automation"
-            } else {
-                "pause an automation"
-            },
-        )?;
         let existing = require_automation(&store, &record, automation_id)?;
         if existing.version != expected_version {
             return Err(BotError::conflict(
@@ -1318,7 +1358,6 @@ impl InProcessRuntimeClient {
         require_human(actor)?;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "authorize an automation")?;
         let automation = require_automation(&store, &record, automation_id)?;
         if !matches!(automation.trigger, BotAutomationTrigger::Schedule { .. }) {
             return Err(BotError::invalid(
@@ -1357,7 +1396,6 @@ impl InProcessRuntimeClient {
         let _guard = self.bot_automation_lock.lock().await;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "delete an automation")?;
         let existing = require_automation(&store, &record, automation_id)?;
         if existing.version != expected_version {
             return Err(BotError::conflict(
@@ -1403,6 +1441,17 @@ impl InProcessRuntimeClient {
             ));
         }
         let schedule = self.show_schedule(schedule_id).await?;
+        let target_matches = match &automation.target {
+            BotExecutionTarget::Project { path } => {
+                !schedule.projectless && schedule.workspace == *path
+            }
+            BotExecutionTarget::Projectless => schedule.projectless,
+        };
+        if !target_matches {
+            return Err(BotError::blocked(
+                "the linked schedule targets a different execution context than the automation rule",
+            ));
+        }
         if automation.enabled && !schedule.enabled {
             return Err(BotError::blocked(
                 "the linked schedule definition is paused",
@@ -1488,9 +1537,14 @@ impl InProcessRuntimeClient {
         require_human(actor)?;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "trigger an automation")?;
         store.read_soul(&record)?;
         let automation = require_automation(&store, &record, automation_id)?;
+        let target_workspace = automation.target.workspace_key().map(str::to_owned);
+        self.require_host_target(
+            &format!("automation {}", automation.id),
+            &target_workspace,
+            target_has_host_kind(&automation.target),
+        )?;
         let (source_key, source, trigger_detail, prompt_detail) = match &origin {
             BotAutomationTriggerInput::Manual => (
                 format!("manual:{}", request_id),
@@ -1567,7 +1621,8 @@ impl InProcessRuntimeClient {
             id: id.clone(),
             title: automation.task_title.clone(),
             description: automation_task_description(&automation),
-            workspace: record.config.workspace.clone(),
+            workspace: automation.target.workspace_key().map(str::to_owned),
+            workspace_kind: target_has_host_kind(&automation.target),
         });
         let prompt_text =
             automation_run_prompt(&automation, &run_id, task_id.as_ref(), &prompt_detail, None);
@@ -1576,6 +1631,7 @@ impl InProcessRuntimeClient {
             bot_id: record.id.clone(),
             automation_id: automation.id.clone(),
             automation_name: automation.name.clone(),
+            target: automation.target.clone(),
             source,
             source_key,
             trigger_detail,
@@ -1619,7 +1675,6 @@ impl InProcessRuntimeClient {
         require_human(actor)?;
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
-        self.require_accessible(&record, "cancel an automation run")?;
         let _guard = self.bot_automation_lock.lock().await;
         let run = require_run(&store, &record, run_id)?;
         let reason = reason
@@ -1822,8 +1877,10 @@ impl InProcessRuntimeClient {
             bot_id: run.bot_id.clone(),
             automation_id: run.automation_id.clone(),
             automation_name: run.automation_name.clone(),
+            target: run.target.clone(),
             task_id: run.task_id.clone(),
             session_id: run.session_id.clone(),
+            session_source: run.session_source.clone(),
             state,
             source: run.source.clone(),
             trigger_detail: run.trigger_detail.clone(),
@@ -1934,6 +1991,10 @@ impl InProcessRuntimeClient {
                     worker_id: None,
                     worker_title: None,
                     session_id: None,
+                    workspace: rule.target.workspace_key().map(str::to_owned),
+                    workspace_kind: Some(target_has_host_kind(&rule.target)),
+                    source_id: None,
+                    conversation_id: None,
                 });
             }
         }
@@ -2008,6 +2069,7 @@ impl InProcessRuntimeClient {
         Ok(BotAutomationView {
             id: automation.id.clone(),
             bot_id: automation.bot_id.clone(),
+            target: automation.target.clone(),
             name: automation.name.clone(),
             description: automation.description.clone(),
             trigger: automation.trigger.clone(),
@@ -2039,7 +2101,7 @@ impl InProcessRuntimeClient {
     pub(super) async fn drive_bot_automations(
         self: &Arc<Self>,
         store: &Arc<BotStore>,
-        workspace: &str,
+        workspace: Option<&str>,
     ) -> Result<(), BotError> {
         // Held events release only for an Active Bot; stale ones expire.
         for bot_id in store.held_event_bots(workspace)? {
@@ -2070,7 +2132,10 @@ impl InProcessRuntimeClient {
             }
         }
         for bot_id in bots {
-            if let Err(error) = self.advance_queued_runs_for_bot(store, &bot_id).await {
+            if let Err(error) = self
+                .advance_queued_runs_for_bot(store, &bot_id, workspace)
+                .await
+            {
                 tracing::warn!(%error, bot = %bot_id, "could not advance queued automation runs");
             }
         }
@@ -2080,7 +2145,7 @@ impl InProcessRuntimeClient {
     async fn process_pending_automation_events(
         self: &Arc<Self>,
         store: &Arc<BotStore>,
-        workspace: &str,
+        workspace: Option<&str>,
     ) {
         let events = match store.pending_event_log(workspace, 32) {
             Ok(events) => events,
@@ -2090,7 +2155,10 @@ impl InProcessRuntimeClient {
             }
         };
         for event in events {
-            if let Err(error) = self.evaluate_automation_event(store, &event).await {
+            if let Err(error) = self
+                .evaluate_automation_event(store, &event, workspace)
+                .await
+            {
                 let attempts = event.attempts.saturating_add(1);
                 let retry_at = if attempts >= BOT_EVENT_MAX_PROCESS_ATTEMPTS {
                     None
@@ -2118,6 +2186,7 @@ impl InProcessRuntimeClient {
         self: &Arc<Self>,
         store: &Arc<BotStore>,
         event: &BotEventLogRecord,
+        workspace: Option<&str>,
     ) -> Result<(), BotError> {
         let Some(bot) = store.get(&event.bot_id)? else {
             let _ = store.set_event_state(&event.id, "failed", Some("bot_missing"), None);
@@ -2145,6 +2214,14 @@ impl InProcessRuntimeClient {
             let BotAutomationTrigger::Event { rule } = &automation.trigger else {
                 continue;
             };
+            let target_on_host = match (&automation.target, workspace) {
+                (BotExecutionTarget::Project { path }, Some(host)) => path == host,
+                (BotExecutionTarget::Projectless, None) => true,
+                _ => false,
+            };
+            if !target_on_host {
+                continue;
+            }
             if !event_rule_matches(rule, event) {
                 continue;
             }
@@ -2195,7 +2272,8 @@ impl InProcessRuntimeClient {
                 id: id.clone(),
                 title: automation.task_title.clone(),
                 description: automation_task_description(&automation),
-                workspace: bot.config.workspace.clone(),
+                workspace: automation.target.workspace_key().map(str::to_owned),
+                workspace_kind: target_has_host_kind(&automation.target),
             });
             let prompt_text = automation_run_prompt(
                 &automation,
@@ -2209,6 +2287,7 @@ impl InProcessRuntimeClient {
                 bot_id: event.bot_id.clone(),
                 automation_id: automation.id.clone(),
                 automation_name: automation.name.clone(),
+                target: automation.target.clone(),
                 source: BotAutomationSource::Event {
                     event_id: event.id.clone(),
                 },
@@ -2255,6 +2334,7 @@ impl InProcessRuntimeClient {
         self: &Arc<Self>,
         store: &Arc<BotStore>,
         bot_id: &BotId,
+        workspace: Option<&str>,
     ) -> Result<(), BotError> {
         let Some(bot) = store.get(bot_id)? else {
             for run in store.non_terminal_runs_for_bot(bot_id)? {
@@ -2337,7 +2417,14 @@ impl InProcessRuntimeClient {
                 break;
             }
             let queued = store.queued_automation_runs_for_bot(bot_id)?;
-            let Some(run) = queued.into_iter().next() else {
+            let Some(run) = queued
+                .into_iter()
+                .find(|run| match (&run.target, workspace) {
+                    (BotExecutionTarget::Project { path }, Some(host)) => path == host,
+                    (BotExecutionTarget::Projectless, None) => true,
+                    _ => false,
+                })
+            else {
                 break;
             };
             if !self.advance_run(store, &bot, &run).await? {
@@ -2360,12 +2447,31 @@ impl InProcessRuntimeClient {
         let session = if let Some(session) = run.session_id.clone() {
             session
         } else {
+            let placement = match &run.target {
+                BotExecutionTarget::Project { path } => {
+                    leveler_client_protocol::bot::BotSessionPlacement::Project {
+                        path: path.clone(),
+                    }
+                }
+                BotExecutionTarget::Projectless => {
+                    leveler_client_protocol::bot::BotSessionPlacement::Projectless
+                }
+            };
             match self
-                .create_bot_session(bot, Some(&CommandId::new(run.session_request_id.clone())))
+                .create_bot_session_for_placement(
+                    bot,
+                    Some(&CommandId::new(run.session_request_id.clone())),
+                    placement,
+                    None,
+                )
                 .await
             {
                 Ok((session, _created)) => {
-                    store.attach_run_session(&run.id, &session)?;
+                    store.attach_run_session(
+                        &run.id,
+                        &session,
+                        Some(&self.app.host_source_id()),
+                    )?;
                     session
                 }
                 Err(error) => {
@@ -3754,7 +3860,7 @@ mod tests {
             lifecycle: BotLifecycle::Active,
             config: BotConfig {
                 model: None,
-                workspace: "/tmp/unit-workspace".into(),
+                default_workspace: Some("/tmp/unit-workspace".into()),
                 permission_mode: PermissionProfile::RequestApproval,
                 allowed_tools: allowed_tools.into_iter().map(str::to_owned).collect(),
                 allowed_skills: Vec::new(),
@@ -3919,9 +4025,13 @@ mod tests {
             },
         };
         let budget = BotAutomationBudget::default();
+        let target = BotExecutionTarget::Project {
+            path: "/tmp/unit-workspace".into(),
+        };
         let base = definition_hash(
             &record(vec!["read"]),
             &id,
+            &target,
             "Rule",
             &trigger,
             "Prompt",
@@ -3936,6 +4046,7 @@ mod tests {
             definition_hash(
                 &record(vec!["read"]),
                 &id,
+                &target,
                 "Rule",
                 &trigger,
                 "Prompt",
@@ -3951,6 +4062,7 @@ mod tests {
             definition_hash(
                 &record(vec!["read", "write"]),
                 &id,
+                &target,
                 "Rule",
                 &trigger,
                 "Prompt",
@@ -3966,6 +4078,7 @@ mod tests {
             definition_hash(
                 &record(vec!["read"]),
                 &id,
+                &target,
                 "Rule",
                 &trigger,
                 "Other prompt",
@@ -3981,6 +4094,7 @@ mod tests {
             definition_hash(
                 &record(vec!["read"]),
                 &id,
+                &target,
                 "Rule",
                 &trigger,
                 "Prompt",

@@ -33,6 +33,9 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // 1.28: Bot optional Group business budget (explicit set/clear), task
     //       budget recovery, controlled Worker delivery, structured
     //       verification acceptance and additive task/worker projections.
+    // 1.29: Bot workspace decoupling: global Bot/Group identity, optional
+    //       default workspace, explicit session placement, fixed execution
+    //       targets and source-scoped projections.
     //
     // Minor bumps are normally additive per-message changes, not envelope
     // changes: a peer that does not know an event variant skips it. 1.23 is
@@ -43,13 +46,14 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 28,
+    minor: 29,
 };
 
 /// Features this build announces on every envelope it writes.
-pub const CURRENT_CAPABILITIES: [ProtocolCapability; 2] = [
+pub const CURRENT_CAPABILITIES: [ProtocolCapability; 3] = [
     ProtocolCapability::OptionalWorkspace,
     ProtocolCapability::ToolExecutionTiming,
+    ProtocolCapability::BotWorkspaceDecoupling,
 ];
 
 /// The capability list a peer of this build carries. Kept as one function so
@@ -66,6 +70,7 @@ pub fn current_capabilities() -> Vec<ProtocolCapability> {
 pub enum ProtocolCapability {
     OptionalWorkspace,
     ToolExecutionTiming,
+    BotWorkspaceDecoupling,
     #[serde(other)]
     Unknown,
 }
@@ -173,7 +178,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":28},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
+            r#"{"protocol":{"major":1,"minor":29},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing","bot_workspace_decoupling"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

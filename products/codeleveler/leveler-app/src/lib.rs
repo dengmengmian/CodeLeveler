@@ -1165,7 +1165,7 @@ pub struct Application {
     /// Lazy persistent Bot domain store (`<home>/bots/bots.db` + SOUL files).
     /// Unavailable storage fails closed for Bot operations and Bot sessions
     /// while ordinary Chat keeps working.
-    bot_store: std::sync::OnceLock<Result<Arc<bot::BotStore>, String>>,
+    bot_store: std::sync::OnceLock<Result<Arc<bot::BotStore>, bot::BotError>>,
     /// The process's interactive runtime host, when one is serving this
     /// application. Bot business tools and Worker orchestration reach the
     /// existing Runtime session/turn paths through this weak handle; without
@@ -2697,16 +2697,12 @@ impl Application {
 
     /// Open (once) the persistent Bot store under the resolved home.
     pub(crate) fn bot_store(&self) -> Result<Arc<bot::BotStore>, bot::BotError> {
-        let stored = self.bot_store.get_or_init(|| {
-            bot::BotStore::open(self.layout.home().root())
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
+        let stored = self
+            .bot_store
+            .get_or_init(|| bot::BotStore::open(self.layout.home().root()).map(Arc::new));
         match stored {
             Ok(store) => Ok(store.clone()),
-            Err(error) => Err(bot::BotError::internal(format!(
-                "Bot store unavailable: {error}"
-            ))),
+            Err(error) => Err(error.clone()),
         }
     }
 
@@ -2740,14 +2736,6 @@ impl Application {
         ),
         AppError,
     > {
-        if let Some(bot) = bot_context
-            && self.layout.primary_workspace().is_none()
-        {
-            return Err(AppError::Bot(format!(
-                "Bot {} requires a workspace; this runtime has no primary workspace",
-                bot.record.name
-            )));
-        }
         let read_only = read_only
             || bot_context
                 .and_then(|bot| bot.worker.as_ref())
@@ -2761,7 +2749,12 @@ impl Application {
         let workspace = match managed {
             Some(workspace) => Some(workspace),
             None => match bot_context {
-                Some(bot) => Some(Workspace::new(bot.execution_root.as_path())?),
+                Some(bot) => match bot.execution_root.as_deref() {
+                    Some(root) => Some(Workspace::new(root)?),
+                    // A projectless Bot conversation is a first-class
+                    // context: no filesystem root is invented or borrowed.
+                    None => None,
+                },
                 None => self
                     .layout
                     .primary_workspace()
@@ -2837,18 +2830,28 @@ impl Application {
         if let Some(bot) = bot_context {
             // Instance constraints: workspace write ceiling, command read
             // horizon and the file-tool policy all remain in force under Full
-            // or an exact-call approval. A Worker session replaces the working
-            // directory with its own durable workspace while keeping the same
-            // boundaries in force around it.
+            // or an exact-call approval. Projectless conversations have no
+            // execution root at all; only authorized MindSpace reads remain.
             let execution_root = bot.execution_root.clone();
-            tool_context = tool_context.with_hard_write_root(execution_root.clone());
-            let mut read_roots = vec![execution_root.clone()];
             let vault = bot_knowledge.as_ref().map(|(vault, _, _)| vault.clone());
-            if let Some((_, roots, _)) = &bot_knowledge {
+            if let Some(root) = &execution_root {
+                tool_context = tool_context.with_hard_write_root(root.clone());
+                let mut read_roots = vec![root.clone()];
+                if let Some((_, roots, _)) = &bot_knowledge {
+                    read_roots.extend(roots.iter().cloned());
+                }
+                tool_context = tool_context
+                    .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
+            } else if let Some((vault, roots, _)) = &bot_knowledge
+                && !roots.is_empty()
+            {
+                let mut read_roots = vec![vault.clone()];
                 read_roots.extend(roots.iter().cloned());
+                read_roots.sort();
+                read_roots.dedup();
+                tool_context = tool_context
+                    .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
             }
-            tool_context = tool_context
-                .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
             tool_context = tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
                 execution_root,
                 vault,
@@ -2975,12 +2978,27 @@ impl Application {
             )));
         }
         let (registry, registered_tools) = if let Some(bot) = bot_context {
-            // The Bot's own turn registry is narrowed to its allowlist, while
-            // the group roster needs the runtime's mechanically available tool
-            // set to project each member's effective tools honestly.
+            // The Bot's own turn registry is narrowed to its allowlist and,
+            // on a no-workspace host, to tools that are structurally
+            // workspace-independent. A managed session directory explicitly
+            // selected by the user adds ordinary file/shell tools within that
+            // session-owned root; projectless pure chat adds none.
             let available = registry.names();
+            let scoped = if self.layout.primary_workspace().is_none() {
+                let mut subset = registry.workspace_independent_subset();
+                if managed_workspace || bot.execution_root.is_some() {
+                    for name in ["read", "edit", "write", "command", "secret_apply"] {
+                        if let Some(tool) = registry.get(name) {
+                            subset.register(tool.clone());
+                        }
+                    }
+                }
+                subset
+            } else {
+                registry
+            };
             (
-                registry.filtered_subset(|name| {
+                scoped.filtered_subset(|name| {
                     crate::bot::policy::tool_in_scope(name, &bot.effective_config)
                 }),
                 available,

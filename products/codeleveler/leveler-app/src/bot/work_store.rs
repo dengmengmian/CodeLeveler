@@ -9,7 +9,9 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use leveler_client_protocol::PermissionProfile;
-use leveler_client_protocol::bot::{BotConfig, BotId, GroupBudgetDimension, GroupBudgetLimits};
+use leveler_client_protocol::bot::{
+    BotConfig, BotId, BotWorkspaceKind, GroupBudgetDimension, GroupBudgetLimits,
+};
 use leveler_client_protocol::bot_automation::BotAutomationUsage;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCompletionView, BotTaskId, BotTaskState, BotTaskUpdate, BotWorkerId,
@@ -38,6 +40,10 @@ pub struct BotTaskRecord {
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub workspace: Option<String>,
+    /// Explicit kind so projectless is a positive durable fact, not an
+    /// ambiguous NULL resolved from current configuration.
+    pub workspace_kind: BotWorkspaceKind,
+    pub execution_session_source: Option<String>,
     pub completion: Option<BotTaskCompletionView>,
     /// R3 automation provenance: the run and rule that created this task, and
     /// the causal automation chain used for loop prevention.
@@ -259,6 +265,8 @@ impl BotStore {
             started_at: row.get(12)?,
             completed_at: row.get(13)?,
             workspace: row.get(14)?,
+            workspace_kind: parse_workspace_kind(&row.get::<_, String>(23)?),
+            execution_session_source: row.get(24)?,
             completion,
             origin_run_id: row.get(16)?,
             origin_automation_id: row.get(17)?,
@@ -274,7 +282,8 @@ impl BotStore {
         version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
         completed_at, workspace, completion_json, origin_run_id, origin_automation_id, \
         execution_session_id, group_exhausted_at, group_budget_json, \
-        group_exhausted_dimensions_json, host_projection_base";
+        group_exhausted_dimensions_json, host_projection_base, workspace_kind, \
+        execution_session_source";
 
     pub fn task(&self, id: &BotTaskId) -> Result<Option<BotTaskRecord>, BotError> {
         let conn = self
@@ -322,6 +331,8 @@ impl BotStore {
         description: &str,
         acceptance: &[BotTaskAcceptance],
         workspace: Option<&str>,
+        workspace_kind: BotWorkspaceKind,
+        execution_session_source: Option<&str>,
         execution_session_id: Option<&SessionId>,
         actor: &str,
         receipt: Option<(&str, &str)>,
@@ -391,8 +402,10 @@ impl BotStore {
         tx.execute(
             "INSERT INTO bot_tasks(id, bot_id, title, description, acceptance_json, state, \
              version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
-             completed_at, workspace, completion_json, execution_session_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, ?6, ?7, ?7, NULL, NULL, ?8, NULL, ?9)",
+             completed_at, workspace, workspace_kind, execution_session_source, \
+             completion_json, execution_session_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'planned', 1, 0, NULL, ?6, ?7, ?7, NULL, NULL, ?8, \
+             ?9, ?10, NULL, ?11)",
             params![
                 id.as_str(),
                 bot_id.as_str(),
@@ -402,15 +415,19 @@ impl BotStore {
                 actor,
                 now,
                 workspace,
+                workspace_kind.as_str(),
+                execution_session_source,
                 execution_session_id.map(SessionId::as_str)
             ],
         )?;
         if let Some(session) = execution_session_id {
             tx.execute(
                 "UPDATE bot_tasks SET group_budget_json=(
-                  SELECT s.budget_json FROM bot_group_members m
-                  LEFT JOIN bot_group_settings s ON m.group_id=s.group_id
-                  WHERE m.session_id=?2 AND m.bot_id=?3 AND m.position>=0)
+                  SELECT s.budget_json FROM bot_group_conversation_members m
+                  JOIN bot_group_conversations c ON c.id=m.conversation_id
+                  JOIN bot_group_members gm ON gm.group_id=c.group_id AND gm.bot_id=m.bot_id AND gm.position>=0
+                  LEFT JOIN bot_group_settings s ON s.group_id=c.group_id
+                  WHERE m.session_id=?2 AND m.bot_id=?3)
                 WHERE id=?1",
                 params![id.as_str(), session.as_str(), bot_id.as_str()],
             )?;
@@ -2035,8 +2052,8 @@ impl BotStore {
         let mut stmt = conn.prepare(
             "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering') \
              AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
-             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_events.bot_id \
-                         AND json_extract(b.config_json, '$.workspace') = ?2)",
+             AND EXISTS (SELECT 1 FROM bot_tasks t WHERE t.id=bot_events.task_id \
+                         AND t.workspace=?2 AND t.workspace_kind='project')",
         )?;
         let rows = stmt.query_map(params![now, workspace], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -2085,7 +2102,9 @@ impl BotStore {
                 "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?2, \
                  updated_at = ?3 WHERE id = ?1 AND state = 'pending' AND NOT EXISTS (
                   SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id=w.task_id
-                  JOIN bot_group_members m ON m.session_id=t.execution_session_id
+                  JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id
+                  JOIN bot_group_conversations c ON c.id=cm.conversation_id
+                  JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
                   WHERE w.id=bot_events.worker_id AND (w.takeover_by IS NOT NULL
                   OR t.cancel_requested=1 OR t.group_exhausted_at IS NOT NULL OR m.position<0))",
                 params![id, request_id, now],
@@ -2149,7 +2168,8 @@ impl BotStore {
         )?;
         Ok(changed)
     }
-    /// Use the owning Bot workspace, never the Worker's private execution directory.
+    /// Drive Workers strictly by their Task's fixed project target, never by
+    /// the Bot's mutable default project or the Worker's private directory.
     pub fn active_workers(&self, workspace: &str) -> Result<Vec<BotWorkerRecord>, BotError> {
         let conn = self
             .inner
@@ -2159,9 +2179,8 @@ impl BotStore {
         let sql = format!(
             "SELECT {} FROM bot_workers WHERE state IN \
              ('created', 'preparing', 'running', 'waiting_user') \
-             AND json_extract(config_snapshot_json, '$.workspace') = ?1 \
-             AND EXISTS (SELECT 1 FROM bots b WHERE b.id = bot_workers.bot_id \
-                         AND json_extract(b.config_json, '$.workspace') = ?1) \
+             AND EXISTS (SELECT 1 FROM bot_tasks t WHERE t.id = bot_workers.task_id \
+                         AND t.workspace = ?1 AND t.workspace_kind = 'project') \
              ORDER BY created_at ASC, id",
             Self::WORKER_COLUMNS
         );
@@ -2196,4 +2215,13 @@ pub struct WorkerPatch {
     pub workspace_repo: Option<String>,
     pub workspace_managed: Option<bool>,
     pub clear_cancel_reason: bool,
+}
+
+pub(super) fn parse_workspace_kind(raw: &str) -> BotWorkspaceKind {
+    match raw {
+        "project" => BotWorkspaceKind::Project,
+        "projectless" => BotWorkspaceKind::Projectless,
+        "managed" => BotWorkspaceKind::Managed,
+        _ => BotWorkspaceKind::Unknown,
+    }
 }

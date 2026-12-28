@@ -322,11 +322,7 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
                     .bots
                     .list
                     .iter()
-                    .filter(|b| {
-                        b.accessible_here
-                            && b.lifecycle == BotLifecycle::Active
-                            && !members.contains(&b.id)
-                    })
+                    .filter(|b| b.lifecycle == BotLifecycle::Active && !members.contains(&b.id))
                     .map(|b| b.id.clone()),
             );
             state.bots.groups.dialog = Some(Dialog::Edit {
@@ -376,7 +372,13 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
             state.bots.groups.opening = Some((group_id.clone(), member.clone()));
             Some(chat_effect(
                 state,
-                BotRequest::GroupOpen { group_id, member },
+                BotRequest::GroupOpen {
+                    group_id,
+                    member,
+                    conversation_id: None,
+                    placement: Some(crate::bots::host_placement(state)),
+                    new_conversation: false,
+                },
             ))
         }
         _ => return None,

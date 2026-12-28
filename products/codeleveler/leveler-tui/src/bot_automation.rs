@@ -12,6 +12,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use leveler_client_protocol::bot::BotExecutionTarget;
 use leveler_client_protocol::bot::{BotRequest, BotResponse};
 use leveler_client_protocol::bot_automation::{
     BotAutomationBudget, BotAutomationCreate, BotAutomationId, BotAutomationRunState,
@@ -47,10 +48,44 @@ pub struct AutomationForm {
     pub error: Option<String>,
 }
 
+fn target_input(target: &BotExecutionTarget) -> String {
+    match target {
+        BotExecutionTarget::Projectless => "projectless".into(),
+        BotExecutionTarget::Project { path } => format!("project:{path}"),
+    }
+}
+
+fn parse_target(raw: &str) -> Result<BotExecutionTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("projectless") {
+        return Ok(BotExecutionTarget::Projectless);
+    }
+    let path = trimmed.strip_prefix("project:").unwrap_or(trimmed).trim();
+    if path.is_empty() {
+        return Err("target must be projectless or project:<absolute path>".into());
+    }
+    Ok(BotExecutionTarget::Project {
+        path: path.to_owned(),
+    })
+}
+
 impl AutomationForm {
     fn new(state: &AppState, rule: Option<BotAutomationView>) -> Self {
         let budget = rule.as_ref().map(|r| r.budget.clone()).unwrap_or_default();
         let field = |key, label, value| AutomationFormField { key, label, value };
+        let target_default = rule
+            .as_ref()
+            .map(|r| target_input(&r.target))
+            .unwrap_or_else(|| {
+                state
+                    .bots
+                    .list
+                    .iter()
+                    .find(|bot| bot.id.as_str() == state.bot_automations.bot_ref)
+                    .and_then(|bot| bot.config.default_workspace.as_deref())
+                    .map(|path| format!("project:{path}"))
+                    .unwrap_or_else(|| "projectless".into())
+            });
         let mut fields = vec![
             field(
                 "name",
@@ -104,6 +139,18 @@ impl AutomationForm {
                 budget.max_duration_secs.to_string(),
             ),
         ]);
+        fields.insert(
+            4,
+            field(
+                "target",
+                tr(
+                    state,
+                    "Target (projectless or project:<absolute path>, fixed after create)",
+                    "执行目标（projectless 或 project:<绝对路径>，创建后固定）",
+                ),
+                target_default,
+            ),
+        );
         Self {
             fields,
             editing: rule.map(Box::new),
@@ -400,7 +447,18 @@ fn form_error(state: &mut AppState, message: String) -> Option<Effect> {
 }
 
 fn submit_form(state: &mut AppState) -> Option<Effect> {
-    let (name, prompt, trigger_text, grant_text, requests, tokens, seconds, editing, request_id) = {
+    let (
+        name,
+        prompt,
+        target_text,
+        trigger_text,
+        grant_text,
+        requests,
+        tokens,
+        seconds,
+        editing,
+        request_id,
+    ) = {
         let form = state.bot_automations.form.as_ref()?;
         let value = |key: &str| {
             form.fields
@@ -412,6 +470,7 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
         (
             value("name"),
             value("prompt"),
+            value("target"),
             value("trigger"),
             value("grant").to_ascii_lowercase(),
             value("requests"),
@@ -451,6 +510,23 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
         max_model_tokens,
         max_duration_secs,
     };
+    let target = match parse_target(&target_text) {
+        Ok(target) => target,
+        Err(message) => return form_error(state, message),
+    };
+    if let Some(rule) = editing.as_ref()
+        && rule.target != target
+    {
+        return form_error(
+            state,
+            tr(
+                state,
+                "A rule's execution target is immutable; delete and recreate it to retarget",
+                "规则的执行目标创建后不可修改；如需更换请删除并重新创建",
+            )
+            .to_owned(),
+        );
+    }
     let trigger = match parse_trigger(state, &trigger_text, editing.as_ref().map(|r| &r.trigger)) {
         Ok(trigger) => trigger,
         Err(message) => return form_error(state, message),
@@ -549,6 +625,7 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
             request_id: Some(request_id),
             create: BotAutomationCreate {
                 expected_bot_version: None,
+                target,
                 name,
                 description: String::new(),
                 trigger,
@@ -646,10 +723,16 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 .modifiers
                 .contains(crossterm::event::KeyModifiers::CONTROL) =>
         {
+            if form.editing.is_some() && form.fields[form.focus].key == "target" {
+                return Vec::new();
+            }
             form.fields[form.focus].value.clear();
             Vec::new()
         }
         KeyCode::Backspace => {
+            if form.editing.is_some() && form.fields[form.focus].key == "target" {
+                return Vec::new();
+            }
             form.fields[form.focus].value.pop();
             Vec::new()
         }
@@ -658,6 +741,9 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 .modifiers
                 .contains(crossterm::event::KeyModifiers::CONTROL) =>
         {
+            if form.editing.is_some() && form.fields[form.focus].key == "target" {
+                return Vec::new();
+            }
             form.fields[form.focus].value.push(ch);
             Vec::new()
         }

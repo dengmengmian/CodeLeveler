@@ -108,8 +108,7 @@ pub(super) fn response(state: &mut AppState, bot: &BotView) {
         version: bot.config_version,
         config: bot.config.clone(),
     };
-    if !bot.accessible_here
-        || bot.lifecycle != BotLifecycle::Active
+    if bot.lifecycle != BotLifecycle::Active
         || form
             .editing
             .as_ref()
@@ -220,7 +219,10 @@ pub(super) fn lines(
         )),
         Line::from(format!(
             "{} · {}",
-            config.workspace,
+            config
+                .default_workspace
+                .as_deref()
+                .unwrap_or(tr(state, "No project", "无项目")),
             config
                 .model
                 .as_ref()

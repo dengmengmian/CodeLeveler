@@ -832,6 +832,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     bot_ref: state.bot_tasks.bot_ref.clone(),
                     session_id: None,
                     new_session: false,
+                    placement: leveler_client_protocol::bot::BotSessionPlacement::Default,
                     request_id: Some(CommandId::generate()),
                 };
                 return vec![tasks_action_effect(state, request)];

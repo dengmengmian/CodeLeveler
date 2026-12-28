@@ -29,9 +29,9 @@ fn contract_code(contract: PermissionContract) -> i64 {
     }
 }
 
-const DEFINITION_COLUMNS: &str = "id, name, workspace, action, command, agent_goal, \
-     native_action, native_input, notify_title, notify_body, notify_plan, trigger_kind, \
-     once_at, anchor_at, every_secs, timezone, \
+const DEFINITION_COLUMNS: &str = "id, name, target_workspace, target_kind, action, command, \
+     agent_goal, native_action, native_input, notify_title, notify_body, notify_plan, \
+     trigger_kind, once_at, anchor_at, every_secs, timezone, \
      local_time, weekdays, cron_expr, session_policy, overlap_policy, permission_mode, \
      permission_contract, model, timeout_secs, misfire_policy, misfire_grace_secs, \
      unattended_grant, session_id, enabled, created_at, updated_at";
@@ -379,24 +379,10 @@ impl ScheduleStore {
         if let Some(request) = new.unattended {
             validate_unattended_request(&new.action, request)?;
         }
-        // The workspace names the runtime source that owns this schedule. The
-        // runtime compares it by its canonical identity, so the durable value
-        // must be canonical too; otherwise a macOS `/var` spelling would bind
-        // the schedule to a source that refuses it.
-        let workspace = tokio::fs::canonicalize(&new.workspace)
-            .await
-            .map_err(|error| {
-                ScheduleError::Invalid(format!(
-                    "the schedule workspace `{}` is not accessible: {error}",
-                    new.workspace.display()
-                ))
-            })?;
-        if !tokio::fs::metadata(&workspace).await?.is_dir() {
-            return Err(ScheduleError::Invalid(format!(
-                "the schedule workspace `{}` is not a directory",
-                workspace.display()
-            )));
-        }
+        // A project target names the runtime source that owns this schedule.
+        // The runtime compares it by its canonical identity, so the durable
+        // value must be canonical too. `None` is an explicit projectless target.
+        let workspace = canonical_schedule_workspace(new.workspace).await?;
         let now = leveler_core::now();
         let id = ScheduleId::generate();
         let first = new.trigger.first_occurrence(now)?;
@@ -443,21 +429,26 @@ impl ScheduleStore {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO schedule_definitions \
-             (id, name, workspace, action, command, agent_goal, native_action, native_input, \
-              notify_title, notify_body, notify_plan, \
+             (id, name, target_workspace, target_kind, action, command, agent_goal, \
+              native_action, native_input, notify_title, notify_body, notify_plan, \
               trigger_kind, once_at, anchor_at, every_secs, \
               timezone, local_time, weekdays, cron_expr, \
               session_policy, overlap_policy, permission_mode, permission_contract, model, \
               timeout_secs, misfire_policy, misfire_grace_secs, unattended_grant, \
               session_id, enabled, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, \
                      ?, ?, ?, ?, ?, ?, ?, ?, \
                      ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      NULL, 1, ?, ?)",
         )
         .bind(id.as_str())
         .bind(new.name.trim())
-        .bind(workspace.display().to_string())
+        .bind(workspace.as_ref().map(|path| path.display().to_string()))
+        .bind(if workspace.is_some() {
+            "project"
+        } else {
+            "projectless"
+        })
         .bind(action_columns.kind)
         .bind(new.action.command())
         .bind(agent_goal)
@@ -656,20 +647,7 @@ impl ScheduleStore {
         {
             return Err(ScheduleError::Conflict(id.clone()));
         }
-        let workspace = tokio::fs::canonicalize(&update.workspace)
-            .await
-            .map_err(|error| {
-                ScheduleError::Invalid(format!(
-                    "the schedule workspace `{}` is not accessible: {error}",
-                    update.workspace.display()
-                ))
-            })?;
-        if !tokio::fs::metadata(&workspace).await?.is_dir() {
-            return Err(ScheduleError::Invalid(format!(
-                "the schedule workspace `{}` is not a directory",
-                workspace.display()
-            )));
-        }
+        let workspace = canonical_schedule_workspace(update.workspace).await?;
         // `updated_at` is the client's revision. Stored with millisecond
         // precision, so two updates inside one millisecond must still produce
         // distinct revisions or a later stale write would compare equal.
@@ -750,7 +728,7 @@ impl ScheduleStore {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "UPDATE schedule_definitions SET \
-             name = ?, workspace = ?, action = ?, command = ?, agent_goal = ?, \
+             name = ?, target_workspace = ?, target_kind = ?, action = ?, command = ?, agent_goal = ?, \
              native_action = ?, native_input = ?, notify_title = ?, notify_body = ?, \
              notify_plan = NULL, \
              trigger_kind = ?, once_at = ?, anchor_at = ?, every_secs = ?, \
@@ -762,7 +740,8 @@ impl ScheduleStore {
              WHERE id = ? AND updated_at = ?",
         )
         .bind(candidate.name.as_str())
-        .bind(workspace.display().to_string())
+        .bind(workspace.as_ref().map(|path| path.display().to_string()))
+        .bind(if workspace.is_some() { "project" } else { "projectless" })
         .bind(action_columns.kind)
         .bind(update.action.command())
         .bind(action_columns.agent_goal)
@@ -2161,6 +2140,27 @@ fn trigger_columns(trigger: &ScheduleTrigger) -> TriggerColumns {
     }
 }
 
+async fn canonical_schedule_workspace(
+    workspace: Option<PathBuf>,
+) -> Result<Option<PathBuf>, ScheduleError> {
+    let Some(workspace) = workspace else {
+        return Ok(None);
+    };
+    let canonical = tokio::fs::canonicalize(&workspace).await.map_err(|error| {
+        ScheduleError::Invalid(format!(
+            "the schedule workspace `{}` is not accessible: {error}",
+            workspace.display()
+        ))
+    })?;
+    if !tokio::fs::metadata(&canonical).await?.is_dir() {
+        return Err(ScheduleError::Invalid(format!(
+            "the schedule workspace `{}` is not a directory",
+            workspace.display()
+        )));
+    }
+    Ok(Some(canonical))
+}
+
 fn definition_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleDefinition, ScheduleError> {
     let action_kind: String = row.try_get("action")?;
     let action = match action_kind.as_str() {
@@ -2313,10 +2313,28 @@ fn definition_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleDefiniti
     let session: Option<String> = row.try_get("session_id")?;
     let created_at: String = row.try_get("created_at")?;
     let updated_at: String = row.try_get("updated_at")?;
+    let target_kind: String = row.try_get("target_kind")?;
+    let target_workspace: Option<String> = row.try_get("target_workspace")?;
+    let workspace = match target_kind.as_str() {
+        "project" => Some(std::path::PathBuf::from(target_workspace.ok_or_else(
+            || ScheduleError::Invalid("stored project schedule has no target workspace".into()),
+        )?)),
+        "projectless" if target_workspace.is_none() => None,
+        "projectless" => {
+            return Err(ScheduleError::Invalid(
+                "stored projectless schedule unexpectedly carries a workspace".into(),
+            ));
+        }
+        other => {
+            return Err(ScheduleError::Invalid(format!(
+                "stored schedule target kind `{other}` is not understood"
+            )));
+        }
+    };
     Ok(ScheduleDefinition {
         id: ScheduleId::from(row.try_get::<String, _>("id")?),
         name: row.try_get("name")?,
-        workspace: std::path::PathBuf::from(row.try_get::<String, _>("workspace")?),
+        workspace,
         action,
         trigger,
         session_policy,
@@ -2872,7 +2890,7 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         NewScheduleDefinition {
             name: "nightly".into(),
-            workspace,
+            workspace: Some(workspace),
             action: ScheduleAction::Shell {
                 command: "printf ok".into(),
             },

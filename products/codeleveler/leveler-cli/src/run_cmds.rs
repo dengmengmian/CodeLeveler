@@ -1249,6 +1249,13 @@ fn report_host_recovery(recovery: &leveler_execution::execution_host::HostRecove
     }
 }
 
+fn boot_untrusted_config(layout: &Layout) -> Vec<String> {
+    layout
+        .primary_workspace()
+        .map(crate::trust_cmds::untrusted_config_display)
+        .unwrap_or_default()
+}
+
 /// Launch the interactive TUI against an already-connected local runtime and
 /// an explicit session. Shared by `leveler bot chat/open` after Bot session
 /// creation/validation, so the client still talks only through the protocol.
@@ -1282,7 +1289,7 @@ pub(crate) async fn launch_tui_session(
         history_path: Some(layout.state_dir.join("input_history.json")),
         context_window,
         locale: leveler_tui::Locale::resolve(global.lang.as_deref()),
-        untrusted_config: crate::trust_cmds::untrusted_config_display(layout.require_workspace()?),
+        untrusted_config: boot_untrusted_config(layout),
         thinking: None,
         model_notice,
     };
@@ -1504,9 +1511,7 @@ pub(crate) async fn cmd_tui(
             history_path: Some(layout.state_dir.join("input_history.json")),
             context_window,
             locale: leveler_tui::Locale::resolve(global.lang.as_deref()),
-            untrusted_config: crate::trust_cmds::untrusted_config_display(
-                layout.require_workspace()?,
-            ),
+            untrusted_config: boot_untrusted_config(&layout),
             // The runtime reports the session's Thinking Level in the user's
             // own vocabulary, and the TUI adopts it from the first snapshot; a
             // boot value here would be a guess about capability.
@@ -1655,9 +1660,7 @@ pub(crate) async fn cmd_tui(
         context_window,
         // LEVELER_LANG → ~/.leveler/config.toml lang → system → zh.
         locale: leveler_tui::Locale::resolve(app.effective_config().lang.as_deref()),
-        untrusted_config: crate::trust_cmds::untrusted_config_display(
-            app.layout.require_workspace()?,
-        ),
+        untrusted_config: boot_untrusted_config(&app.layout),
         thinking: effective_config
             .models
             .iter()

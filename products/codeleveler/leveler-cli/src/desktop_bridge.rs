@@ -4324,6 +4324,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             misfire_grace_secs: None,
             grant_unattended: false,
             allow_external_side_effects: false,
+            projectless: false,
         };
         for request in [
             ScheduleRequest::List { filter: None },

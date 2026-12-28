@@ -125,8 +125,9 @@ mod imp {
     use std::time::Duration;
 
     use leveler_client_protocol::bot::{
-        BotGroup, BotGroupMode, BotId, BotInteractionState, BotRequest, BotResponse,
-        BotRuntimeState, BotView, GroupBudgetLimits, WORKSPACE_CHANNEL,
+        BotDefaultWorkspaceChange, BotExecutionTarget, BotGroup, BotGroupMode, BotId,
+        BotInteractionState, BotRequest, BotResponse, BotRuntimeState, BotSessionPlacement,
+        BotView, GroupBudgetLimits, WORKSPACE_CHANNEL,
     };
     use leveler_client_protocol::bot_automation::{
         BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
@@ -181,7 +182,10 @@ mod imp {
                         candidate.id,
                         candidate.name,
                         candidate.lifecycle.as_str(),
-                        candidate.workspace
+                        candidate
+                            .default_workspace
+                            .as_deref()
+                            .unwrap_or("(no project)")
                     )?;
                 }
             }
@@ -694,32 +698,169 @@ mod imp {
         std::fs::canonicalize(path).ok()
     }
 
-    /// Connect to the runtime host that owns this Bot's workspace.
-    async fn connect_for_bot(
+    async fn connect_management(
+        layout: &Layout,
+        bot_ref: &str,
+    ) -> anyhow::Result<(LocalSocketRuntimeClient, BotView)> {
+        let client = connect(layout).await?;
+        let view = get_bot(&client, bot_ref).await?;
+        Ok((client, view))
+    }
+
+    async fn connect_for_rule_target(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        target: &BotExecutionTarget,
+    ) -> anyhow::Result<(Layout, LocalSocketRuntimeClient)> {
+        let placement = match target {
+            BotExecutionTarget::Project { path } => {
+                BotSessionPlacement::Project { path: path.clone() }
+            }
+            BotExecutionTarget::Projectless => BotSessionPlacement::Projectless,
+        };
+        connect_for_placement(layout, config_dir, &placement).await
+    }
+
+    async fn connect_for_task(
         layout: &Layout,
         config_dir: Option<PathBuf>,
         bot_ref: &str,
+        task_ref: &str,
     ) -> anyhow::Result<(Layout, LocalSocketRuntimeClient, BotView)> {
-        let current = connect(layout).await?;
-        let view = get_bot(&current, bot_ref).await?;
-        let current_ws = layout
-            .primary_workspace()
-            .and_then(|path| canonical(&path.to_string_lossy()));
-        let target_ws = canonical(&view.config.workspace);
-        if current_ws.is_some() && current_ws == target_ws {
-            return Ok((layout.clone(), current, view));
+        let (management, view) = connect_management(layout, bot_ref).await?;
+        let task = current_task(&management, &view.id.to_string(), task_ref).await?;
+        let placement =
+            if task.workspace_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project {
+                let path = task
+                    .workspace
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("task has no fixed project path"))?;
+                BotSessionPlacement::Project { path }
+            } else {
+                BotSessionPlacement::Projectless
+            };
+        let (target_layout, client) = connect_for_placement(layout, config_dir, &placement).await?;
+        Ok((target_layout, client, view))
+    }
+
+    async fn connect_for_worker(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        bot_ref: &str,
+        worker_ref: &str,
+    ) -> anyhow::Result<(Layout, LocalSocketRuntimeClient, BotView)> {
+        let (management, view) = connect_management(layout, bot_ref).await?;
+        let worker = unwrap_worker(
+            send_bot(
+                &management,
+                BotRequest::WorkerGet {
+                    bot_ref: view.id.to_string(),
+                    worker_id: BotWorkerId::new(worker_ref.trim()),
+                },
+            )
+            .await?,
+        )?;
+        let target = worker.task_target.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Worker {} has no recorded task target; refusing to guess its owning runtime",
+                worker.id
+            )
+        })?;
+        let (target_layout, client) = connect_for_rule_target(layout, config_dir, target).await?;
+        Ok((target_layout, client, view))
+    }
+
+    async fn connect_for_placement(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        placement: &BotSessionPlacement,
+    ) -> anyhow::Result<(Layout, LocalSocketRuntimeClient)> {
+        match placement {
+            BotSessionPlacement::Project { path } => {
+                let root = canonical(path)
+                    .ok_or_else(|| anyhow::anyhow!("project directory {path} is unavailable"))?;
+                let target_layout = Layout::resolve(root, config_dir);
+                let target = connect(&target_layout).await?;
+                Ok((target_layout, target))
+            }
+            BotSessionPlacement::Projectless | BotSessionPlacement::SessionWorkspace { .. } => {
+                let target_layout = Layout::no_workspace(layout.home().clone(), config_dir);
+                let target = connect(&target_layout).await?;
+                Ok((target_layout, target))
+            }
+            BotSessionPlacement::Default => {
+                anyhow::bail!("default placement must be resolved before routing")
+            }
         }
-        let Some(target_ws) = target_ws else {
+    }
+
+    async fn connect_for_session_id(
+        layout: &Layout,
+        config_dir: Option<PathBuf>,
+        session_id: &SessionId,
+    ) -> anyhow::Result<(Layout, LocalSocketRuntimeClient)> {
+        let (tasks, identities) =
+            leveler_app::global_task_index::query_global_tasks_with_identities(layout.home(), true)
+                .await;
+        if !tasks.source_errors.is_empty() {
             anyhow::bail!(
-                "Bot {} workspace {} is missing; update the Bot workspace from a runtime that can reach it",
-                view.name,
-                view.config.workspace
+                "some session stores could not be inspected; refusing to guess the owning runtime for session {session_id}"
             );
+        }
+        let matches: Vec<_> = tasks
+            .tasks
+            .iter()
+            .filter(|task| {
+                task.id == *session_id
+                    && identities
+                        .get(&(task.source_id.clone(), task.id.clone()))
+                        .is_some_and(|kind| kind == "bot")
+            })
+            .collect();
+        let target = match matches.as_slice() {
+            [task] => task,
+            [] => anyhow::bail!("Bot session {session_id} was not found in any runtime store"),
+            _ => anyhow::bail!(
+                "Bot session {session_id} exists in multiple stores; specify the owning runtime connection"
+            ),
         };
-        let target_layout = Layout::resolve(target_ws, config_dir);
-        let target = connect(&target_layout).await?;
-        let view = get_bot(&target, view.id.as_str()).await?;
-        Ok((target_layout, target, view))
+        if let Some(workspace) = &target.primary_workspace {
+            let path = canonical(workspace)
+                .ok_or_else(|| anyhow::anyhow!("session project {workspace} is unavailable"))?;
+            let target_layout = Layout::resolve(path, config_dir);
+            let client = connect(&target_layout).await?;
+            Ok((target_layout, client))
+        } else {
+            let target_layout = Layout::no_workspace(layout.home().clone(), config_dir);
+            let client = connect(&target_layout).await?;
+            Ok((target_layout, client))
+        }
+    }
+
+    fn placement_for_chat(
+        project: Option<PathBuf>,
+        no_project: bool,
+        managed_base: Option<PathBuf>,
+    ) -> anyhow::Result<Option<BotSessionPlacement>> {
+        if let Some(path) = project {
+            let root = canonical(&path.to_string_lossy()).ok_or_else(|| {
+                anyhow::anyhow!("project directory {} is unavailable", path.display())
+            })?;
+            return Ok(Some(BotSessionPlacement::Project {
+                path: root.to_string_lossy().into_owned(),
+            }));
+        }
+        if no_project {
+            return Ok(Some(BotSessionPlacement::Projectless));
+        }
+        if let Some(base) = managed_base {
+            let root = canonical(&base.to_string_lossy())
+                .ok_or_else(|| anyhow::anyhow!("managed base {} is unavailable", base.display()))?;
+            return Ok(Some(BotSessionPlacement::SessionWorkspace {
+                base: root.to_string_lossy().into_owned(),
+            }));
+        }
+        Ok(None)
     }
 
     fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
@@ -753,6 +894,7 @@ mod imp {
 
     async fn run_group(
         layout: &Layout,
+        config_dir: Option<PathBuf>,
         command: BotGroupCommand,
     ) -> anyhow::Result<std::process::ExitCode> {
         use BotGroupCommand::*;
@@ -837,14 +979,75 @@ mod imp {
             Chat {
                 group,
                 member,
+                conversation,
+                new_conversation,
+                project,
+                no_project,
                 json,
             } => {
                 let member = BotId::new(member);
+                let (target_layout, target_client, conversation_id, placement) =
+                    if let Some(conversation_id) = conversation {
+                        let current = group_request(
+                            &client,
+                            BotRequest::GroupGet {
+                                group_id: group.clone(),
+                            },
+                        )
+                        .await?;
+                        let selected = current
+                            .conversations
+                            .iter()
+                            .find(|item| item.id == conversation_id)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("group conversation {conversation_id} not found")
+                            })?;
+                        let target_placement =
+                            match (selected.workspace.as_deref(), selected.workspace_kind) {
+                                (Some(path), _) => BotSessionPlacement::Project {
+                                    path: path.to_owned(),
+                                },
+                                (
+                                    None,
+                                    leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+                                ) => BotSessionPlacement::Projectless,
+                                _ => anyhow::bail!(
+                                    "group conversation has an unsupported execution context"
+                                ),
+                            };
+                        let (target_layout, target_client) =
+                            connect_for_placement(&layout, config_dir, &target_placement).await?;
+                        (
+                            target_layout,
+                            target_client,
+                            Some(conversation_id),
+                            Some(target_placement),
+                        )
+                    } else {
+                        let chosen = match placement_for_chat(project, no_project, None)? {
+                            Some(placement) => placement,
+                            None => match layout
+                                .primary_workspace()
+                                .and_then(|path| canonical(&path.to_string_lossy()))
+                            {
+                                Some(path) => BotSessionPlacement::Project {
+                                    path: path.to_string_lossy().into_owned(),
+                                },
+                                None => BotSessionPlacement::Projectless,
+                            },
+                        };
+                        let (target_layout, target_client) =
+                            connect_for_placement(&layout, config_dir, &chosen).await?;
+                        (target_layout, target_client, None, Some(chosen))
+                    };
                 let resolved = group_request(
-                    &client,
+                    &target_client,
                     BotRequest::GroupOpen {
                         group_id: group.clone(),
                         member: member.clone(),
+                        conversation_id: conversation_id.clone(),
+                        placement,
+                        new_conversation,
                     },
                 )
                 .await?;
@@ -858,14 +1061,17 @@ mod imp {
                     anyhow::bail!("no group session for this member")
                 };
                 if json {
-                    print_json(
-                        &serde_json::json!({"group_id":group,"member":member,"session_id":session_id}),
-                    )?;
+                    print_json(&serde_json::json!({
+                        "group_id": group,
+                        "member": member,
+                        "session_id": session_id,
+                        "conversation_id": conversation_id.or_else(|| resolved.conversations.first().map(|c| c.id.clone())),
+                    }))?;
                     return Ok(success);
                 }
                 return crate::run_cmds::launch_tui_session(
-                    layout,
-                    Arc::new(client),
+                    &target_layout,
+                    Arc::new(target_client),
                     session_id,
                     None,
                 )
@@ -1082,13 +1288,19 @@ mod imp {
         println!("  runtime:     {}", runtime_state_label(bot.runtime_state));
         if !bot.accessible_here {
             println!(
-                "  note:        this runtime does not serve the Bot's workspace; session state is unavailable here"
+                "  note:        this runtime does not serve the Bot's default project; connect to that project or the no-project runtime for default sessions"
             );
         }
         if !bot.description.is_empty() {
             println!("  description: {}", bot.description);
         }
-        println!("  workspace:   {}", bot.config.workspace);
+        println!(
+            "  default project: {}",
+            bot.config
+                .default_workspace
+                .as_deref()
+                .unwrap_or("(none; new sessions are projectless)")
+        );
         println!(
             "  model:       {}",
             bot.config
@@ -1635,7 +1847,7 @@ mod imp {
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
             BotAutomationCommand::List { bot, json } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let automations = match send_bot(
                     &client,
                     BotRequest::AutomationList {
@@ -1672,7 +1884,7 @@ mod imp {
                 automation,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let view = resolve_automation(&client, &bot, &automation).await?;
                 if json {
                     print_json(&view)?;
@@ -1684,6 +1896,8 @@ mod imp {
             BotAutomationCommand::Create {
                 bot,
                 expected_bot_version,
+                project,
+                no_project,
                 name,
                 description,
                 prompt,
@@ -1711,7 +1925,7 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, observed) = connect_management(layout, &bot).await?;
                 let prompt = read_prompt_arg(prompt, prompt_file, true)?.expect("required prompt");
                 let trigger = build_trigger(
                     once,
@@ -1748,6 +1962,17 @@ mod imp {
                             create: BotAutomationCreate {
                                 expected_bot_version: expected_bot_version
                                     .or(grant_unattended.then_some(observed.config_version)),
+                                target: if let Some(path) = project {
+                                    let root = canonical(&path.to_string_lossy()).ok_or_else(|| anyhow::anyhow!("automation target project {} is unavailable", path.display()))?;
+                                    BotExecutionTarget::Project { path: root.to_string_lossy().into_owned() }
+                                } else if no_project {
+                                    BotExecutionTarget::Projectless
+                                } else if let Some(path) = observed.config.default_workspace.as_deref() {
+                                    let root = canonical(path).ok_or_else(|| anyhow::anyhow!("Bot default project {path} is unavailable; pass --project or --no-project explicitly"))?;
+                                    BotExecutionTarget::Project { path: root.to_string_lossy().into_owned() }
+                                } else {
+                                    BotExecutionTarget::Projectless
+                                },
                                 name,
                                 description,
                                 trigger,
@@ -1803,7 +2028,7 @@ mod imp {
                 revoke_grant,
                 json,
             } => {
-                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, observed) = connect_management(layout, &bot).await?;
                 let current =
                     resolve_automation(&client, observed.id.as_str(), &automation).await?;
                 let expected_version = expected_version.unwrap_or(current.version);
@@ -1846,6 +2071,7 @@ mod imp {
                 let update = BotAutomationUpdate {
                     expected_bot_version: expected_bot_version
                         .or(grant_unattended.then_some(observed.config_version)),
+                    target: None,
                     name,
                     description,
                     trigger,
@@ -1894,7 +2120,7 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let current = resolve_automation(&client, &bot, &automation).await?;
                 let view = unwrap_automation(
                     send_bot(
@@ -1921,7 +2147,7 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let current = resolve_automation(&client, &bot, &automation).await?;
                 let view = unwrap_automation(
                     send_bot(
@@ -1949,7 +2175,7 @@ mod imp {
                 allow_external_side_effects,
                 json,
             } => {
-                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, observed) = connect_management(layout, &bot).await?;
                 let current =
                     resolve_automation(&client, observed.id.as_str(), &automation).await?;
                 let view = unwrap_automation(
@@ -1988,7 +2214,7 @@ mod imp {
                 if !yes {
                     anyhow::bail!("deleting an automation rule needs --yes");
                 }
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let current = resolve_automation(&client, &bot, &automation).await?;
                 match send_bot(
                     &client,
@@ -2024,8 +2250,10 @@ mod imp {
                 timeout_secs,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
-                let current = resolve_automation(&client, &bot, &automation).await?;
+                let (management, _bot) = connect_management(layout, &bot).await?;
+                let current = resolve_automation(&management, &bot, &automation).await?;
+                let (_target_layout, client) =
+                    connect_for_rule_target(layout, config_dir, &current.target).await?;
                 let request_id = request_id
                     .map(CommandId::new)
                     .unwrap_or_else(CommandId::generate);
@@ -2085,7 +2313,7 @@ mod imp {
                 limit,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let automation_id = match automation {
                     Some(reference) => {
                         Some(resolve_automation(&client, &bot, &reference).await?.id)
@@ -2133,7 +2361,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotAutomationCommand::Run { bot, run, json } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let view = unwrap_automation_run(
                     send_bot(
                         &client,
@@ -2158,7 +2386,19 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (management, _bot) = connect_management(layout, &bot).await?;
+                let current = unwrap_automation_run(
+                    send_bot(
+                        &management,
+                        BotRequest::AutomationRunGet {
+                            bot_ref: bot.clone(),
+                            run_id: BotAutomationRunId::new(run.trim()),
+                        },
+                    )
+                    .await?,
+                )?;
+                let (_target_layout, client) =
+                    connect_for_rule_target(layout, config_dir, &current.target).await?;
                 let view = unwrap_automation_run(
                     send_bot(
                         &client,
@@ -2183,7 +2423,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotAutomationCommand::Events { bot, limit, json } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, _bot) = connect_management(layout, &bot).await?;
                 let events = match send_bot(
                     &client,
                     BotRequest::AutomationEvents {
@@ -2218,7 +2458,7 @@ mod imp {
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
             BotTaskCommand::List { bot, all, json } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let tasks = unwrap_tasks(
                     send_bot(
                         &client,
@@ -2258,9 +2498,20 @@ mod imp {
                 workspace_files,
                 min_bytes,
                 workspace,
+                no_project,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
+                // Legacy CLI compatibility: an omitted --workspace resolves
+                // the Bot's default project at this trusted client boundary
+                // into a fixed task target; --no-project is explicit.
+                let workspace = if no_project {
+                    None
+                } else if let Some(path) = workspace {
+                    Some(path.to_string_lossy().into_owned())
+                } else {
+                    view.config.default_workspace.clone()
+                };
                 let mut acceptance = manual_acceptance(&accept);
                 acceptance.extend(workspace_checks(workspace_files, min_bytes));
                 if let Some(text) = acceptance_json {
@@ -2280,8 +2531,7 @@ mod imp {
                                 title,
                                 description,
                                 acceptance,
-                                workspace: workspace
-                                    .map(|path| path.to_string_lossy().into_owned()),
+                                workspace,
                                 session_id: None,
                             },
                         },
@@ -2297,7 +2547,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotTaskCommand::Show { bot, task, json } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let task = current_task(&client, &view.id.to_string(), &task).await?;
                 if json {
                     print_json(&task)?;
@@ -2318,7 +2568,7 @@ mod imp {
                 accept_json_file,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let bot_ref = view.id.to_string();
                 let version = match expected_version {
                     Some(version) => version,
@@ -2361,11 +2611,22 @@ mod imp {
                 bind_home,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_task(layout, config_dir, &bot, &task).await?;
                 let bot_ref = view.id.to_string();
-                let version = match expected_version {
-                    Some(version) => version,
-                    None => current_task(&client, &bot_ref, &task).await?.version,
+                let observed_task = current_task(&client, &bot_ref, &task).await?;
+                let version = expected_version.unwrap_or(observed_task.version);
+                let placement = if observed_task.workspace_kind
+                    == leveler_client_protocol::bot::BotWorkspaceKind::Project
+                {
+                    BotSessionPlacement::Project {
+                        path: observed_task
+                            .workspace
+                            .clone()
+                            .ok_or_else(|| anyhow::anyhow!("task has no project path"))?,
+                    }
+                } else {
+                    BotSessionPlacement::Projectless
                 };
                 let session_id = if bind_home {
                     match send_bot(
@@ -2374,6 +2635,7 @@ mod imp {
                             bot_ref: bot_ref.clone(),
                             session_id: None,
                             new_session: false,
+                            placement,
                             request_id: Some(CommandId::generate()),
                         },
                     )
@@ -2416,7 +2678,7 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let bot_ref = view.id.to_string();
                 let version = match expected_version {
                     Some(version) => version,
@@ -2458,7 +2720,8 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_task(layout, config_dir, &bot, &task).await?;
                 let bot_ref = view.id.to_string();
                 let version = match expected_version {
                     Some(version) => version,
@@ -2496,7 +2759,7 @@ mod imp {
                 clear,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let bot_ref = view.id.to_string();
                 let current = current_task(&client, &bot_ref, &task).await?;
                 let version = expected_version.unwrap_or(current.version);
@@ -2548,7 +2811,7 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let bot_ref = view.id.to_string();
                 let version = match expected_version {
                     Some(version) => version,
@@ -2580,7 +2843,7 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let bot_ref = view.id.to_string();
                 let version = match expected_version {
                     Some(version) => version,
@@ -2620,7 +2883,7 @@ mod imp {
                 all,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let workers = unwrap_workers(
                     send_bot(
                         &client,
@@ -2667,7 +2930,8 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_task(layout, config_dir, &bot, &task).await?;
                 let brief = match brief_file {
                     Some(file) => std::fs::read_to_string(&file)
                         .map_err(|error| anyhow::anyhow!("reading {}: {error}", file.display()))?,
@@ -2722,7 +2986,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotWorkerCommand::Show { bot, worker, json } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2741,7 +3005,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotWorkerCommand::Result { bot, worker, json } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(layout, &bot).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2772,7 +3036,8 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2802,7 +3067,8 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2831,7 +3097,9 @@ mod imp {
                 timeout_secs,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let first_worker = workers.first().cloned().unwrap_or_default();
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &first_worker).await?;
                 let worker_ids = workers
                     .iter()
                     .map(|id| BotWorkerId::new(id.trim()))
@@ -2872,7 +3140,8 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2907,7 +3176,8 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2938,7 +3208,8 @@ mod imp {
                 expected_version,
                 json,
             } => {
-                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_management_layout, client, view) =
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2963,7 +3234,7 @@ mod imp {
             }
             BotWorkerCommand::Open { bot, worker } => {
                 let (target_layout, client, view) =
-                    connect_for_bot(layout, config_dir, &bot).await?;
+                    connect_for_worker(layout, config_dir, &bot, &worker).await?;
                 let worker = unwrap_worker(
                     send_bot(
                         &client,
@@ -2983,6 +3254,7 @@ mod imp {
                         bot_ref: view.id.to_string(),
                         session_id: Some(session_id),
                         new_session: false,
+                        placement: BotSessionPlacement::Default,
                         request_id: None,
                     },
                 )
@@ -3012,7 +3284,7 @@ mod imp {
         command: BotCommand,
     ) -> anyhow::Result<std::process::ExitCode> {
         match command {
-            BotCommand::Group { command } => run_group(&layout, command).await,
+            BotCommand::Group { command } => run_group(&layout, config_dir.clone(), command).await,
             BotCommand::Task { command } => run_task(&layout, config_dir, command).await,
             BotCommand::Worker { command } => run_worker(&layout, config_dir, command).await,
             BotCommand::Automation { command } => {
@@ -3038,7 +3310,10 @@ mod imp {
                             bot.name,
                             bot.lifecycle.as_str(),
                             runtime_state_label(bot.runtime_state),
-                            bot.config.workspace,
+                            bot.config
+                                .default_workspace
+                                .as_deref()
+                                .unwrap_or("(no project)"),
                             bot.pending
                                 .iter()
                                 .filter(|item| item.state == BotInteractionState::Pending)
@@ -3054,6 +3329,7 @@ mod imp {
                 soul_file,
                 model,
                 workspace,
+                no_project,
                 mode,
                 tools,
                 skills,
@@ -3074,7 +3350,15 @@ mod imp {
                         })?),
                         None => None,
                     };
-                let workspace = workspace.map(|path| path.to_string_lossy().into_owned());
+                let default_workspace = if no_project {
+                    None
+                } else if let Some(path) = workspace {
+                    Some(path.to_string_lossy().into_owned())
+                } else {
+                    layout
+                        .primary_workspace()
+                        .map(|path| path.to_string_lossy().into_owned())
+                };
                 let client = connect(&layout).await?;
                 let request = BotRequest::Create {
                     request_id: Some(
@@ -3087,7 +3371,7 @@ mod imp {
                         description,
                         soul,
                         model: parse_model_opt(model)?,
-                        workspace,
+                        default_workspace,
                         permission_mode: mode_wire(mode),
                         allowed_tools: (!tools.is_empty()).then_some(tools),
                         allowed_skills: (!skills.is_empty()).then_some(skills),
@@ -3107,7 +3391,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotCommand::Show { bot, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 if json {
                     print_json(&view)?;
                 } else {
@@ -3123,6 +3407,7 @@ mod imp {
                 model,
                 clear_model,
                 workspace,
+                clear_default_workspace,
                 mode,
                 tools,
                 clear_tools,
@@ -3140,8 +3425,7 @@ mod imp {
                 if clear_model && model.is_some() {
                     anyhow::bail!("--clear-model cannot be combined with --model");
                 }
-                let (_target_layout, client, current) =
-                    connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, current) = connect_management(&layout, &bot).await?;
                 let mut config = current.config.clone();
                 config.model = if clear_model {
                     None
@@ -3150,9 +3434,16 @@ mod imp {
                 } else {
                     config.model
                 };
-                if let Some(workspace) = workspace {
-                    config.workspace = workspace.to_string_lossy().into_owned();
-                }
+                let default_workspace_change = if clear_default_workspace {
+                    config.default_workspace = None;
+                    BotDefaultWorkspaceChange::Clear
+                } else if let Some(workspace) = workspace {
+                    let path = workspace.to_string_lossy().into_owned();
+                    config.default_workspace = Some(path.clone());
+                    BotDefaultWorkspaceChange::Set { path }
+                } else {
+                    BotDefaultWorkspaceChange::Keep
+                };
                 if let Some(mode) = mode_wire(mode) {
                     config.permission_mode = mode;
                 }
@@ -3204,6 +3495,7 @@ mod imp {
                     name: name.unwrap_or(current.name),
                     description: description.unwrap_or(current.description),
                     config,
+                    default_workspace_change,
                 };
                 let expected_version = expected_version.unwrap_or(current.config_version);
                 let updated = unwrap_bot(
@@ -3261,8 +3553,7 @@ mod imp {
                 } => {
                     let soul = std::fs::read_to_string(&file)
                         .map_err(|error| anyhow::anyhow!("reading {}: {error}", file.display()))?;
-                    let (_target_layout, client, current) =
-                        connect_for_bot(&layout, config_dir, &bot).await?;
+                    let (client, current) = connect_management(&layout, &bot).await?;
                     let updated = unwrap_bot(
                         send_bot(
                             &client,
@@ -3289,18 +3580,139 @@ mod imp {
                     Ok(std::process::ExitCode::SUCCESS)
                 }
             },
-            BotCommand::Chat { bot, new, session } => {
+            BotCommand::Chat {
+                bot,
+                new,
+                session,
+                project,
+                no_project,
+                managed_base,
+            } => {
                 if new && session.is_some() {
                     anyhow::bail!("--new cannot be combined with --session");
                 }
-                let (target_layout, client, view) =
-                    connect_for_bot(&layout, config_dir, &bot).await?;
+                let explicit = placement_for_chat(project, no_project, managed_base)?;
+                if let Some(session) = session {
+                    if explicit.is_some() {
+                        anyhow::bail!(
+                            "--project/--no-project/--managed-base cannot be combined with an existing --session; an existing session keeps its durable execution context"
+                        );
+                    }
+                    let session_id = SessionId::new(session);
+                    let (tasks, identities) =
+                        leveler_app::global_task_index::query_global_tasks_with_identities(
+                            layout.home(),
+                            true,
+                        )
+                        .await;
+                    if !tasks.source_errors.is_empty() {
+                        anyhow::bail!(
+                            "some session stores could not be inspected; refusing to guess the owning runtime for session {session_id}"
+                        );
+                    }
+                    let matches: Vec<_> = tasks
+                        .tasks
+                        .iter()
+                        .filter(|task| {
+                            task.id == session_id
+                                && identities
+                                    .get(&(task.source_id.clone(), task.id.clone()))
+                                    .is_some_and(|kind| kind == "bot")
+                        })
+                        .collect();
+                    let target = match matches.as_slice() {
+                        [task] => task,
+                        [] => anyhow::bail!(
+                            "Bot session {session_id} was not found in any runtime store"
+                        ),
+                        _ => anyhow::bail!(
+                            "Bot session {session_id} exists in multiple stores; specify the owning runtime connection"
+                        ),
+                    };
+                    let (target_layout, client) = if let Some(workspace) = &target.primary_workspace
+                    {
+                        let path = canonical(workspace).ok_or_else(|| {
+                            anyhow::anyhow!("session project {workspace} is unavailable")
+                        })?;
+                        let target_layout = Layout::resolve(path, config_dir.clone());
+                        let client = connect(&target_layout).await?;
+                        (target_layout, client)
+                    } else {
+                        let target_layout =
+                            Layout::no_workspace(layout.home().clone(), config_dir.clone());
+                        let client = connect(&target_layout).await?;
+                        (target_layout, client)
+                    };
+                    let view = get_bot(&client, &bot).await?;
+                    let response = send_bot(
+                        &client,
+                        BotRequest::OpenChat {
+                            bot_ref: view.id.to_string(),
+                            session_id: Some(session_id),
+                            new_session: false,
+                            placement: BotSessionPlacement::Default,
+                            request_id: None,
+                        },
+                    )
+                    .await?;
+                    let session_id = match response {
+                        BotResponse::Chat { session_id, .. } => session_id,
+                        other => {
+                            return Err(unwrap_bot(other)
+                                .err()
+                                .unwrap_or_else(|| anyhow::anyhow!("unexpected Bot response")));
+                        }
+                    };
+                    return crate::run_cmds::launch_tui_session(
+                        &target_layout,
+                        Arc::new(client),
+                        session_id,
+                        None,
+                    )
+                    .await;
+                }
+                let (target_layout, client, view) = match &explicit {
+                    Some(placement) => {
+                        let (target_layout, client) =
+                            connect_for_placement(&layout, config_dir, placement).await?;
+                        let view = get_bot(&client, &bot).await?;
+                        (target_layout, client, view)
+                    }
+                    None => {
+                        let current = connect(&layout).await?;
+                        let view = get_bot(&current, &bot).await?;
+                        let placement = match view.config.default_workspace.as_deref() {
+                            Some(path) => {
+                                let root = canonical(path).ok_or_else(|| anyhow::anyhow!("Bot default project {path} is unavailable; pass --project, --no-project or --managed-base"))?;
+                                BotSessionPlacement::Project {
+                                    path: root.to_string_lossy().into_owned(),
+                                }
+                            }
+                            None => BotSessionPlacement::Projectless,
+                        };
+                        let (target_layout, client) =
+                            connect_for_placement(&layout, config_dir, &placement).await?;
+                        (target_layout, client, view)
+                    }
+                };
+                let placement = match explicit {
+                    Some(placement) => placement,
+                    None => match view.config.default_workspace.as_deref() {
+                        Some(path) => BotSessionPlacement::Project {
+                            path: canonical(path)
+                                .map(|root| root.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.to_owned()),
+                        },
+                        None => BotSessionPlacement::Projectless,
+                    },
+                };
                 let response = send_bot(
                     &client,
                     BotRequest::OpenChat {
                         bot_ref: view.id.to_string(),
-                        session_id: session.map(SessionId::new),
+                        session_id: None,
                         new_session: new,
+                        placement,
                         request_id: Some(CommandId::generate()),
                     },
                 )
@@ -3322,14 +3734,17 @@ mod imp {
                 .await
             }
             BotCommand::Open { bot, session } => {
-                let (target_layout, client, view) =
-                    connect_for_bot(&layout, config_dir, &bot).await?;
+                let session_id = SessionId::new(session);
+                let (target_layout, client) =
+                    connect_for_session_id(&layout, config_dir, &session_id).await?;
+                let view = get_bot(&client, &bot).await?;
                 let response = send_bot(
                     &client,
                     BotRequest::OpenChat {
                         bot_ref: view.id.to_string(),
-                        session_id: Some(SessionId::new(session)),
+                        session_id: Some(session_id),
                         new_session: false,
+                        placement: BotSessionPlacement::Default,
                         request_id: None,
                     },
                 )
@@ -3351,7 +3766,7 @@ mod imp {
                 .await
             }
             BotCommand::Sessions { bot, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 if json {
                     print_json(&view.sessions)?;
                 } else if view.sessions.is_empty() {
@@ -3373,7 +3788,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotCommand::Pause { bot, cancel, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 let updated = unwrap_bot(
                     send_bot(
                         &client,
@@ -3400,7 +3815,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotCommand::Resume { bot, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 let updated = unwrap_bot(
                     send_bot(
                         &client,
@@ -3418,7 +3833,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotCommand::Archive { bot, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 let updated = unwrap_bot(
                     send_bot(
                         &client,
@@ -3441,7 +3856,7 @@ mod imp {
                         "Deleting a Bot removes its record and SOUL.md but keeps all session history and shared knowledge. Re-run with --yes to confirm."
                     );
                 }
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 let response = send_bot(
                     &client,
                     BotRequest::Delete {
@@ -3468,7 +3883,7 @@ mod imp {
                 }
             }
             BotCommand::Pending { bot, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 if json {
                     print_json(&view.pending)?;
                 } else if view.pending.is_empty() {
@@ -3498,7 +3913,7 @@ mod imp {
                 Ok(std::process::ExitCode::SUCCESS)
             }
             BotCommand::Remember { bot, content, json } => {
-                let (_layout, client, view) = connect_for_bot(&layout, config_dir, &bot).await?;
+                let (client, view) = connect_management(&layout, &bot).await?;
                 let response = send_bot(
                     &client,
                     BotRequest::Remember {
