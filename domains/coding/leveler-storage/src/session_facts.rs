@@ -9,6 +9,8 @@ use std::path::Path;
 pub struct SessionFacts {
     /// Canonical session metadata, including optional primary workspace.
     pub session: SessionRecord,
+    /// Product identity kind, absent for ordinary and pre-identity sessions.
+    pub identity_kind: Option<String>,
     /// Archive is visibility metadata, separate from lifecycle.
     pub archived_at: Option<String>,
     /// Last durable activity across session, messages, turns and events.
@@ -33,6 +35,7 @@ struct FactsSchema {
     turns: Option<Columns>,
     events: Option<Columns>,
     messages: Option<Columns>,
+    identities: Option<Columns>,
 }
 
 impl FactsSchema {
@@ -48,6 +51,7 @@ impl FactsSchema {
             turns: optional_table(table_columns(conn, "turns").await?),
             events: optional_table(table_columns(conn, "events").await?),
             messages: optional_table(table_columns(conn, "session_messages").await?),
+            identities: optional_table(table_columns(conn, "session_identities").await?),
         })
     }
 }
@@ -197,6 +201,19 @@ impl Database {
             "SELECT id,repository,goal,{title} AS title,status,model,state,created_at,updated_at,{collaboration} AS collaboration,{work_profile} AS work_profile FROM sessions WHERE {visibility} ORDER BY updated_at DESC,id"))
             .bind(include_archived).bind(id).fetch_all(&mut *tx).await?;
         // A fixed set of batched queries, independent of the session count.
+        let mut identities: HashMap<String, String> = if schema.identities.is_some() {
+            sqlx::query_as::<_, (String, String)>(&format!(
+                "SELECT session_id,kind FROM session_identities WHERE session_id IN ({selected})"
+            ))
+            .bind(include_archived)
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect()
+        } else {
+            HashMap::new()
+        };
         let mut archived: HashMap<String, Option<String>> = if schema.sessions.has("archived_at") {
             sqlx::query_as::<_, (String, Option<String>)>(&format!(
                 "SELECT id,archived_at FROM sessions WHERE {visibility}"
@@ -312,6 +329,7 @@ impl Database {
                         })
                 });
             facts.push(SessionFacts {
+                identity_kind: identities.remove(&session.id),
                 session,
                 archived_at,
                 last_activity_at,

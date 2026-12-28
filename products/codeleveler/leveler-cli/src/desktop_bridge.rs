@@ -1595,7 +1595,8 @@ fn model_list_payload(layout: Layout) -> anyhow::Result<Value> {
     let config = leveler_app::ConfigManager::load(layout)?;
     let mut models = config.snapshot().registry.model_refs();
     models.sort_by_key(|model| model.to_string());
-    Ok(json!({ "models": models }))
+    let (tools, controls) = leveler_app::InProcessRuntimeClient::bot_tool_catalog();
+    Ok(json!({ "models": models, "bot_tools": tools, "bot_controls": controls }))
 }
 
 /// The host-side credential scan the Desktop UI uses for its review. It reuses
@@ -2912,13 +2913,22 @@ async fn serve_requests(
                         .as_bool()
                         .unwrap_or(false);
                     directory_reads.spawn(async move {
-                        let index = leveler_app::global_task_index::query_global_tasks(
+                        let (index, identities) = leveler_app::global_task_index::query_global_tasks_with_identities(
                             &home,
                             include_archived,
                         )
                         .await;
-                        match serde_json::to_value(index) {
-                            Ok(index) => json!({"id":request.id,"ok":true,"result":index}),
+                        match serde_json::to_value(&index) {
+                            Ok(mut payload) => {
+                                if let Some(rows) = payload["tasks"].as_array_mut() {
+                                    for (row, task) in rows.iter_mut().zip(index.tasks) {
+                                        if let Some(kind) = identities.get(&(task.source_id, task.id)) {
+                                            row["identity_kind"] = json!(kind);
+                                        }
+                                    }
+                                }
+                                json!({"id":request.id,"ok":true,"result":payload})
+                            }
                             Err(error) => json!({"id":request.id,"ok":false,"error":error_payload(&anyhow::Error::new(error))}),
                         }
                     });
@@ -3130,6 +3140,78 @@ fn requested_collaboration(
 
 #[cfg(test)]
 mod tests {
+    fn directory_bridge(home: leveler_core::LevelerHome, output: mpsc::Sender<Value>) -> Bridge {
+        let browser = crate::desktop_browser::probe_browser(&home);
+        Bridge {
+            home,
+            config_dir: None,
+            client: None,
+            layout: None,
+            selected: None,
+            knowledge: None,
+            terminal_clients: Default::default(),
+            subscription: None,
+            bot_subscription: None,
+            runtime_info: None,
+            output,
+            storage: Default::default(),
+            browser,
+            browser_tests: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_identity_kind_is_specific_to_its_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = leveler_core::LevelerHome::from_root(temp.path());
+        let record = leveler_storage::SessionRecord::without_workspace(
+            "Same title",
+            "m",
+            leveler_core::now(),
+        );
+        let owned_path = home.projects_dir().join("owned/sessions.db");
+        for path in [
+            &owned_path,
+            &home.no_workspace_state_dir().join("sessions.db"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let db = leveler_storage::Database::connect(path).await.unwrap();
+            let sessions = leveler_storage::SessionRepository::new(&db);
+            sessions.create(&record).await.unwrap();
+            if path == &owned_path {
+                sessions
+                    .set_identity(
+                        &SessionId::new(record.id.clone()),
+                        &leveler_storage::SessionIdentity {
+                            kind: "bot".into(),
+                            id: "private-id".into(),
+                        },
+                        leveler_core::now(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let (output, mut responses) = mpsc::channel(16);
+        let bridge = directory_bridge(home, output);
+        let request = br#"{"id":"index","method":"list_tasks"}
+"#;
+        serve_requests(bridge, BufReader::new(&request[..]))
+            .await
+            .unwrap();
+        let response = responses.recv().await.unwrap();
+        let tasks = response["result"]["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 2);
+        for task in tasks {
+            if task["source_id"] == owned_path.to_string_lossy().as_ref() {
+                assert_eq!(task["identity_kind"], "bot");
+                assert!(!task.to_string().contains("private-id"));
+            } else {
+                assert!(task.get("identity_kind").is_none());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn directory_scan_does_not_block_ping() {
         use super::*;
@@ -3148,23 +3230,7 @@ mod tests {
             .unwrap();
         writer.execute("BEGIN EXCLUSIVE").await.unwrap();
         let (output, mut responses) = mpsc::channel(16);
-        let browser = crate::desktop_browser::probe_browser(&home);
-        let bridge = Bridge {
-            home,
-            config_dir: None,
-            client: None,
-            layout: None,
-            selected: None,
-            knowledge: None,
-            terminal_clients: Default::default(),
-            subscription: None,
-            bot_subscription: None,
-            runtime_info: None,
-            output,
-            storage: Default::default(),
-            browser,
-            browser_tests: Default::default(),
-        };
+        let bridge = directory_bridge(home, output);
         let (mut input, reader) = tokio::io::duplex(4096);
         let task = tokio::spawn(serve_requests(bridge, BufReader::new(reader)));
         input.write_all(b"{\"id\":\"index\",\"method\":\"list_tasks\"}\n{\"id\":\"ping\",\"method\":\"ping\"}\n").await.unwrap();
@@ -3677,6 +3743,20 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             Some(config_dir),
         );
         let payload = model_list_payload(layout).unwrap();
+        let tools = payload["bot_tools"]
+            .as_array()
+            .expect("the editor can discover configurable Bot capabilities");
+        for tool in ["read", "worker_create", "web_search", "spawn_agent"] {
+            assert!(tools.contains(&json!(tool)), "missing {tool}");
+        }
+        assert!(tools.windows(2).all(|w| w[0].as_str() < w[1].as_str()));
+        assert!(!tools.contains(&json!("commit_task")));
+        assert!(
+            payload["bot_controls"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("update_plan"))
+        );
         assert!(
             payload["models"]
                 .as_array()

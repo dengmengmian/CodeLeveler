@@ -5,6 +5,7 @@ use leveler_client_protocol::{
 };
 use leveler_core::{LevelerHome, SessionId};
 use leveler_storage::Database;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Discover actual state databases, retaining historical stores whose checkout disappeared.
@@ -71,6 +72,18 @@ fn source_error(
 
 /// Read the global directory without starting daemons, creating stores or migrating them.
 pub async fn query_global_tasks(home: &LevelerHome, include_archived: bool) -> UiGlobalTaskIndex {
+    query_global_tasks_with_identities(home, include_archived)
+        .await
+        .0
+}
+
+/// Retain display-only identity kinds from the same read snapshot as the
+/// directory. Session IDs alone are not unique across independent stores.
+pub async fn query_global_tasks_with_identities(
+    home: &LevelerHome,
+    include_archived: bool,
+) -> (UiGlobalTaskIndex, HashMap<(String, SessionId), String>) {
+    let mut identities = HashMap::new();
     // Each store owns its boot-lock namespace. A probe for the requesting
     // runtime cannot establish another source's boot liveness.
     let (paths, source_errors) = discover_session_stores(home);
@@ -111,9 +124,14 @@ pub async fn query_global_tasks(home: &LevelerHome, include_archived: bool) -> U
                         continue;
                     }
                 };
+            let id = SessionId::new(facts.session.id);
+            let source_id = path.display().to_string();
+            if let Some(kind) = facts.identity_kind {
+                identities.insert((source_id.clone(), id.clone()), kind);
+            }
             index.tasks.push(UiGlobalTaskSummary {
-                id: SessionId::new(facts.session.id),
-                source_id: path.display().to_string(),
+                id,
+                source_id,
                 title: crate::session_projection::project_title(
                     facts.session.title.as_deref(),
                     &facts.session.goal,
@@ -143,7 +161,7 @@ pub async fn query_global_tasks(home: &LevelerHome, include_archived: bool) -> U
             .then_with(|| a.source_id.cmp(&b.source_id))
             .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     });
-    index
+    (index, identities)
 }
 
 /// Resolve a source-aware identity against discovered stores, rejecting arbitrary paths.
@@ -420,6 +438,14 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+        sqlx::query("DROP TABLE session_identities")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let (index, identities) = query_global_tasks_with_identities(&home, false).await;
+        assert!(index.source_errors.is_empty());
+        assert_eq!(index.tasks[0].id, id);
+        assert!(identities.is_empty());
         let (source, repository) = resolve_global_task_source(&home, &path.to_string_lossy(), &id)
             .await
             .unwrap();

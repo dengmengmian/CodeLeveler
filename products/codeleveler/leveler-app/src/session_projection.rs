@@ -435,6 +435,7 @@ mod tests {
     }
     fn facts() -> SessionFacts {
         SessionFacts {
+            identity_kind: None,
             session: leveler_storage::SessionRecord::without_workspace(
                 "task",
                 "m",

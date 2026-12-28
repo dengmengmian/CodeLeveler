@@ -157,7 +157,7 @@ pub struct BotConfig {
 
 /// Request to create a Bot. Omitted optional fields receive safe host defaults
 /// (RequestApproval permission, current workspace, core coding tools, no
-/// skills/MCP, shared MindSpace read-only).
+/// skills, MCP servers or MindSpace grants).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotCreate {

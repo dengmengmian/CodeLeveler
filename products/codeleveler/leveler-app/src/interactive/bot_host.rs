@@ -38,16 +38,19 @@ const KNOWN_EXTRA_TOOLS: &[&str] = &[
     "schedule_manage",
 ];
 
-fn known_tool(name: &str) -> bool {
-    leveler_tools::MODEL_SURFACE_TOOLS.contains(&name)
-        || policy::BOT_CONTROL_TOOLS.contains(&name)
-        || policy::BOT_ORCHESTRATION_TOOLS.contains(&name)
-        || KNOWN_EXTRA_TOOLS.contains(&name)
+fn configurable_tools() -> impl Iterator<Item = &'static str> {
+    leveler_tools::MODEL_SURFACE_TOOLS
+        .iter()
+        .chain(policy::BOT_ORCHESTRATION_TOOLS)
+        .chain(KNOWN_EXTRA_TOOLS)
+        .copied()
 }
 
 fn validate_configured_tools(tools: &[String]) -> Result<(), BotError> {
     for tool in tools {
-        if !known_tool(tool) {
+        if !policy::BOT_CONTROL_TOOLS.contains(&tool.as_str())
+            && !configurable_tools().any(|name| name == tool)
+        {
             return Err(BotError::invalid(format!(
                 "unknown tool `{tool}` in allowed_tools; MCP servers belong in allowed_mcp"
             )));
@@ -57,6 +60,15 @@ fn validate_configured_tools(tools: &[String]) -> Result<(), BotError> {
 }
 
 impl InProcessRuntimeClient {
+    /// Configuration vocabulary for local editors. Actual availability is
+    /// checked at execution. Harness controls are never optional grants.
+    pub fn bot_tool_catalog() -> (Vec<&'static str>, &'static [&'static str]) {
+        let mut tools: Vec<_> = configurable_tools().collect();
+        tools.sort_unstable();
+        tools.dedup();
+        (tools, policy::BOT_CONTROL_TOOLS)
+    }
+
     pub(crate) async fn bot_tool_turn(&self, session: &SessionId) -> Result<String, BotError> {
         let db = self
             .app
