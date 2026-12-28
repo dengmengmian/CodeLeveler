@@ -237,32 +237,16 @@ pub(super) fn lines(
             }
         }
     }
-    let mut capabilities = vec![];
-    for (label, values) in [
-        (tr(state, "Tools", "工具"), &config.allowed_tools),
-        ("Skills", &config.allowed_skills),
-        ("MCP", &config.allowed_mcp),
-        (
-            tr(state, "Knowledge read", "知识读取"),
-            &config.knowledge_read,
-        ),
-        (
-            tr(state, "Knowledge write", "知识写入"),
-            &config.knowledge_write,
-        ),
-    ] {
-        capabilities.push(Line::from(if values.is_empty() {
-            format!("{label} (0)")
-        } else {
-            format!("{label} ({}) · {}", values.len(), values.join(" · "))
-        }));
-    }
     if !review.draft
         && let Some(rule) = form.editing.as_ref()
     {
-        lines.extend(rule_lines(state, rule, &state.theme, capabilities));
+        lines.extend(rule_lines(state, rule, &state.theme, Vec::new()));
     } else {
-        lines.extend(capabilities);
+        lines.push(Line::from(tr(
+            state,
+            "Tools, Skills, MCP and knowledge follow the ordinary Agent surface of the current execution context.",
+            "工具、Skills、MCP 与知识沿用当前执行上下文的普通 Agent 能力。",
+        )));
         lines.push(Line::from(format!("Bot · {}", scope.id)));
     }
     lines

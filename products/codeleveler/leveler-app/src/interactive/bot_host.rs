@@ -22,54 +22,14 @@ use leveler_storage::{SessionAutomaticBehavior, SessionIdentity, SessionReposito
 use sha2::{Digest, Sha256};
 
 use crate::bot::BotError;
-use crate::bot::policy::{self, BotRuntimeContext};
+use crate::bot::policy::BotRuntimeContext;
 use crate::bot::store::{BotCommandClaim, BotRecord, BotStore};
 
 use super::InProcessRuntimeClient;
 
 const BOT_IDENTITY_KIND: &str = "bot";
 
-const KNOWN_EXTRA_TOOLS: &[&str] = &[
-    "load_skill",
-    "spawn_agent",
-    "save_skill",
-    "delete_skill",
-    "session_history",
-    "schedule_inspect",
-    "schedule_manage",
-];
-
-fn configurable_tools() -> impl Iterator<Item = &'static str> {
-    leveler_tools::MODEL_SURFACE_TOOLS
-        .iter()
-        .chain(policy::BOT_ORCHESTRATION_TOOLS)
-        .chain(KNOWN_EXTRA_TOOLS)
-        .copied()
-}
-
-fn validate_configured_tools(tools: &[String]) -> Result<(), BotError> {
-    for tool in tools {
-        if !policy::BOT_CONTROL_TOOLS.contains(&tool.as_str())
-            && !configurable_tools().any(|name| name == tool)
-        {
-            return Err(BotError::invalid(format!(
-                "unknown tool `{tool}` in allowed_tools; MCP servers belong in allowed_mcp"
-            )));
-        }
-    }
-    Ok(())
-}
-
 impl InProcessRuntimeClient {
-    /// Configuration vocabulary for local editors. Actual availability is
-    /// checked at execution. Harness controls are never optional grants.
-    pub fn bot_tool_catalog() -> (Vec<&'static str>, &'static [&'static str]) {
-        let mut tools: Vec<_> = configurable_tools().collect();
-        tools.sort_unstable();
-        tools.dedup();
-        (tools, policy::BOT_CONTROL_TOOLS)
-    }
-
     pub(crate) async fn bot_tool_turn(&self, session: &SessionId) -> Result<String, BotError> {
         let db = self
             .app
@@ -113,8 +73,7 @@ impl InProcessRuntimeClient {
         if group.version != scope.version || group.sessions.get(&sender.id) != Some(session) {
             return Err(BotError::blocked("group session changed"));
         }
-        let (mut value, _) =
-            store.group_roster(&group, &sender, |n| scope.registered.iter().any(|t| t == n))?;
+        let (mut value, _) = store.group_roster(&group, &sender, &scope.registered)?;
         if let Some(id) = member {
             let members = value["members"].as_array_mut().expect("roster array");
             members.retain(|m| m["id"] == id);
@@ -444,6 +403,7 @@ impl InProcessRuntimeClient {
                         Some(&creation),
                         placement,
                         Some((&selected.id, &creation)),
+                        BotSessionRole::GroupMember,
                     )
                     .await?;
                 }
@@ -498,34 +458,7 @@ impl InProcessRuntimeClient {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
                 let update = self.validate_update(&record, update)?;
-                let principal = BotRuntimeContext::principal_id(&record);
-                // Narrowing must take effect before the config row commits;
-                // widening against an old, narrower config cannot leak either.
-                // If either write fails, restore the old policy and refuse.
-                if let Err(error) = self.sync_policy_values(
-                    &principal,
-                    &update.config.knowledge_read,
-                    &update.config.knowledge_write,
-                ) {
-                    self.restore_policy(&record);
-                    return Err(error);
-                }
-                let record = match store.update(&record.id, expected_version, &update, "user:local")
-                {
-                    Ok(record) => record,
-                    Err(error) => {
-                        // A concurrent writer may have committed a different
-                        // config after this request read its snapshot. Restore
-                        // the policy of the CURRENT committed row, not the
-                        // stale pre-update snapshot (which could widen or keep
-                        // stale scopes until the next turn).
-                        match store.get(&record.id) {
-                            Ok(Some(current)) => self.restore_policy(&current),
-                            _ => self.restore_policy(&record),
-                        }
-                        return Err(error);
-                    }
-                };
+                let record = store.update(&record.id, expected_version, &update, "user:local")?;
                 Ok(BotResponse::Bot {
                     bot: Box::new(self.bot_view(&store, &record).await?),
                 })
@@ -606,10 +539,6 @@ impl InProcessRuntimeClient {
                     kind: BOT_IDENTITY_KIND.to_owned(),
                     id: record.id.to_string(),
                 };
-                // Remove MindSpace access rules first. A dangling identity is
-                // harmless (failing closed); a deleted Bot with live rules is
-                // not. A policy that cannot be removed refuses the deletion.
-                self.sync_policy_values(&BotRuntimeContext::principal_id(&record), &[], &[])?;
                 let (paths, errors) =
                     crate::global_task_index::discover_session_stores(self.app.layout.home());
                 if !errors.is_empty() {
@@ -763,6 +692,7 @@ impl InProcessRuntimeClient {
                                     request_id.as_ref(),
                                     target.as_ref().expect("resolved for new session"),
                                     None,
+                                    BotSessionRole::Main,
                                 )
                                 .await
                             }
@@ -773,6 +703,7 @@ impl InProcessRuntimeClient {
                             request_id.as_ref(),
                             target.as_ref().expect("resolved for new session"),
                             None,
+                            BotSessionRole::Main,
                         )
                         .await
                     }
@@ -829,42 +760,68 @@ impl InProcessRuntimeClient {
                     )));
                 }
                 // Contributions act as the persistent identity, so their
-                // authority file must pass its integrity check first.
+                // authority file must pass its integrity check first. The note
+                // uses the ordinary Agent knowledge authority: the shared
+                // MindSpace while it is the active backend, otherwise the same
+                // legacy global memory the ordinary `/remember` path uses. The
+                // Bot principal stays the audit source recorded below.
                 store.read_soul(&record)?;
                 let principal = BotRuntimeContext::principal_id(&record);
-                self.app
-                    .sync_bot_mindspace_policy(&record)
-                    .map_err(|error| {
-                        BotError::blocked(format!(
-                            "knowledge access policy cannot be verified: {error}"
-                        ))
-                    })?;
-                let result = self.app.mindspace().remember_active_as(
-                    &principal,
-                    &record.config.knowledge_write,
-                    None,
-                    &content,
-                );
+                let result = if self.app.mindspace().enabled() {
+                    let result = self
+                        .app
+                        .mindspace()
+                        .remember_note_as_principal(&principal, None, &content);
+                    BotMemoryResult {
+                        ok: result.ok,
+                        message: result.message,
+                        path: result.path,
+                        node_id: result.node_id,
+                        revision_id: result.revision_id,
+                    }
+                } else {
+                    match self.app.memory().remember(&content).await {
+                        Ok(Some(path)) => BotMemoryResult {
+                            ok: true,
+                            message: format!(
+                                "Saved to global memory: {}",
+                                path.file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            ),
+                            path: Some(path.display().to_string()),
+                            node_id: None,
+                            revision_id: None,
+                        },
+                        Ok(None) => BotMemoryResult {
+                            ok: false,
+                            message: "Nothing to remember: the note was empty.".to_owned(),
+                            path: None,
+                            node_id: None,
+                            revision_id: None,
+                        },
+                        Err(error) => BotMemoryResult {
+                            ok: false,
+                            message: format!("Could not save the note: {error}"),
+                            path: None,
+                            node_id: None,
+                            revision_id: None,
+                        },
+                    }
+                };
                 store.audit(
                     &record.id,
                     &principal,
                     "knowledge_remember",
                     serde_json::json!({
                         "ok": result.ok,
-                        "status": result.status,
                         "path": result.path,
                         "node_id": result.node_id,
                     }),
                 )?;
                 Ok(BotResponse::Memory {
                     bot_id: record.id.clone(),
-                    result: BotMemoryResult {
-                        ok: result.ok,
-                        message: result.message,
-                        path: result.path,
-                        node_id: result.node_id,
-                        revision_id: result.revision_id,
-                    },
+                    result,
                 })
             }
             _ => Err(BotError::invalid("unsupported Bot request")),
@@ -1111,6 +1068,7 @@ impl InProcessRuntimeClient {
         request_id: Option<&CommandId>,
         placement: BotSessionPlacement,
         group: Option<(&str, &CommandId)>,
+        role: BotSessionRole,
     ) -> Result<(SessionId, bool), BotError> {
         let target = self.resolve_placement_target_no_host(record, &placement)?;
         self.require_host_target(
@@ -1118,7 +1076,7 @@ impl InProcessRuntimeClient {
             &target.workspace,
             target.kind,
         )?;
-        self.create_bound_bot_session_with_target(record, request_id, &target, group)
+        self.create_bound_bot_session_with_target(record, request_id, &target, group, role)
             .await
     }
 
@@ -1128,6 +1086,7 @@ impl InProcessRuntimeClient {
         request_id: Option<&CommandId>,
         target: &BotSessionTarget,
         group: Option<(&str, &CommandId)>,
+        role: BotSessionRole,
     ) -> Result<(SessionId, bool), BotError> {
         if record.lifecycle != BotLifecycle::Active {
             return Err(BotError::blocked(format!(
@@ -1181,7 +1140,9 @@ impl InProcessRuntimeClient {
             }
             return Err(error);
         }
-        let attached = self.attach_bot_identity(&session_id, &record.id).await;
+        let attached = self
+            .attach_bot_identity(&session_id, &record.id, role)
+            .await;
         if let Err(error) = attached {
             if group.is_none() && !matches!(error, BotError::Blocked(_)) {
                 self.discard_session(&session_id).await;
@@ -1213,6 +1174,7 @@ impl InProcessRuntimeClient {
         &self,
         session_id: &SessionId,
         bot_id: &BotId,
+        role: BotSessionRole,
     ) -> Result<(), BotError> {
         let db = self
             .app
@@ -1228,7 +1190,7 @@ impl InProcessRuntimeClient {
             .set_identity_with_automatic_behavior(
                 session_id,
                 &identity,
-                SessionAutomaticBehavior::disabled(),
+                role.automatic_behavior(),
                 leveler_core::now(),
             )
             .await
@@ -1780,19 +1742,10 @@ impl InProcessRuntimeClient {
             None => None,
         };
         let permission_mode = create.permission_mode.unwrap_or(WireMode::RequestApproval);
-        let allowed_tools = create
-            .allowed_tools
-            .unwrap_or_else(crate::bot::store::default_allowed_tools);
-        validate_configured_tools(&allowed_tools)?;
         let config = BotConfig {
             model: create.model,
             default_workspace,
             permission_mode,
-            allowed_tools,
-            allowed_skills: create.allowed_skills.unwrap_or_default(),
-            allowed_mcp: create.allowed_mcp.unwrap_or_default(),
-            knowledge_read: create.knowledge_read.unwrap_or_default(),
-            knowledge_write: create.knowledge_write.unwrap_or_default(),
         };
         self.validate_model(&config)?;
         let fingerprint = if request_id.is_some() {
@@ -1807,7 +1760,7 @@ impl InProcessRuntimeClient {
             None
         };
         let actor = "user:local";
-        let (record, created) = store.create_with_receipt(
+        let (record, _created) = store.create_with_receipt(
             &create.name,
             &create.description,
             config,
@@ -1817,28 +1770,7 @@ impl InProcessRuntimeClient {
                 .zip(fingerprint.as_deref())
                 .map(|(id, fingerprint)| (id.as_str(), fingerprint)),
         )?;
-        if !created {
-            return Ok(record);
-        }
-        if let Err(error) = self.app.sync_bot_mindspace_policy(&record) {
-            if let Err(cleanup) = store.delete_row(&record.id, "user:local") {
-                tracing::error!(%cleanup, bot = %record.id, "could not roll back Bot after policy sync failure");
-            }
-            if let Err(cleanup) = store.remove_home_files(&record.id) {
-                tracing::warn!(%cleanup, bot = %record.id, "could not remove rolled-back Bot home");
-            }
-            if let (Some(request_id), Some(fingerprint)) = (request_id, fingerprint.as_deref()) {
-                let _ = store.remove_completed_command(
-                    request_id.as_str(),
-                    actor,
-                    "create",
-                    fingerprint,
-                );
-            }
-            return Err(BotError::blocked(format!(
-                "Bot knowledge access policy could not be initialized: {error}"
-            )));
-        }
+        let _ = (actor, fingerprint);
         Ok(record)
     }
 
@@ -1869,36 +1801,8 @@ impl InProcessRuntimeClient {
             BotDefaultWorkspaceChange::Clear => None,
         };
         update.config = crate::bot::store::validate_config(update.config)?;
-        validate_configured_tools(&update.config.allowed_tools)?;
         self.validate_model(&update.config)?;
         Ok(update)
-    }
-
-    fn sync_policy_values(
-        &self,
-        principal: &str,
-        read: &[String],
-        write: &[String],
-    ) -> Result<(), BotError> {
-        self.app
-            .mindspace()
-            .sync_bot_access_policy(principal, read, write)
-            .map_err(|error| {
-                BotError::blocked(format!(
-                    "Bot knowledge access policy could not be synchronized: {error}"
-                ))
-            })
-    }
-
-    fn restore_policy(&self, record: &BotRecord) {
-        let principal = BotRuntimeContext::principal_id(record);
-        if let Err(error) = self.app.mindspace().sync_bot_access_policy(
-            &principal,
-            &record.config.knowledge_read,
-            &record.config.knowledge_write,
-        ) {
-            tracing::error!(%error, bot = %record.id, "could not restore Bot MindSpace access policy after a failed update");
-        }
     }
 }
 
@@ -1907,6 +1811,33 @@ pub(super) struct BotSessionTarget {
     pub(super) workspace: Option<String>,
     pub(super) kind: BotWorkspaceKind,
     pub(super) selection: CreateWorkspaceSelection,
+}
+
+/// Execution role of a Bot-owned session, fixed at creation. It decides only
+/// which ordinary automatic background behaviors apply — never the tool
+/// surface or permission mode. An interactive main conversation mirrors an
+/// ordinary interactive Chat; a group member keeps assists but not automatic
+/// memory capture (one shared conversation must not write duplicate
+/// captures); Workers and unattended Automation runs suppress both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BotSessionRole {
+    Main,
+    GroupMember,
+    AutomationRun,
+    Worker,
+}
+
+impl BotSessionRole {
+    fn automatic_behavior(self) -> SessionAutomaticBehavior {
+        match self {
+            Self::Main => SessionAutomaticBehavior::default(),
+            Self::GroupMember => SessionAutomaticBehavior {
+                assists: true,
+                memory_capture: false,
+            },
+            Self::AutomationRun | Self::Worker => SessionAutomaticBehavior::disabled(),
+        }
+    }
 }
 
 struct LivePending {

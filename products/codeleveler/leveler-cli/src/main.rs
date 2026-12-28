@@ -45,6 +45,8 @@ mod sessions_cmd;
 mod skills_cmds;
 mod trace_cmd;
 mod trust_cmds;
+#[cfg(any(unix, windows))]
+mod tui_router;
 mod upgrade_cmd;
 
 use std::path::PathBuf;

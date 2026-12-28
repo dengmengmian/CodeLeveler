@@ -314,11 +314,6 @@ fn definition_hash(
         "scope": {
             "permission_mode": record.config.permission_mode.as_str(),
             "model": record.config.model.as_ref().map(ToString::to_string),
-            "allowed_tools": record.config.allowed_tools,
-            "allowed_skills": record.config.allowed_skills,
-            "allowed_mcp": record.config.allowed_mcp,
-            "knowledge_read": record.config.knowledge_read,
-            "knowledge_write": record.config.knowledge_write,
         }
     }))
 }
@@ -2463,6 +2458,7 @@ impl InProcessRuntimeClient {
                     Some(&CommandId::new(run.session_request_id.clone())),
                     placement,
                     None,
+                    super::bot_host::BotSessionRole::AutomationRun,
                 )
                 .await
             {
@@ -3852,7 +3848,7 @@ mod tests {
     use leveler_client_protocol::bot::BotConfig;
     use leveler_client_protocol::schedule::ScheduleTriggerWire;
 
-    fn record(allowed_tools: Vec<&str>) -> BotRecord {
+    fn record(permission_mode: PermissionProfile) -> BotRecord {
         BotRecord {
             id: BotId::new("bot_unit"),
             name: "Unit".into(),
@@ -3861,12 +3857,7 @@ mod tests {
             config: BotConfig {
                 model: None,
                 default_workspace: Some("/tmp/unit-workspace".into()),
-                permission_mode: PermissionProfile::RequestApproval,
-                allowed_tools: allowed_tools.into_iter().map(str::to_owned).collect(),
-                allowed_skills: Vec::new(),
-                allowed_mcp: Vec::new(),
-                knowledge_read: Vec::new(),
-                knowledge_write: Vec::new(),
+                permission_mode,
             },
             config_version: 1,
             soul_version: 1,
@@ -4029,7 +4020,7 @@ mod tests {
             path: "/tmp/unit-workspace".into(),
         };
         let base = definition_hash(
-            &record(vec!["read"]),
+            &record(PermissionProfile::RequestApproval),
             &id,
             &target,
             "Rule",
@@ -4044,7 +4035,7 @@ mod tests {
         assert_eq!(
             base,
             definition_hash(
-                &record(vec!["read"]),
+                &record(PermissionProfile::RequestApproval),
                 &id,
                 &target,
                 "Rule",
@@ -4056,11 +4047,12 @@ mod tests {
             )
             .unwrap()
         );
-        // Permission scope change → different revision (invalidates a grant).
+        // Permission-scope widening → different revision (invalidates a grant:
+        // an existing grant must never silently inherit a wider mode).
         assert_ne!(
             base,
             definition_hash(
-                &record(vec!["read", "write"]),
+                &record(PermissionProfile::FullAccess),
                 &id,
                 &target,
                 "Rule",
@@ -4076,7 +4068,7 @@ mod tests {
         assert_ne!(
             base,
             definition_hash(
-                &record(vec!["read"]),
+                &record(PermissionProfile::RequestApproval),
                 &id,
                 &target,
                 "Rule",
@@ -4092,7 +4084,7 @@ mod tests {
         assert_ne!(
             base,
             definition_hash(
-                &record(vec!["read"]),
+                &record(PermissionProfile::RequestApproval),
                 &id,
                 &target,
                 "Rule",

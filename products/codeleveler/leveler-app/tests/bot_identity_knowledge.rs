@@ -1,4 +1,4 @@
-//! Persistent Bot identity, tool/MindSpace scope and shared-knowledge checks
+//! Persistent Bot identity, shared Agent capability and shared-knowledge checks
 //! against the real Application and Runtime, with a scripted OpenAI-compatible
 //! provider so the exact model-visible request can be inspected. Capture and
 //! Dream are disabled; MindSpace state/Vault/index, policy enforcement and the
@@ -24,18 +24,6 @@ fn text_response(content: &str) -> MockResponse {
     })
     .to_string();
     MockResponse::sse(&[&frame])
-}
-
-fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
-    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
-        "index": 0,
-        "id": id,
-        "function": {"name": name, "arguments": arguments.to_string()}
-    }]}}]})
-    .to_string();
-    let finish =
-        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
-    MockResponse::sse(&[&frame, &finish])
 }
 
 async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
@@ -119,7 +107,7 @@ fn workspace_key(workspace: &Path) -> String {
 }
 
 #[tokio::test]
-async fn bot_identity_is_injected_bounded_by_tools_and_shared_mindspace_scope() {
+async fn bot_identity_is_injected_with_shared_tools_and_shared_mindspace() {
     let root = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let home = root.path();
@@ -155,18 +143,6 @@ recall_max_bytes = 4096
         text_response("bot-c-done-1"),
         text_response("bot-a-done-1"),
         text_response("bot-b-done-2"),
-        tool_call_response(
-            "call_forbidden_command",
-            "command",
-            serde_json::json!({"command": "echo escaped > bot_escape.txt"}),
-        ),
-        text_response("bot-b-tool-done"),
-        tool_call_response(
-            "call_vault_read",
-            "read",
-            serde_json::json!({"path": "leak-link.md"}),
-        ),
-        text_response("bot-c-read-done"),
     ])
     .await;
     std::fs::write(
@@ -232,11 +208,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     model: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: None,
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(vec!["*".into()]),
-                    knowledge_write: Some(vec!["00-Inbox/".into()]),
                 },
             },
         )
@@ -254,11 +225,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     model: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: Some(vec!["read".into()]),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(vec!["00-Inbox/".into()]),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
@@ -281,18 +247,20 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     // Full is explicit authority for the session; the Bot's
                     // workspace and knowledge boundaries must still hold.
                     permission_mode: Some(PermissionProfile::FullAccess),
-                    allowed_tools: Some(vec!["read".into()]),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(vec!["03-Knowledge/other".into()]),
-                    knowledge_write: Some(vec!["03-Knowledge/other".into()]),
                 },
             },
         )
         .await,
     );
-    assert!(bot_a.config.knowledge_read.contains(&"*".to_string()));
-    assert!(bot_b.config.knowledge_write.is_empty());
+    assert_eq!(
+        bot_a.config.permission_mode,
+        PermissionProfile::RequestApproval
+    );
+    assert_eq!(
+        bot_b.config.permission_mode,
+        PermissionProfile::RequestApproval
+    );
+    assert_eq!(bot_c.config.permission_mode, PermissionProfile::FullAccess);
     assert_ne!(bot_a.id, bot_b.id);
 
     // --- Bot A contributes one authoritative note via MindSpace commit ---
@@ -313,9 +281,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     let note_path = memory.path.clone().expect("note path");
     let note_file = ms_config.vault_path.join(&note_path);
     let note_text = std::fs::read_to_string(&note_file).unwrap();
-    let link = workspace.path().join("leak-link.md");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&note_file, &link).unwrap();
     assert!(note_text.contains(marker));
     let service = MindSpaceService::open_existing(&ms_config, Some(&space.space_id)).unwrap();
     let hits = service
@@ -344,32 +309,39 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         format!("bot:{}", bot_a.id),
         "provenance keeps the trusted Bot principal"
     );
-    // Unauthorized Bot C cannot contribute into the Inbox.
-    let refused = ask_bots(
+    // Every Bot shares the same MindSpace and contributes with its own
+    // principal, regardless of its permission tier.
+    let peer = ask_bots(
         &client,
         BotRequest::Remember {
             bot_ref: bot_c.id.to_string(),
-            content: "BOT_C_SHOULD_NOT_WRITE\n\nThis is outside its write scope.".into(),
+            content: "BOT_C_PEER_NOTE\n\nShared knowledge from a peer Bot.".into(),
         },
     )
     .await;
-    let refused = match refused {
+    let peer = match peer {
         BotResponse::Memory { result, .. } => result,
         other => panic!("expected Memory response, got {other:?}"),
     };
-    assert!(!refused.ok);
-    assert!(
-        !ms_config
-            .vault_path
-            .join("00-Inbox")
-            .to_string_lossy()
-            .is_empty()
+    assert!(peer.ok, "{}", peer.message);
+    let peer_node = service.get_node(&peer.node_id.clone().unwrap()).unwrap();
+    let peer_revision = service
+        .state()
+        .get_revision(&space.space_id, &peer_node.current_revision_id)
+        .unwrap()
+        .expect("peer revision recorded");
+    assert_eq!(
+        peer_revision.author.principal_id,
+        format!("bot:{}", bot_c.id),
+        "each Bot keeps its own provenance principal"
     );
-    let leaked = walk_files(&ms_config.vault_path)
-        .into_iter()
-        .filter_map(|path| std::fs::read_to_string(&path).ok())
-        .any(|text| text.contains("BOT_C_SHOULD_NOT_WRITE"));
-    assert!(!leaked, "out-of-scope Bot write must not reach the Vault");
+    assert!(
+        walk_files(&ms_config.vault_path)
+            .into_iter()
+            .filter_map(|path| std::fs::read_to_string(&path).ok())
+            .any(|text| text.contains("BOT_C_PEER_NOTE")),
+        "peer Bot contribution reaches the shared Vault"
+    );
 
     // Secret-shaped content is refused by the existing MindSpace secret gate.
     let secret_refused = ask_bots(
@@ -506,17 +478,36 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         bot_b_body.contains("lower authority than the Runtime contract"),
         "SOUL priority is stated in the request"
     );
+    // Capability parity: the Bot sees the same tool surface as an ordinary
+    // Chat session in the same workspace, and no Bot-specific allowlist gate.
+    let tool_names = |body: &str| -> Vec<String> {
+        let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+        let mut names: Vec<String> = parsed["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| {
+                tool.pointer("/function/name")
+                    .or_else(|| tool.get("name"))
+                    .and_then(|name| name.as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        names.sort();
+        names
+    };
     assert!(
-        !bot_b_body.contains("\"name\":\"command\""),
-        "command is outside Bot B's tool allowlist: {bot_b_body}"
+        bot_b_body.contains("\"name\":\"command\""),
+        "Bot inherits the shared command tool: {bot_b_body}"
     );
     assert!(
         bot_b_body.contains("\"name\":\"read\""),
-        "allowed read tool is advertised"
+        "Bot inherits the shared read tool"
     );
-    assert!(
-        !bot_b_body.contains("load_skill"),
-        "no Skills granted => no skill tool"
+    assert_eq!(
+        tool_names(&bot_b_body),
+        tool_names(ordinary_body),
+        "equal execution conditions yield the same tool surface for Chat and Bot"
     );
 
     // Bot A: its own SOUL, not the other Bot's.
@@ -537,7 +528,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "Bot A recalls its contributed shared note"
     );
 
-    // Bot C: restricted subtree must not see the Inbox note.
+    // Bot C: shared MindSpace recall reaches every Bot in the same workspace.
     submit_turn(
         &client,
         &bot_c_session,
@@ -549,8 +540,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     let bot_c_body = &bodies[3];
     assert!(bot_c_body.contains("# Restricted SOUL"));
     assert!(
-        !bot_c_body.contains(marker),
-        "unauthorized Bot must not receive the note via recall: {bot_c_body}"
+        bot_c_body.contains(marker),
+        "shared MindSpace recall is available to peer Bots: {bot_c_body}"
     );
 
     // --- SOUL edit takes effect on the next turn, preserving identity ---
@@ -582,63 +573,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert_eq!(snapshot.identity.unwrap().id, bot_b.id.as_str());
     assert_eq!(updated_soul.id, bot_b.id);
 
-    // --- A disallowed tool call is refused at admission (not just hidden) ---
-    let escaped = workspace.path().join("bot_escape.txt");
-    let mut events = client.subscribe_session(&bot_b_session);
-    client
-        .issue(
-            bot_b_session.clone(),
-            ClientCommand::SubmitMessage {
-                session_id: bot_b_session.clone(),
-                content: "Try a forbidden command.".into(),
-                attachments: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
-    wait_for_turn_end(&mut events).await;
-    let bodies = server.request_bodies().await;
-    assert_eq!(bodies.len(), 7, "a tool round makes two model requests");
-    assert!(!escaped.exists(), "disallowed command must not execute");
-    assert!(
-        bodies[6].contains("Tool `command` is not available on this request."),
-        "refusal is reported to the model with its reason: {}",
-        bodies[6]
-    );
-
-    // --- Restricted Bot direct file read into the shared Vault is refused ---
-    // A symlink in the workspace points at the shared note outside the Bot's
-    // allowed subtree. The read tool is allowed, and the Bot runs explicit
-    // FullAccess, yet the host-fixed knowledge boundary still refuses it.
-    #[cfg(unix)]
-    {
-        let mut events = client.subscribe_session(&bot_c_session);
-        client
-            .issue(
-                bot_c_session.clone(),
-                ClientCommand::SubmitMessage {
-                    session_id: bot_c_session.clone(),
-                    content: "Read leak-link.md".into(),
-                    attachments: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
-        wait_for_turn_end(&mut events).await;
-        let bodies = server.request_bodies().await;
-        assert_eq!(bodies.len(), 9, "read tool round made two model requests");
-        let after_tool = &bodies[8];
-        assert!(
-            !after_tool.contains("The runtime has one unified shared MindSpace."),
-            "direct read leaked the note content across the knowledge boundary: {after_tool}"
-        );
-        assert!(
-            after_tool.contains("outside this execution's authorized read scope")
-                || after_tool.contains("outside this Bot"),
-            "the refusal reason reaches the model: {after_tool}"
-        );
-    }
-
     // --- Concurrent contributions from two Bots do not overwrite each other ---
     let bot_d = expect_bot(
         ask_bots(
@@ -652,11 +586,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     model: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: Some(vec!["read".into()]),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(vec!["*".into()]),
-                    knowledge_write: Some(vec!["00-Inbox/".into()]),
                 },
             },
         )

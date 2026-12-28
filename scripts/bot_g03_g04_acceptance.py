@@ -279,11 +279,9 @@ def load_evidence(real_dir: Path) -> dict:
         raise ValueError("archived group budget differs from runner setup")
 
     bot_names = {}
-    bot_allowed_tools = {}
     for row in db["bots"]:
         bot_names[row["id"]] = row.get("name")
         config = _parse_json(row.get("config_json"), {}) or {}
-        bot_allowed_tools[row["id"]] = config.get("allowed_tools") or []
 
     raw_sessions = raw.get("sessions") or {}
     traces_by_label = {}
@@ -468,7 +466,6 @@ def load_evidence(real_dir: Path) -> dict:
             "budget": budget,
             "names": {bot_id: bot_names.get(bot_id) for bot_id in members},
             "initiator_session": setup_result.get("initiator_session"),
-            "allowed_tools": bot_allowed_tools,
         },
         "task": task,
         "workers": workers,

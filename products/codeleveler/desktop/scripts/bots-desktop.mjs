@@ -161,7 +161,6 @@ context_window=131072
   assert.ok(bot.accessible_here);
   assert.equal(bot.soul.trim(), 'Review requests only.');
   assert.equal(bot.config.model.provider, 'fixture');
-  assert.deepEqual(bot.config.knowledge_read, []);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
   await page.locator('#bot-shortcuts').getByText(bot.name,{exact:true}).click();
   await page.locator('#bot-tasks').waitFor();
@@ -260,7 +259,7 @@ context_window=131072
     const other = (await query({ type: 'create', create: { name: 'Elsewhere', workspace } })).bot;
     await query({ type: 'group_create', request_id: randomUUID(), name: 'Elsewhere group', members: [bot.id, other.id] });
     const renamed = await query({ type: 'update', bot_ref: second.id, expected_version: second.config_version,
-      update: { name: 'Sky', description: second.description, config: { ...second.config, allowed_tools: ['read'] } } });
+      update: { name: 'Sky', description: second.description, config: { ...second.config, permission_mode: 'assisted' } } });
     assert.equal(renamed.type, 'bot');
     await quick.getByText('Sky', { exact: true }).waitFor();
     await page.locator('.bot-return').click();

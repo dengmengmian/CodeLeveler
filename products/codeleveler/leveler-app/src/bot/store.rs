@@ -10,6 +10,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,10 +20,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use leveler_client_protocol::bot::{
-    BOT_DESCRIPTION_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_CHARS, BOT_KNOWLEDGE_PREFIX_MAX_ITEMS,
-    BOT_MCP_NAME_MAX_CHARS, BOT_NAME_MAX_CHARS, BOT_SOUL_MAX_BYTES, BOT_TOOL_NAME_MAX_CHARS,
-    BotConfig, BotId, BotInteractionKind, BotInteractionState, BotLifecycle, BotUpdate,
-    BotWorkspaceKind,
+    BOT_DESCRIPTION_MAX_CHARS, BOT_NAME_MAX_CHARS, BOT_SOUL_MAX_BYTES, BotConfig, BotId,
+    BotInteractionKind, BotInteractionState, BotLifecycle, BotUpdate, BotWorkspaceKind,
 };
 use leveler_core::SessionId;
 
@@ -31,6 +30,15 @@ use super::BotError;
 const SOUL_FILE: &str = "SOUL.md";
 const SOUL_STAGED: &str = "SOUL.md.new";
 const LOCK_FILE: &str = ".lock";
+/// File in the Bot store root rewritten after every Bot-global mutation that
+/// peer Hosts must notice promptly (lifecycle, permissions, interactions).
+///
+/// The marker carries no authority: `bots.db` stays the single source of
+/// truth and a peer only re-reads the rows after observing the change. It
+/// exists so a Host that did not receive a command wakes its driver on an
+/// event instead of waiting for the 20-second fallback tick.
+pub(crate) const CHANGE_SIGNAL_FILE: &str = ".change-signal";
+static CHANGE_SIGNAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRecord {
@@ -522,150 +530,6 @@ pub fn validate_soul(raw: &str) -> Result<String, BotError> {
     Ok(raw.to_owned())
 }
 
-pub fn validate_tool_names(names: &[String]) -> Result<Vec<String>, BotError> {
-    let mut out = Vec::new();
-    for raw in names {
-        let name = raw.trim();
-        if name.is_empty() || name.chars().count() > BOT_TOOL_NAME_MAX_CHARS {
-            return Err(BotError::invalid("tool names must be 1..=80 characters"));
-        }
-        if name.chars().any(|c| c.is_control() || c.is_whitespace()) || name.starts_with("mcp__") {
-            return Err(BotError::invalid(format!(
-                "`{name}` is not a valid capability tool name; MCP servers belong in allowed_mcp"
-            )));
-        }
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_owned());
-        }
-    }
-    Ok(out)
-}
-
-pub fn validate_mcp_names(names: &[String]) -> Result<Vec<String>, BotError> {
-    let mut out = Vec::new();
-    for raw in names {
-        let name = raw.trim();
-        if name.is_empty() || name.chars().count() > BOT_MCP_NAME_MAX_CHARS {
-            return Err(BotError::invalid(
-                "MCP server names must be 1..=80 characters",
-            ));
-        }
-        if name
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '/')
-        {
-            return Err(BotError::invalid(format!(
-                "`{name}` is not a valid MCP server name"
-            )));
-        }
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_owned());
-        }
-    }
-    Ok(out)
-}
-
-pub fn validate_skill_names(names: &[String]) -> Result<Vec<String>, BotError> {
-    let mut out = Vec::new();
-    for raw in names {
-        let name = raw.trim();
-        if name.is_empty() || name.chars().count() > BOT_TOOL_NAME_MAX_CHARS {
-            return Err(BotError::invalid("Skill names must be 1..=80 characters"));
-        }
-        if name.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(BotError::invalid(format!(
-                "`{name}` is not a valid Skill name"
-            )));
-        }
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_owned());
-        }
-    }
-    Ok(out)
-}
-
-/// Normalize one MindSpace scope path prefix. `*` addresses the whole shared
-/// knowledge space; anything else is a relative Vault path prefix.
-pub fn normalize_knowledge_prefix(raw: &str) -> Result<String, BotError> {
-    let value = raw.trim();
-    if value == "*" {
-        return Ok("*".to_owned());
-    }
-    if value.is_empty()
-        || value.starts_with('/')
-        || value.contains('\\')
-        || value.chars().count() > BOT_KNOWLEDGE_PREFIX_MAX_CHARS
-    {
-        return Err(BotError::invalid(format!(
-            "knowledge prefix `{raw}` must be a relative Vault path or `*`"
-        )));
-    }
-    let trimmed = value.trim_end_matches('/');
-    let mut segments = Vec::new();
-    for segment in trimmed.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." || segment.starts_with('.') {
-            return Err(BotError::invalid(format!(
-                "knowledge prefix `{raw}` contains an invalid path segment"
-            )));
-        }
-        if segment
-            .chars()
-            .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        {
-            return Err(BotError::invalid(format!(
-                "knowledge prefix `{raw}` contains an illegal character"
-            )));
-        }
-        segments.push(segment);
-    }
-    // Scope prefixes are directories: the capability ACL and the command read
-    // fence must mean the same subtree. A single file has no directory fence,
-    // so R1 asks for the containing directory instead of claiming isolation.
-    if trimmed.ends_with(".md") {
-        return Err(BotError::invalid(format!(
-            "knowledge prefix `{raw}` names a file; use its containing directory so the read fence matches the ACL"
-        )));
-    }
-    Ok(format!("{trimmed}/"))
-}
-
-pub fn validate_knowledge_list(raw: &[String], label: &str) -> Result<Vec<String>, BotError> {
-    if raw.len() > BOT_KNOWLEDGE_PREFIX_MAX_ITEMS {
-        return Err(BotError::invalid(format!(
-            "{label} allows at most {BOT_KNOWLEDGE_PREFIX_MAX_ITEMS} entries"
-        )));
-    }
-    let mut out = Vec::new();
-    let mut wildcard = false;
-    for item in raw {
-        let normalized = normalize_knowledge_prefix(item)?;
-        if normalized == "*" {
-            wildcard = true;
-        }
-        if !out.iter().any(|existing| existing == &normalized) {
-            out.push(normalized);
-        }
-    }
-    if wildcard && out.len() > 1 {
-        return Err(BotError::invalid(format!(
-            "{label}: `*` must be the only entry"
-        )));
-    }
-    Ok(out)
-}
-
-fn write_covers_list(write: &[String], read: &[String]) -> bool {
-    write.iter().all(|write_prefix| {
-        read.iter().any(|read_prefix| {
-            read_prefix == "*"
-                || *read_prefix == *write_prefix
-                || (write_prefix.ends_with('/')
-                    && read_prefix.ends_with('/')
-                    && write_prefix.starts_with(read_prefix.as_str()))
-        })
-    })
-}
-
 /// Validate and normalize a complete Bot configuration.
 pub fn validate_config(mut config: BotConfig) -> Result<BotConfig, BotError> {
     config.default_workspace = match config.default_workspace {
@@ -680,48 +544,18 @@ pub fn validate_config(mut config: BotConfig) -> Result<BotConfig, BotError> {
         }
         None => None,
     };
-    config.allowed_tools = validate_tool_names(&config.allowed_tools)?;
-    config.allowed_skills = validate_skill_names(&config.allowed_skills)?;
-    config.allowed_mcp = validate_mcp_names(&config.allowed_mcp)?;
-    config.knowledge_read = validate_knowledge_list(&config.knowledge_read, "knowledge_read")?;
-    config.knowledge_write = validate_knowledge_list(&config.knowledge_write, "knowledge_write")?;
-    if !write_covers_list(&config.knowledge_write, &config.knowledge_read) {
-        return Err(BotError::invalid(
-            "every knowledge_write prefix must be covered by knowledge_read",
-        ));
-    }
     Ok(config)
 }
 
-/// Default capability tools for a new Bot: ordinary file/shell work, no
-/// optional network/browser/computer use until explicitly granted.
-pub fn default_allowed_tools() -> Vec<String> {
-    [
-        "read",
-        "edit",
-        "write",
-        "command",
-        "read_project_rules",
-        "update_plan",
-        "task_inspect",
-        "task_manage",
-        "worker_create",
-        "worker_inspect",
-        "worker_control",
-        "worker_deliver",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
-}
-
-/// Schema marker for the workspace-decoupled Bot store (BWD-R1).
-///
-/// Legacy stores are never migrated in place: opening one fails closed and
-/// leaves the original bytes untouched. A new isolated data directory starts
-/// directly with this schema.
+/// Schema marker for the Bot store. v3 is the capability-parity model whose
+/// `BotConfig` holds only model, optional default workspace and permission
+/// mode. Older stores (including the v2 allowlist configuration) are never
+/// migrated in place: opening one fails closed and leaves the original bytes
+/// untouched, because silently mapping a restricted allowlist onto the shared
+/// Agent capability set could widen authority. A new isolated data directory
+/// starts directly with this schema.
 pub const BOT_STORE_SCHEMA_KEY: &str = "bot_store_schema";
-pub const BOT_STORE_SCHEMA_VERSION: &str = "2";
+pub const BOT_STORE_SCHEMA_VERSION: &str = "3";
 
 fn reject_incompatible_store(db_path: &Path) -> Result<(), BotError> {
     let metadata = match fs::symlink_metadata(db_path) {
@@ -762,13 +596,38 @@ fn reject_incompatible_store(db_path: &Path) -> Result<(), BotError> {
     match version.as_deref() {
         Some(BOT_STORE_SCHEMA_VERSION) => Ok(()),
         _ => Err(BotError::Blocked(format!(
-            "this is a legacy Bot store ({}) from before workspace decoupling; it was left unchanged because legacy data is not migrated automatically. Run with an isolated LEVELER_HOME (or new data directory) to use Bots on the new model; ordinary Chat and projects remain available.",
+            "this is an incompatible legacy Bot store ({}); it was left unchanged because older Bot configuration and data are not migrated automatically. Use an isolated LEVELER_HOME (or new data directory) to use Bots on the current model; ordinary Chat and projects remain available.",
             db_path.display()
         ))),
     }
 }
 
 impl BotStore {
+    /// Path of the peer-Host wakeup marker; durable rows stay authoritative.
+    pub fn change_signal_path(&self) -> PathBuf {
+        self.inner.root.join(CHANGE_SIGNAL_FILE)
+    }
+
+    /// Publish a best-effort wakeup to peer Host drivers after the durable
+    /// commit. A failure only loses promptness (the fallback tick still
+    /// reconciles), never correctness, so it is logged and never fails the
+    /// caller's committed mutation.
+    pub(super) fn signal_change(&self) {
+        let stamp = format!(
+            "{}:{}:{}\n",
+            std::process::id(),
+            CHANGE_SIGNAL_SEQ.fetch_add(1, Ordering::Relaxed),
+            now_rfc3339()
+        );
+        if let Err(error) = fs::write(self.change_signal_path(), stamp) {
+            tracing::warn!(
+                %error,
+                path = %self.change_signal_path().display(),
+                "could not publish Bot change signal; peer Hosts use the fallback tick"
+            );
+        }
+    }
+
     /// Local commits and changes by other hosts use separate SQLite counters.
     /// Compare only on this connection, as a hint to re-read authoritative rows.
     pub(crate) fn projection_version(&self) -> Result<(i64, i64), BotError> {
@@ -1354,11 +1213,14 @@ impl BotStore {
                 })?;
                 Ok((record, false))
             }
-            Ok(None) => Ok((
-                self.get(&id)?
-                    .ok_or_else(|| BotError::internal("created Bot row disappeared"))?,
-                true,
-            )),
+            Ok(None) => {
+                self.signal_change();
+                Ok((
+                    self.get(&id)?
+                        .ok_or_else(|| BotError::internal("created Bot row disappeared"))?,
+                    true,
+                ))
+            }
             Err(error) => {
                 // The Bot id is fresh, so this directory contains only our file.
                 let _ = fs::remove_dir_all(&dir);
@@ -1421,6 +1283,7 @@ impl BotStore {
         )?;
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         self.get(id)?
             .ok_or_else(|| BotError::internal("updated Bot row disappeared"))
     }
@@ -1502,6 +1365,7 @@ impl BotStore {
         // open performs this rename when it was interrupted.
         fs::rename(&staged, dir.join(SOUL_FILE))?;
         sync_dir(&dir);
+        self.signal_change();
         self.get(id)?
             .ok_or_else(|| BotError::internal("Bot row disappeared after SOUL update"))
     }
@@ -1557,6 +1421,7 @@ impl BotStore {
         if lifecycle == next {
             tx.commit()?;
             drop(conn);
+            self.signal_change();
             return self.get(id)?.ok_or_else(|| BotError::not_found("Bot"));
         }
         if lifecycle == BotLifecycle::Archived && next == BotLifecycle::Paused {
@@ -1585,6 +1450,7 @@ impl BotStore {
         )?;
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         self.get(id)?
             .ok_or_else(|| BotError::internal("Bot row disappeared after lifecycle change"))
     }
@@ -1712,6 +1578,8 @@ impl BotStore {
             params![id.as_str(), actor, now],
         )?;
         tx.commit()?;
+        drop(conn);
+        self.signal_change();
         Ok(())
     }
 
@@ -1786,6 +1654,7 @@ impl BotStore {
                 now
             ],
         )?;
+        self.signal_change();
         Ok(())
     }
 
@@ -1842,6 +1711,10 @@ impl BotStore {
             {
                 tracing::warn!(%error, session = %session_id, "could not append interaction event");
             }
+        }
+        drop(conn);
+        if changed > 0 {
+            self.signal_change();
         }
         Ok(())
     }
@@ -2129,28 +2002,6 @@ impl BotStore {
         let removed = conn.execute(
             "DELETE FROM bot_commands WHERE request_id = ?1 AND action = ?2 \
              AND request_fingerprint = ?3 AND actor = ?4 AND state = 'pending'",
-            params![request_id, action, fingerprint, actor],
-        )?;
-        Ok(removed > 0)
-    }
-
-    /// Remove a completed receipt when the surrounding Bot operation is rolled
-    /// back (for example a policy initialization failure after the row wrote).
-    pub fn remove_completed_command(
-        &self,
-        request_id: &str,
-        actor: &str,
-        action: &str,
-        fingerprint: &str,
-    ) -> Result<bool, BotError> {
-        let conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let removed = conn.execute(
-            "DELETE FROM bot_commands WHERE request_id = ?1 AND action = ?2 \
-             AND request_fingerprint = ?3 AND actor = ?4 AND state = 'completed'",
             params![request_id, action, fingerprint, actor],
         )?;
         Ok(removed > 0)

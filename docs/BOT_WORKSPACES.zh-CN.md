@@ -20,9 +20,16 @@ Bot 是长期存在的助手身份（`<home>/bots/bots.db`、`bots/<id>/SOUL.md`
 
 已有会话始终按自身持久化上下文恢复。切换项目会创建或恢复该项目的独立会话，不会改写原会话。Desktop 在每个客户端的 Bot 最近会话中记录导航位置；Bot 对话的项目选择器显示真实范围（无项目、项目或会话工作目录），可切换范围、在当前范围新建对话、查看历史或选择本地目录。
 
-## 工具、任务、Worker 与自动化
+## 能力与权限
 
-- 无项目对话只暴露不依赖工作区的工具；文件、Shell、Git、项目 Skills 与项目 MCP 不可用，Full Access 也不例外。Full Access 跳过审批与沙箱限制，但不会凭空创建执行根目录。
+- **Agent 能力一致性：** Bot 与普通 Agent 共用同一套 Tool Registry、能力发现与激活、Skills、MCP、Browser、Computer Use、Native Actions、Web、代码智能、Memory、MindSpace、Subagent 和审批/沙箱机制。Bot 配置只保留 `model`、可选 `default_workspace` 与 `permission_mode`（`request_approval` 默认 / `assisted` / `full_access`），不再有独立的工具、Skills、MCP 或知识读写目录白名单。
+- 同一执行上下文中，普通 Agent 可发现和执行的能力对 Bot 同等可用；项目级 Skills、MCP、Instructions 与知识只作用于该项目，不会带入其他项目或无项目上下文。Bot 的 `/remember` 与知识贡献沿用当前 Agent 知识权威（MindSpace 启用时为共享空间，否则为旧全局记忆），修订来源保留 `bot:<id>` 主体用于审计。
+- Worker 保留真实执行约束：不获得 Task/Worker/Group 编排管理工具，只读 Worker 仍限定在只读工具子集，权限上限取 Bot、接收者与创建快照的最小值并随收窄即时生效；Group 成员能力投影反映当前执行上下文的真实有效工具。Automation 仍按独立规则、固定目标、显式无人值守授权、预算与指纹运行；权限扩大不会自动继承已有授权，名称或默认项目变化不会使授权失效。
+- 旧 Bot 数据库（包括带旧能力白名单字段的版本）不会迁移或自动放宽权限，Runtime 明确拒绝并保留原文件。
+
+## 任务、Worker 与自动化
+
+- 无项目对话只暴露不依赖工作区的普通 Agent 工具；文件、Shell、Git、项目 Skills 与项目 MCP 不可用，Full Access 也不例外。Full Access 跳过审批与沙箱限制，但不会凭空创建执行根目录。
 - Task 在创建时固定执行目标（显式项目、已验证绑定会话的上下文，或显式无项目）。Worker 从 Task 目标派生工作区；无项目 Task 在创建 Worker、会话或模型请求之前即明确拒绝。
 - 自动化规则创建时固定执行目标（项目或 `projectless`），复用现有 Scheduler。修改 Bot 默认项目不会改变规则目标或使其授权失效；更换目标需要新规则和新授权。
 

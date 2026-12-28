@@ -1072,7 +1072,7 @@ impl BotStore {
         &self,
         group: &BotGroup,
         sender: &super::store::BotRecord,
-        registered: impl Fn(&str) -> bool,
+        effective_tools: &[String],
     ) -> Result<(serde_json::Value, Option<GroupRoute>), BotError> {
         if group.dissolved
             || !group.members.contains(&sender.id)
@@ -1080,6 +1080,15 @@ impl BotStore {
         {
             return Err(BotError::blocked("not an active group session"));
         }
+        // Capabilities come from the ordinary Agent surface of THIS
+        // GroupConversation's execution context, not from a per-Bot list. A
+        // delegated Worker never receives Bot-orchestration tools, so those
+        // stay out of the advertised Worker capability set.
+        let worker_tools: Vec<String> = effective_tools
+            .iter()
+            .filter(|name| !super::policy::BOT_ORCHESTRATION_TOOLS.contains(&name.as_str()))
+            .cloned()
+            .collect();
         let mut members = vec![];
         let mut targets = vec![];
         for id in &group.members {
@@ -1087,23 +1096,19 @@ impl BotStore {
                 continue;
             };
             let active = member.lifecycle == BotLifecycle::Active;
-            if active
-                && id != &sender.id
-                && can_delegate(group, &sender.id)
-                && super::policy::tool_in_scope("worker_create", &sender.config)
-            {
+            if active && id != &sender.id && can_delegate(group, &sender.id) {
                 targets.push(id.clone());
             }
-            let mut config =
-                super::policy::delegated_worker_config(&sender.config, &member.config, false);
-            config.allowed_tools.retain(|name| registered(name));
+            let ceiling = super::policy::clamp_wire_mode(
+                member.config.permission_mode,
+                sender.config.permission_mode,
+            );
             members.push(serde_json::json!({
                 "id":id, "name":public_label(&member.name), "responsibility":public_role(group, &member),
-                "active": active, "permitted_worker_tools":public_capabilities(&config.allowed_tools),
-                "permitted_skills":public_capabilities(&config.allowed_skills),
-                "permitted_mcp":public_capabilities(&config.allowed_mcp),
-                "permission_ceiling":config.permission_mode,
-                "capabilities_truncated": (config.allowed_tools.len() > CAPABILITY_LIMIT || config.allowed_skills.len() > CAPABILITY_LIMIT || config.allowed_mcp.len() > CAPABILITY_LIMIT),
+                "active": active,
+                "permitted_worker_tools":public_capabilities(&worker_tools),
+                "permission_ceiling":ceiling,
+                "capabilities_truncated": worker_tools.len() > CAPABILITY_LIMIT,
             }));
         }
         let roster = serde_json::json!({"group_id":group.id, "version":group.version, "self_id":sender.id, "mode":group.mode, "leader":group.leader,
@@ -1290,16 +1295,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = BotStore::open(home.path()).unwrap();
         let workspace = home.path().to_str().unwrap();
-        let create = |description: &str, mcp: &str| {
+        let create = |description: &str| {
             let config = BotConfig {
                 default_workspace: Some(workspace.into()),
                 model: None,
                 permission_mode: PermissionProfile::Assisted,
-                allowed_tools: vec!["read".into(), "worker_create".into(), "web_search".into()],
-                allowed_skills: vec!["review".into()],
-                allowed_mcp: vec!["common".into(), mcp.into()],
-                knowledge_read: vec!["private-notes/".into()],
-                knowledge_write: vec![],
             };
             store
                 .create_with_receipt(
@@ -1313,9 +1313,9 @@ mod tests {
                 .unwrap()
                 .0
         };
-        let sender = create("Sender", "one");
-        let target = create("api_key=sk-abcdefghijklmnopqrstuvwxyz123456", "two");
-        let outsider = create("External", "three");
+        let sender = create("Sender");
+        let target = create("api_key=sk-abcdefghijklmnopqrstuvwxyz123456");
+        let outsider = create("External");
         let open = |other: &BotId| {
             let id = store
                 .create_group(
@@ -1339,26 +1339,31 @@ mod tests {
         };
         let mut group = open(&target.id);
         let other = open(&outsider.id);
-        let (roster, route) = store
-            .group_roster(&group, &sender, |name| name == "read")
-            .unwrap();
+        let effective = ["read", "worker_create", "task_inspect", "web_search"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let (roster, route) = store.group_roster(&group, &sender, &effective).unwrap();
         assert!(route.is_none());
         let data = roster;
         let roster = data.to_string();
         assert!(!roster.contains("abcdefghijklmnopqrstuvwxyz"));
-        assert!(!roster.contains("private-notes") && !roster.contains("Private SOUL"));
-        assert!(store.group_roster(&group, &outsider, |_| true).is_err());
+        assert!(!roster.contains("Private SOUL"));
+        assert!(store.group_roster(&group, &outsider, &effective).is_err());
         assert!(!roster.contains(outsider.id.as_str()));
 
         assert_eq!(data["group_id"], group.id);
-        assert_eq!(
-            data["members"][1]["permitted_mcp"],
-            serde_json::json!(["common", "two"])
-        );
+        // Capabilities come from the ordinary Agent surface; Bot-orchestration
+        // tools are absent because a Worker never receives them.
         assert_eq!(
             data["members"][1]["permitted_worker_tools"],
-            serde_json::json!(["read"])
+            serde_json::json!(["read", "web_search"])
         );
+        assert_eq!(
+            data["members"][1]["permission_ceiling"],
+            serde_json::json!("assisted")
+        );
+        assert!(data["members"][1].get("permitted_mcp").is_none());
         let renamed = store
             .update(
                 &target.id,
@@ -1377,16 +1382,14 @@ mod tests {
         group.leader = Some(sender.id.clone());
         group.roles.insert(renamed.id.clone(), "Local role".into());
         store.update_group(&mut group).unwrap();
-        let (roster, route) = store
-            .group_roster(&group, &sender, |name| name == "read")
-            .unwrap();
+        let (roster, route) = store.group_roster(&group, &sender, &effective).unwrap();
         let roster = roster.to_string();
         assert!(roster.contains("Renamed") && roster.contains("Local role"));
         assert_eq!(route.unwrap().targets, std::slice::from_ref(&target.id));
         assert_eq!(renamed.config, target.config);
         assert!(
             !store
-                .group_roster(&other, &sender, |_| true)
+                .group_roster(&other, &sender, &effective)
                 .unwrap()
                 .0
                 .to_string()

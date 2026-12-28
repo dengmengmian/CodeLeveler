@@ -187,11 +187,6 @@ async fn create_bot(h: &Harness, name: &str) -> BotView {
                 model: Some(h.main_model.clone()),
                 default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
-                allowed_tools: None,
-                allowed_skills: Some(Vec::new()),
-                allowed_mcp: Some(Vec::new()),
-                knowledge_read: Some(Vec::new()),
-                knowledge_write: Some(Vec::new()),
             },
         },
     )
@@ -1007,7 +1002,7 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     assert_eq!(code, "blocked");
     assert_eq!(h.main_server.request_count(), 0);
     let mut config = bot.config.clone();
-    config.knowledge_read = vec!["00-Inbox/".into()];
+    config.permission_mode = leveler_client_protocol::PermissionProfile::FullAccess;
     expect_bot(
         ask_bots(
             &h.client,
@@ -2135,7 +2130,7 @@ fn provider_tool_names(body: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management_tool() {
+async fn automation_run_inherits_shared_tools_and_exposes_no_automation_management_tool() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![text_response("POLICY_RUN")]).await;
     let bot = match ask_bots(
@@ -2149,11 +2144,6 @@ async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management
                 model: Some(h.main_model.clone()),
                 default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
-                allowed_tools: Some(vec!["read".into()]),
-                allowed_skills: Some(Vec::new()),
-                allowed_mcp: Some(Vec::new()),
-                knowledge_read: Some(Vec::new()),
-                knowledge_write: Some(Vec::new()),
             },
         },
     )
@@ -2178,16 +2168,18 @@ async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management
     assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
     let bodies = h.main_server.request_bodies().await;
     let tools = provider_tool_names(bodies.last().unwrap());
-    assert!(tools.iter().any(|name| name == "read"), "{tools:?}");
-    for forbidden in ["write", "edit", "run_command", "command", "save_skill"] {
+    // Capability parity: an Automation run uses the shared ordinary Agent
+    // tool surface under its permission ceiling instead of a Bot allowlist.
+    for shared in ["read", "write", "edit", "command"] {
         assert!(
-            !tools.iter().any(|name| name == forbidden),
-            "automation run inherited the Bot allowlist; {forbidden} leaked into {tools:?}"
+            tools.iter().any(|name| name == shared),
+            "automation run inherits the shared Agent tool {shared}: {tools:?}"
         );
     }
     for management in [
         "task_manage",
         "worker_create",
+        "group_inspect",
         "automation_create",
         "automation_trigger",
         "bot_update",
@@ -2212,7 +2204,7 @@ async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management
         after.config.permission_mode,
         leveler_client_protocol::PermissionProfile::RequestApproval
     );
-    assert_eq!(after.config.allowed_tools, vec!["read".to_string()]);
+    assert_eq!(after.config, bot.config);
 }
 
 #[tokio::test]
@@ -2682,11 +2674,6 @@ async fn automation_management_is_global_while_execution_requires_target_host() 
                 model: Some(h.main_model.clone()),
                 default_workspace: Some(foreign_workspace.path().to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
-                allowed_tools: Some(vec!["read".into()]),
-                allowed_skills: Some(Vec::new()),
-                allowed_mcp: Some(Vec::new()),
-                knowledge_read: Some(Vec::new()),
-                knowledge_write: Some(Vec::new()),
             },
         },
     )

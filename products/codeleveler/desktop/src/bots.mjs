@@ -8,7 +8,7 @@ import { esc, field, select, botDisplay } from './bot-display.mjs';
 import { workspaceLabel } from './presentation.mjs';
 import {
   suggestedBotName, createBotInput, createBotDialog, editorHtml, settingsFor,
-  configUpdate, discoverEditor, handleCapabilityInput,
+  configUpdate,
 } from './bot-editor.mjs';
 let language;
 const stateLabel = (zh, en) => ((language || ctx.locale()) === 'en' ? en : zh);
@@ -144,26 +144,12 @@ function keepDraft() {
     drafts.set(draftKey(settings.id), { settings, configDirty, soulDirty });
   }
 }
-function loadCatalog() {
-  state.catalogRequest?.abort();
-  const pending = new AbortController();
-  state.catalogRequest = pending;
-  state.catalog = null;
-  const workspace = state.catalogWorkspace = state.settings.workspace;
-  void discoverEditor(ctx, workspace, pending.signal).then(catalog => {
-    if (state.catalogRequest !== pending || pending.signal.aborted) return;
-    state.catalog = catalog;
-    if (state.view === 'settings') paint();
-  }).catch(error => { if (!pending.signal.aborted) modalError(error); });
-}
-
 function resetViewForBot(bot) {
   keepDraft();
-  state.catalogRequest?.abort();
   setState({
     selectedBot: bot?.id || null, view: 'history', taskId: null, ruleId: null,
     tasks: null, rules: null, runs: null, search: '', filter: '',
-    modal: null, error: null, notice: null, settings: null, catalogRequest: null, catalog: null,
+    modal: null, error: null, notice: null, settings: null,
     configDirty: false, soulDirty: false,
   });
 }
@@ -216,10 +202,6 @@ async function load({ silent = false } = {}) {
         invalidateGrant(m);
       }
       refreshSettings(selected);
-      if (state.view === 'settings'
-        && (!state.catalogRequest || state.catalogWorkspace !== state.settings.workspace)) {
-        loadCatalog();
-      }
     }
     if (state.ruleId && state.view === 'automations' && !rules.some(rule => rule.id === state.ruleId)) {
       state.notice = ui('原规则已不可用。', 'This automation is no longer available.');
@@ -246,29 +228,8 @@ function paint(silent = false) {
   const focused = document.activeElement;
   const field = host.contains(focused) && focused.dataset.botField;
   const positions = ['.bots-main-scroll', '.bot-task-list', '.bot-modal'].map(selector => [selector, host.querySelector(selector)?.scrollTop || 0]);
-  const choices = [...host.querySelectorAll('.bot-choices[open]')].map(node => ({
-    key: node.dataset.choice, search: node.querySelector('input[type=search]')?.value || '',
-    focus: node.contains(focused), value: focused?.value,
-    scroll: node.querySelector('.bot-grants').scrollTop,
-  }));
   const advancedOpen = host.querySelector('.bot-modal details')?.open;
   host.innerHTML = next;
-  for (const item of choices) {
-    const details = host.querySelector(`[data-choice="${item.key}"]`);
-    if (!details) continue;
-    details.open = true;
-    const search = details.querySelector('input[type=search]');
-    if (item.search && search) {
-      search.value = item.search;
-      handleCapabilityInput({ target: search });
-    }
-    details.querySelector('.bot-grants').scrollTop = item.scroll;
-    if (item.focus) {
-      const control = focused.hasAttribute('data-grant-search') ? search :
-        [...details.querySelectorAll('[data-grant]')].find(node => node.value === item.value);
-      (control || details.querySelector('summary')).focus({ preventScroll: true });
-    }
-  }
   const modal = host.querySelector('.bot-modal');
   const advanced = modal?.querySelector('details');
   if (advanced) {
@@ -380,10 +341,11 @@ function ruleVersions(bot, rule) {
     rule && ui('规则', 'Rule') + ' ' + version(rule.version)].filter(Boolean).join(' · ');
 }
 
-// Show the same eight Bot scope fields bound by the Host's definition_hash.
+// Show the Bot scope fields bound by the Host's definition_hash. Capabilities
+// are not part of the Bot config: they follow the ordinary Agent surface in
+// the rule's fixed execution context.
 function ruleScopeHtml(bot, rule) {
   const c = bot.config;
-  const knowledge = paths => paths?.map(path => path === '*' ? ui('整个知识空间', 'Entire MindSpace') : path);
   const targetText = rule?.target
     ? (rule.target.kind === 'projectless' ? ui('无项目', 'No project') : rule.target.path)
     : null;
@@ -392,11 +354,6 @@ function ruleScopeHtml(bot, rule) {
     ...(targetText ? [[ui('执行目标', 'Execution target'), targetText]] : []),
     [ui('权限', 'Permission'), permLabel(c.permission_mode)],
     [ui('模型', 'Model'), c.model ? c.model.model + ' · ' + c.model.provider : ui('跟随默认模型', 'Use default model')],
-    [ui('工具', 'Tools'), c.allowed_tools],
-    ['Skills', c.allowed_skills],
-    ['MCP', c.allowed_mcp],
-    [ui('知识空间读取', 'MindSpace read'), knowledge(c.knowledge_read)],
-    [ui('知识空间写入', 'MindSpace write'), knowledge(c.knowledge_write)],
   ];
   return `<section class="bot-scope"><h4>${ui('执行范围', 'Execution scope')} · ${esc(ruleVersions(bot, rule))}</h4>
     <div class="bot-kv">${rows.map(([label, value]) => {
@@ -687,7 +644,6 @@ async function act(name, data, anchor) {
         else if (state.settings) {
           state.settings.workspace = folder.path;
           state.configDirty = true;
-          loadCatalog();
         }
         paint();
       });
@@ -700,7 +656,6 @@ async function act(name, data, anchor) {
       else {
         state.settings.workspace = folder.path;
         state.configDirty = true;
-        loadCatalog();
       }
       paint(); return;
     }
@@ -709,7 +664,6 @@ async function act(name, data, anchor) {
       else if (state.settings) {
         state.settings.workspace = '';
         state.configDirty = true;
-        loadCatalog();
         paint();
       }
       return;
@@ -725,7 +679,7 @@ async function act(name, data, anchor) {
       };
       if (key === 'permission') ctx.pickPermission(anchor, state.settings.permission, choose, permLabel);
       else {
-        const models = state.catalog?.models || (await ctx.api.listModels(ctx.folder(state.settings.workspace)?.id || null)).models;
+        const models = (await ctx.api.listModels(ctx.folder(state.settings.workspace)?.id || null)).models;
         if (page === generation) ctx.pickModel(anchor, models, state.settings.model, choose, ui('跟随默认模型', 'Use default model'));
       }
       return;
@@ -870,19 +824,12 @@ async function act(name, data, anchor) {
       if ((state.configDirty || state.soulDirty) && !await confirmDialog({ title: ui('放弃未保存的草稿？', 'Discard unsaved edits?'), body: ui('会重新读取最新的设置和 SOUL。', 'Reload the latest configuration and SOUL.'), confirm: ui('重新读取', 'Reload'), danger: true })) return;
       if (page !== generation) return;
       state.configDirty = state.soulDirty = false;
-      state.catalogRequest?.abort();
-      state.catalogRequest = null;
       await load(); return;
     }
     if (name === 'save-config') {
       const s = state.settings;
       const update = configUpdate(s);
       if (s.permission !== bot.config.permission_mode && s.permission === 'full_access' && !await confirmFull()) return;
-      if ((s.read.includes('*') && !bot.config.knowledge_read.includes('*')) || (s.write.includes('*') && !bot.config.knowledge_write.includes('*'))) {
-        if (!await confirmDialog({ title: ui('授权整个知识空间？', 'Grant access to the entire MindSpace?'),
-          body: s.write.includes('*') ? ui('此 Bot 可以读取并写入所有目录。', 'This Bot can read and write every folder.') : ui('此 Bot 可以读取所有目录。', 'This Bot can read every folder.'),
-          confirm: ui('确认授权', 'Grant access'), danger: true })) return;
-      }
       if (page !== generation) return;
       await verifyEditorText(update.name + '\n' + update.description);
       const saved = await call({ type: 'update', bot_ref: bot.id, expected_version: s.configVersion, update });
@@ -920,10 +867,6 @@ async function act(name, data, anchor) {
 }
 
 function readDraft(event) {
-  if (state.view === 'settings' && state.settings && handleCapabilityInput(event, state.settings)) {
-    if (event.target.dataset.grant) state.configDirty = true;
-    return;
-  }
   const node = event.target.closest?.('[data-bot-field]');
   if (!node || !host) return;
   const key = node.dataset.botField;
@@ -1068,7 +1011,6 @@ export function createBotsPage(context) {
     },
     close() {
       keepDraft();
-      state.catalogRequest?.abort();
       ++generation;
       ++snapshot;
       clearTimeout(refreshTimer);

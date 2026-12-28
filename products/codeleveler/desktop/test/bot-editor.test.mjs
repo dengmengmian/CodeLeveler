@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createBotInput, createBotDialog, suggestedBotName, settingsFor, configUpdate, capabilityFields,
-  discoverEditor,
+  createBotInput, createBotDialog, suggestedBotName, settingsFor, configUpdate, editorHtml,
 } from '../src/bot-editor.mjs';
 
 const zh = (text, _en) => text;
@@ -29,16 +28,18 @@ test('Bot creation sends only the responsibility, editable name and explicitly s
   assert.doesNotMatch(dialog, /<img|SOUL|newPermission|newTools|newWorkspace|data-bot-field="model"/);
 });
 
-test('Editing a name preserves unlisted scopes, model identity and delimiter-bearing grants', () => {
+test('Editing keeps only model, permission and default project, with no capability allowlists', () => {
   const config = {
     model: { provider: 'a', model: 'b/c' }, permission_mode: 'request_approval', default_workspace: '/work',
-    allowed_tools: ['read', 'update_plan', 'external'], allowed_skills: ['absent'], allowed_mcp: ['a,b'],
-    knowledge_read: ['Teams, User/'], knowledge_write: ['Teams, User/Docs/'],
   };
   const bot = { id: '1', config, config_version: 3, name: 'Original', description: 'Task', soul: 'Kept', soul_sha256: 'hash' };
   const draft = settingsFor(bot);
   draft.name = 'Changed';
-  assert.deepEqual(configUpdate(draft), { name: 'Changed', description: 'Task', config, default_workspace_change: { kind: 'keep' } });
+  assert.deepEqual(configUpdate(draft), {
+    name: 'Changed', description: 'Task',
+    config: { default_workspace: '/work', model: { provider: 'a', model: 'b/c' }, permission_mode: 'request_approval' },
+    default_workspace_change: { kind: 'keep' },
+  });
   draft.workspace = '';
   assert.deepEqual(configUpdate(draft).default_workspace_change, { kind: 'clear' });
   assert.equal(configUpdate(draft).config.default_workspace, null);
@@ -47,52 +48,22 @@ test('Editing a name preserves unlisted scopes, model identity and delimiter-bea
   assert.equal(draft.soulBaseVersion, 3);
   assert.equal(draft.soulSha, 'hash');
   assert.equal(draft.soul, 'Kept');
-  const html = capabilityFields('skills', 'Skills', [], ['test" onclick="x'], en);
-  assert.match(html, /Unavailable, kept/);
-  assert.match(html, /checked/);
-  assert.doesNotMatch(html, /" onclick="/);
+  draft.permission = 'full_access';
+  assert.equal(configUpdate(draft).config.permission_mode, 'full_access');
+  for (const key of ['allowed_tools', 'allowed_skills', 'allowed_mcp', 'knowledge_read', 'knowledge_write']) {
+    assert.equal(Object.hasOwn(configUpdate(draft).config, key), false, key);
+  }
 });
 
-test('Editor discovery never queries the selected session on behalf of a different project', async () => {
-  const delivered = [];
-  const ctx = {
-    session: () => ({ id: 'other', repository: '/other' }),
-    folder: () => ({ id: 'project' }),
-    api: {
-      listModels: async () => ({ models: [], bot_tools: ['read'] }),
-      skillCatalog: async id => ({ skills: [{ name: id }] }),
-      deliver: value => delivered.push(value),
-    },
+test('Bot editor renders only identity, project, model, permission, SOUL and lifecycle fields', () => {
+  const bot = {
+    id: '1', config_version: 3, name: 'Original', description: 'Task', soul: 'Kept', soul_sha256: 'hash',
+    config: { model: null, permission_mode: 'request_approval', default_workspace: null },
+    lifecycle: 'active', accessible_here: true,
   };
-  const list = await discoverEditor(ctx, '/project', new AbortController().signal);
-  assert.equal(list.needsSession, true);
-  assert.deepEqual(delivered, []);
-  assert.deepEqual(list.skills, [{ name: 'project' }]);
-});
-
-test('Catalog requests match session and query and release listeners on close', async () => {
-  const listeners = new Set();
-  const deliveries = [];
-  const signal = new AbortController();
-  const ctx = {
-    session: () => ({ id: 's', repository: '/project' }),
-    folder: () => ({ id: 'project' }),
-    api: {
-      listModels: async () => ({ models: [], bot_tools: ['read'] }),
-      skillCatalog: async () => ({ skills: [] }),
-      onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-      deliver: async envelope => { deliveries.push(envelope.command); return { ok: true }; },
-    },
-  };
-  const response = discoverEditor(ctx, '/project', signal.signal);
-  const mcp = deliveries.find(command => command.type === 'manage_mcp');
-  const reply = sid => {
-    for (const fn of listeners) fn({ event: 'runtime', data: { query_id: mcp.query_id, type: 'mcp_managed',
-      requester_session_id: sid, response: { status: 'snapshot', servers: [{ name: sid }] } } });
-  };
-  reply('other');
-  reply('s');
-  signal.abort();
-  assert.deepEqual((await response).mcp, [{ name: 's' }]);
-  assert.equal(listeners.size, 0);
+  const html = editorHtml(bot, { settings: settingsFor(bot), configDirty: false, soulDirty: false }, zh);
+  assert.match(html, /data-bot-field="name"/);
+  assert.match(html, /data-bot-field="description"/);
+  assert.match(html, /data-bot-field="soul"/);
+  assert.doesNotMatch(html, /allowed_tools|allowed_skills|allowed_mcp|knowledge_read|knowledge_write|data-bot-act="capability|Capabilities & Shared Knowledge|能力与共享知识/);
 });

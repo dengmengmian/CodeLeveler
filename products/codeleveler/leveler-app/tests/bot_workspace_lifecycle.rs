@@ -166,11 +166,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     model: None,
                     default_workspace: Some(ws_b.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: Some(Vec::new()),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )

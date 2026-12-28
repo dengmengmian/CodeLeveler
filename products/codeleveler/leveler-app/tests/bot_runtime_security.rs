@@ -1,8 +1,7 @@
-//! Bot instance security boundaries exercised through the real Runtime:
-//! capability enablement cannot exceed the Bot's explicit tool/skill/MCP
-//! config, MCP tools outside the allowlist are never advertised, and direct
-//! reads plus shell commands obey the same workspace + MindSpace read horizon
-//! even under an explicit FullAccess Bot.
+//! Bot security boundaries under the unified Agent capability model:
+//! configured MCP servers are ordinary Agent capabilities available to a Bot
+//! without a Bot-specific allowlist, while the Bot's workspace + bound
+//! MindSpace Vault remain the file/shell read horizon even under FullAccess.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -162,9 +161,6 @@ async fn create_bot(
     client: &Arc<InProcessRuntimeClient>,
     workspace: &Path,
     name: &str,
-    allowed_tools: Vec<&str>,
-    allowed_mcp: Vec<&str>,
-    read_prefixes: Vec<&str>,
     mode: Option<PermissionProfile>,
 ) -> leveler_client_protocol::bot::BotView {
     expect_bot(
@@ -179,11 +175,6 @@ async fn create_bot(
                     model: None,
                     default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
-                    allowed_tools: Some(allowed_tools.into_iter().map(str::to_owned).collect()),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(allowed_mcp.into_iter().map(str::to_owned).collect()),
-                    knowledge_read: Some(read_prefixes.into_iter().map(str::to_owned).collect()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
@@ -210,13 +201,14 @@ async fn open_chat(client: &Arc<InProcessRuntimeClient>, bot: &str) -> SessionId
 }
 
 #[tokio::test]
-async fn bot_capability_mcp_and_read_boundaries_hold_under_real_runtime() {
+async fn bot_uses_configured_mcp_and_keeps_workspace_and_vault_read_horizon() {
     let Some(python) = python() else {
         eprintln!("skipping: no python interpreter available for the MCP fixture");
         return;
     };
     let root = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
     let home = root.path();
     unsafe {
         std::env::set_var("LEVELER_HOME", home);
@@ -262,33 +254,29 @@ args = ["-u", "{1}"]
     std::fs::create_dir_all(home.join("configs/models")).unwrap();
 
     let allowed_marker = "BOT_ALLOWED_VAULT_READ_7711";
-    let secret_marker = "BOT_OUT_OF_SCOPE_VAULT_SECRET_8822";
+    let secret_marker = "BOT_VAULT_SECOND_NOTE_8822";
+    let outside_marker = "BOT_OUTSIDE_WORKSPACE_SECRET_9933";
+    let state_marker = "BOT_MINDSPACE_STATE_PRIVATE_1144";
     let vault = home.join("mindspace/vault");
     let allowed_note = vault.join("00-Inbox/allowed.md");
     let secret_note = vault.join("03-Knowledge/other/secret.md");
+    let outside_note = outside.path().join("host-secret.txt");
+    let state_note = home.join("mindspace/state/private.md");
     let server = MockServer::start(vec![
-        // 1-2: Bot with only `read`; enabling Secrets must be refused.
-        tool_call_response(
-            "call_cap_denied",
-            "capability",
-            serde_json::json!({"action": "enable", "id": "secrets"}),
-        ),
-        text_response("cap-denied-done"),
-        // 3-4: MCP server configured on the machine but outside the Bot allowlist.
-        tool_call_response(
-            "call_mcp_deny_enable",
-            "capability",
-            serde_json::json!({"action": "enable", "id": "external_tools"}),
-        ),
-        text_response("mcp-denied-done"),
-        // 5-6: Same server explicitly allowlisted for this Bot.
+        // 0-2: shared Agent capability: enabling the configured ExternalTools
+        // pack succeeds for a Bot, and the next request advertises the
+        // configured MCP servers (echo and extra) with no per-Bot allowlist.
         tool_call_response(
             "call_mcp_allow_enable",
             "capability",
             serde_json::json!({"action": "enable", "id": "external_tools"}),
         ),
-        text_response("mcp-allowed-done"),
-        // 7-11: FullAccess Bot with an explicit MindSpace read prefix.
+        text_response("mcp-enabled"),
+        text_response("mcp-persisted"),
+        // 3-10: FullAccess Bot: vault reads are authorized by the bound
+        // MindSpace; the workspace + Vault remain the only read horizon, so
+        // host files and MindSpace state stay unreadable by direct and shell
+        // reads even at FullAccess.
         tool_call_response(
             "call_allowed_read",
             "read",
@@ -300,14 +288,29 @@ args = ["-u", "{1}"]
             serde_json::json!({"command": format!("cat '{}'", allowed_note.display())}),
         ),
         tool_call_response(
-            "call_secret_read",
+            "call_vault_read",
             "read",
             serde_json::json!({"path": secret_note.display().to_string()}),
         ),
         tool_call_response(
-            "call_secret_shell",
+            "call_outside_read",
+            "read",
+            serde_json::json!({"path": outside_note.display().to_string()}),
+        ),
+        tool_call_response(
+            "call_outside_shell",
             "command",
-            serde_json::json!({"command": format!("cat '{}'", secret_note.display())}),
+            serde_json::json!({"command": format!("cat '{}'", outside_note.display())}),
+        ),
+        tool_call_response(
+            "call_state_read",
+            "read",
+            serde_json::json!({"path": state_note.display().to_string()}),
+        ),
+        tool_call_response(
+            "call_state_shell",
+            "command",
+            serde_json::json!({"command": format!("cat '{}'", state_note.display())}),
         ),
         text_response("shell-boundary-done"),
     ])
@@ -341,6 +344,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     std::fs::create_dir_all(secret_note.parent().unwrap()).unwrap();
     std::fs::write(&allowed_note, format!("{allowed_marker}\n")).unwrap();
     std::fs::write(&secret_note, format!("{secret_marker}\n")).unwrap();
+    std::fs::write(&outside_note, format!("{outside_marker}\n")).unwrap();
+    std::fs::write(&state_note, format!("{state_marker}\n")).unwrap();
     leveler_mindspace::StateStore::open_existing(&ms_config.state_db_path())
         .unwrap()
         .bind_workspace(&workspace_key(workspace.path()), &space.space_id)
@@ -360,288 +365,85 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         false,
     ));
 
-    let capability_bot = create_bot(
-        &client,
-        workspace.path(),
-        "Capability Limited",
-        vec!["read"],
-        Vec::new(),
-        vec!["00-Inbox/"],
-        None,
-    )
-    .await;
-    let denied_mcp_bot = create_bot(
-        &client,
-        workspace.path(),
-        "MCP Denied",
-        vec!["read"],
-        Vec::new(),
-        vec!["00-Inbox/"],
-        None,
-    )
-    .await;
-    let allowed_mcp_bot = create_bot(
-        &client,
-        workspace.path(),
-        "MCP Allowed",
-        vec!["read"],
-        vec!["echo"],
-        vec!["00-Inbox/"],
-        None,
-    )
-    .await;
-    let shell_bot = create_bot(
-        &client,
-        workspace.path(),
-        "Scoped Full Access",
-        vec!["read", "command"],
-        Vec::new(),
-        vec!["00-Inbox/"],
-        Some(PermissionProfile::FullAccess),
-    )
-    .await;
-
-    // --- Capability packs outside the explicit config are never permitted ---
-    let session = open_chat(&client, &capability_bot.id.to_string()).await;
-    submit_turn(&client, &session, "Try to enable Secrets.").await;
+    let plain_bot = create_bot(&client, workspace.path(), "Shared MCP", None).await;
+    let session = open_chat(&client, &plain_bot.id.to_string()).await;
+    submit_turn(&client, &session, "Enable the configured external tools.").await;
+    submit_turn(&client, &session, "Again.").await;
     let bodies = server.request_bodies().await;
-    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies.len(), 3);
     assert!(
         bodies[0].contains("\"name\":\"capability\""),
         "capability is the harness control used to request optional packs"
     );
     assert!(
-        !bodies[0].contains("\"name\":\"secret_apply\"")
-            && !bodies[0].contains("\"name\":\"secret_inspect\""),
-        "an unconfigured Secrets pack is not exposed"
+        !bodies[0].contains("mcp__echo__echo"),
+        "ExternalTools still follows on-demand disclosure: {}",
+        bodies[0]
     );
     assert!(
-        bodies[1].contains("capability not permitted: secrets"),
-        "enabling a disallowed pack is refused explicitly: {}",
+        bodies[1].contains("\"name\":\"mcp__echo__echo\"")
+            && bodies[1].contains("\"name\":\"mcp__extra__echo\""),
+        "every configured MCP server reaches a Bot after enable, like any Agent: {}",
         bodies[1]
     );
     assert!(
-        !bodies[1].contains("\"name\":\"secret_apply\""),
-        "a denied enable does not expose the pack"
-    );
-
-    // --- A configured MCP server outside allowed_mcp is not a Bot tool ---
-    let session = open_chat(&client, &denied_mcp_bot.id.to_string()).await;
-    submit_turn(&client, &session, "Try to enable external tools.").await;
-    let bodies = server.request_bodies().await;
-    assert_eq!(bodies.len(), 4);
-    assert!(
-        !bodies[2].contains("mcp__echo"),
-        "an unallowlisted MCP server is not advertised on the first request: {}",
+        bodies[2].contains("\"name\":\"mcp__echo__echo\""),
+        "the activated pack stays available on later turns: {}",
         bodies[2]
     );
-    assert!(
-        !bodies[3].contains("\"name\":\"mcp__echo__echo\""),
-        "enabling external tools cannot add an unallowlisted MCP server: {}",
-        bodies[3]
-    );
-    assert!(
-        bodies[3].contains("capability not permitted: external_tools")
-            || bodies[3].contains("capability unavailable: external_tools"),
-        "the enable is refused: {}",
-        bodies[3]
-    );
 
-    // --- Explicit allowed_mcp exposes only that server after enable ---
-    let session = open_chat(&client, &allowed_mcp_bot.id.to_string()).await;
-    submit_turn(&client, &session, "Enable your allowlisted MCP server.").await;
+    let full_bot = create_bot(
+        &client,
+        workspace.path(),
+        "Scoped Full Access",
+        Some(PermissionProfile::FullAccess),
+    )
+    .await;
+    let session = open_chat(&client, &full_bot.id.to_string()).await;
+    submit_turn(&client, &session, "Read vault and probe outside.").await;
     let bodies = server.request_bodies().await;
-    assert_eq!(bodies.len(), 6);
+    assert_eq!(bodies.len(), 11, "six tool rounds and a final answer");
     assert!(
-        !bodies[4].contains("\"name\":\"mcp__echo__echo\""),
-        "the ExternalTools pack still follows on-demand disclosure: {}",
+        bodies[4].contains(allowed_marker),
+        "direct read of the bound MindSpace Vault succeeds: {}",
         bodies[4]
     );
     assert!(
-        bodies[4].contains("\"name\":\"capability\""),
-        "capability control is callable by a Bot because it is a harness control"
-    );
-    assert!(
-        bodies[5].contains("\"name\":\"mcp__echo__echo\""),
-        "the allowlisted MCP server becomes available after enable: {}",
+        bodies[5].contains(allowed_marker),
+        "shell read inside the workspace + Vault horizon succeeds: {}",
         bodies[5]
     );
-
-    // --- Direct and shell reads obey the same hardened read horizon ---
-    let session = open_chat(&client, &shell_bot.id.to_string()).await;
-    submit_turn(
-        &client,
-        &session,
-        "Read the allowed note, then probe outside.",
-    )
-    .await;
-    let bodies = server.request_bodies().await;
-    assert_eq!(bodies.len(), 11, "four tool rounds and a final answer");
     assert!(
-        bodies[7].contains(allowed_marker),
-        "direct read of the authorized MindSpace prefix succeeds: {}",
+        bodies[6].contains(secret_marker),
+        "the Vault is shared with the ordinary Agent rather than a per-Bot prefix: {}",
+        bodies[6]
+    );
+    assert!(
+        !bodies[7].contains(outside_marker),
+        "direct read outside workspace + Vault leaks: {}",
         bodies[7]
     );
     assert!(
-        bodies[8].contains(allowed_marker),
-        "shell read inside the authorized prefix succeeds: {}",
+        bodies[7].contains("outside this Bot")
+            || bodies[7].contains("outside this execution's authorized read scope"),
+        "direct read refusal reaches the model: {}",
+        bodies[7]
+    );
+    assert!(
+        !bodies[8].contains(outside_marker),
+        "shell read outside workspace + Vault leaks (even at FullAccess): {}",
         bodies[8]
     );
     assert!(
-        !bodies[9].contains(secret_marker),
-        "direct read outside the authorized prefix leaks: {}",
+        !bodies[9].contains(state_marker)
+            && (bodies[9].contains("outside this Bot")
+                || bodies[9].contains("outside this execution's authorized read scope")),
+        "MindSpace state stays unreadable by direct reads: {}",
         bodies[9]
     );
     assert!(
-        bodies[9].contains("outside this execution's authorized read scope")
-            || bodies[9].contains("outside this Bot"),
-        "direct read refusal reaches the model: {}",
-        bodies[9]
-    );
-    assert!(
-        !bodies[10].contains(secret_marker),
-        "shell read outside the authorized prefix leaks (even at FullAccess): {}",
+        !bodies[10].contains(state_marker),
+        "MindSpace state stays unreadable by shell (even at FullAccess): {}",
         bodies[10]
     );
-    assert!(
-        !bodies[10].contains("Permission denied")
-            || bodies[10].contains("Operation not permitted")
-            || bodies[10].contains("not permitted")
-            || bodies[10].contains("Permission denied"),
-        "the shell denial is an OS-level failure, not a silent success: {}",
-        bodies[10]
-    );
-    worker_mcp_stays_within_creation_scope(&client, &server, workspace.path()).await;
-}
-
-async fn worker_mcp_stays_within_creation_scope(
-    client: &Arc<InProcessRuntimeClient>,
-    server: &MockServer,
-    workspace: &Path,
-) {
-    use leveler_client_protocol::bot::BotUpdate;
-    use leveler_client_protocol::bot_work::{BotTaskCreate, BotWorkerCreate, BotWorkerState};
-
-    client.install_bot_orchestration();
-    let bot = create_bot(
-        client,
-        workspace,
-        "MCP Worker",
-        vec!["read"],
-        vec!["echo"],
-        vec![],
-        None,
-    )
-    .await;
-    let id = bot.id.to_string();
-    let BotResponse::Task { task } = ask_bots(
-        client,
-        BotRequest::TaskCreate {
-            bot_ref: id.clone(),
-            request_id: None,
-            create: BotTaskCreate {
-                title: "Inspect tools".into(),
-                description: String::new(),
-                acceptance: vec![],
-                workspace: Some(workspace.display().to_string()),
-                session_id: None,
-            },
-        },
-    )
-    .await
-    else {
-        panic!("expected task")
-    };
-    server.clear().await;
-    for i in 1..=2 {
-        server
-            .push(tool_call_response(
-                &format!("enable-{i}"),
-                "capability",
-                serde_json::json!({"action":"enable","id":"external_tools"}),
-            ))
-            .await;
-        server
-            .push(tool_call_response(
-                &format!("done-{i}"),
-                "update_goal",
-                serde_json::json!({
-                    "status": "complete",
-                    "summary": "Inspected.",
-                    "verification": {"status": "not_applicable", "detail": "Read-only."}
-                }),
-            ))
-            .await;
-        server.push(text_response("Done.")).await;
-    }
-    let BotResponse::Worker { worker } = ask_bots(
-        client,
-        BotRequest::WorkerCreate {
-            bot_ref: id.clone(),
-            request_id: Some(CommandId::generate()),
-            create: BotWorkerCreate {
-                task_id: task.id,
-                title: "Inspector".into(),
-                brief: "Check available tools.".into(),
-                workspace: Default::default(),
-                model: Some(ModelRef::parse("mock/m").unwrap()),
-                read_only: false,
-                timeout_secs: None,
-                required_tools: Vec::new(),
-            },
-        },
-    )
-    .await
-    else {
-        panic!("expected worker")
-    };
-    let wait = BotRequest::WorkerWait {
-        bot_ref: id.clone(),
-        worker_ids: vec![worker.id.clone()],
-        timeout_ms: 15_000,
-    };
-    let settled = |response| {
-        assert!(
-            matches!(response, BotResponse::Workers { workers } if workers.len()==1 && workers[0].state == BotWorkerState::Completed)
-        );
-    };
-    settled(ask_bots(client, wait.clone()).await);
-    let mut config = bot.config;
-    config.allowed_mcp.push("extra".into());
-    expect_bot(
-        ask_bots(
-            client,
-            BotRequest::Update {
-                bot_ref: id.clone(),
-                expected_version: bot.config_version,
-                update: BotUpdate {
-                    name: bot.name,
-                    description: bot.description,
-                    config,
-                    default_workspace_change: Default::default(),
-                },
-            },
-        )
-        .await,
-    );
-    let offset = server.request_count();
-    let continued = ask_bots(
-        client,
-        BotRequest::WorkerContinue {
-            bot_ref: id,
-            worker_id: worker.id.clone(),
-            request_id: Some(CommandId::generate()),
-            content: "Check again.".into(),
-        },
-    )
-    .await;
-    assert!(matches!(continued, BotResponse::Worker { worker } if worker.attempt == 2));
-    settled(ask_bots(client, wait).await);
-    let bodies = server.request_bodies().await;
-    let tools: Vec<_> = bodies[offset..]
-        .iter()
-        .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap()["tools"].to_string())
-        .collect();
-    assert!(tools.iter().any(|body| body.contains("mcp__echo__echo")));
-    assert!(tools.iter().all(|body| !body.contains("mcp__extra__echo")));
 }

@@ -1,103 +1,123 @@
-//! File-tool policy for a persistent Bot execution.
+//! File-tool policy and live admission gate for a persistent Bot execution.
 //!
-//! A Bot is bounded to its workspace and its explicitly authorized MindSpace
-//! read roots. The same boundary covers direct file reads, writes and command
-//! read confinement; it is a host-fixed instance constraint, not an approval.
+//! A Bot shares the ordinary Agent capability registry and permission policy.
+//! What remains Bot-specific here is identity and lifecycle safety:
+//!  - a Bot's files are bounded to its execution workspace (plus the managed
+//!    MindSpace Vault, which is read-only through file tools) — a host-fixed
+//!    boundary no profile or approval lifts;
+//!  - the live admission gate re-reads the committed Bot row so a pause /
+//!    archive / permission-mode narrowing committed by another Host reaches an
+//!    already-running turn before its next tool admission.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use leveler_client_protocol::{bot::BotId, bot_work::BotWorkerId};
+use leveler_client_protocol::bot::{BotId, BotLifecycle};
+use leveler_core::SessionId;
 use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
-use super::{BotError, BotStore};
+use super::BotStore;
+use crate::bot::policy::{
+    authority_tool_denial, clamp_runtime_mode, current_bot_authority, mode_rank,
+    runtime_mode_to_wire,
+};
 use crate::mindspace::access::canonical_best;
 
-#[derive(Debug)]
-pub(crate) struct BotFileAccess {
-    /// Explicit execution root (project session or managed session directory).
-    /// `None` for a projectless conversation: only authorized MindSpace reads
-    /// are possible and every filesystem write is refused.
-    workspace: Option<PathBuf>,
-    vault: Option<PathBuf>,
-    allowed_roots: Vec<PathBuf>,
+/// Live per-admission authority gate for one running Bot turn.
+///
+/// The turn keeps its frozen model context and SOUL, and the ordinary Agent
+/// registry keeps its own capability/Skills/MCP/trust rules. This gate only
+/// re-asserts Bot-governed authority that can be narrowed while the turn runs:
+///  - `sync_authority` clamps the live permission cell to the current Bot
+///    ceiling (owner, Worker snapshot, delegated member) before policy reads
+///    it for a call;
+///  - `check` refuses all tools once the Bot is archived or paused with an
+///    active cancellation, before policy, approval or the Full shortcut.
+pub(crate) struct BotAdmissionGate {
     store: Arc<BotStore>,
     bot_id: BotId,
-    worker_id: Option<BotWorkerId>,
+    session_id: SessionId,
+    profile: leveler_execution::SharedPermissionProfile,
+}
+
+impl BotAdmissionGate {
+    pub(crate) fn new(
+        store: Arc<BotStore>,
+        bot_id: BotId,
+        session_id: SessionId,
+        profile: leveler_execution::SharedPermissionProfile,
+    ) -> Self {
+        Self {
+            store,
+            bot_id,
+            session_id,
+            profile,
+        }
+    }
+
+    fn current(&self) -> Result<(String, crate::bot::policy::CurrentBotAuthority), String> {
+        let record = self
+            .store
+            .get(&self.bot_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Bot {} no longer exists", self.bot_id))?;
+        let authority = current_bot_authority(&self.store, &record, &self.session_id)?;
+        Ok((record.name, authority))
+    }
+}
+
+impl leveler_tools::ToolAdmissionGate for BotAdmissionGate {
+    fn sync_authority(&self) {
+        let Ok((_name, authority)) = self.current() else {
+            // An unreadable or vanished Bot is refused by `check`; a failed
+            // sync must never widen the live cell.
+            return;
+        };
+        let ceiling = if authority.lifecycle == BotLifecycle::Archived || authority.paused_cancelled
+        {
+            leveler_client_protocol::PermissionProfile::RequestApproval
+        } else {
+            authority.permission_mode
+        };
+        let live = self.profile.get();
+        let clamped = clamp_runtime_mode(live, ceiling);
+        if mode_rank(runtime_mode_to_wire(clamped)) < mode_rank(runtime_mode_to_wire(live)) {
+            self.profile.set(clamped);
+        }
+    }
+
+    fn check(&self, _name: &str, _arguments: &serde_json::Value) -> Result<(), String> {
+        let (bot_name, authority) = self.current()?;
+        match authority_tool_denial(&authority, &bot_name) {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Memory/file boundary for a Bot execution: the session workspace and the
+/// bound MindSpace Vault. Both come from the execution context, never from a
+/// per-Bot allowlist. Vault writes stay blocked (contributions go through the
+/// ordinary knowledge path); non-vault writes are bounded to the workspace.
+#[derive(Debug)]
+pub(crate) struct BotFileAccess {
+    /// Explicit execution root (project session, Worker workspace or managed
+    /// session directory). `None` for a projectless conversation: only the
+    /// authorized MindSpace read surface remains and every write is refused.
+    workspace: Option<PathBuf>,
+    vault: Option<PathBuf>,
 }
 
 impl BotFileAccess {
     pub(crate) fn resource(
         workspace: Option<PathBuf>,
         vault: Option<PathBuf>,
-        allowed_roots: Vec<PathBuf>,
-        store: Arc<BotStore>,
-        bot_id: BotId,
-        worker_id: Option<BotWorkerId>,
     ) -> MemoryAccessResource {
         let workspace = workspace.map(|workspace| canonical_best(&workspace));
         MemoryAccessResource(Arc::new(Self {
             workspace,
-            vault,
-            allowed_roots,
-            store,
-            bot_id,
-            worker_id,
+            vault: vault.map(|vault| canonical_best(&vault)),
         }))
-    }
-
-    fn still_authorized(&self, vault: &Path, resolved: &Path) -> Result<bool, BotError> {
-        let permits = |prefixes: &[String]| {
-            prefixes
-                .iter()
-                .any(|prefix| prefix == "*" || resolved.starts_with(vault.join(prefix)))
-        };
-        let Some(owner) = self.store.get(&self.bot_id)? else {
-            return Ok(false);
-        };
-        if !permits(&owner.config.knowledge_read) {
-            return Ok(false);
-        }
-        if let Some(worker) = &self.worker_id
-            && let Some((id, conversation, source, target)) = self.store.delegated_worker(worker)?
-        {
-            let Some(group) = self.store.groups(Some(&id))?.pop() else {
-                return Ok(false);
-            };
-            let conversation_ok = self
-                .store
-                .group_conversation(&conversation)?
-                .is_some_and(|item| item.group_id == group.id);
-            if !conversation_ok {
-                return Ok(false);
-            }
-            let member = self
-                .store
-                .current_recipient(&group, &source, &owner.id, &target)?;
-            return Ok(permits(&member.config.knowledge_read));
-        }
-        Ok(true)
-    }
-
-    fn knowledge_read_denial(&self, resolved: &Path) -> Option<String> {
-        let vault = self.vault.as_deref()?;
-        if !resolved.starts_with(vault) {
-            return None;
-        }
-        // Retain the turn's ceiling (including any Worker snapshot), but
-        // honor a revocation while a provider or approval was in flight.
-        if self
-            .allowed_roots
-            .iter()
-            .any(|root| resolved.starts_with(root))
-            && matches!(self.still_authorized(vault, resolved), Ok(true))
-        {
-            return None;
-        }
-        Some(format!(
-            "{} is outside this Bot's authorized MindSpace scope",
-            resolved.display()
-        ))
     }
 
     fn outside_denial(&self, resolved: &Path) -> String {
@@ -111,9 +131,6 @@ impl BotFileAccess {
 impl MemoryAccess for BotFileAccess {
     fn validate_read(&self, path: &Path) -> Result<bool, String> {
         let resolved = canonical_best(path);
-        if let Some(denial) = self.knowledge_read_denial(&resolved) {
-            return Err(denial);
-        }
         if self
             .vault
             .as_ref()

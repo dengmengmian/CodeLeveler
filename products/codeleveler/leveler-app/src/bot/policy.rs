@@ -2,37 +2,19 @@
 
 use std::path::PathBuf;
 
-use leveler_agent::capability::CapabilityId;
 use leveler_client_protocol::PermissionProfile as WireMode;
-use leveler_client_protocol::bot::BotConfig;
+use leveler_client_protocol::bot::{BotConfig, BotLifecycle};
 use leveler_client_protocol::bot_work::{BotTaskAcceptance, BotTaskId, BotWorkerId};
 use leveler_execution::PermissionProfile as RuntimeMode;
 
+use super::BotStore;
 use super::store::BotRecord;
 
-/// Harness lifecycle controls that remain available on every Bot surface:
-/// they do not grant capabilities and are required for Plan / Goal / Ask.
-pub(crate) const BOT_CONTROL_TOOLS: &[&str] = &[
-    "update_plan",
-    "update_goal",
-    "declare_scope",
-    "declare_intent",
-    "get_goal_scope",
-    "request_user_input",
-    "request_permissions",
-    "claim_write_scope",
-    "commit_task",
-    // The capability catalog is a harness control, not a capability pack:
-    // it may describe optional packs, but `permitted_capabilities` below is
-    // consulted by the host so a Bot can only enable packs its config grants.
-    "capability",
-];
-
-/// Model-facing Bot business-orchestration tools. They are available on the
-/// Bot's main conversation (subject to `allowed_tools`) and always removed
-/// from a Worker session's effective surface unless the product grants a
-/// future explicit capability: R2 does not let Workers create more persistent
-/// Workers on their own.
+/// Model-facing Bot business-orchestration tools. They are part of the Bot
+/// domain layer and exist only on a Bot's main conversation: a Worker session
+/// never receives them, so a Worker cannot create more persistent Workers,
+/// re-scope a Task or deliver on its own authority. Every other tool comes
+/// from the ordinary Agent registry with no Bot-specific allowlist.
 pub(crate) const BOT_ORCHESTRATION_TOOLS: &[&str] = &[
     "task_inspect",
     "task_manage",
@@ -40,22 +22,6 @@ pub(crate) const BOT_ORCHESTRATION_TOOLS: &[&str] = &[
     "worker_inspect",
     "worker_control",
     "worker_deliver",
-];
-
-/// Tools removed from a read-only Worker's effective surface in addition to
-/// the policy-level read-only overlay.
-const READ_ONLY_STRIPPED_TOOLS: &[&str] = &[
-    "edit",
-    "write",
-    "claim_write_scope",
-    "secret_apply",
-    "secret_generate",
-    "save_skill",
-    "delete_skill",
-    "schedule_manage",
-    "session_schedule",
-    "run_command",
-    "command",
 ];
 
 /// Worker-specific execution facts resolved from durable Worker/Task rows.
@@ -90,8 +56,10 @@ pub(crate) struct BotRuntimeContext {
     /// Effective configuration for this session: the Bot's current config,
     /// narrowed by a Worker's creation snapshot (never widened by it).
     pub(crate) effective_config: BotConfig,
-    pub(crate) principal: String,
     pub(crate) worker: Option<WorkerRuntimeContext>,
+    /// True for an Automation Run session. Unattended domain execution never
+    /// receives Bot orchestration management tools.
+    pub(crate) automation_run: bool,
 }
 
 impl BotRuntimeContext {
@@ -144,38 +112,73 @@ pub(crate) fn clamp_runtime_mode(requested: RuntimeMode, ceiling: WireMode) -> R
     wire_mode_to_runtime(clamp_wire_mode(requested_wire, ceiling))
 }
 
-/// Effective tool allowlist for admission: configured capability tools plus
-/// harness controls. `load_skill` is present only when Skills are allowed;
-/// `spawn_agent` only when explicitly configured.
-pub(crate) fn effective_allowed_tools(config: &BotConfig) -> Vec<String> {
-    let mut tools: Vec<String> = config.allowed_tools.clone();
-    for control in BOT_CONTROL_TOOLS {
-        if !tools.iter().any(|existing| existing == control) {
-            tools.push((*control).to_owned());
-        }
-    }
-    if !config.allowed_skills.is_empty() && !tools.iter().any(|existing| existing == "load_skill") {
-        tools.push("load_skill".to_owned());
-    }
-    tools
+/// The authority a Bot session holds right now, recomputed from the committed
+/// Bot store rows (owner, Worker snapshot, delegated member, lifecycle).
+/// Consumers compare it with what a running turn was admitted under and may
+/// only narrow; nothing here grants authority the rows do not already hold.
+pub(crate) struct CurrentBotAuthority {
+    pub permission_mode: WireMode,
+    pub lifecycle: BotLifecycle,
+    /// `Pause { cancel_active: true }` is committed for this Bot, so the
+    /// pause owns cancellation of active work.
+    pub paused_cancelled: bool,
 }
 
-/// Whether an advertised tool belongs on the Bot's surface.
-pub(crate) fn tool_in_scope(name: &str, config: &BotConfig) -> bool {
-    if let Some(server) = name
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split("__").next())
-    {
-        return config.allowed_mcp.iter().any(|allowed| allowed == server);
+pub(crate) fn current_bot_authority(
+    store: &BotStore,
+    record: &BotRecord,
+    session_id: &leveler_core::SessionId,
+) -> Result<CurrentBotAuthority, String> {
+    let mut permission_mode = record.config.permission_mode;
+    if let Ok(Some(worker)) = store.worker_for_session(session_id) {
+        permission_mode = clamp_wire_mode(permission_mode, worker.config_snapshot.permission_mode);
+        match store.delegated_worker(&worker.id) {
+            Ok(Some((_group, _conversation, _source, target))) => {
+                let recipient = store
+                    .get(&target)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("delegated group member {target} no longer exists"))?;
+                permission_mode =
+                    clamp_wire_mode(permission_mode, recipient.config.permission_mode);
+            }
+            Ok(None) => {}
+            // An expired assignment is a durable refusal, not a guess.
+            Err(error) => return Err(error.to_string()),
+        }
     }
-    if BOT_CONTROL_TOOLS.contains(&name) {
-        return true;
+    let paused_cancelled = record.lifecycle == BotLifecycle::Paused
+        && store
+            .paused_cancel_bots()
+            .map_err(|error| error.to_string())?
+            .contains(&record.id);
+    Ok(CurrentBotAuthority {
+        permission_mode,
+        lifecycle: record.lifecycle,
+        paused_cancelled,
+    })
+}
+
+/// Structural refusal for one model-requested tool call against the Bot's
+/// current authority. The only Bot-level structural denials here are its
+/// lifecycle state: capability allowlists no longer exist. Permission mode,
+/// Skills, MCP, workspace and trust are ordinary Agent rules resolved by the
+/// shared executor. `None` leaves the call to that policy resolution.
+pub(crate) fn authority_tool_denial(
+    authority: &CurrentBotAuthority,
+    bot_name: &str,
+) -> Option<String> {
+    match authority.lifecycle {
+        BotLifecycle::Active => None,
+        BotLifecycle::Archived => Some(format!(
+            "Bot {bot_name} is archived; no further tools can execute in this session"
+        )),
+        BotLifecycle::Paused if authority.paused_cancelled => Some(format!(
+            "Bot {bot_name} is paused and its active work was cancelled; no further tools can execute"
+        )),
+        // Pausing without cancelling keeps already-admitted work running; new
+        // turns are blocked at admission and wait for Resume.
+        BotLifecycle::Paused => None,
     }
-    if name == "load_skill" {
-        return !config.allowed_skills.is_empty()
-            || config.allowed_tools.iter().any(|tool| tool == "load_skill");
-    }
-    config.allowed_tools.iter().any(|tool| tool == name)
 }
 
 /// Build the lower-authority identity brief injected into Bot turns.
@@ -233,189 +236,16 @@ pub(crate) fn identity_reminder(record: &BotRecord, soul_version: u64, soul: &st
     )
 }
 
-/// Optional capability packs this Bot's explicit tool/skill/MCP configuration
-/// may ever expose. Host interaction (the harness question control) is always
-/// part of a Bot surface; everything else is deny-by-default.
-pub(crate) fn permitted_capabilities(config: &BotConfig) -> Vec<CapabilityId> {
-    let tool = |name: &str| config.allowed_tools.iter().any(|allowed| allowed == name);
-    let any_tool = |names: &[&str]| names.iter().any(|name| tool(name));
-    let mut out = vec![CapabilityId::HostInteraction];
-    if config
-        .allowed_tools
-        .iter()
-        .any(|name| name.starts_with("browser_"))
-    {
-        out.push(CapabilityId::Browser);
-    }
-    if any_tool(&[
-        "computer_observe",
-        "computer_verify",
-        "computer_act",
-        "computer_record",
-    ]) {
-        out.push(CapabilityId::ComputerUse);
-    }
-    if any_tool(&["native_capabilities", "native_action", "native_verify"]) {
-        out.push(CapabilityId::NativeActions);
-    }
-    if tool("spawn_agent") {
-        out.push(CapabilityId::MultiAgent);
-    }
-    if !config.allowed_skills.is_empty() || tool("load_skill") {
-        out.push(CapabilityId::Skills);
-    }
-    if any_tool(&[
-        "find_symbol",
-        "read_symbol",
-        "find_references",
-        "diagnostics",
-        "blast_radius",
-    ]) {
-        out.push(CapabilityId::CodeIntelligence);
-    }
-    if any_tool(&["web_fetch", "web_search"]) {
-        out.push(CapabilityId::Web);
-    }
-    if tool("view_image") {
-        out.push(CapabilityId::Media);
-    }
-    if any_tool(&["save_skill", "delete_skill"]) {
-        out.push(CapabilityId::Authoring);
-    }
-    if !config.allowed_mcp.is_empty() {
-        out.push(CapabilityId::ExternalTools);
-    }
-    if any_tool(&["schedule_inspect", "schedule_manage", "session_schedule"]) {
-        out.push(CapabilityId::Schedule);
-    }
-    if any_tool(&["secret_apply", "secret_inspect", "secret_generate"]) {
-        out.push(CapabilityId::Secrets);
-    }
-    out
-}
-
-/// Packs that are part of a Bot's first request without an enable round trip.
-pub(crate) fn default_active_capabilities(config: &BotConfig) -> Vec<CapabilityId> {
-    let permitted = permitted_capabilities(config);
-    let mut out = vec![CapabilityId::HostInteraction];
-    if permitted.contains(&CapabilityId::Secrets) {
-        out.push(CapabilityId::Secrets);
-    }
-    out
-}
-
-fn intersect_tools(bot: &[String], snapshot: &[String]) -> Vec<String> {
-    bot.iter()
-        .filter(|tool| snapshot.iter().any(|allowed| allowed == *tool))
-        .filter(|tool| !BOT_ORCHESTRATION_TOOLS.contains(&tool.as_str()))
-        .cloned()
-        .collect()
-}
-
-/// Both lists contain normalized directory prefixes (including the trailing
-/// slash), or a single wildcard. Each overlap is the more specific subtree.
-fn intersect_knowledge(current: &[String], snapshot: &[String]) -> Vec<String> {
-    let mut scopes = Vec::new();
-    for live in current {
-        for saved in snapshot {
-            let narrower = if saved == "*" || live.starts_with(saved) {
-                live
-            } else if live == "*" || saved.starts_with(live) {
-                saved
-            } else {
-                continue;
-            };
-            if !scopes.contains(narrower) {
-                scopes.push(narrower.clone());
-            }
-        }
-    }
-    scopes
-}
-
-/// Creation snapshot for a delegated group Worker.
-///
-/// A member's own trusted-user-configured tools/skills/MCP are the execution
-/// capability it may perform; the owner's three-tier permission mode remains
-/// the authorization ceiling, and knowledge scopes stay an intersection so a
-/// delegation can never widen the owner's data access. An explicit
-/// `delegable_tools` field is intentionally not introduced: the existing
-/// Permission Authority already expresses this boundary.
-pub(crate) fn delegated_worker_config(
-    owner: &BotConfig,
-    recipient: &BotConfig,
-    read_only: bool,
-) -> BotConfig {
-    let mut tools: Vec<String> = recipient
-        .allowed_tools
-        .iter()
-        .filter(|tool| !BOT_ORCHESTRATION_TOOLS.contains(&tool.as_str()))
-        .cloned()
-        .collect();
-    if read_only {
-        tools.retain(|tool| !READ_ONLY_STRIPPED_TOOLS.contains(&tool.as_str()));
-    }
-    BotConfig {
-        model: recipient.model.clone().or_else(|| owner.model.clone()),
-        default_workspace: None,
-        permission_mode: if mode_rank(recipient.permission_mode) < mode_rank(owner.permission_mode)
-        {
-            recipient.permission_mode
-        } else {
-            owner.permission_mode
-        },
-        allowed_tools: tools,
-        allowed_skills: recipient.allowed_skills.clone(),
-        allowed_mcp: recipient.allowed_mcp.clone(),
-        knowledge_read: intersect_knowledge(&owner.knowledge_read, &recipient.knowledge_read),
-        knowledge_write: if read_only {
-            Vec::new()
-        } else {
-            intersect_knowledge(&owner.knowledge_write, &recipient.knowledge_write)
-        },
-    }
-}
-
-/// Effective runtime config for a delegated Worker: intersect the recipient's
-/// current config with its captured snapshot (never widening), clamp the
-/// permission mode by both the owner's current mode and the snapshot, and
-/// keep knowledge as an intersection with the owner.
-///
-/// Old snapshots captured the historical owner∩member tool intersection; the
-/// same intersection returns that narrower set, so legacy Workers never gain
-/// capabilities from this change.
+/// Effective runtime config for a delegated group Worker: the strictest
+/// permission ceiling of owner, recipient and the captured creation snapshot.
+/// Capabilities come from the ordinary Agent registry; the snapshot only
+/// freezes authorization, never an allowlist.
 pub(crate) fn delegated_worker_effective_config(
     owner: &BotConfig,
     recipient: &BotConfig,
     snapshot: &BotConfig,
-    read_only: bool,
+    _read_only: bool,
 ) -> BotConfig {
-    let mut tools = intersect_tools(&recipient.allowed_tools, &snapshot.allowed_tools);
-    if read_only {
-        tools.retain(|tool| !READ_ONLY_STRIPPED_TOOLS.contains(&tool.as_str()));
-    }
-    let skills: Vec<String> = recipient
-        .allowed_skills
-        .iter()
-        .filter(|skill| {
-            snapshot
-                .allowed_skills
-                .iter()
-                .any(|allowed| allowed == *skill)
-        })
-        .cloned()
-        .collect();
-    let mcp: Vec<String> = recipient
-        .allowed_mcp
-        .iter()
-        .filter(|server| {
-            snapshot
-                .allowed_mcp
-                .iter()
-                .any(|allowed| allowed == *server)
-        })
-        .cloned()
-        .collect();
     let strictest = [
         owner.permission_mode,
         recipient.permission_mode,
@@ -424,18 +254,6 @@ pub(crate) fn delegated_worker_effective_config(
     .into_iter()
     .min_by_key(|mode| mode_rank(*mode))
     .unwrap_or(owner.permission_mode);
-    let knowledge_read = intersect_knowledge(
-        &owner.knowledge_read,
-        &intersect_knowledge(&recipient.knowledge_read, &snapshot.knowledge_read),
-    );
-    let knowledge_write = if read_only {
-        Vec::new()
-    } else {
-        intersect_knowledge(
-            &owner.knowledge_write,
-            &intersect_knowledge(&recipient.knowledge_write, &snapshot.knowledge_write),
-        )
-    };
     BotConfig {
         model: recipient
             .model
@@ -444,17 +262,7 @@ pub(crate) fn delegated_worker_effective_config(
             .or_else(|| owner.model.clone()),
         default_workspace: None,
         permission_mode: strictest,
-        allowed_tools: tools,
-        allowed_skills: skills,
-        allowed_mcp: mcp,
-        knowledge_read,
-        knowledge_write,
     }
-}
-
-/// Whether a Worker with this effective config can legally use a named tool.
-pub(crate) fn worker_tool_available(name: &str, config: &BotConfig) -> bool {
-    tool_in_scope(name, config)
 }
 
 /// Effective Worker configuration: inherits the Bot's current authority and
@@ -463,34 +271,8 @@ pub(crate) fn worker_tool_available(name: &str, config: &BotConfig) -> bool {
 pub(crate) fn effective_worker_config(
     current: &BotConfig,
     snapshot: &BotConfig,
-    read_only: bool,
+    _read_only: bool,
 ) -> BotConfig {
-    let mut tools = intersect_tools(&current.allowed_tools, &snapshot.allowed_tools);
-    let skills: Vec<String> = current
-        .allowed_skills
-        .iter()
-        .filter(|skill| {
-            snapshot
-                .allowed_skills
-                .iter()
-                .any(|allowed| allowed == *skill)
-        })
-        .cloned()
-        .collect();
-    let mcp: Vec<String> = current
-        .allowed_mcp
-        .iter()
-        .filter(|server| {
-            snapshot
-                .allowed_mcp
-                .iter()
-                .any(|allowed| allowed == *server)
-        })
-        .cloned()
-        .collect();
-    if read_only {
-        tools.retain(|tool| !READ_ONLY_STRIPPED_TOOLS.contains(&tool.as_str()));
-    }
     BotConfig {
         model: snapshot.model.clone().or_else(|| current.model.clone()),
         default_workspace: None,
@@ -499,15 +281,6 @@ pub(crate) fn effective_worker_config(
             snapshot.permission_mode
         } else {
             current.permission_mode
-        },
-        allowed_tools: tools,
-        allowed_skills: skills,
-        allowed_mcp: mcp,
-        knowledge_read: intersect_knowledge(&current.knowledge_read, &snapshot.knowledge_read),
-        knowledge_write: if read_only {
-            Vec::new()
-        } else {
-            intersect_knowledge(&current.knowledge_write, &snapshot.knowledge_write)
         },
     }
 }
@@ -629,146 +402,65 @@ pub(crate) fn worker_assignment_reminder(worker: &WorkerRuntimeContext) -> Strin
 mod tests {
     use super::*;
 
-    fn scoped(prefixes: &[&str]) -> BotConfig {
-        let paths: Vec<_> = prefixes.iter().map(|s| s.to_string()).collect();
-        BotConfig {
-            model: None,
-            default_workspace: None,
-            permission_mode: WireMode::Assisted,
-            allowed_tools: vec!["read".to_owned()],
-            allowed_skills: vec![],
-            allowed_mcp: vec![],
-            knowledge_read: paths.clone(),
-            knowledge_write: paths,
-        }
-    }
-
-    fn config_with(mode: WireMode, tools: &[&str], read: &[&str], write: &[&str]) -> BotConfig {
+    fn config_with(mode: WireMode) -> BotConfig {
         BotConfig {
             model: None,
             default_workspace: None,
             permission_mode: mode,
-            allowed_tools: tools.iter().map(|t| (*t).to_owned()).collect(),
-            allowed_skills: Vec::new(),
-            allowed_mcp: Vec::new(),
-            knowledge_read: read.iter().map(|p| (*p).to_owned()).collect(),
-            knowledge_write: write.iter().map(|p| (*p).to_owned()).collect(),
         }
     }
 
     #[test]
-    fn delegation_uses_member_capability_bounded_by_strictest_permission_mode() {
-        let leader = config_with(
-            WireMode::Assisted,
-            &["task_inspect", "task_manage", "worker_create"],
-            &["shared/"],
-            &["shared/"],
-        );
-        let member = config_with(
-            WireMode::FullAccess,
-            &["read", "write", "command", "task_manage", "worker_deliver"],
-            &["shared/team/", "private/"],
-            &["shared/team/out/", "private/out/"],
-        );
-        let snapshot = delegated_worker_config(&leader, &member, false);
-        assert_eq!(snapshot.allowed_tools, vec!["read", "write", "command"]);
-        assert_eq!(snapshot.permission_mode, WireMode::Assisted);
-        assert_eq!(snapshot.knowledge_read, vec!["shared/team/"]);
-        assert_eq!(snapshot.knowledge_write, vec!["shared/team/out/"]);
-        assert!(worker_tool_available("write", &snapshot));
-        assert!(!worker_tool_available("task_manage", &snapshot));
-        assert!(!worker_tool_available("worker_deliver", &snapshot));
-
+    fn worker_authority_is_the_strictest_permission_ceiling_only() {
+        // Capabilities are not part of a Bot/Worker config: every tool comes
+        // from the ordinary Agent registry. The delegation snapshot freezes
+        // only the authorization ceiling, and the strictest of owner,
+        // recipient and snapshot always wins.
+        let leader = config_with(WireMode::Assisted);
+        let member = config_with(WireMode::FullAccess);
+        let snapshot = BotConfig {
+            model: None,
+            default_workspace: None,
+            permission_mode: WireMode::Assisted,
+        };
         let effective = delegated_worker_effective_config(&leader, &member, &snapshot, false);
-        assert_eq!(effective.allowed_tools, vec!["read", "write", "command"]);
         assert_eq!(effective.permission_mode, WireMode::Assisted);
 
-        // A stricter member permission narrows the owner chain.
-        let cautious_owner = config_with(
-            WireMode::FullAccess,
-            &["task_manage"],
-            &["shared/"],
-            &["shared/"],
-        );
-        let cautious_member = config_with(
-            WireMode::RequestApproval,
-            &["read", "write"],
-            &["shared/"],
-            &["shared/"],
-        );
-        let narrow = delegated_worker_config(&cautious_owner, &cautious_member, false);
-        assert_eq!(narrow.permission_mode, WireMode::RequestApproval);
         let effective = delegated_worker_effective_config(
-            &config_with(WireMode::Assisted, &[], &["shared/"], &["shared/"]),
-            &cautious_member,
-            &narrow,
+            &config_with(WireMode::FullAccess),
+            &config_with(WireMode::RequestApproval),
+            &snapshot,
             false,
         );
         assert_eq!(effective.permission_mode, WireMode::RequestApproval);
 
-        let read_only = delegated_worker_config(&leader, &member, true);
-        assert_eq!(read_only.allowed_tools, vec!["read"]);
-        assert!(read_only.knowledge_write.is_empty());
-    }
-
-    #[test]
-    fn delegated_worker_never_gains_capability_from_snapshot_or_later_grant() {
-        let owner = config_with(WireMode::Assisted, &[], &[], &[]);
-        let member = config_with(WireMode::Assisted, &["read", "write", "command"], &[], &[]);
-        let snapshot = delegated_worker_config(&owner, &member, false);
-        assert_eq!(snapshot.allowed_tools, vec!["read", "write", "command"]);
-
-        // Revoking a tool on the member reaches the existing Worker.
-        let revoked = config_with(WireMode::Assisted, &["read"], &[], &[]);
-        let effective = delegated_worker_effective_config(&owner, &revoked, &snapshot, false);
-        assert_eq!(effective.allowed_tools, vec!["read"]);
-        assert!(!worker_tool_available("write", &effective));
-
-        // A legacy snapshot that intersected the old coordinator allowlist
-        // can never be widened by later member grants.
-        let old_snapshot = config_with(WireMode::Assisted, &["read"], &[], &[]);
-        let widened = delegated_worker_effective_config(&owner, &member, &old_snapshot, false);
-        assert_eq!(widened.allowed_tools, vec!["read"]);
-    }
-
-    #[test]
-    fn reasoning_only_member_remains_legal_without_file_or_shell_tools() {
-        let owner = config_with(
-            WireMode::Assisted,
-            &["task_inspect", "task_manage", "worker_create"],
-            &[],
-            &[],
+        let effective = delegated_worker_effective_config(
+            &config_with(WireMode::Assisted),
+            &config_with(WireMode::FullAccess),
+            &snapshot,
+            true,
         );
-        let member = config_with(WireMode::Assisted, &["task_inspect"], &[], &[]);
-        let snapshot = delegated_worker_config(&owner, &member, false);
-        assert!(snapshot.allowed_tools.is_empty());
-        let effective = delegated_worker_effective_config(&owner, &member, &snapshot, false);
-        assert!(effective.allowed_tools.is_empty());
+        assert_eq!(effective.permission_mode, WireMode::Assisted);
     }
+
     #[test]
-    fn worker_knowledge_never_widens_on_continue() {
-        let initial = scoped(&["00-Inbox/alpha/", "03-Projects/"]);
-        let changed = scoped(&["00-Inbox/", "03-Projects/p/", "new/"]);
-        let intersection = scoped(&["00-Inbox/alpha/", "03-Projects/p/"]);
-        for (current, snapshot, expected) in [
-            (changed.clone(), initial.clone(), intersection.clone()),
-            (initial.clone(), changed.clone(), intersection),
-            (scoped(&["*"]), initial.clone(), initial.clone()),
-            (initial.clone(), scoped(&["*"]), initial.clone()),
-            (scoped(&[]), initial.clone(), scoped(&[])),
-            (initial.clone(), scoped(&[]), scoped(&[])),
-            (
-                scoped(&["00-Inbox/alphabeta/"]),
-                initial.clone(),
-                scoped(&[]),
-            ),
-        ] {
-            let effective = effective_worker_config(&current, &snapshot, false);
-            assert_eq!(effective.knowledge_read, expected.knowledge_read);
-            assert_eq!(effective.knowledge_write, expected.knowledge_write);
-        }
-        let read_only = effective_worker_config(&initial, &initial, true);
-        assert_eq!(read_only.knowledge_read, initial.knowledge_read);
-        assert!(read_only.knowledge_write.is_empty());
+    fn later_bot_widening_never_widens_an_existing_worker() {
+        let snapshot = config_with(WireMode::Assisted);
+        let widened = effective_worker_config(&config_with(WireMode::FullAccess), &snapshot, false);
+        assert_eq!(widened.permission_mode, WireMode::Assisted);
+        // A later narrowing still reaches the running Worker.
+        let narrowed =
+            effective_worker_config(&config_with(WireMode::RequestApproval), &snapshot, false);
+        assert_eq!(narrowed.permission_mode, WireMode::RequestApproval);
+    }
+
+    #[test]
+    fn mode_rank_orders_request_approval_auto_full() {
+        assert!(mode_rank(WireMode::RequestApproval) < mode_rank(WireMode::Assisted));
+        assert!(mode_rank(WireMode::Assisted) < mode_rank(WireMode::FullAccess));
+        assert_eq!(
+            clamp_wire_mode(WireMode::FullAccess, WireMode::RequestApproval),
+            WireMode::RequestApproval
+        );
     }
 }

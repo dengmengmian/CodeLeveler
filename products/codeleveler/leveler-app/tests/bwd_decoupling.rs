@@ -144,11 +144,6 @@ fn simple_create(name: &str) -> BotCreate {
         model: None,
         default_workspace: None,
         permission_mode: None,
-        allowed_tools: None,
-        allowed_skills: None,
-        allowed_mcp: None,
-        knowledge_read: None,
-        knowledge_write: None,
     }
 }
 
@@ -316,10 +311,8 @@ async fn zero_input_projectless_chat_hides_file_tools_and_full_access_cannot_wri
         bot.config.permission_mode,
         PermissionProfile::RequestApproval
     );
-    assert!(
-        !bot.config.allowed_tools.is_empty(),
-        "host default tools are assigned"
-    );
+    // Capability parity: Bots carry no separate tool allowlist; capabilities
+    // come from the shared Agent surface.
     assert_eq!(
         bot.accessible_here, true,
         "the no-project Host serves no-default Bots"
@@ -373,12 +366,6 @@ async fn zero_input_projectless_chat_hides_file_tools_and_full_access_cannot_wri
                 request_id: Some(CommandId::generate()),
                 create: BotCreate {
                     permission_mode: Some(PermissionProfile::FullAccess),
-                    allowed_tools: Some(vec![
-                        "write".into(),
-                        "read".into(),
-                        "command".into(),
-                        "update_plan".into(),
-                    ]),
                     ..simple_create("Full Projectless")
                 },
             },

@@ -29,13 +29,11 @@ try {
         result: { attempt: 1, worker_id: 'w', task_id: 't', modified_files: ['test.md'] } }],
     };
     const bot = { id: 'a', attention: [], description: '', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: {
-      workspace: '/workspace', permission_mode: 'full_access', model: { model: 'Writer 3', provider: 'Example' },
-      allowed_tools: ['read_file'], allowed_skills: ['Review <report>'], allowed_mcp: ['calendar-' + 'x'.repeat(120)],
-      knowledge_read: ['*'], knowledge_write: ['Notes/'],
+      default_workspace: '/workspace', permission_mode: 'full_access', model: { model: 'Writer 3', provider: 'Example' },
     } };
     const other = { ...bot, id: 'b', name: 'Bravo', config: { workspace: '/other' }, attention: [{ key: 'ask', session_id: 'approval', kind: 'approval', summary: 'Review', created_at: '2026-01-01T00:00:00Z' }] };
     const api = {
-      async listModels() { return { models: [], bot_tools: [] }; },
+      async listModels() { return { models: [] }; },
       async skillCatalog() { return { skills: [] }; },
       async scanSecrets(value) { return { findings: value === 'blocked test draft' ? [{}] : [] }; },
       onEvent(handler) { window.eventHandler = handler; return () => { window.eventHandler = null; }; },
@@ -64,7 +62,7 @@ try {
         if (request.type === 'automation_update' && window.grantConflict) {
           window.grantConflict = false;
           bot.config_version = 7;
-          bot.config.knowledge_write = ['*'];
+          bot.config.permission_mode = 'assisted';
           return { type: 'error', code: 'conflict', current_version: bot.config_version };
         }
         if (request.type === 'automation_list') return { automations: [{ id: 'r', name: 'report', version: 2, trigger: { kind: 'schedule', trigger: { kind: 'daily', time: '08:30' } }, budget: { max_model_requests: 40, max_duration_secs: 900, max_model_tokens: 1500000 }, prompt: 'Create report', enabled: true, state: 'needs_grant', grant_valid: false }] };

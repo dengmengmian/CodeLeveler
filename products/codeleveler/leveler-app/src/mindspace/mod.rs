@@ -2241,111 +2241,20 @@ impl MindSpaceRuntime {
         .ok()?
     }
 
-    /// Synchronize one Bot principal's AccessPolicy rules on every registered
-    /// Space with its configured read/write prefixes. A narrowed config removes
-    /// old rules in the same write. Safe to call when MindSpace is disabled or
-    /// not initialized; the next enabled recall/write synchronizes again.
-    pub(crate) fn sync_bot_access_policy(
-        &self,
-        principal_id: &str,
-        read_prefixes: &[String],
-        write_prefixes: &[String],
-    ) -> Result<(), String> {
-        if !self.enabled() {
-            return Ok(());
-        }
-        let settings = self.settings();
-        let config = self.resolved_config(&settings)?;
-        let state_db = config.state_db_path();
-        if !state_db.is_file() {
-            return Ok(());
-        }
-        let state = StateStore::open_existing(&state_db)
-            .map_err(|error| format!("MindSpace state unavailable: {error}"))?;
-        let now = now_utc_rfc3339();
-        for space in state
-            .list_spaces()
-            .map_err(|error| format!("MindSpace spaces unavailable: {error}"))?
-        {
-            let Some(policy_id) = space.default_policy_id.as_deref() else {
-                continue;
-            };
-            let Some(mut policy) = state
-                .get_access_policy(policy_id)
-                .map_err(|error| format!("MindSpace access policy unavailable: {error}"))?
-            else {
-                continue;
-            };
-            let before = policy.clone();
-            policy.rules.retain(|rule| rule.subject.id != principal_id);
-            for prefix in read_prefixes {
-                let resource_prefix = (prefix != "*").then(|| prefix.clone());
-                policy.rules.push(leveler_mindspace::model::AccessRule {
-                    subject: leveler_mindspace::model::AccessSubject {
-                        kind: "principal".to_owned(),
-                        id: principal_id.to_owned(),
-                    },
-                    actions: vec!["read".to_owned()],
-                    resource_prefix,
-                });
-            }
-            for prefix in write_prefixes {
-                let resource_prefix = (prefix != "*").then(|| prefix.clone());
-                policy.rules.push(leveler_mindspace::model::AccessRule {
-                    subject: leveler_mindspace::model::AccessSubject {
-                        kind: "principal".to_owned(),
-                        id: principal_id.to_owned(),
-                    },
-                    actions: vec!["write".to_owned()],
-                    resource_prefix,
-                });
-            }
-            if policy != before {
-                state
-                    .insert_access_policy(&now, &policy)
-                    .map_err(|error| format!("MindSpace access policy update failed: {error}"))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Resolve the concrete Vault roots a Bot may read for command read
-    /// confinement. Returns `(vault_root, allowed_roots, has_global_read)`.
-    /// `None` when MindSpace is not enabled or no Space is bound.
-    pub(crate) fn bot_knowledge_roots(
-        &self,
-        read_prefixes: &[String],
-    ) -> Option<(PathBuf, Vec<PathBuf>, bool)> {
+    /// Canonical Vault root of the Space bound to this workspace when
+    /// MindSpace is enabled. Read-only horizon used by Bot read confinement.
+    pub(crate) fn bound_vault_root(&self) -> Option<PathBuf> {
         let binding = self.resolve_binding().ok().flatten()?;
-        let vault = dunce::canonicalize(&binding.config.vault_path).ok()?;
-        if read_prefixes.iter().any(|prefix| prefix == "*") {
-            return Some((vault.clone(), vec![vault], true));
-        }
-        let mut roots = Vec::new();
-        for prefix in read_prefixes {
-            let relative = prefix.trim_end_matches('/');
-            let candidate = vault.join(relative);
-            // A grant names a directory, never the parent of a file or
-            // the target of a redirect into another Vault subtree.
-            if !candidate.starts_with(&vault)
-                || !candidate.is_dir()
-                || !dunce::canonicalize(&candidate).is_ok_and(|path| path == candidate)
-            {
-                continue;
-            }
-            if !roots.contains(&candidate) {
-                roots.push(candidate);
-            }
-        }
-        Some((vault, roots, false))
+        dunce::canonicalize(&binding.config.vault_path).ok()
     }
 
-    /// Remember a note under an explicit trusted principal. The existing
-    /// AccessPolicy write gate is enforced inside `create_user_note`.
-    pub(crate) fn remember_active_as(
+    /// Remember a note on behalf of a Bot principal through the ordinary
+    /// user-note authority: authorization inherits the Space owner's access
+    /// (what an ordinary Agent has in this workspace) while the revision
+    /// provenance keeps `bot:<id>`.
+    pub(crate) fn remember_note_as_principal(
         &self,
         principal_id: &str,
-        write_scope: &[String],
         session_id: Option<&str>,
         content: &str,
     ) -> leveler_client_protocol::UiMindSpaceActionResult {
@@ -2357,27 +2266,12 @@ impl MindSpaceRuntime {
             Ok(opened) => opened,
             Err(error) => return projection::action_failed("remember_note", error),
         };
-        use leveler_mindspace::user::{UserNoteDraft, create_user_note};
-
-        // The default destination of a remembered note is the Vault Inbox.
-        // Apply the session ceiling before the existing principal write gate.
-        let inbox =
-            leveler_mindspace::layout::VaultSystemDir::Inbox.dir_name(opened.service.layout());
-        if !write_scope
-            .iter()
-            .any(|p| p == "*" || p.strip_suffix('/') == Some(inbox))
-        {
-            return projection::action_failed(
-                "remember_note",
-                "forbidden: the Inbox is outside this session's knowledge write scope",
-            );
-        }
         let now = now_utc_rfc3339();
         let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
         let (title, filename) = r3::remember_title_and_filename(body, language, &now);
-        match create_user_note(
+        match leveler_mindspace::user::create_user_note_as(
             &opened.service,
-            UserNoteDraft {
+            leveler_mindspace::user::UserNoteDraft {
                 directory: None,
                 filename: Some(filename),
                 title,

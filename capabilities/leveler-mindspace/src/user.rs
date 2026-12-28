@@ -477,6 +477,41 @@ pub fn create_user_note(
     session_id: Option<&str>,
     now: &str,
 ) -> MindSpaceResult<UserNoteOutcome> {
+    create_user_note_inner(service, draft, principal, principal, session_id, now)
+}
+
+/// Create a user note on behalf of a trusted non-owner principal that inherits
+/// the ordinary Agent's effective knowledge authority in this Space.
+///
+/// Authorization is the Space owner's policy (the same authority an ordinary
+/// interactive Chat uses); the actor recorded on the proposal and revision
+/// stays `actor_principal`, so provenance is not disguised as the human user.
+pub fn create_user_note_as(
+    service: &MindSpaceService,
+    draft: UserNoteDraft,
+    actor_principal: &str,
+    session_id: Option<&str>,
+    now: &str,
+) -> MindSpaceResult<UserNoteOutcome> {
+    let authorized_as = service.space().principal_id.clone();
+    create_user_note_inner(
+        service,
+        draft,
+        &authorized_as,
+        actor_principal,
+        session_id,
+        now,
+    )
+}
+
+fn create_user_note_inner(
+    service: &MindSpaceService,
+    draft: UserNoteDraft,
+    auth_principal: &str,
+    actor_principal: &str,
+    session_id: Option<&str>,
+    now: &str,
+) -> MindSpaceResult<UserNoteOutcome> {
     let layout = service.layout();
     let directory = match draft.directory.as_deref() {
         Some(directory) if !directory.trim().is_empty() => validate_user_directory(directory)?,
@@ -491,7 +526,7 @@ pub fn create_user_note(
     };
     let path = format!("{directory}/{stem}.md");
     crate::model::validate_markdown_path(&path)?;
-    authorize_write(service, principal, &path)?;
+    authorize_write(service, auth_principal, &path)?;
 
     let space_id = service.space().space_id.clone();
     let existing_node = service.state().get_node_by_path(&space_id, &path)?;
@@ -563,7 +598,7 @@ pub fn create_user_note(
         source_ids: Vec::new(),
         supersedes: None,
     };
-    commit_user_proposal(service, draft, principal, now)
+    commit_user_proposal(service, draft, actor_principal, now)
 }
 
 fn verify_base(

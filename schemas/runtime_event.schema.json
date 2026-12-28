@@ -5602,58 +5602,18 @@
       }
     },
     "BotConfig": {
-      "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
+      "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.\n\nA Bot has no capability allowlists. Tools, Skills, MCP servers, Browser, Computer Use and MindSpace access come from the same host composition and authorization as an ordinary Agent session in the same execution context; the user configures one permission mode. Unknown fields are rejected: an older client sending the retired allowlist fields must fail loudly rather than silently create a Bot with wider authority.",
       "type": "object",
       "required": [
         "permission_mode"
       ],
       "properties": {
-        "allowed_mcp": {
-          "description": "Allowlisted MCP server names. Empty grants no MCP tool.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_skills": {
-          "description": "Allowlisted Skill names. Empty grants no Skill discovery or load.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_tools": {
-          "description": "Allowlisted capability tools. Harness lifecycle controls are separate and always present. An empty list grants no capability tool.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "default_workspace": {
           "description": "Optional default project used only to preselect/default the placement of NEW sessions. It never authorizes access and never changes the execution context of an existing Session, Task, Worker or Automation.\n\n`workspace` is accepted on input only as an explicit legacy-wire alias; output always emits the single authoritative `default_workspace` field.",
           "type": [
             "string",
             "null"
           ]
-        },
-        "knowledge_read": {
-          "description": "MindSpace relative path prefixes this Bot may read. `\"*\"` means all user knowledge; empty means none.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "knowledge_write": {
-          "description": "MindSpace relative path prefixes this Bot may contribute to. Empty means read-only knowledge access.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         },
         "model": {
           "description": "Explicit model for new Bot sessions; `None` follows the configured default.",
@@ -5675,7 +5635,8 @@
             }
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "BotDeliveredFileView": {
       "description": "One declared deliverable produced by a controlled Worker delivery.",

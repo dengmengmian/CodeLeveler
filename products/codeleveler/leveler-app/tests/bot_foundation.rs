@@ -122,11 +122,6 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     model: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: None,
-                    allowed_skills: None,
-                    allowed_mcp: None,
-                    knowledge_read: None,
-                    knowledge_write: None,
                 },
             },
         )
@@ -168,17 +163,27 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
             .unwrap()
             .ends_with(workspace.path().file_name().unwrap().to_str().unwrap())
     );
-    assert!(
-        created_a
-            .config
-            .allowed_tools
-            .iter()
-            .any(|tool| tool == "read")
+    // A Bot carries no capability allowlists: only model, optional default
+    // workspace and the three-tier permission mode are Bot configuration.
+    let config_wire = serde_json::to_value(&created_a.config).unwrap();
+    let keys: std::collections::BTreeSet<_> =
+        config_wire.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        keys,
+        ["default_workspace", "model", "permission_mode"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     );
-    assert!(created_a.config.allowed_skills.is_empty());
-    assert!(created_a.config.allowed_mcp.is_empty());
-    assert!(created_a.config.knowledge_read.is_empty());
-    assert!(created_a.config.knowledge_write.is_empty());
+    for retired in [
+        "allowed_tools",
+        "allowed_skills",
+        "allowed_mcp",
+        "knowledge_read",
+        "knowledge_write",
+    ] {
+        assert!(config_wire.get(retired).is_none(), "{retired} must be gone");
+    }
     assert_eq!(created_a.config_version, 1);
     assert_eq!(created_a.soul_version, 1);
     assert!(created_a.soul.contains("Audit architecture"));
@@ -196,11 +201,6 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     model: None,
                     default_workspace: Some(other_workspace.path().display().to_string()),
                     permission_mode: Some(PermissionProfile::Assisted),
-                    allowed_tools: Some(vec!["read".into(), "command".into()]),
-                    allowed_skills: Some(vec!["release-notes".into()]),
-                    allowed_mcp: Some(vec!["docs".into()]),
-                    knowledge_read: Some(vec!["01-Projects/muxlayer".into()]),
-                    knowledge_write: Some(vec!["01-Projects/muxlayer".into()]),
                 },
             },
         )

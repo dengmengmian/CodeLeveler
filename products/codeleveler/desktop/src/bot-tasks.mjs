@@ -2,7 +2,6 @@
 // Task views belong to a chat's rightbar. Only route IDs are persisted.
 import { el, iconNode, toast, confirmDialog } from './ui.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
-import { capabilityFields, handleCapabilityInput } from './bot-editor.mjs';
 import { workspaceLabel } from './presentation.mjs';
 
 export function canAcceptTask(task) {
@@ -481,8 +480,8 @@ export function createBotTasks(ctx) {
         <div class="bot-field"><label>${esc(ui('执行说明', 'Instructions'))}<textarea rows="5" data-bot-field="workerBrief">${esc(m.task.description)}</textarea></label></div>
         ${select('workerWorkspace', ui('隔离方式', 'Workspace'), [['default', ui('自动选择隔离工作区', 'Automatic isolation')], ['worktree', 'Git worktree']], 'default')}
         <label class="bot-check-line"><input type="checkbox" data-bot-field="workerReadOnly" checked>${esc(ui('只读', 'Read only'))}</label>
-        ${capabilityFields('workerRequiredTools', ui('必需工具（可选）', 'Required tools (optional)'), bot.config.allowed_tools || [], draft.workerRequiredTools || [], ui)}
-        <p class="bot-muted">${esc(ui('分派后将使用模型额度。工具使用范围受 Bot 授权、任务要求和权限模式共同限制。', 'Delegation uses model credits. Tools are limited by the Bot grant, task scope and permission mode.'))}</p>
+        <div class="bot-field"><label>${esc(ui('必需工具（可选，逗号分隔）', 'Required tools (optional, comma-separated)'))}<input type="text" data-bot-field="workerRequiredTools" value="${esc(Array.isArray(draft.workerRequiredTools) ? draft.workerRequiredTools.join(', ') : (draft.workerRequiredTools || ''))}"></label></div>
+        <p class="bot-muted">${esc(ui('分派后将使用模型额度。工具使用范围受普通 Agent 能力、任务要求和权限模式共同限制。', 'Delegation uses model credits. Tools follow the ordinary Agent capabilities, task requirements and permission mode.'))}</p>
         <div class="bot-actions"><button class="button primary" data-bot-act="create-worker">${esc(ui('确认分派', 'Dispatch'))}</button></div>`}
       </div>`;
     }
@@ -580,7 +579,9 @@ export function createBotTasks(ctx) {
         const brief = input('workerBrief').trim();
         if (!title || !brief) throw new Error(ui('请输入标题和执行说明。', 'Enter a title and instructions.'));
         const create = { task_id: form.task.id, title, brief, read_only: checked('workerReadOnly'), workspace: { kind: input('workerWorkspace') } };
-        if (draft.workerRequiredTools?.length) create.required_tools = draft.workerRequiredTools;
+        const requiredTools = (Array.isArray(draft.workerRequiredTools) ? draft.workerRequiredTools : String(draft.workerRequiredTools || '').split(','))
+          .map(name => name.trim()).filter(Boolean);
+        if (requiredTools.length) create.required_tools = requiredTools;
         const response = await call({ type: 'worker_create', bot_ref, request_id, create });
         return navigate(create.task_id, response.worker.id);
       }
@@ -644,7 +645,6 @@ export function createBotTasks(ctx) {
     }
 
     function readDraft(event) {
-      if (handleCapabilityInput(event, draft)) return;
       const node = event.target;
       const key = node.dataset.botField;
       if (!key) return;

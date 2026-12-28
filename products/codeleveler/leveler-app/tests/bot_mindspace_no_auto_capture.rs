@@ -1,6 +1,7 @@
-//! A Bot turn must not start MindSpace automatic capture or Dream model calls:
-//! shared knowledge is explicit and an idle Bot makes zero automatic requests
-//! even when the machine's MindSpace settings enable capture/dream.
+//! Idle Bot requests stay zero when MindSpace automatic capture and Dream are
+//! disabled in configuration. Interactive Bot main sessions share the ordinary
+//! SessionAutomaticBehavior policy (config-gated); the explicit off switch here
+//! must yield exactly one model request per turn and no background call.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,8 +75,8 @@ away_summary = false
 enabled = true
 vault_path = "mindspace/vault"
 state_path = "mindspace/state"
-auto_capture = true
-auto_dream = true
+auto_capture = false
+auto_dream = false
 idle_secs = 1
 dream_min_pending = 1
 recall_limit = 5
@@ -137,11 +138,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 model: None,
                 default_workspace: Some(workspace.path().display().to_string()),
                 permission_mode: None,
-                allowed_tools: Some(vec!["read".into()]),
-                allowed_skills: Some(Vec::new()),
-                allowed_mcp: Some(Vec::new()),
-                knowledge_read: Some(vec!["*".into()]),
-                knowledge_write: Some(vec!["00-Inbox/".into()]),
             },
         },
     )
@@ -203,6 +199,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert_eq!(
         server.request_count(),
         1,
-        "the Bot turn made exactly one model request; automatic capture/Dream must not add any"
+        "the Bot turn made exactly one model request; disabled capture/Dream must not add any"
     );
 }

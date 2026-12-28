@@ -39,11 +39,6 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
         default_workspace: Some(workspace.clone()),
         model: None,
         permission_mode: PermissionProfile::RequestApproval,
-        allowed_tools: vec![],
-        allowed_skills: vec![],
-        allowed_mcp: vec![],
-        knowledge_read: vec![],
-        knowledge_write: vec![],
     };
     let (bot, _) = store
         .create_with_receipt("Owner", "", config, None, USER_ACTOR, None)
@@ -185,11 +180,6 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
         default_workspace: Some(workspace.into()),
         model: None,
         permission_mode: PermissionProfile::RequestApproval,
-        allowed_tools: vec!["read".into(), "worker_create".into()],
-        allowed_skills: vec![],
-        allowed_mcp: vec![],
-        knowledge_read: vec![],
-        knowledge_write: vec![],
     };
     let bot = store
         .create_with_receipt("Creator", "", config.clone(), None, USER_ACTOR, None)

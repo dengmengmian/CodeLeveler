@@ -158,32 +158,24 @@ pub async fn run(
     boot: Boot,
     exit_scope: crate::exit::ClientExitScope,
 ) -> Result<TuiExit, TuiError> {
-    run_with_bot_tools(
-        client,
-        url_opener,
-        clean_host,
-        boot,
-        exit_scope,
-        (Vec::new(), &[]),
-    )
-    .await
+    run_with_bot_tools(client, url_opener, clean_host, boot, exit_scope).await
 }
 
-/// Host catalog used only for editing a Bot's capability selection.
+/// Run the interactive TUI. The former Bot capability-catalog parameter was
+/// retired with the Bot allowlists: a Bot is edited with name, role, SOUL,
+/// default project, model and permission mode only.
 pub async fn run_with_bot_tools(
     client: Arc<dyn InteractiveRuntimeClient>,
     url_opener: Option<UrlOpener>,
     clean_host: Option<CleanHost>,
     boot: Boot,
     exit_scope: crate::exit::ClientExitScope,
-    tools: (Vec<&'static str>, &'static [&'static str]),
 ) -> Result<TuiExit, TuiError> {
     let (mut guard, mut stdout) = TerminalGuard::enter()?;
     execute!(stdout, Clear(ClearType::Purge), cursor::MoveTo(0, 0))?;
 
     let theme_id = crate::theme_config::load_theme_id().unwrap_or(crate::theme::ThemeId::DEFAULT);
     let mut state = AppState::new(Theme::resolve(theme_id, Theme::env_no_color()), boot);
-    state.bots.tools = tools;
     state.runtime_outlives_client = exit_scope == crate::exit::ClientExitScope::DetachesFromRuntime;
     let mut startup_input = crate::input_guard::StartupInput::default();
     if !state.theme.monochrome {

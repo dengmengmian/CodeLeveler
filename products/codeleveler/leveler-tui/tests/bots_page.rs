@@ -61,11 +61,6 @@ fn bot_view(
             model: None,
             default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
-            allowed_tools: vec!["read".into(), "command".into()],
-            allowed_skills: vec![],
-            allowed_mcp: vec![],
-            knowledge_read: vec!["*".into()],
-            knowledge_write: vec!["00-Inbox/".into()],
         },
         config_version: 3,
         soul: "# Alpha SOUL\n\nKeep context bounded.\n".into(),
@@ -320,9 +315,9 @@ fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
         })
         .expect("create command");
     assert_eq!(create.name, "Form Bot");
-    assert!(create.knowledge_read.is_none());
     assert_eq!(create.description, "Maker");
-    assert!(create.permission_mode.is_none() && create.allowed_tools.is_none());
+    assert!(create.permission_mode.is_none());
+    assert_eq!(create.default_workspace, None);
     assert!(state.bots.form.as_ref().unwrap().submitting);
 
     let mut created = bot_view(
@@ -1029,13 +1024,13 @@ fn minimal_create_defaults_are_owned_by_the_host_and_do_not_double_submit() {
     let effects = press(&mut s, KeyCode::Enter);
     assert!(effects.iter().any(|e|matches!(e, Effect::Send(ClientCommand::ManageBots{request,..})
         if matches!(request.as_ref(), BotRequest::Create{create,..}
-            if create.name=="通用助手" && create.description.is_empty() && create.default_workspace.is_none() && create.allowed_tools.is_none() && create.soul.is_none()))));
+            if create.name=="通用助手" && create.description.is_empty() && create.default_workspace.is_none() && create.permission_mode.is_none() && create.soul.is_none()))));
     press(&mut s, KeyCode::Esc);
     assert!(press(&mut s, KeyCode::Enter).is_empty());
 }
 
 #[test]
-fn bot_edit_roundtrips_unknown_and_comma_delimited_capabilities() {
+fn bot_edit_roundtrips_the_permission_only_config_through_the_form() {
     let mut s = fresh_state();
     let mut b = bot_view(
         "a",
@@ -1044,8 +1039,8 @@ fn bot_edit_roundtrips_unknown_and_comma_delimited_capabilities() {
         true,
         BotRuntimeState::Idle,
     );
-    b.config.knowledge_read = vec!["One, Two/".into()];
-    b.config.allowed_tools.push("unknown".into());
+    b.config.model = Some(leveler_model::ModelRef::parse("mock/m").unwrap());
+    b.config.permission_mode = PermissionProfile::Assisted;
     let original = b.config.clone();
     refresh_list(&mut s, vec![b]);
     press(&mut s, KeyCode::Char('e'));

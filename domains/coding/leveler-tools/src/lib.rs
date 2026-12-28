@@ -41,7 +41,7 @@ pub use registry::{
     CapabilityPacks, MODEL_SURFACE_TOOLS, OBSERVE_CLASS_TOOLS, ToolRegistry, core_surface,
     default_registry, is_read_only_role_surface_tool, model_surface,
 };
-pub use tool::{ParallelClass, Tool, ToolContext, ToolError, ToolOutput};
+pub use tool::{ParallelClass, Tool, ToolAdmissionGate, ToolContext, ToolError, ToolOutput};
 pub use tools::record_secret_call_decision;
 pub use workspace::{PendingFileRecovery, recover_pending_file_transactions};
 

@@ -70,7 +70,7 @@ test('Global automation creation can retry when the initial Bot list fails', asy
   await page.refresh();
   assert.match(host.innerHTML, /data-bot-act="create-rule"/);
   assert.match(host.innerHTML, /Use default model/);
-  assert.match(host.innerHTML, /MindSpace write<\/span><b>None/);
+  assert.doesNotMatch(host.innerHTML, /MindSpace write|Allowed tools|Allowed skills|MCP servers/);
   assert.doesNotMatch(host.innerHTML, /vundefined|\[object Object\]/);
 });
 

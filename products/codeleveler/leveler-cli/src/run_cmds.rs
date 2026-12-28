@@ -1293,7 +1293,9 @@ pub(crate) async fn launch_tui_session(
         thinking: None,
         model_notice,
     };
-    let client: Arc<dyn InteractiveRuntimeClient> = client;
+    let router =
+        crate::tui_router::TuiRouterClient::new(layout.clone(), boot.session_id.clone(), client);
+    let client: Arc<dyn InteractiveRuntimeClient> = router;
     let exit = leveler_tui::run_with_bot_tools(
         client,
         Some(make_url_opener()),
@@ -1301,7 +1303,6 @@ pub(crate) async fn launch_tui_session(
         boot,
         // The daemon owns its work; closing this client does not stop it.
         leveler_tui::ClientExitScope::DetachesFromRuntime,
-        leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
     )
     .await?;
     if exit == leveler_tui::TuiExit::Restart {
@@ -1522,7 +1523,12 @@ pub(crate) async fn cmd_tui(
             // screen is not the one the user last chose.
             model_notice,
         };
-        let client: Arc<dyn InteractiveRuntimeClient> = client;
+        let router = crate::tui_router::TuiRouterClient::new(
+            layout.clone(),
+            boot.session_id.clone(),
+            client,
+        );
+        let client: Arc<dyn InteractiveRuntimeClient> = router;
         let exit = leveler_tui::run_with_bot_tools(
             client,
             Some(make_url_opener()),
@@ -1530,7 +1536,6 @@ pub(crate) async fn cmd_tui(
             boot,
             // The daemon owns its work; closing this client does not stop it.
             leveler_tui::ClientExitScope::DetachesFromRuntime,
-            leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
         )
         .await;
         let exit = exit?;
@@ -1677,7 +1682,6 @@ pub(crate) async fn cmd_tui(
         // The runtime lives in this process; exiting it ends everything the
         // runtime owns.
         leveler_tui::ClientExitScope::EndsWithClient,
-        leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
     )
     .await;
     // Terminal loss is not an explicit session stop, but this process owns

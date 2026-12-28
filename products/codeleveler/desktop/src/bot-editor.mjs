@@ -1,10 +1,7 @@
-// The draft mirrors the complete BotUpdate. Missing discovery data must not
-// turn a previously granted capability into an implicit revocation.
+// The draft mirrors the complete BotUpdate. A Bot has no capability allowlists:
+// tools, Skills, MCP and knowledge follow the ordinary Agent surface.
 import { esc, botDisplay, field } from './bot-display.mjs';
-import { commandEnvelope } from './state.mjs';
-import { mcpAnswer, mcpRows, mcpResponseError, mcpStateView } from './mcp-settings.mjs';
-import { skillStatusView } from './skills-settings.mjs';
-import { toolLabel, workspaceLabel } from './presentation.mjs';
+import { workspaceLabel } from './presentation.mjs';
 
 export function suggestedBotName(description, locale = 'zh') {
   const first = description.trim().split(/[\n\r，。！？；,!?;]|\.\s/u)[0]
@@ -36,8 +33,6 @@ export function settingsFor(bot) {
     id: bot.id, name: bot.name, description: bot.description, workspace,
     workspaceOriginal: workspace,
     permission: c.permission_mode, model: c.model ?? null,
-    tools: c.allowed_tools ?? [], skills: c.allowed_skills ?? [], mcp: c.allowed_mcp ?? [],
-    read: c.knowledge_read ?? [], write: c.knowledge_write ?? [],
     configVersion: bot.config_version, soul: bot.soul || '',
     soulBaseVersion: bot.config_version, soulSha: bot.soul_sha256,
   };
@@ -54,8 +49,6 @@ export function configUpdate(s) {
     config: {
       default_workspace: workspace || null,
       model: s.model, permission_mode: s.permission,
-      allowed_tools: s.tools, allowed_skills: s.skills, allowed_mcp: s.mcp,
-      knowledge_read: s.read, knowledge_write: s.write,
     },
     default_workspace_change,
   };
@@ -83,119 +76,6 @@ export function createBotDialog(m, ui, fixedWorkspace = false) {
       <button class="button secondary" data-bot-act="close-modal">${m.created ? ui('关闭', 'Close') : ui('取消', 'Cancel')}</button>
       <button class="button primary" data-bot-act="create-bot">${m.created ? ui('重新打开对话', 'Reopen chat') : ui('创建并对话', 'Create and chat')}</button>
     </div></div></div>`;
-}
-
-// Keep choices as exact strings. Directory names can contain commas.
-export function capabilityFields(key, label, values, selected, ui) {
-  const rows = new Map(values.map(v => typeof v === 'string' ? [v, { name: v }] : [v.name, v]));
-  for (const name of selected) if (!rows.has(name)) rows.set(name, { name, note: ui('未发现，已保留', 'Unavailable, kept') });
-  const checked = new Set(selected);
-  return `<details class="bot-choices" data-choice="${key}">
-    <summary>${esc(label)} · <span data-count>${selected.length}</span> ${ui('已选', 'selected')}</summary>
-    ${rows.size > 6 ? `<div class="bot-field"><input type="search" autocomplete="off" data-grant-search aria-label="${ui('搜索', 'Search')} ${esc(label)}" placeholder="${ui('搜索', 'Search')}"></div>` : ''}
-    <div class="bot-grants">${[...rows.values()].map(({ name, note, fixed }) => {
-      let title = name;
-      if (key === 'tools' || key === 'workerRequiredTools') {
-        const zh = toolLabel({ name });
-        const plain = name.replaceAll('_', ' ');
-        title = ui(zh === '工具调用' ? plain : zh, plain);
-      } else if (key === 'read' || key === 'write') {
-        title = name === '*' ? ui('整个知识空间', 'Entire MindSpace') : name.replace(/\/$/, '');
-      }
-      return `<label class="bot-check-line" title="${esc(name)}">
-        <input type="checkbox" data-grant="${key}" value="${esc(name)}" ${checked.has(name) ? 'checked' : ''} ${fixed ? 'disabled' : ''}>
-        <span>${esc(title)}${note ? ` <small>${esc(note)}</small>` : ''}</span></label>`;
-    }).join('') || `<span class="bot-muted">${ui('暂无可选项', 'No choices available')}</span>`}</div></details>`;
-}
-
-export function handleCapabilityInput(event, draft) {
-  const node = event.target;
-  const choices = node.closest?.('.bot-choices');
-  if (!choices) return false;
-  if (node.hasAttribute('data-grant-search')) {
-    const query = node.value.trim().toLowerCase();
-    for (const row of choices.querySelectorAll('label')) row.hidden = ![row.title, row.textContent].join(' ').toLowerCase().includes(query);
-  } else if (node.dataset.grant) {
-    const key = node.dataset.grant;
-    if (node.checked && (key === 'read' || key === 'write')) {
-      for (const input of choices.querySelectorAll('input:checked')) {
-        if (input !== node && (input.value === '*' || node.value === '*')) input.checked = false;
-      }
-    }
-    draft[key] = [...choices.querySelectorAll('input:checked')].map(input => input.value);
-    choices.querySelector('[data-count]').textContent = String(draft[key].length);
-  }
-  return true;
-}
-
-// Match responses by stream and query identity, never by content. The two
-// read-only requests own no subscription after the editor closes.
-function queryCatalog(api, sid, kind, signal) {
-  const query_id = crypto.randomUUID();
-  const command = kind === 'mcp'
-    ? { type: 'manage_mcp', requester_session_id: sid, query_id, request: { action: 'list' } }
-    : { type: 'query_mind_space', session_id: sid, query_id };
-  return new Promise((resolve, reject) => {
-    const abort = () => finish(null, new Error('Catalog unavailable'));
-    const timer = setTimeout(abort, 8000);
-    const off = api.onEvent(frame => {
-      if (kind === 'mcp') {
-        const answer = mcpAnswer(frame, sid);
-        if (answer?.queryId === query_id) finish(mcpRows(answer.response), mcpResponseError(answer.response));
-      } else if (frame.event === 'runtime' && frame.session_id === sid && frame.data?.type === 'mind_space_loaded' && frame.data.query_id === query_id) {
-        finish(frame.data.status?.directories || [], frame.data.status?.error);
-      }
-    });
-    function finish(value, error) {
-      clearTimeout(timer);
-      off();
-      signal.removeEventListener('abort', abort);
-      if (error) reject(error);
-      else resolve(value);
-    }
-    signal.addEventListener('abort', abort, { once: true });
-    api.deliver(commandEnvelope(sid, command, 0)).then(ack => { if (!ack?.ok) abort(); }, abort);
-  });
-}
-
-export async function discoverEditor(ctx, workspace, signal) {
-  const { api } = ctx;
-  const session = ctx.session();
-  const sid = session?.repository === workspace && session.id;
-  const folder = ctx.folder(workspace);
-  const project = !workspace
-    ? Promise.resolve(null)
-    : folder ? Promise.resolve(folder) : api.chooseRecentWorkspace(workspace).catch(() => null);
-  const [models, skills, mcp, space] = await Promise.allSettled([
-    api.listModels(folder?.id || null),
-    project.then(selection => !selection || signal.aborted ? { skills: [] } : api.skillCatalog(selection.id)),
-    sid ? queryCatalog(api, sid, 'mcp', signal) : null,
-    sid ? queryCatalog(api, sid, 'space', signal) : null,
-  ]);
-  return {
-    tools: models.value?.bot_tools, controls: models.value?.bot_controls || [],
-    models: models.value?.models || [], skills: skills.value?.skills || [],
-    mcp: mcp.value || [], space: space.value || [], needsSession: !sid,
-    unavailable: [models, skills, mcp, space].some(r => r.status === 'rejected') || !models.value?.bot_tools,
-  };
-}
-
-function grants(s, catalog, ui) {
-  if (!catalog) return `<p class="bot-muted">${ui('正在读取可用能力…', 'Loading available capabilities…')}</p>`;
-  const controls = s.tools.filter(key => catalog.controls.includes(key));
-  const tools = [...(catalog.tools || []), ...controls.map(name => ({ name, fixed: true, note: ui('始终启用', 'Always enabled') }))];
-  const skills = catalog.skills.map(skill => ({ name: skill.name, note: ui(skillStatusView(skill).label, skill.status) }));
-  const mcp = catalog.mcp.map(server => ({ name: server.name, note: [ui(mcpStateView(server).label, server.state.replaceAll('_', ' ')), server.tool_count].filter(v => v != null).join(' · ') }));
-  const scopes = ['*', ...catalog.space.map(dir => dir.path.replace(/\/?$/, '/'))];
-  const hint = catalog.needsSession ? ui('请打开该项目的会话以浏览 MCP 和知识目录。', 'Open a chat in this project to browse MCP and MindSpace.')
-    : catalog.unavailable ? ui('部分清单不可用，已保留现有选择。', 'Some catalogs are unavailable. Current selections are kept.') : '';
-  return `${hint ? `<p class="bot-muted">${hint}</p>` : ''}
-    ${capabilityFields('tools', ui('工具', 'Tools'), tools, s.tools, ui)}
-    ${capabilityFields('skills', 'Skills', skills, s.skills, ui)}
-    ${capabilityFields('mcp', 'MCP', mcp, s.mcp, ui)}
-    <p class="bot-muted">${ui('知识空间的写入目录必须在读取范围内。', 'Write folders must be within the read scope.')}</p>
-    ${capabilityFields('read', ui('可读取', 'Read'), scopes, s.read, ui)}
-    ${capabilityFields('write', ui('可写入', 'Write'), scopes, s.write, ui)}`;
 }
 
 export function editorHtml(bot, state, ui) {
@@ -231,8 +111,6 @@ export function editorHtml(bot, state, ui) {
           <button class="button secondary" data-bot-act="bot-permission" aria-haspopup="menu">${esc(permLabel(s.permission))}</button>
           <small>${impact}</small></div>
       </div>
-      <section><h4>${ui('能力与共享知识', 'Capabilities & shared knowledge')}</h4>
-        ${grants(s, state.catalog, ui)}</section>
       <section><h4>${ui('身份与长期指令', 'Identity & instructions')} · SOUL v${esc(bot.soul_version)}</h4>
         ${bot.soul_error ? `<p class="bot-error">${esc(bot.soul_error)}</p>` : ''}
         <div class="bot-field"><textarea rows="8" aria-label="SOUL" class="bot-code" data-bot-field="soul">${esc(s.soul)}</textarea>

@@ -44,7 +44,6 @@ pub(crate) use form::{insert_text, permission_label};
 #[derive(Debug, Default)]
 pub struct BotsState {
     pub list: Vec<BotView>,
-    pub(crate) tools: (Vec<&'static str>, &'static [&'static str]),
     destination: Option<Screen>,
     pub(crate) details: Option<usize>,
     created: Option<String>,
@@ -60,6 +59,12 @@ pub struct BotsState {
     pub chat_query: Option<CommandId>,
     pub action_query: Option<CommandId>,
     pub pending_open: Option<SessionId>,
+    /// Application-level placement override chosen with `/bot project ...`.
+    /// `None` follows the current session context (repository or projectless).
+    pub placement: Option<BotSessionPlacement>,
+    /// GroupConversation selected with `/bot conversation <id>`; `None` lets
+    /// `GroupOpen` resolve a new/default conversation in the current context.
+    pub conversation: Option<String>,
     pub soul_edit: Option<SoulEdit>,
     pub notice: Option<String>,
     pub error: Option<String>,
@@ -68,11 +73,7 @@ pub struct BotsState {
 
 impl BotsState {
     pub fn reset(&mut self) {
-        let tools = std::mem::take(&mut self.tools);
-        *self = Self {
-            tools,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     pub(crate) fn inbox_open(&self) -> bool {
@@ -114,6 +115,9 @@ fn tr(state: &AppState, en: &'static str, zh: &'static str) -> &'static str {
 /// Explicit execution context of the Runtime this TUI is attached to. Bot
 /// defaults never choose the context of an opened conversation.
 pub(crate) fn host_placement(state: &AppState) -> BotSessionPlacement {
+    if let Some(placement) = &state.bots.placement {
+        return placement.clone();
+    }
     state
         .repository
         .as_deref()
@@ -188,10 +192,72 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
 /// `/bot <name-or-id>`: enter the Bot's Home conversation. Duplicate names
 /// are rejected by the host with the candidate ids, never chosen randomly.
 pub fn slash_bot(state: &mut AppState, command: &str) -> Vec<Effect> {
-    let bot_ref = command
+    let rest = command
         .split_once(char::is_whitespace)
         .map(|(_, rest)| rest.trim())
         .unwrap_or("");
+    let (head, tail) = rest
+        .split_once(char::is_whitespace)
+        .map(|(head, tail)| (head, tail.trim()))
+        .unwrap_or((rest, ""));
+    if head == "project" {
+        state.bots.conversation = None;
+        if tail.is_empty() || matches!(tail, "default" | "clear" | "off" | "current") {
+            state.bots.placement = None;
+            state.bots.notice = Some(
+                tr(
+                    state,
+                    "Bot placement follows the current session context",
+                    "Bot 执行位置跟随当前会话上下文",
+                )
+                .to_owned(),
+            );
+        } else if matches!(tail, "no-project" | "projectless") {
+            state.bots.placement = Some(BotSessionPlacement::Projectless);
+            state.bots.notice =
+                Some(tr(state, "Bot placement: No project", "Bot 执行位置：无项目").to_owned());
+        } else {
+            let path = std::path::Path::new(tail);
+            match std::fs::canonicalize(path) {
+                Ok(canonical) if canonical.is_dir() => {
+                    state.bots.placement = Some(BotSessionPlacement::Project {
+                        path: canonical.to_string_lossy().into_owned(),
+                    });
+                    state.bots.notice = Some(
+                        tr(state, "Bot placement: project ", "Bot 执行位置：项目 ").to_owned()
+                            + &canonical.to_string_lossy(),
+                    );
+                }
+                _ => {
+                    state.notification = Some(Notification {
+                        level: leveler_client_protocol::NotificationLevel::Warning,
+                        message: tr(state, "Project directory is unavailable", "项目目录不可用")
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        return Vec::new();
+    }
+    if head == "conversation" {
+        if tail.is_empty() || matches!(tail, "none" | "clear" | "new") {
+            state.bots.conversation = None;
+            state.bots.notice = Some(
+                tr(
+                    state,
+                    "Group conversation: next/new in context",
+                    "群聊会话：按当前上下文新建/继续",
+                )
+                .to_owned(),
+            );
+        } else {
+            state.bots.conversation = Some(tail.to_owned());
+            state.bots.notice =
+                Some(tr(state, "Group conversation: ", "群聊会话：").to_owned() + tail);
+        }
+        return Vec::new();
+    }
+    let bot_ref = rest;
     if bot_ref.is_empty() {
         return open(state);
     }
@@ -970,6 +1036,41 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             Style::default().fg(theme.text.muted),
         )));
     }
+    if let Some(placement) = &state.bots.placement {
+        let label = match placement {
+            BotSessionPlacement::Project { path } => {
+                format!(
+                    "{} {path}",
+                    tr(state, "Placement · project", "执行位置 · 项目")
+                )
+            }
+            BotSessionPlacement::Projectless => {
+                tr(state, "Placement · no project", "执行位置 · 无项目").to_owned()
+            }
+            BotSessionPlacement::SessionWorkspace { base } => {
+                format!(
+                    "{} {base}",
+                    tr(state, "Placement · session folder", "执行位置 · 会话目录")
+                )
+            }
+            BotSessionPlacement::Default => {
+                tr(state, "Placement · default", "执行位置 · 默认").to_owned()
+            }
+        };
+        lines.push(Line::from(Span::styled(
+            label,
+            Style::default().fg(theme.text.muted),
+        )));
+    }
+    if let Some(conversation) = &state.bots.conversation {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{} {conversation}",
+                tr(state, "Group conversation", "群聊会话")
+            ),
+            Style::default().fg(theme.text.muted),
+        )));
+    }
     let counts = attention::counts(&state.bots);
     let mut names = std::collections::HashMap::new();
     for bot in &state.bots.list {
@@ -1124,19 +1225,16 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offse
         ),
         format!("SOUL v{} · {}", bot.soul_version, bot.soul_sha256),
     ];
-    for (heading, items) in [
-        (tr(state, "Tools", "工具"), &c.allowed_tools),
-        ("Skills", &c.allowed_skills),
-        ("MCP", &c.allowed_mcp),
-        (tr(state, "Knowledge read", "知识读取"), &c.knowledge_read),
-        (tr(state, "Knowledge write", "知识写入"), &c.knowledge_write),
-    ] {
-        rows.push(format!(
-            "{heading} ({})  {}",
-            items.len(),
-            items.join(" · ")
-        ));
-    }
+    // Capabilities are not Bot configuration: tools, Skills, MCP and
+    // knowledge follow the ordinary Agent surface of the execution context.
+    rows.push(
+        tr(
+            state,
+            "Tools, Skills, MCP and knowledge follow the ordinary Agent surface",
+            "工具、Skills、MCP 与知识沿用普通 Agent 能力",
+        )
+        .to_string(),
+    );
     for session in &bot.sessions {
         rows.push(format!(
             "{} · {} · {} · {}",

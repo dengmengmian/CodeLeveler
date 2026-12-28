@@ -169,6 +169,24 @@ fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
     }
 }
 
+/// Live authorization check consulted at tool admission for executions whose
+/// authority can be narrowed while a turn runs (for example a persistent Bot
+/// whose configuration, permissions or lifecycle changed on another Host).
+///
+/// A refusal here is structural: it runs before permission policy, approvals
+/// and the Full shortcut, so neither a profile nor an approval can override
+/// it. A gate can only narrow the frozen turn surface (`allowed_tools`,
+/// MCP/skill allowlists); it can never widen one.
+pub trait ToolAdmissionGate: Send + Sync {
+    /// Apply any downward-only authority change to the live permission cell
+    /// before policy reads it for this call. Must never widen authority.
+    fn sync_authority(&self) {}
+
+    /// Check the current authority for one model-requested tool call.
+    /// `Ok(())` admits the call to normal policy resolution.
+    fn check(&self, name: &str, arguments: &serde_json::Value) -> Result<(), String>;
+}
+
 /// Gates and budgets — the scope-varying part of the context. Per-engine
 /// (`mode`, `read_only`), per-turn (`tool_output_budget`, network grant), and
 /// per-invocation (write constraints, fs grant) knobs live together because
@@ -270,6 +288,10 @@ pub struct ToolPolicy {
     /// Exact approved packages delivered to this drive. Dispatcher clones
     /// share this authority so load_skill can bind a later read call.
     skill_references: Arc<std::sync::Mutex<Vec<leveler_skills::SkillReferenceGrant>>>,
+    /// Live per-admission authority check for a bounded execution whose
+    /// grants can be narrowed outside the turn (Bot config/lifecycle). Shared
+    /// by reference with every agent/clone of the same session.
+    admission_gate: Option<Arc<dyn ToolAdmissionGate>>,
 }
 
 impl ToolPolicy {
@@ -374,6 +396,38 @@ impl ToolPolicy {
             }
         }
         None
+    }
+
+    /// Apply the installed admission gate's downward-only authority sync to the
+    /// live permission cell. Called before policy resolves or re-resolves one
+    /// call, so a narrowing committed after this turn started is obeyed
+    /// without waiting for any event.
+    pub fn apply_admission_sync(&self) {
+        if let Some(gate) = &self.admission_gate {
+            gate.sync_authority();
+        }
+    }
+
+    /// Refusal from the live admission gate for one call, if a gate is
+    /// installed and the execution's current authority no longer permits it.
+    /// Callers that have not yet checked the frozen allowlists should use
+    /// [`Self::admission_denied`] instead.
+    pub fn admission_gate_denied(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<String> {
+        self.admission_gate
+            .as_ref()
+            .and_then(|gate| gate.check(name, arguments).err())
+    }
+
+    /// Full structural admission check: frozen allowlists first, then the
+    /// live authority gate. A refusal here cannot be lifted by Full or an
+    /// approval.
+    pub fn admission_denied(&self, name: &str, arguments: &serde_json::Value) -> Option<String> {
+        self.tool_access_denied(name)
+            .or_else(|| self.admission_gate_denied(name, arguments))
     }
 
     /// Whether the OS backend may skip its confinement wrapper entirely.
@@ -706,6 +760,7 @@ impl ToolContext {
                 command_foreign_paths: Arc::new(Vec::new()),
                 tool_output_budget: crate::registry::MAX_TOOL_OUTPUT,
                 skill_references: Arc::default(),
+                admission_gate: None,
             },
             session_scope: None,
             browser_scope: None,
@@ -1152,6 +1207,14 @@ impl ToolContext {
         self.policy.allowed_tools = Some(Arc::new(tools));
         self.policy.allowed_mcp_servers = Some(Arc::new(mcp_servers));
         self.policy.allowed_skills = Some(Arc::new(skills));
+        self
+    }
+
+    /// Install a live per-admission authority gate for a bounded execution
+    /// whose grants can be narrowed while this turn runs. Inherited by every
+    /// clone and delegated child of the same execution.
+    pub fn with_admission_gate(mut self, gate: Arc<dyn ToolAdmissionGate>) -> Self {
+        self.policy.admission_gate = Some(gate);
         self
     }
 

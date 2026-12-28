@@ -1310,19 +1310,8 @@ mod imp {
                 .unwrap_or_else(|| "(configured default)".to_owned())
         );
         println!("  permission:  {}", bot.config.permission_mode.as_str());
-        println!("  tools:       {}", list_or_none(&bot.config.allowed_tools));
         println!(
-            "  skills:      {}",
-            list_or_none(&bot.config.allowed_skills)
-        );
-        println!("  mcp:         {}", list_or_none(&bot.config.allowed_mcp));
-        println!(
-            "  knowledge r: {}",
-            list_or_none(&bot.config.knowledge_read)
-        );
-        println!(
-            "  knowledge w: {}",
-            list_or_none(&bot.config.knowledge_write)
+            "  surface:     ordinary Agent capabilities (tools, Skills, MCP and knowledge follow the execution context)"
         );
         println!(
             "  version:     config {} / soul {} ({})",
@@ -1361,14 +1350,6 @@ mod imp {
                 session.pending_count,
                 session.archived
             );
-        }
-    }
-
-    fn list_or_none(items: &[String]) -> String {
-        if items.is_empty() {
-            "(none)".to_owned()
-        } else {
-            items.join(", ")
         }
     }
 
@@ -3331,18 +3312,9 @@ mod imp {
                 workspace,
                 no_project,
                 mode,
-                tools,
-                skills,
-                mcp,
-                knowledge_read,
-                knowledge_write,
-                no_knowledge,
                 request_id,
                 json,
             } => {
-                if no_knowledge && !knowledge_read.is_empty() {
-                    anyhow::bail!("--no-knowledge cannot be combined with --knowledge-read");
-                }
                 let soul =
                     match soul_file {
                         Some(path) => Some(std::fs::read_to_string(&path).map_err(|error| {
@@ -3373,12 +3345,6 @@ mod imp {
                         model: parse_model_opt(model)?,
                         default_workspace,
                         permission_mode: mode_wire(mode),
-                        allowed_tools: (!tools.is_empty()).then_some(tools),
-                        allowed_skills: (!skills.is_empty()).then_some(skills),
-                        allowed_mcp: (!mcp.is_empty()).then_some(mcp),
-                        knowledge_read: (no_knowledge || !knowledge_read.is_empty())
-                            .then_some(knowledge_read),
-                        knowledge_write: (!knowledge_write.is_empty()).then_some(knowledge_write),
                     },
                 };
                 let bot = unwrap_bot(send_bot(&client, request).await?)?;
@@ -3409,16 +3375,6 @@ mod imp {
                 workspace,
                 clear_default_workspace,
                 mode,
-                tools,
-                clear_tools,
-                skills,
-                clear_skills,
-                mcp,
-                clear_mcp,
-                knowledge_read,
-                clear_knowledge_read,
-                knowledge_write,
-                clear_knowledge_write,
                 expected_version,
                 json,
             } => {
@@ -3446,50 +3402,6 @@ mod imp {
                 };
                 if let Some(mode) = mode_wire(mode) {
                     config.permission_mode = mode;
-                }
-                if clear_tools {
-                    if !tools.is_empty() {
-                        anyhow::bail!("--clear-tools cannot be combined with --tool");
-                    }
-                    config.allowed_tools.clear();
-                } else if !tools.is_empty() {
-                    config.allowed_tools = tools;
-                }
-                if clear_skills {
-                    if !skills.is_empty() {
-                        anyhow::bail!("--clear-skills cannot be combined with --skill");
-                    }
-                    config.allowed_skills.clear();
-                } else if !skills.is_empty() {
-                    config.allowed_skills = skills;
-                }
-                if clear_mcp {
-                    if !mcp.is_empty() {
-                        anyhow::bail!("--clear-mcp cannot be combined with --mcp");
-                    }
-                    config.allowed_mcp.clear();
-                } else if !mcp.is_empty() {
-                    config.allowed_mcp = mcp;
-                }
-                if clear_knowledge_read {
-                    if !knowledge_read.is_empty() {
-                        anyhow::bail!(
-                            "--clear-knowledge-read cannot be combined with --knowledge-read"
-                        );
-                    }
-                    config.knowledge_read.clear();
-                } else if !knowledge_read.is_empty() {
-                    config.knowledge_read = knowledge_read;
-                }
-                if clear_knowledge_write {
-                    if !knowledge_write.is_empty() {
-                        anyhow::bail!(
-                            "--clear-knowledge-write cannot be combined with --knowledge-write"
-                        );
-                    }
-                    config.knowledge_write.clear();
-                } else if !knowledge_write.is_empty() {
-                    config.knowledge_write = knowledge_write;
                 }
                 let update = leveler_client_protocol::bot::BotUpdate {
                     name: name.unwrap_or(current.name),

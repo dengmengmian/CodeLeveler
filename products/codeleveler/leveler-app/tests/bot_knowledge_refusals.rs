@@ -1,6 +1,7 @@
-//! Bot knowledge contributions never fall back to legacy memory when the
-//! shared MindSpace is disabled, and the legacy `/remember` path refuses
-//! credential-shaped content instead of storing it as ordinary knowledge.
+//! Knowledge authority follows the ordinary Agent surface for Bots too: with
+//! MindSpace disabled, session `/remember` and the Bot contribution request use
+//! the same legacy global memory store, while credential-shaped content is
+//! refused everywhere and never written to disk.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -90,7 +91,7 @@ fn files_containing(root: &std::path::Path, needle: &str) -> Vec<std::path::Path
 }
 
 #[tokio::test]
-async fn disabled_mindspace_refuses_bot_knowledge_and_legacy_remember_blocks_secrets() {
+async fn disabled_mindspace_bot_remember_matches_ordinary_memory_and_blocks_secrets() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     unsafe {
@@ -155,11 +156,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 model: None,
                 default_workspace: Some(workspace.path().display().to_string()),
                 permission_mode: None,
-                allowed_tools: Some(vec!["read".into()]),
-                allowed_skills: Some(Vec::new()),
-                allowed_mcp: Some(Vec::new()),
-                knowledge_read: Some(vec!["*".into()]),
-                knowledge_write: Some(vec!["00-Inbox/".into()]),
             },
         },
     )
@@ -184,21 +180,32 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         other => panic!("expected Chat, got {other:?}"),
     };
 
-    // Session `/remember` for a Bot with MindSpace disabled: explicit refusal.
-    let marker = "BOT_LEGACY_FALLBACK_MARKER_4119";
+    // Session `/remember` for a Bot with MindSpace disabled uses the same
+    // legacy global memory authority as an ordinary Agent session.
+    let marker = "BOT_LEGACY_MEMORY_MARKER_4119";
     let result = remember_session(&client, &session, marker).await;
     assert!(
-        !result.ok,
-        "Bot remember must fail closed without MindSpace"
+        result.ok,
+        "Bot session remember uses the ordinary memory path without MindSpace: {}",
+        result.message
     );
-    assert!(result.message.contains("MindSpace"), "{}", result.message);
+    assert!(
+        result.message.contains("global memory"),
+        "{}",
+        result.message
+    );
+    assert!(
+        !files_containing(home.path(), marker).is_empty(),
+        "the Bot note reached the legacy memory store"
+    );
 
-    // Protocol contribution with MindSpace disabled: explicit refusal too.
+    // The Bot contribution request follows the same ordinary authority.
+    let protocol_marker = "BOT_PROTOCOL_MEMORY_MARKER_5123";
     let response = ask_bots(
         &client,
         BotRequest::Remember {
             bot_ref: bot.id.to_string(),
-            content: format!("{marker}\nMust not enter legacy memory."),
+            content: format!("{protocol_marker}\nShared legacy memory note."),
         },
     )
     .await;
@@ -207,18 +214,48 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         other => panic!("expected Memory, got {other:?}"),
     };
     assert!(
-        !memory_result.ok,
-        "Bot contribution refused without MindSpace"
+        memory_result.ok,
+        "Bot contribution uses the ordinary memory authority: {}",
+        memory_result.message
     );
     assert!(
-        memory_result.message.contains("MindSpace"),
+        memory_result.message.contains("global memory"),
         "{}",
         memory_result.message
     );
-    let escaped = files_containing(home.path(), marker);
     assert!(
-        escaped.is_empty(),
-        "a Bot contribution must never fall back to legacy memory: {escaped:?}"
+        !files_containing(home.path(), protocol_marker).is_empty(),
+        "the contribution reached the legacy memory store"
+    );
+
+    // A credential shape is refused on both Bot entry points and never stored.
+    let bot_secret = "sk-TESTONLY-bot-legacy-canary-00000000000000000000";
+    let secret_session = remember_session(&client, &session, bot_secret).await;
+    assert!(!secret_session.ok, "credential-shaped Bot note must fail");
+    assert!(
+        secret_session.message.contains("credential") || secret_session.message.contains("secret"),
+        "{}",
+        secret_session.message
+    );
+    let secret_protocol = ask_bots(
+        &client,
+        BotRequest::Remember {
+            bot_ref: bot.id.to_string(),
+            content: format!("api_key = {bot_secret}"),
+        },
+    )
+    .await;
+    let secret_protocol = match secret_protocol {
+        BotResponse::Memory { result, .. } => result,
+        other => panic!("expected Memory, got {other:?}"),
+    };
+    assert!(
+        !secret_protocol.ok,
+        "Bot contribution must refuse a credential-shaped note"
+    );
+    assert!(
+        files_containing(home.path(), bot_secret).is_empty(),
+        "the Bot secret must not be written to any memory file"
     );
 
     // Ordinary legacy `/remember` with a credential shape is refused and not

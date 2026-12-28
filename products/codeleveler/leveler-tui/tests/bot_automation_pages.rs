@@ -526,11 +526,6 @@ fn listed_bot() -> BotView {
             model: None,
             default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
-            allowed_tools: vec!["read".into()],
-            allowed_skills: Vec::new(),
-            allowed_mcp: Vec::new(),
-            knowledge_read: vec!["*".into()],
-            knowledge_write: Vec::new(),
         },
         config_version: 1,
         soul: "# Alpha SOUL\n".into(),
@@ -802,9 +797,6 @@ fn narrow_rule_and_grant_put_the_owner_and_scope_before_technical_ids() {
                     && frame.contains("1500000"),
                 "{frame}"
             );
-            if grant {
-                assert!(frame.contains("read"), "{frame}");
-            }
             let prompt = frame
                 .find("Check release")
                 .expect("the instruction fits on the first page");
@@ -1203,7 +1195,7 @@ fn grant_review_requires_scope_and_rechecks_config_before_authorizing() {
     );
     let text = render_text(&mut state, 100, 30);
     assert!(
-        text.contains("Request approval") && text.contains("read") && text.contains("workspace-a"),
+        text.contains("Request approval") && text.contains("workspace-a"),
         "{text}"
     );
     let (q, req) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();

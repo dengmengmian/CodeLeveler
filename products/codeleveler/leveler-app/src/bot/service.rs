@@ -61,6 +61,27 @@ impl Application {
         Ok(Some(record))
     }
 
+    /// Whether the Bot owning `session_id` (ordinary sessions pass) may still
+    /// execute. Used before a queued approval is consumed: an approval binds
+    /// the exact action under the authority that requested it, so a Bot whose
+    /// lifecycle was paused-with-cancel or archived while the request waited
+    /// (possibly on another Host) cannot be widened by the old answer.
+    pub(crate) async fn bot_session_permits_action(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<(), String> {
+        let Some(record) = self
+            .session_bot_record(session_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        let store = self.bot_store().map_err(|error| error.to_string())?;
+        let authority = policy::current_bot_authority(&store, &record, session_id)?;
+        policy::authority_tool_denial(&authority, &record.name).map_or(Ok(()), Err)
+    }
+
     /// Identity snapshot for clients. A Bot that was deleted keeps its session
     /// visible as an orphaned identity with a clear name; it is never runnable.
     pub(crate) async fn session_identity_view(
@@ -177,12 +198,6 @@ impl Application {
                 ));
             }
         }
-        if let Err(error) = self.sync_bot_mindspace_policy(&record) {
-            return Some(format!(
-                "Bot {} knowledge access policy cannot be verified: {error}",
-                record.name
-            ));
-        }
         None
     }
 
@@ -245,22 +260,6 @@ impl Application {
         Ok(())
     }
 
-    /// Apply the Bot's current configured MindSpace read/write prefixes to
-    /// every registered Space. Failure is returned, never logged and ignored:
-    /// callers fail the operation closed so a stale wider policy can never be
-    /// used after a config change.
-    pub(crate) fn sync_bot_mindspace_policy(&self, record: &BotRecord) -> Result<(), String> {
-        if !self.mindspace.enabled() {
-            return Ok(());
-        }
-        let principal = BotRuntimeContext::principal_id(record);
-        self.mindspace.sync_bot_access_policy(
-            &principal,
-            &record.config.knowledge_read,
-            &record.config.knowledge_write,
-        )
-    }
-
     /// Build the resolved Bot execution context for a turn. An ordinary session
     /// returns `None`; a Bot session fails closed when missing, inactive,
     /// detached from its workspace or carrying unverified SOUL content.
@@ -304,20 +303,10 @@ impl Application {
             Some(root) => Some(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
             None => managed_root.clone(),
         };
-        let principal = BotRuntimeContext::principal_id(&record);
-        // Knowledge access must be synchronized before a turn can recall or
-        // use the shared Vault. If this fails, the turn fails closed instead
-        // of running against a stale or absent policy.
-        self.sync_bot_mindspace_policy(&record).map_err(|error| {
-            AppError::Bot(format!(
-                "Bot {} knowledge access policy cannot be verified: {error}",
-                record.name
-            ))
-        })?;
         let worker_record = store
             .worker_for_session(session_id)
             .map_err(|error| AppError::Bot(error.to_string()))?;
-        let (execution_root, mut effective_config, worker) = match worker_record {
+        let (execution_root, effective_config, worker) = match worker_record {
             Some(worker) => {
                 if worker.bot_id != record.id {
                     return Err(AppError::Bot(format!(
@@ -406,6 +395,10 @@ impl Application {
             }
             None => (host_root, record.config.clone(), None),
         };
+        let automation_run = store
+            .automation_for_session(session_id)
+            .map_err(|e| AppError::Bot(e.to_string()))?
+            .is_some();
         let group = if let Some((group_id, conversation_id, _)) = store
             .conversation_for_session(session_id)
             .map_err(|e| AppError::Bot(e.to_string()))?
@@ -416,7 +409,6 @@ impl Application {
             if group.dissolved || group.sessions.get(&record.id) != Some(session_id) {
                 return Err(AppError::Bot("group identity mismatch".into()));
             }
-            effective_config.allowed_tools.push("group_inspect".into());
             Some(group)
         } else {
             None
@@ -428,8 +420,8 @@ impl Application {
             soul,
             execution_root,
             effective_config,
-            principal,
             worker,
+            automation_run,
         }))
     }
     pub(crate) async fn group_brief(
@@ -465,9 +457,7 @@ impl Application {
         let (roster, route) = self
             .bot_store()
             .map_err(|e| AppError::Bot(e.to_string()))?
-            .group_roster(group, record, |name| {
-                registered_tools.iter().any(|tool| tool == name)
-            })
+            .group_roster(group, record, registered_tools)
             .map_err(|e| AppError::Bot(e.to_string()))?;
         let guidance = if route.is_some() {
             "To delegate, pick an eligible ID by responsibility and permitted tools; call worker_create with group_member_id on a task bound to this session (the member's own authorized tools are bounded by the stricter permission mode). Pass required_tools for needed capabilities so impossible Workers fail before launch. Supply base_ref for committed changes. Isolated Worker edits stay in the Worker workspace: either deliver declared settlement-verified files with `worker_deliver`, or use Worker-scoped `deliverable_file`/`worker_completed`/`verification_passed` acceptance and cite `worker` + `file` evidence. Roster and recent public messages are included below; verify results before accepting work, and ask if the recipient is unclear."

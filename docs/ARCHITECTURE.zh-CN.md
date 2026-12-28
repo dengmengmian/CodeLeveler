@@ -67,6 +67,14 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 按需使用 `MemoryStorage::for_namespace`、`leveler_extensions::load_approved` 和 `leveler_triggers::claim_due`。前者按业务身份隔离全局和局部记忆。过程包按引用文件一同校验，工具权限单独授予。触发器由消费者提供 SQLite 表和动作结算，过期租约收敛为未知且不重试，最小表契约见该包测试。
 
+### Agent 能力一致性（Agent Capability Parity）
+
+普通 Agent 与 Bot 必须共享同一套基础执行、模型调用、能力发现、工具注册、Skills、MCP、权限、审批、上下文管理、记忆、会话、恢复和客户端交互机制。Bot 通过领域组合扩展持久身份、SOUL、独立职责、长期任务、后台生命周期、持久 Worker、自动化和团队协作；Bot 配置只保留模型、可选默认项目与三档权限模式，不复用独立工具、Skills、MCP 或知识目录白名单。
+
+新增通用 Agent 能力默认同时适用于普通 Agent 与 Bot，不需要重复进行 Bot 专属注册、授权配置或产品适配。任何能力或行为差异必须具备明确的领域语义、执行上下文、生命周期或安全依据，并具有对应文档与回归测试；唯有任务/Worker 固定目标、Worker 编排能力排除、只读 Worker、Group 委派、Automation 授权、无人值守与项目/沙箱边界等真实安全约束可以构成合法差异。禁止维护重复能力清单、平行执行路径、独立配置体系或无依据的 Bot 专属限制。同等执行条件下，普通 Agent 与 Bot 的通用能力、权限准入和用户可见执行语义保持一致。
+
+实现约束：领域组合可以注入身份、SOUL、职责、领域工具与执行约束，但不得整体替换或跳过公共执行路径；新增 Bot 专属分支前必须分别判断其属于 General Agent Capability、Bot Domain Capability、Execution Context Restriction、Security Restriction 或 Product-Specific Interaction，并说明为何不能复用既有机制。行为一致性由正式回归测试与 `./dev arch` 共同维护。
+
 ### 工具准入与执行证据
 
 独立消费者为每个 ActiveTurn 绑定 `SecureToolHost`、可信 `ToolAuthority` 和审批端口。实现示例见 [Sales](../consumers/sales-agent/tests/real_secure_sales.rs)。宿主只注册可信实现，模型描述和第三方元数据没有授权能力。资源协议 v1 由 authority 解析规范身份、操作、读写范围与版本，只有可自动放行的读取可标为 Read。审批后重新解析资源和工具定义，实际访问时由 authority 核对版本。Full 跳过审批，Assisted 询问写操作，RequestApproval 逐次询问。Coding 保留原有 Permission V2、MCP、只读角色和 sandbox，在准入后锁定工具注册实例。

@@ -13,11 +13,6 @@ fn bot_config_has_one_authoritative_default_workspace_field() {
         model: None,
         default_workspace: None,
         permission_mode: PermissionProfile::RequestApproval,
-        allowed_tools: vec!["read".into()],
-        allowed_skills: vec![],
-        allowed_mcp: vec![],
-        knowledge_read: vec![],
-        knowledge_write: vec![],
     };
     let wire = serde_json::to_value(&config).unwrap();
     assert!(wire.get("default_workspace").is_none());
@@ -25,15 +20,61 @@ fn bot_config_has_one_authoritative_default_workspace_field() {
 
     let legacy: BotConfig = serde_json::from_value(serde_json::json!({
         "workspace": "/tmp/project",
-        "permission_mode": "request_approval",
-        "allowed_tools": [],
-        "allowed_skills": [],
-        "allowed_mcp": [],
-        "knowledge_read": [],
-        "knowledge_write": []
+        "permission_mode": "request_approval"
     }))
     .unwrap();
     assert_eq!(legacy.default_workspace.as_deref(), Some("/tmp/project"));
+}
+
+#[test]
+fn retired_capability_allowlists_are_rejected_not_ignored() {
+    // An older client must fail loudly instead of silently creating a Bot
+    // with wider authority under the shared Agent capability model.
+    for legacy in [
+        serde_json::json!({"name": "Old", "allowed_tools": ["read"]}),
+        serde_json::json!({"name": "Old", "allowed_skills": ["review"]}),
+        serde_json::json!({"name": "Old", "allowed_mcp": ["srv"]}),
+        serde_json::json!({"name": "Old", "knowledge_read": ["Inbox/"]}),
+        serde_json::json!({"name": "Old", "knowledge_write": ["Inbox/"]}),
+    ] {
+        let parsed = serde_json::from_value::<BotCreate>(legacy.clone());
+        assert!(
+            parsed.is_err(),
+            "BotCreate accepted retired field: {legacy}"
+        );
+    }
+    let config = serde_json::from_value::<BotConfig>(serde_json::json!({
+        "permission_mode": "request_approval",
+        "allowed_tools": ["read"]
+    }));
+    assert!(config.is_err(), "BotConfig accepted retired field");
+    let update = serde_json::from_value::<BotUpdate>(serde_json::json!({
+        "name": "Old",
+        "description": "",
+        "config": {"permission_mode": "request_approval", "allowed_mcp": ["srv"]}
+    }));
+    assert!(update.is_err(), "BotUpdate accepted retired field");
+}
+
+#[test]
+fn bot_config_wire_shape_carries_only_model_default_and_permission() {
+    let config = BotConfig {
+        model: None,
+        default_workspace: Some("/tmp/project".into()),
+        permission_mode: PermissionProfile::FullAccess,
+    };
+    let wire = serde_json::to_value(&config).unwrap();
+    let object = wire.as_object().unwrap();
+    assert_eq!(
+        object
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["default_workspace", "model", "permission_mode"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
 }
 
 #[test]
@@ -160,13 +201,19 @@ fn automation_creation_requires_an_explicit_target() {
 }
 
 #[test]
-fn protocol_announces_the_decoupling_capability() {
+fn protocol_announces_the_decoupling_and_parity_capabilities() {
     assert!(current_capabilities().contains(&ProtocolCapability::BotWorkspaceDecoupling));
+    assert!(current_capabilities().contains(&ProtocolCapability::BotCapabilityParity));
     let envelope = leveler_client_protocol::ProtocolEnvelope::wrap(BotRequest::List);
     assert!(
         envelope
             .capabilities
             .contains(&ProtocolCapability::BotWorkspaceDecoupling)
+    );
+    assert!(
+        envelope
+            .capabilities
+            .contains(&ProtocolCapability::BotCapabilityParity)
     );
     assert_eq!(WORKSPACE_CHANNEL, "bot:workspace");
 }

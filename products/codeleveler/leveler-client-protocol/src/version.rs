@@ -36,6 +36,11 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // 1.29: Bot workspace decoupling: global Bot/Group identity, optional
     //       default workspace, explicit session placement, fixed execution
     //       targets and source-scoped projections.
+    // 1.30: Bot capability parity: Bot config carries only model, optional
+    //       default workspace and permission_mode. Capability allowlists
+    //       (tools, Skills, MCP, knowledge prefixes) were removed; their
+    //       input fields are rejected (deny_unknown_fields) rather than
+    //       silently ignored, and a Bot reuses the ordinary Agent registry.
     //
     // Minor bumps are normally additive per-message changes, not envelope
     // changes: a peer that does not know an event variant skips it. 1.23 is
@@ -46,14 +51,15 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 29,
+    minor: 30,
 };
 
 /// Features this build announces on every envelope it writes.
-pub const CURRENT_CAPABILITIES: [ProtocolCapability; 3] = [
+pub const CURRENT_CAPABILITIES: [ProtocolCapability; 4] = [
     ProtocolCapability::OptionalWorkspace,
     ProtocolCapability::ToolExecutionTiming,
     ProtocolCapability::BotWorkspaceDecoupling,
+    ProtocolCapability::BotCapabilityParity,
 ];
 
 /// The capability list a peer of this build carries. Kept as one function so
@@ -71,6 +77,7 @@ pub enum ProtocolCapability {
     OptionalWorkspace,
     ToolExecutionTiming,
     BotWorkspaceDecoupling,
+    BotCapabilityParity,
     #[serde(other)]
     Unknown,
 }
@@ -178,7 +185,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":29},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing","bot_workspace_decoupling"]}"#
+            r#"{"protocol":{"major":1,"minor":30},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing","bot_workspace_decoupling","bot_capability_parity"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

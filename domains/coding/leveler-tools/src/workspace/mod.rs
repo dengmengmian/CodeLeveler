@@ -65,6 +65,13 @@ pub(crate) fn path_approval_reason(
     if context.policy.unrestricted_execution() {
         return None;
     }
+    // A host-fixed write root (a Bot's workspace or managed session
+    // directory) is structural: neither Full nor an approval can lift it. An
+    // outside write is refused by the tool with its own clear boundary
+    // message instead of prompting for consent that could never authorize it.
+    if write && context.policy.has_hard_write_root() {
+        return None;
+    }
     // The trust stores are refused by the tool itself, whatever a grant says.
     // Do not turn that refusal into an approval prompt the tool will then
     // reject anyway.

@@ -661,6 +661,7 @@ impl BotStore {
         }
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         let record = self
             .automation(&new.id)?
             .ok_or_else(|| BotError::internal("created automation row disappeared"))?;
@@ -810,6 +811,7 @@ impl BotStore {
         )?;
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         self.automation(id)?
             .ok_or_else(|| BotError::internal("updated automation row disappeared"))
     }
@@ -829,6 +831,8 @@ impl BotStore {
             "UPDATE bot_automations SET schedule_id = ?2, updated_at = ?3 WHERE id = ?1",
             params![id.as_str(), schedule_id, now],
         )?;
+        drop(conn);
+        self.signal_change();
         Ok(())
     }
 
@@ -874,6 +878,8 @@ impl BotStore {
             ],
         )?;
         tx.commit()?;
+        drop(conn);
+        self.signal_change();
         Ok(existing)
     }
 
@@ -1106,6 +1112,7 @@ impl BotStore {
         )?;
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         let run = self
             .automation_run(&new.id)?
             .ok_or_else(|| BotError::internal("created automation run row disappeared"))?;
@@ -1500,6 +1507,7 @@ impl BotStore {
         if changed == 0 {
             return Ok(None);
         }
+        self.signal_change();
         self.automation_run(id)
     }
 
@@ -1627,6 +1635,7 @@ impl BotStore {
         )?;
         tx.commit()?;
         drop(conn);
+        self.signal_change();
         self.automation_run(id)
     }
 
@@ -1699,6 +1708,7 @@ impl BotStore {
             params![id.as_str(), reason, origin, now],
         )?;
         drop(conn);
+        self.signal_change();
         self.automation_run(id)
     }
 
@@ -1728,6 +1738,7 @@ impl BotStore {
         if changed == 0 {
             return Ok(None);
         }
+        self.signal_change();
         self.automation_run(id)
     }
 

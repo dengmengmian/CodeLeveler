@@ -1595,8 +1595,7 @@ fn model_list_payload(layout: Layout) -> anyhow::Result<Value> {
     let config = leveler_app::ConfigManager::load(layout)?;
     let mut models = config.snapshot().registry.model_refs();
     models.sort_by_key(|model| model.to_string());
-    let (tools, controls) = leveler_app::InProcessRuntimeClient::bot_tool_catalog();
-    Ok(json!({ "models": models, "bot_tools": tools, "bot_controls": controls }))
+    Ok(json!({ "models": models }))
 }
 
 /// The host-side credential scan the Desktop UI uses for its review. It reuses

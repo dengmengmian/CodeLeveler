@@ -5112,58 +5112,18 @@
       }
     },
     "BotConfig": {
-      "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.",
+      "description": "Effective Bot configuration. All fields except credentials: secrets stay in the existing Secret Broker / Credential authority and are referenced by the existing provider/model configuration.\n\nA Bot has no capability allowlists. Tools, Skills, MCP servers, Browser, Computer Use and MindSpace access come from the same host composition and authorization as an ordinary Agent session in the same execution context; the user configures one permission mode. Unknown fields are rejected: an older client sending the retired allowlist fields must fail loudly rather than silently create a Bot with wider authority.",
       "type": "object",
       "required": [
         "permission_mode"
       ],
       "properties": {
-        "allowed_mcp": {
-          "description": "Allowlisted MCP server names. Empty grants no MCP tool.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_skills": {
-          "description": "Allowlisted Skill names. Empty grants no Skill discovery or load.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_tools": {
-          "description": "Allowlisted capability tools. Harness lifecycle controls are separate and always present. An empty list grants no capability tool.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "default_workspace": {
           "description": "Optional default project used only to preselect/default the placement of NEW sessions. It never authorizes access and never changes the execution context of an existing Session, Task, Worker or Automation.\n\n`workspace` is accepted on input only as an explicit legacy-wire alias; output always emits the single authoritative `default_workspace` field.",
           "type": [
             "string",
             "null"
           ]
-        },
-        "knowledge_read": {
-          "description": "MindSpace relative path prefixes this Bot may read. `\"*\"` means all user knowledge; empty means none.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "knowledge_write": {
-          "description": "MindSpace relative path prefixes this Bot may contribute to. Empty means read-only knowledge access.",
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         },
         "model": {
           "description": "Explicit model for new Bot sessions; `None` follows the configured default.",
@@ -5185,7 +5145,8 @@
             }
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "BotCreate": {
       "description": "Request to create a Bot. Omitted optional fields receive safe host defaults (RequestApproval permission, current workspace, core coding tools, no skills, MCP servers or MindSpace grants).",
@@ -5194,33 +5155,6 @@
         "name"
       ],
       "properties": {
-        "allowed_mcp": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_skills": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "allowed_tools": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
         "default_workspace": {
           "description": "Optional default project for new sessions. Omitted or `None` creates a projectless Bot; it never binds execution to the caller's workspace.",
           "type": [
@@ -5231,24 +5165,6 @@
         "description": {
           "default": "",
           "type": "string"
-        },
-        "knowledge_read": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
-        },
-        "knowledge_write": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "type": "string"
-          }
         },
         "model": {
           "anyOf": [
@@ -5280,7 +5196,8 @@
             "null"
           ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "BotDefaultWorkspaceChange": {
       "description": "Explicit mutation of the optional default project. Kept separate from the full configuration replacement so \"omitted\" (Keep), \"set\" and \"clear\" are distinguishable and never encoded as an empty string.",
@@ -7547,7 +7464,8 @@
         "name": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "BotWorkerCreate": {
       "type": "object",

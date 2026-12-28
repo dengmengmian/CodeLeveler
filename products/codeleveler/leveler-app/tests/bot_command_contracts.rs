@@ -65,11 +65,6 @@ fn create_payload(workspace: &Path, name: &str, soul: &str) -> BotCreate {
         model: None,
         default_workspace: Some(workspace.display().to_string()),
         permission_mode: None,
-        allowed_tools: Some(vec!["read".into()]),
-        allowed_skills: Some(Vec::new()),
-        allowed_mcp: Some(Vec::new()),
-        knowledge_read: Some(Vec::new()),
-        knowledge_write: Some(Vec::new()),
     }
 }
 

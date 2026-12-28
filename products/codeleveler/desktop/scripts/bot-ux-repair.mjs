@@ -113,16 +113,16 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
   await page.locator('.message.assistant').filter({ hasText: 'Opened project.' }).waitFor();
   // Prepare identities only. The UI opens the group, chooses a member, sends
   // the assignment, and follows the real handoffs before and after repair.
-  const create = async (name, allowed_tools) => {
+  const create = async name => {
     const created = await query({ type: 'create', request_id: randomUUID(), create: {
-      name, workspace, allowed_tools, permission_mode: 'assisted',
+      name, default_workspace: workspace, permission_mode: 'assisted',
     } });
     assert.ok(created.bot, created.message);
     return created.bot;
   };
-  const owner = await create('Coordinator', ['task_inspect', 'task_manage', 'worker_create', 'worker_inspect', 'worker_control']);
-  verifier = await create('Verifier', ['read', 'command']);
-  implementer = await create('Repairer', ['read', 'write', 'command']);
+  const owner = await create('Coordinator');
+  verifier = await create('Verifier');
+  implementer = await create('Repairer');
   const name = 'Arithmetic';
   const members = [owner.id, verifier.id, implementer.id];
   const { group } = await query({ type: 'group_create', request_id: randomUUID(), name, members });

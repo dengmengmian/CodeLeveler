@@ -82,8 +82,7 @@ await botJourney('journeys', script, async fixture => {
     assert.equal(bot.sessions.length, 1);
     assert.equal(bot.config.workspace, folder);
     assert.equal(bot.config.permission_mode, 'request_approval');
-    assert.ok(bot.config.allowed_tools.includes('read'));
-    for (const key of ['allowed_mcp', 'knowledge_read', 'knowledge_write']) assert.deepEqual(bot.config[key], []);
+    assert.ok(!('allowed_tools' in bot.config) && !('knowledge_read' in bot.config));
     const session = await snapshot(bot.sessions[0].session_id);
     assert.equal(session.repository, folder);
     assert.equal(session.model.model, 'default');
@@ -159,7 +158,7 @@ await botJourney('journeys', script, async fixture => {
   assert.equal(reviewer.description, role);
   assert.ok(reviewer.name.includes('审查代码'));
   assert.ok(reviewer.soul.includes(role));
-  evidence.reviewer = { name: reviewer.name, permission: reviewer.config.permission_mode, tools: reviewer.config.allowed_tools.length };
+  evidence.reviewer = { name: reviewer.name, permission: reviewer.config.permission_mode };
   await screenshot('09-bot-chat');
   await page.locator('.bot-welcome button').first().click();
   assert.ok(await message().inputValue());
@@ -168,7 +167,7 @@ await botJourney('journeys', script, async fixture => {
   record('J02 current project and default model, concise name, Host SOUL, focus, optional suggestion with no send');
   const general = await create('', workspace, 'zero-input');
   assert.equal(general.name, '通用助手');
-  assert.deepEqual(general.config.allowed_tools, reviewer.config.allowed_tools);
+  assert.equal(general.config.permission_mode, reviewer.config.permission_mode);
   await screenshot('05-shortcuts');
   record('J03 zero-input general Bot with restricted defaults and a Home Chat');
   await page.locator('#bot-edit').click();

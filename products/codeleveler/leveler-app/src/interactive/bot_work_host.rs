@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use leveler_client_protocol::InteractiveRuntimeClient;
 use leveler_client_protocol::UiTaskStatus;
-use leveler_client_protocol::bot::{BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState};
+use leveler_client_protocol::bot::{
+    BotConfig, BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
+};
 use leveler_client_protocol::bot_automation::{
     BotAutomationRunId, BotAutomationSource, BotAutomationUsage,
 };
@@ -2115,7 +2117,6 @@ impl InProcessRuntimeClient {
             || store.automation_for_session(session)?.is_some()
             || is_human(actor)
             || !route.targets.contains(target)
-            || !crate::bot::policy::tool_in_scope("worker_create", &record.config)
         {
             return Err(BotError::blocked(
                 "handoffs require a task owned by the current group session",
@@ -2306,18 +2307,24 @@ impl InProcessRuntimeClient {
         let plan = self
             .resolve_worker_workspace(&record, &task_workspace, &create, actor, &worker_id)
             .await?;
+        // The creation snapshot freezes the authorization ceiling (the
+        // strictest of owner and delegated member). Capabilities are not
+        // snapshotted: a Worker uses the same ordinary Agent registry as its
+        // creator, bounded by its role (no orchestration tools, read-only
+        // subset) and the permission ceiling.
         let snapshot = match &delegation {
             Some(d) => {
                 store.read_soul(&d.recipient)?;
-                let mut config = crate::bot::policy::delegated_worker_config(
-                    &record.config,
-                    &d.recipient.config,
-                    create.read_only,
-                );
                 // An unset member model follows the host default, including
                 // when the task owner explicitly selected another provider.
-                config.model = d.recipient.config.model.clone();
-                config
+                BotConfig {
+                    model: d.recipient.config.model.clone(),
+                    default_workspace: None,
+                    permission_mode: crate::bot::policy::clamp_wire_mode(
+                        d.recipient.config.permission_mode,
+                        record.config.permission_mode,
+                    ),
+                }
             }
             None => record.config.clone(),
         };
@@ -2334,16 +2341,25 @@ impl InProcessRuntimeClient {
                 create.read_only,
             ),
         };
+        let effective_tools = self
+            .app
+            .worker_effective_tool_names(
+                create.model.as_ref().or(snapshot.model.as_ref()),
+                crate::bot::policy::wire_mode_to_runtime(effective_preview.permission_mode),
+                Some(task_workspace.as_path()),
+                create.read_only,
+            )
+            .await;
         let missing: Vec<&str> = required_tools
             .iter()
-            .filter(|tool| !crate::bot::policy::worker_tool_available(tool, &effective_preview))
+            .filter(|tool| !effective_tools.iter().any(|available| available == *tool))
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
             return Err(BotError::blocked(format!(
-                "Worker cannot be started: the effective permission authority does not grant required tool(s) {}. Legal effective tools: [{}]. The Worker gets the member's own authorized tools bounded by the stricter permission mode of the owner Bot and member; widen the member's allowed_tools or lower the required set instead of starting a Worker that cannot execute the task.",
+                "Worker cannot be started: the effective Agent capability surface does not provide required tool(s) {}. Effective tools: [{}]. A Worker shares the ordinary Agent capabilities in its workspace, bounded by its role (no Bot orchestration tools, read-only subset) and the strictest permission mode of owner and member; lower the required set or change the permission mode instead of starting a Worker that cannot execute the task.",
                 missing.join(", "),
-                crate::bot::policy::effective_allowed_tools(&effective_preview).join(", "),
+                effective_tools.join(", "),
             )));
         }
         let mode = snapshot.permission_mode;
@@ -4806,7 +4822,10 @@ impl InProcessRuntimeClient {
             .await
             .map_err(|error| format!("could not create Worker session: {error}"))?;
         let session = bootstrap.session.id;
-        match self.attach_bot_identity(&session, &bot.id).await {
+        match self
+            .attach_bot_identity(&session, &bot.id, super::bot_host::BotSessionRole::Worker)
+            .await
+        {
             Ok(()) => Ok(session),
             Err(BotError::Blocked(message)) => Err(format!(
                 "Worker session {session} already belongs to another identity: {message}"
@@ -6149,6 +6168,7 @@ impl InProcessRuntimeClient {
     pub fn install_bot_orchestration(self: &Arc<Self>) {
         self.app.set_bot_work_host(Arc::downgrade(self));
         self.spawn_bot_work_driver();
+        self.spawn_bot_authority_watcher();
     }
 
     pub fn spawn_bot_work_driver(self: &Arc<Self>) {
@@ -6174,6 +6194,177 @@ impl InProcessRuntimeClient {
                 }
             }
         });
+    }
+
+    /// Observe the peer-Host wakeup marker under `<home>/bots/` and reconcile
+    /// immediately instead of waiting for the 20-second driver fallback.
+    ///
+    /// The marker is only a prompt: reconciliation re-reads the durable rows
+    /// in `bots.db`, the single authority. One commit may emit several
+    /// filesystem events, so a short debounce coalesces them into one pass.
+    pub fn spawn_bot_authority_watcher(self: &Arc<Self>) {
+        use notify::Watcher as _;
+        if self
+            .bot_authority_watcher_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let root = self.app.layout.home().root().join("bots");
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if let Err(error) = std::fs::create_dir_all(&root) {
+                tracing::warn!(
+                    %error,
+                    path = %root.display(),
+                    "Bot authority watcher: cannot prepare the Bot root; using the fallback tick"
+                );
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+            }
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<notify::Result<notify::Event>>();
+            let handler = move |result: notify::Result<notify::Event>| {
+                let _ = tx.send(result);
+            };
+            let mut watcher =
+                match notify::RecommendedWatcher::new(handler, notify::Config::default()) {
+                    Ok(watcher) => watcher,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "Bot authority watcher unavailable; Hosts use the fallback tick"
+                        );
+                        return;
+                    }
+                };
+            if let Err(error) = watcher.watch(&root, notify::RecursiveMode::NonRecursive) {
+                tracing::warn!(
+                    %error,
+                    path = %root.display(),
+                    "Bot authority watcher could not watch the Bot root; using the fallback tick"
+                );
+                return;
+            }
+            let signal_name = crate::bot::store::CHANGE_SIGNAL_FILE;
+            const DEBOUNCE: Duration = Duration::from_millis(40);
+            loop {
+                let Some(event) = rx.recv().await else { break };
+                match event {
+                    Ok(event) => {
+                        let signal = event.paths.iter().any(|path| {
+                            path.file_name().and_then(|name| name.to_str()) == Some(signal_name)
+                        });
+                        if !signal {
+                            continue;
+                        }
+                        // Absorb the burst a single commit produces.
+                        let until = tokio::time::Instant::now() + DEBOUNCE;
+                        loop {
+                            tokio::select! {
+                                extra = rx.recv() => match extra {
+                                    Some(_) => continue,
+                                    None => break,
+                                },
+                                _ = tokio::time::sleep_until(until) => break,
+                            }
+                        }
+                        let Some(host) = weak.upgrade() else { break };
+                        host.reconcile_bot_authority().await;
+                        host.app.bot_work_notify().notify_one();
+                    }
+                    Err(error) => {
+                        // Event loss is not failure of the durable facts: the
+                        // driver's fallback tick still reconciles them.
+                        tracing::warn!(%error, "Bot authority watcher reported an event error");
+                    }
+                }
+            }
+        });
+    }
+
+    /// The permission ceiling this session's Bot currently grants.
+    fn bot_session_permission_ceiling(
+        store: &crate::bot::BotStore,
+        record: &BotRecord,
+        session_id: &SessionId,
+    ) -> leveler_client_protocol::PermissionProfile {
+        use leveler_client_protocol::PermissionProfile as WireMode;
+        if record.lifecycle != BotLifecycle::Active {
+            return WireMode::RequestApproval;
+        }
+        let mut ceiling = record.config.permission_mode;
+        if let Ok(Some(worker)) = store.worker_for_session(session_id) {
+            ceiling = crate::bot::policy::clamp_wire_mode(
+                ceiling,
+                worker.config_snapshot.permission_mode,
+            );
+            if let Ok(Some((_, _, _, target))) = store.delegated_worker(&worker.id)
+                && let Ok(Some(recipient)) = store.get(&target)
+            {
+                ceiling =
+                    crate::bot::policy::clamp_wire_mode(ceiling, recipient.config.permission_mode);
+            }
+        }
+        ceiling
+    }
+
+    /// Reconcile the authority of this Host's live Bot turns after a durable
+    /// Bot-global change committed by any Host: a narrowed permission ceiling
+    /// reaches already-running turns through their live permission cell before
+    /// their next authorization decision, and any parked approval whose
+    /// premise changed is superseded so it re-resolves. Config, lifecycle and
+    /// allowlist narrowing inside tool admission are enforced separately by the
+    /// per-admission gate reading the store. Nothing here widens authority.
+    pub(super) async fn reconcile_bot_authority(self: &Arc<Self>) {
+        let Ok(store) = self.bot_store() else { return };
+        let Ok(bots) = store.list() else { return };
+        let Ok(db) = self.app.open_database().await else {
+            return;
+        };
+        let repo = SessionRepository::new(&db);
+        let paused_cancel = store.paused_cancel_bots().unwrap_or_default();
+        for record in bots {
+            let identity = SessionIdentity {
+                kind: crate::bot::service::BOT_IDENTITY_KIND.to_owned(),
+                id: record.id.to_string(),
+            };
+            let Ok(sessions) = repo.list_all_by_identity(&identity).await else {
+                continue;
+            };
+            let cancelled =
+                record.lifecycle == BotLifecycle::Paused && paused_cancel.contains(&record.id);
+            for linked in sessions {
+                let sid = SessionId::new(linked.session.id);
+                let Some(live) = self.app.live_permission_profile(sid.as_str()) else {
+                    continue;
+                };
+                let ceiling = if cancelled {
+                    leveler_client_protocol::PermissionProfile::RequestApproval
+                } else {
+                    Self::bot_session_permission_ceiling(&store, &record, &sid)
+                };
+                let live_wire = crate::bot::policy::runtime_mode_to_wire(live);
+                let clamped = crate::bot::policy::clamp_wire_mode(live_wire, ceiling);
+                if crate::bot::policy::mode_rank(clamped) < crate::bot::policy::mode_rank(live_wire)
+                {
+                    self.app.set_live_permission_profile(
+                        sid.as_str(),
+                        crate::bot::policy::wire_mode_to_runtime(clamped),
+                    );
+                    crate::prompt_bridge::supersede_pending_approvals(&self.pending, &sid);
+                    tracing::info!(
+                        %sid,
+                        mode = %clamped.as_str(),
+                        "running Bot session permission narrowed"
+                    );
+                }
+            }
+        }
     }
 
     async fn drive_bot_work(self: &Arc<Self>) {

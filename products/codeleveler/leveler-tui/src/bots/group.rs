@@ -375,8 +375,12 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
                 BotRequest::GroupOpen {
                     group_id,
                     member,
-                    conversation_id: None,
-                    placement: Some(crate::bots::host_placement(state)),
+                    conversation_id: state.bots.conversation.clone(),
+                    placement: if state.bots.conversation.is_some() {
+                        None
+                    } else {
+                        Some(crate::bots::host_placement(state))
+                    },
                     new_conversation: false,
                 },
             ))

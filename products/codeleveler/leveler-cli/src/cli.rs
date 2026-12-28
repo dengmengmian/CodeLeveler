@@ -3380,24 +3380,6 @@ pub enum BotCommand {
         /// Permission ceiling for this Bot (default request-approval).
         #[arg(long, value_enum)]
         mode: Option<RunMode>,
-        /// Capability tool name (repeatable). Omitted uses the core tool set.
-        #[arg(long = "tool", value_name = "NAME")]
-        tools: Vec<String>,
-        /// Allowed Skill name (repeatable). Omitted grants no Skills.
-        #[arg(long = "skill", value_name = "NAME")]
-        skills: Vec<String>,
-        /// Allowed MCP server name (repeatable). Omitted grants no MCP.
-        #[arg(long = "mcp", value_name = "NAME")]
-        mcp: Vec<String>,
-        /// MindSpace read prefix, relative to the Vault (repeatable). Default none.
-        #[arg(long = "knowledge-read", value_name = "PREFIX")]
-        knowledge_read: Vec<String>,
-        /// MindSpace write prefix, relative to the Vault (repeatable). Default none.
-        #[arg(long = "knowledge-write", value_name = "PREFIX")]
-        knowledge_write: Vec<String>,
-        /// Grant no MindSpace read access.
-        #[arg(long)]
-        no_knowledge: bool,
         #[arg(long)]
         json: bool,
         /// Stable id for retrying this command after a lost response.
@@ -3431,26 +3413,6 @@ pub enum BotCommand {
         clear_default_workspace: bool,
         #[arg(long, value_enum)]
         mode: Option<RunMode>,
-        #[arg(long = "tool", value_name = "NAME")]
-        tools: Vec<String>,
-        #[arg(long = "clear-tools")]
-        clear_tools: bool,
-        #[arg(long = "skill", value_name = "NAME")]
-        skills: Vec<String>,
-        #[arg(long = "clear-skills")]
-        clear_skills: bool,
-        #[arg(long = "mcp", value_name = "NAME")]
-        mcp: Vec<String>,
-        #[arg(long = "clear-mcp")]
-        clear_mcp: bool,
-        #[arg(long = "knowledge-read", value_name = "PREFIX")]
-        knowledge_read: Vec<String>,
-        #[arg(long = "clear-knowledge-read")]
-        clear_knowledge_read: bool,
-        #[arg(long = "knowledge-write", value_name = "PREFIX")]
-        knowledge_write: Vec<String>,
-        #[arg(long = "clear-knowledge-write")]
-        clear_knowledge_write: bool,
         /// Required observed config version for optimistic concurrency.
         #[arg(long = "expected-version")]
         expected_version: Option<u64>,

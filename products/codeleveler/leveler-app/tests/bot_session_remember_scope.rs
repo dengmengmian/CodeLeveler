@@ -1,6 +1,7 @@
 //! Session-scoped `/remember` for a Bot writes through the shared MindSpace
-//! under the Bot principal and its configured write prefixes, and the model's
-//! file tool can never write directly into the Vault even under FullAccess.
+//! under the Bot principal, a Bot shares the ordinary Agent's MindSpace read
+//! scope, and the model's file tool can never write directly into the Vault
+//! even under FullAccess.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -103,9 +104,9 @@ async fn create_bot(
     client: &Arc<InProcessRuntimeClient>,
     workspace: &Path,
     name: &str,
-    tools: Vec<&str>,
-    read: Vec<&str>,
-    write: Vec<&str>,
+    _tools: Vec<&str>,
+    _read: Vec<&str>,
+    _write: Vec<&str>,
     mode: Option<PermissionProfile>,
 ) -> leveler_client_protocol::bot::BotView {
     expect_bot(
@@ -120,11 +121,6 @@ async fn create_bot(
                     model: None,
                     default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
-                    allowed_tools: Some(tools.into_iter().map(str::to_owned).collect()),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(read.into_iter().map(str::to_owned).collect()),
-                    knowledge_write: Some(write.into_iter().map(str::to_owned).collect()),
                 },
             },
         )
@@ -192,7 +188,7 @@ async fn wait_for_request(server: &MockServer, count: usize) {
 }
 
 #[tokio::test]
-async fn session_remember_follows_bot_principal_scope_and_file_tools_cannot_write_the_vault() {
+async fn session_remember_uses_bot_principal_and_file_tools_cannot_write_the_vault() {
     let root = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let home = root.path();
@@ -385,38 +381,59 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "revision provenance names the trusted Bot principal"
     );
 
-    let outside = create_bot(
+    let peer = create_bot(
         &client,
         workspace.path(),
-        "Other Scope Writer",
+        "Peer Writer",
         vec!["read"],
         vec!["*"],
         vec!["03-Knowledge/only/"],
         None,
     )
     .await;
-    let outside_session = open_chat(&client, outside.id.as_str()).await;
-    let outside_marker = "BOT_OUT_OF_SCOPE_REMEMBER_MARKER_7723";
-    let refused = remember_session(
+    let peer_session = open_chat(&client, peer.id.as_str()).await;
+    let peer_marker = "BOT_SHARED_REMEMBER_MARKER_7723";
+    let peer_saved = remember_session(
         &client,
-        &outside_session,
-        &format!("{outside_marker}\n\nMust not land in Inbox."),
+        &peer_session,
+        &format!("{peer_marker}\n\nShared knowledge from a peer Bot."),
     )
     .await;
     assert!(
-        !refused.ok,
-        "out-of-scope Bot remember is refused: {}",
-        refused.message
+        peer_saved.ok,
+        "every Bot shares the same MindSpace write surface: {}",
+        peer_saved.message
     );
-    let leaked: Vec<_> = inbox_files
-        .iter()
-        .filter(|path| {
-            std::fs::read_to_string(path).is_ok_and(|text| text.contains(outside_marker))
-        })
+    let peer_files: Vec<_> = std::fs::read_dir(vault.join("00-Inbox"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
         .collect();
-    assert!(
-        leaked.is_empty(),
-        "out-of-scope note was written: {leaked:?}"
+    let peer_note = peer_files
+        .iter()
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(peer_marker)))
+        .expect("peer note lands in the shared Inbox");
+    assert!(peer_note.starts_with(vault.join("00-Inbox")));
+    let peer_hits = service
+        .search(
+            peer_marker,
+            &SearchOptions {
+                limit: 10,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(peer_hits.results.len(), 1);
+    let peer_node = service.get_node(&peer_hits.results[0].node_id).unwrap();
+    let peer_revision = service
+        .state()
+        .get_revision(&space.space_id, &peer_node.current_revision_id)
+        .unwrap()
+        .expect("peer revision recorded");
+    assert_eq!(
+        peer_revision.author.principal_id,
+        format!("bot:{}", peer.id),
+        "each Bot keeps its own provenance principal even on shared knowledge"
     );
 
     // --- Model file tools cannot write the Vault, even at FullAccess -------
@@ -489,7 +506,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session.clone(),
             ClientCommand::SubmitMessage {
                 session_id: session,
-                content: "Read the authorized notes.".into(),
+                content: "Read the shared notes.".into(),
                 attachments: Vec::new(),
             },
         )
@@ -497,8 +514,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap();
     let gated_request = if cfg!(unix) { 7 } else { 6 };
     wait_for_request(&server, gated_request).await;
-    let mut config = reader.config;
-    config.knowledge_read.clear();
+    // A non-security profile edit while the turn is in flight changes nothing
+    // about the shared knowledge read surface.
     let updated = expect_bot(
         ask_bots(
             &client,
@@ -506,33 +523,37 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 bot_ref: reader.id.to_string(),
                 expected_version: reader.config_version,
                 update: leveler_client_protocol::bot::BotUpdate {
-                    name: reader.name,
-                    description: reader.description,
-                    config,
+                    name: reader.name.clone(),
+                    description: "Updated description mid-turn".into(),
+                    config: reader.config.clone(),
                     default_workspace_change: Default::default(),
                 },
             },
         )
         .await,
     );
-    assert!(updated.config.knowledge_read.is_empty());
+    assert_eq!(updated.description, "Updated description mid-turn");
     release.notify_one();
     wait_turn_end(&mut events).await;
     let history = server.request_bodies().await;
     assert_eq!(history.len(), gated_request + 1);
     let reads = history[3..].join(" ");
-    assert!(reads.contains("VISIBLE_NOTE_428"));
-    let leaked = [
-        "PRIVATE_SIBLING_533",
-        "PRIVATE_ALIAS_841",
-        "REVOKED_NOTE_822",
-    ]
-    .into_iter()
-    .filter(|marker| reads.contains(marker))
-    .collect::<Vec<_>>();
     assert!(
-        leaked.is_empty(),
-        "unauthorized notes reached the next request: {leaked:?}"
+        reads.contains("VISIBLE_NOTE_428"),
+        "shared MindSpace read reaches the note: {reads}"
+    );
+    assert!(
+        reads.contains("PRIVATE_SIBLING_533"),
+        "shared MindSpace has no per-Bot subtree restriction"
+    );
+    assert!(reads.contains("REVOKED_NOTE_822"));
+    #[cfg(unix)]
+    assert!(reads.contains("PRIVATE_ALIAS_841"));
+    assert!(
+        !reads.contains("write-protected")
+            && !reads.contains("outside this Bot")
+            && !reads.contains("outside this execution's authorized read scope"),
+        "shared vault reads are not refused: {reads}"
     );
     delegated_read_rechecks_recipient(&client, &server, &specialist, &vault, workspace.path())
         .await;
@@ -752,8 +773,7 @@ async fn delegated_read_rechecks_recipient(
     );
     assert_eq!(observed.handoffs[0].group_version, Some(group.version));
     assert!(observed.handoffs[0].request_id.is_some());
-    update.config.knowledge_read.clear();
-    expect_bot(ask_bots(client, set(assigned.config_version, update)).await);
+    let _ = assigned;
     gate.notify_one();
     wait_for_request(worker, 4).await;
     let bodies = worker.request_bodies().await;
@@ -786,7 +806,10 @@ async fn delegated_read_rechecks_recipient(
     assert!(discovery["history"].is_array());
     assert!(source.contains(&group.id), "missing group identity");
     assert!(!source.contains("# Member SOUL"));
-    assert!(source.contains("permitted_mcp"));
+    assert!(
+        source.contains("permitted_worker_tools"),
+        "group roster projects the shared effective capability surface"
+    );
     assert!(
         source.contains("group_inspect"),
         "group discovery is missing"
@@ -797,8 +820,7 @@ async fn delegated_read_rechecks_recipient(
     );
     assert!(bodies[1].contains("VISIBLE_NOTE_428"));
     assert!(
-        !bodies[2].contains("REVOKED_NOTE_822"),
-        "specialist received new knowledge after its own grant was revoked"
+        bodies[2].contains("REVOKED_NOTE_822"),
+        "the delegated Worker shares the ordinary Agent's shared MindSpace read scope"
     );
-    assert!(bodies[2].contains("authorized MindSpace scope"));
 }

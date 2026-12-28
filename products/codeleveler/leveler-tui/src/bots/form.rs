@@ -1,4 +1,8 @@
 //! Local form drafts. Only a confirmed save sends a typed Bot command.
+//!
+//! A Bot has no capability allowlists: the user configures name, responsibility,
+//! SOUL, optional default project, model and the one permission mode. Tools,
+//! Skills, MCP and knowledge come from the same ordinary Agent composition.
 use super::*;
 use crate::composer::Composer;
 use crate::overlay::{SelectionModel, SelectionOption, SelectionOutcome};
@@ -14,22 +18,13 @@ enum Field {
     Workspace,
     Model,
     Permission,
-    Tools,
-    Skills,
-    Mcp,
-    Read,
-    Write,
     Soul,
 }
 
 use Field::*;
 
-const CREATE: [Field; 11] = [
-    Role, Name, Workspace, Model, Permission, Tools, Skills, Mcp, Read, Write, Soul,
-];
-const EDIT: [Field; 10] = [
-    Name, Role, Workspace, Model, Permission, Tools, Skills, Mcp, Read, Write,
-];
+const CREATE: [Field; 6] = [Role, Name, Workspace, Model, Permission, Soul];
+const EDIT: [Field; 5] = [Name, Role, Workspace, Model, Permission];
 
 #[derive(Debug, Clone)]
 pub struct BotForm {
@@ -46,7 +41,6 @@ pub struct BotForm {
     soul: Composer,
     model: Option<ModelRef>,
     permission: Option<PermissionProfile>,
-    grants: [Option<Vec<String>>; 5],
     picker: Option<SelectionModel>,
     confirm: Option<&'static str>,
     request_id: CommandId,
@@ -81,13 +75,6 @@ impl BotForm {
             soul: Composer::new(),
             model: config.and_then(|c| c.model.clone()),
             permission: config.map(|c| c.permission_mode),
-            grants: [
-                config.map(|c| c.allowed_tools.clone()),
-                config.map(|c| c.allowed_skills.clone()),
-                config.map(|c| c.allowed_mcp.clone()),
-                config.map(|c| c.knowledge_read.clone()),
-                config.map(|c| c.knowledge_write.clone()),
-            ],
             picker: None,
             confirm: None,
             request_id: CommandId::generate(),
@@ -117,14 +104,6 @@ impl BotForm {
             Soul => Some(&mut self.soul),
             _ => None,
         }
-    }
-    fn scope(field: Field) -> Option<usize> {
-        [Tools, Skills, Mcp, Read, Write]
-            .iter()
-            .position(|f| *f == field)
-    }
-    fn granted(&self, field: Field) -> Option<&[String]> {
-        self.grants[Self::scope(field)?].as_deref()
     }
     fn name(&self, state: &AppState) -> String {
         if self.manual && !self.name.text().trim().is_empty() {
@@ -157,12 +136,6 @@ impl BotForm {
         name.trim().to_owned()
     }
 
-    fn local(&self, state: &AppState) -> bool {
-        state.repository.as_deref().is_some_and(|path| {
-            self.workspace.text().trim().is_empty() || self.workspace.text().trim() == path
-        })
-    }
-
     fn submit(mut self, state: &mut AppState) -> Vec<Effect> {
         let name = self.name(state);
         let description = self.role.text().trim().to_owned();
@@ -188,7 +161,6 @@ impl BotForm {
             state.bots.form = Some(self);
             return vec![];
         }
-        let [tools, skills, mcp, read, write] = self.grants.clone();
         let request = if let Some((id, version)) = &self.editing {
             let change = if workspace == self.workspace_original {
                 leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep
@@ -209,11 +181,6 @@ impl BotForm {
                         default_workspace: (!workspace.is_empty()).then_some(workspace.clone()),
                         model: self.model.clone(),
                         permission_mode: self.permission.expect("editing has an explicit profile"),
-                        allowed_tools: tools.unwrap_or_default(),
-                        allowed_skills: skills.unwrap_or_default(),
-                        allowed_mcp: mcp.unwrap_or_default(),
-                        knowledge_read: read.unwrap_or_default(),
-                        knowledge_write: write.unwrap_or_default(),
                     },
                     default_workspace_change: change,
                 },
@@ -228,11 +195,6 @@ impl BotForm {
                     model: self.model.clone(),
                     permission_mode: self.permission,
                     soul: (!soul.is_empty()).then(|| soul.to_owned()),
-                    allowed_tools: tools,
-                    allowed_skills: skills,
-                    allowed_mcp: mcp,
-                    knowledge_read: read,
-                    knowledge_write: write,
                 },
             }
         };
@@ -250,11 +212,6 @@ fn label(state: &AppState, f: Field) -> &'static str {
         Workspace => tr(state, "Default project (optional)", "默认项目（可选）"),
         Model => tr(state, "Model", "模型"),
         Permission => tr(state, "Permission", "权限"),
-        Tools => tr(state, "Tools", "工具"),
-        Skills => "Skills",
-        Mcp => "MCP",
-        Read => tr(state, "Read knowledge", "知识读取"),
-        Write => tr(state, "Write knowledge", "知识写入"),
         Soul => "SOUL",
     }
 }
@@ -301,107 +258,16 @@ fn picker(state: &AppState, form: &BotForm) -> SelectionModel {
                 .as_str()
                 .into();
         }
-        Tools => {
-            for &name in &state.bots.tools.0 {
-                rows.push(SelectionOption::new(name, name.replace('_', " ")));
-            }
-        }
-        Skills if form.local(state) => {
-            if let Some(registry) = crate::skills::registry_for(state) {
-                for skill in crate::skills::rows(&registry) {
-                    use crate::skills::SkillSection::*;
-                    let status = match skill.section {
-                        Available => "",
-                        Disabled => state.t().skills.section_disabled,
-                        Untrusted => state.t().skills.section_untrusted,
-                        Invalid => state.t().skills.section_invalid,
-                        Problem => continue,
-                    };
-                    rows.push(SelectionOption::new(
-                        &skill.name,
-                        format!("{} {status}", skill.name),
-                    ));
-                }
-            }
-        }
-        Mcp if form.local(state) => {
-            for server in &state.mcp.servers {
-                rows.push(SelectionOption::new(
-                    &server.name,
-                    format!(
-                        "{} · {}",
-                        server.name,
-                        if server.enabled {
-                            tr(state, "Enabled", "已启用")
-                        } else {
-                            tr(state, "Disabled", "已停用")
-                        }
-                    ),
-                ));
-            }
-        }
-        Read | Write => {
-            rows.push(SelectionOption::new(
-                "*",
-                tr(state, "Entire MindSpace", "整个知识空间"),
-            ));
-            if form.local(state)
-                && let Some(status) = &state.mindspace.status
-            {
-                for dir in &status.directories {
-                    if dir.path.is_empty() {
-                        continue;
-                    }
-                    rows.push(SelectionOption::new(
-                        format!("{}/", dir.path.trim_end_matches('/')),
-                        &dir.path,
-                    ));
-                }
-            }
-        }
         _ => {}
     }
-    for value in form.granted(field).unwrap_or_default() {
-        if !rows.iter().any(|r| r.key == *value) {
-            let fixed = field == Tools && state.bots.tools.1.contains(&value.as_str());
-            let status = if fixed {
-                tr(state, "Always enabled", "始终启用")
-            } else {
-                tr(state, "Unavailable, kept", "未发现，已保留")
-            };
-            let row = SelectionOption::new(value, format!("{value} · {status}"));
-            rows.push(if fixed { row.disabled(status) } else { row });
-        }
-    }
-    SelectionModel::new(label(state, field), rows, field != Permission)
+    SelectionModel::new(label(state, field), rows, false)
         .without_quick_select()
         .focus_key(&current)
 }
 
-fn catalogs(state: &mut AppState) -> Vec<Effect> {
-    if !state.runtime_connected
-        || !state
-            .bots
-            .form
-            .as_ref()
-            .is_some_and(|form| form.local(state))
-    {
-        return vec![];
-    }
-    let mut effects = crate::mcp::reload(state);
-    if state.mindspace.status_query.is_none() {
-        effects.push(crate::mindspace::send_status_query(state, Instant::now()));
-    }
-    effects
-}
-
 pub(super) fn open(state: &mut AppState, bot: Option<&BotView>) -> Vec<Effect> {
     state.bots.form = Some(BotForm::new(bot));
-    if bot.is_some() {
-        catalogs(state)
-    } else {
-        vec![]
-    }
+    Vec::new()
 }
 
 pub(crate) fn insert_text(state: &mut AppState, text: &str) {
@@ -461,32 +327,7 @@ fn select(state: &AppState, form: &mut BotForm, key: KeyEvent) {
             }
             form.picker = None;
         }
-        _ => {
-            let Some(i) = BotForm::scope(field) else {
-                return;
-            };
-            let list = form.grants[i].get_or_insert_default();
-            if list.contains(&value) {
-                list.retain(|v| *v != value);
-            } else if value == "*" && matches!(field, Read | Write) {
-                form.confirm = Some(if field == Write {
-                    tr(
-                        state,
-                        "Allow writing all knowledge? y / Esc",
-                        "允许写入整个知识空间？y 确认 / Esc 取消",
-                    )
-                } else {
-                    tr(
-                        state,
-                        "Allow reading all knowledge? y / Esc",
-                        "允许读取整个知识空间？y 确认 / Esc 取消",
-                    )
-                });
-            } else {
-                list.retain(|v| v != "*");
-                list.push(value);
-            }
-        }
+        _ => {}
     }
 }
 
@@ -494,7 +335,6 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     let Some(mut form) = state.bots.form.take() else {
         return vec![];
     };
-    let mut load = false;
     if form.submitting {
         state.bots.form = Some(form);
         return vec![];
@@ -505,8 +345,6 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             KeyCode::Char('y' | 'Y') => {
                 if form.field() == Permission {
                     form.permission = Some(PermissionProfile::FullAccess);
-                } else if let Some(i) = BotForm::scope(form.field()) {
-                    form.grants[i] = Some(vec!["*".into()]);
                 }
                 form.confirm = None;
             }
@@ -520,17 +358,11 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             KeyCode::F(2) if form.editing.is_none() => {
                 form.advanced = !form.advanced;
                 form.focus = form.focus.min(form.fields().len() - 1);
-                load = form.advanced;
             }
             KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % form.fields().len(),
             KeyCode::BackTab | KeyCode::Up => form.focus = form.focus.saturating_sub(1),
             KeyCode::Enter => return form.submit(state),
-            KeyCode::Char(' ')
-                if matches!(
-                    form.field(),
-                    Model | Permission | Tools | Skills | Mcp | Read | Write
-                ) =>
-            {
+            KeyCode::Char(' ') if matches!(form.field(), Model | Permission) => {
                 form.picker = Some(picker(state, &form));
             }
             _ => {
@@ -541,7 +373,7 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
     }
     state.bots.form = Some(form);
-    if load { catalogs(state) } else { vec![] }
+    vec![]
 }
 
 pub(super) fn hint(state: &AppState) -> &'static str {
@@ -636,10 +468,6 @@ fn value(state: &AppState, form: &BotForm, field: Field) -> String {
         )
         .into(),
         Soul => form.soul.text().into(),
-        _ => form
-            .granted(field)
-            .map(|v| format!("{}  {}", v.len(), v.join(" · ")))
-            .unwrap_or_else(|| default.into()),
     }
 }
 
@@ -684,21 +512,13 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
         if rows.is_empty() {
             lines.push(Line::from(tr(state, "No choices available", "暂无可选项")));
         }
-        let selected = form.granted(form.field()).unwrap_or_default();
         for (_, row, on) in rows {
             if on {
                 focus = lines.len();
             }
             let marker = if on { "›" } else { " " };
-            let check = if BotForm::scope(form.field()).is_none() {
-                ""
-            } else if selected.contains(&row.key) {
-                "[x] "
-            } else {
-                "[ ] "
-            };
             lines.push(Line::styled(
-                format!("{marker} {check}{}", row.label),
+                format!("{marker} {}", row.label),
                 if on { active } else { Style::default() },
             ));
         }
@@ -724,18 +544,17 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let info = if form.editing.is_some() {
             tr(
                 state,
-                "Description leaves SOUL intact. s edits SOUL separately.",
-                "职责不会覆盖 SOUL，可在列表按 s 单独编辑。",
+                "Description leaves SOUL intact. s edits SOUL separately. Tools, Skills, MCP and knowledge follow the ordinary Agent.",
+                "职责不会覆盖 SOUL，可在列表按 s 单独编辑。工具、Skills、MCP 与知识沿用普通 Agent 能力。",
             )
         } else if form.advanced {
             tr(
                 state,
-                "Space selects options. A custom tool set replaces defaults.",
-                "空格选择选项。自选工具将替换默认工具。",
+                "Space selects model or permission.",
+                "空格选择模型或权限。",
             )
         } else if form.model.is_some()
             || form.permission.is_some()
-            || form.grants.iter().any(Option::is_some)
             || !form.soul.text().trim().is_empty()
         {
             tr(

@@ -745,7 +745,7 @@ pub fn slash_usage(name: &'static str) -> &'static str {
         "/output" => "/output [tool <id>]",
         "/export" => "/export [path]",
         "/remember" => "/remember <text>",
-        "/bot" => "/bot <name-or-id>",
+        "/bot" => "/bot <name-or-id> | project <path|no-project|default> | conversation <id|none>",
         "/bot-tasks" => "/bot-tasks [name-or-id]",
         "/bot-workers" => "/bot-workers [name-or-id]",
         "/bot-automations" => "/bot-automations [name-or-id]",

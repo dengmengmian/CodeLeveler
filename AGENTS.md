@@ -31,6 +31,17 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 模型负责理解与决策。Harness 提供上下文、能力和可靠反馈，尊重宿主权限与安全边界。不得为缩小模型表现差距、压缩 Token 或降低 SCT 而限制推理、探索、自主执行或必要验收，禁止为降低 SCT 强制结束任务。
 效率归因区分模型必要与冗余工作、Harness 直接与诱发开销、工具摩擦、Provider 与 Driver。模型继续执行本身不能证明额外开销来自模型。
 
+## Agent 能力一致性（Agent Capability Parity）
+
+**Bot = 普通 Agent + 持久化业务能力。** 普通 Agent 与 Bot 必须共享同一套基础执行、模型调用、能力发现、工具注册、Skills、MCP、权限、审批、上下文管理、记忆、会话、恢复和客户端交互体系。Bot 通过领域组合扩展持久身份、SOUL、独立职责、长期任务、后台生命周期、持久 Worker、自动化与团队协作。
+
+- 新增任何能力前先判断归属：General Agent Capability、Bot Domain Capability、Execution Context Restriction、Security Restriction、Product-Specific Interaction。通用 Agent 能力必须通过公共执行与交互路径实现，对普通 Agent 与 Bot 同时生效。
+- 禁止为通用能力维护 Bot 专属白名单、默认工具数组、独立权限引擎、平行 Session/Context/Memory/Provider/MCP/Skill 注册表、独立聊天渲染器或 Composer。Bot 只保留模型、可选默认项目、三档权限模式、SOUL、职责和生命周期等领域配置。
+- 任何 Bot 专属分支或限制必须能回答：为何不能复用既有机制、属于哪类真实业务或安全要求、谁是最终权威、是否阻碍未来通用能力自然进入、是否引入独立配置/维护路径、是否有对应测试、是否需要更新架构文档或差异矩阵。缺少依据的差异不得保留。
+- 合法的差异仅包括领域扩展与真实安全/执行约束（固定 Task/Worker 目标、Worker 编排工具排除、只读 Worker、Group 委派、Automation 授权、无人值守、项目/Managed/Sandbox 边界、Bot 身份与知识来源审计、SOUL 快照）。不得以这些差异为由保留无关的基础能力缺失。
+- 涉及 Tools、Capability、Skills、MCP、Permission、Model、Provider、Session、Context、Memory、Runtime、Chat、Composer、Desktop、TUI 或 CLI 的改动，评审必须同时检查普通 Agent 与 Bot 的能力一致性；不得只验证普通 Agent 正常，也不得为实现 Bot 需求改变普通 Chat、Goal 或 Subagent 的既有语义。
+- 新增通用工具或能力必须自然进入普通 Agent 与 Bot 的同等发现/激活/准入路径，并由正式回归测试验证；不得通过手写两份相同工具列表验证一致性，不得用 `if bot` 式静态搜索替代调用链分析和行为测试。
+
 ## 验证策略
 
 在仓库根目录运行 `./dev help` 查看开发入口。Rust 工具链见 [`rust-toolchain.toml`](rust-toolchain.toml)，窄范围 Cargo alias 见 [`.cargo/config.toml`](.cargo/config.toml)。

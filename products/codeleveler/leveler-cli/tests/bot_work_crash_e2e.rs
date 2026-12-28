@@ -276,11 +276,6 @@ async fn create_bot_and_task(env: &Env, client: &LocalSocketRuntimeClient) -> (S
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
                     ),
-                    allowed_tools: None,
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
@@ -1392,15 +1387,6 @@ async fn trusted_done_task_restart_preserves_evidence_session_usage_and_no_repla
                     model: Some(ModelRef::parse("mock/m").unwrap()),
                     default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
-                    allowed_tools: Some(vec![
-                        "write".into(),
-                        "task_inspect".into(),
-                        "task_manage".into(),
-                    ]),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
@@ -1745,11 +1731,6 @@ async fn create_p8_bot(
                     model: Some(ModelRef::parse("mock/m").unwrap()),
                     default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
-                    allowed_tools: None,
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )

@@ -20,9 +20,16 @@ A Bot is a long-lived assistant identity (`<home>/bots/bots.db`, `bots/<id>/SOUL
 
 An existing session always reopens in its durable context. Opening a different project creates or restores a session in that project; it never rewrites the old session. Desktop keeps its recent conversation per Bot client-side. The project selector in a Bot chat shows the actual scope (`No project`, a project, or `Session folder`) and can switch scope, create a new conversation in scope, open history, or choose a folder.
 
-## Tools, tasks, workers, automation
+## Capabilities and permissions
 
-- Projectless chats see only workspace-independent tools. File, Shell, Git, project Skills and project MCP stay unavailable, including under Full access; Full access removes approval and sandbox restrictions but does not invent an execution root.
+- **Agent Capability Parity:** Bots and ordinary Agents share the same Tool Registry, capability discovery and activation, Skills, MCP, Browser, Computer Use, Native Actions, Web, Code Intelligence, Memory, MindSpace, Subagent, approval, and sandbox mechanisms. A Bot's configuration keeps only `model`, optional `default_workspace`, and `permission_mode` (`request_approval` default / `assisted` / `full_access`); there are no Bot-specific tool, Skills, MCP, or knowledge-directory allowlists.
+- In the same execution context, every capability discoverable and executable by an ordinary Agent is equally available to a Bot. Project-scoped Skills, MCP, instructions, and knowledge never leak into another project or a projectless context. A Bot's `/remember` and knowledge contributions follow the active Agent knowledge authority (shared MindSpace when enabled, otherwise legacy global memory), while revision provenance keeps the `bot:<id>` principal for audit.
+- Workers retain real execution constraints: no Task/Worker/Group orchestration-management tools, read-only Workers remain limited to the read-only tool subset, and the permission ceiling is the strictest of the Bot, recipient, and creation snapshot with live narrowing. Group rosters project the member's real effective capability surface for the current execution context. Automations keep independent rules, fixed targets, explicit unattended grants, budgets, and definition fingerprints; widening a Bot's permission never inherits an old grant, while name or default-project changes keep it valid.
+- Legacy Bot databases — including versions carrying the retired capability allowlist fields — are never migrated or silently widened; the Runtime rejects them explicitly and leaves the file untouched.
+
+## Tasks, workers, automation
+
+- Projectless chats see only workspace-independent ordinary Agent tools. File, Shell, Git, project Skills and project MCP stay unavailable, including under Full access; Full access removes approval and sandbox restrictions but does not invent an execution root.
 - Tasks fix their target at creation (explicit project, verified bound session's context, or explicit projectless). Workers derive their workspace from the task target; a projectless task refuses workers before any session or model request.
 - Automation rules fix an execution target at creation — a project or `projectless` — using the existing Scheduler. Changing a Bot's default project does not retarget a rule or invalidate its grant. Retargeting requires a new rule and grant.
 
@@ -44,4 +51,4 @@ The TUI also selects the project host from its launch layout (`--repo` or the cu
 
 ## Legacy data
 
-A Bot database created before workspace decoupling is **not migrated in place**. The runtime rejects Bot operations on it with a clear diagnostic and leaves the file untouched; ordinary Chat, projects, and sessions still work. Use a new/isolated `LEVELER_HOME` for the new Bot model.
+A Bot database created before workspace decoupling or with the retired capability allowlist configuration is **not migrated in place**. The runtime rejects Bot operations on it with a clear diagnostic and leaves the file untouched; ordinary Chat, projects, and sessions still work. Use a new/isolated `LEVELER_HOME` for the new Bot model.

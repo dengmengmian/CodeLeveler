@@ -2740,10 +2740,10 @@ impl Application {
             || bot_context
                 .and_then(|bot| bot.worker.as_ref())
                 .is_some_and(|worker| worker.read_only);
-        let bot_knowledge = bot_context.and_then(|bot| {
-            self.mindspace
-                .bot_knowledge_roots(&bot.effective_config.knowledge_read)
-        });
+        // The bound MindSpace Vault (if any) is part of the Bot's authorized
+        // reading horizon; like an ordinary Agent, the Bot reads knowledge
+        // from the same Space in the same workspace context.
+        let vault_root = self.mindspace.bound_vault_root();
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
         let workspace = match managed {
@@ -2828,80 +2828,61 @@ impl Application {
             None => tool_context,
         };
         if let Some(bot) = bot_context {
-            // Instance constraints: workspace write ceiling, command read
-            // horizon and the file-tool policy all remain in force under Full
-            // or an exact-call approval. Projectless conversations have no
-            // execution root at all; only authorized MindSpace reads remain.
+            // Instance constraints: the Bot's execution workspace is its
+            // structural write root and reading horizon (plus the bound
+            // MindSpace Vault). These remain in force under Full or an
+            // exact-call approval; capability allowlists no longer exist.
             let execution_root = bot.execution_root.clone();
-            let vault = bot_knowledge.as_ref().map(|(vault, _, _)| vault.clone());
             if let Some(root) = &execution_root {
                 tool_context = tool_context.with_hard_write_root(root.clone());
                 let mut read_roots = vec![root.clone()];
-                if let Some((_, roots, _)) = &bot_knowledge {
-                    read_roots.extend(roots.iter().cloned());
+                if let Some(vault) = &vault_root {
+                    read_roots.push(vault.clone());
                 }
-                tool_context = tool_context
-                    .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
-            } else if let Some((vault, roots, _)) = &bot_knowledge
-                && !roots.is_empty()
-            {
-                let mut read_roots = vec![vault.clone()];
-                read_roots.extend(roots.iter().cloned());
                 read_roots.sort();
                 read_roots.dedup();
                 tool_context = tool_context
                     .with_read_confinement(leveler_execution::ReadScope::confined(read_roots));
+            } else if let Some(vault) = &vault_root {
+                tool_context = tool_context.with_read_confinement(
+                    leveler_execution::ReadScope::confined(vec![vault.clone()]),
+                );
             }
-            tool_context = tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
-                execution_root,
-                vault,
-                bot_knowledge
-                    .as_ref()
-                    .map(|(_, roots, _)| roots.clone())
-                    .unwrap_or_default(),
-                self.bot_store().map_err(|e| AppError::Bot(e.to_string()))?,
-                bot.record.id.clone(),
-                bot.worker.as_ref().map(|worker| worker.worker_id.clone()),
-            ));
-            tool_context = tool_context.with_tool_allowlists(
-                crate::bot::policy::effective_allowed_tools(&bot.effective_config),
-                bot.effective_config.allowed_mcp.clone(),
-                bot.effective_config.allowed_skills.clone(),
-            );
+            if let Some(scope) = session_scope {
+                // Bot authority lives in the shared store and can be narrowed
+                // from another Host while this turn runs. Re-check it at every
+                // tool admission and before each policy resolution; the gate
+                // only narrows authority already granted to this turn.
+                let gate = crate::bot::access::BotAdmissionGate::new(
+                    self.bot_store()
+                        .map_err(|error| AppError::Bot(error.to_string()))?,
+                    bot.record.id.clone(),
+                    leveler_core::SessionId::new(scope.to_owned()),
+                    tool_context.policy.permission_profile().clone(),
+                );
+                tool_context = tool_context.with_admission_gate(std::sync::Arc::new(gate));
+            }
         }
-        // Knowledge backend routing is exclusive per workspace/session. When
-        // MindSpace is enabled (even if fail-closed disabled due to missing
-        // initialization), legacy memory files/index are never injected.
+        // Knowledge backend routing is exclusive per workspace/session and
+        // identical for ordinary Agents and Bots: when MindSpace is enabled
+        // (even if fail-closed disabled due to missing initialization), legacy
+        // memory files/index are never injected. A Bot keeps its workspace and
+        // Vault file boundary as its memory policy.
         let mindspace_enabled = self.mindspace.enabled();
-        let tool_context = if let Some(bot) = bot_context {
-            // Bot knowledge access is principal-scoped in the shared MindSpace
-            // and bounded to explicitly configured path prefixes. Legacy memory
-            // injection is never used for a Bot.
-            if mindspace_enabled {
-                // The access policy was synchronized when this turn resolved
-                // its Bot context; an unsynchronizable policy already failed
-                // that step closed before any knowledge was read.
-                match self
-                    .mindspace
-                    .prompt_brief_as(
-                        session_scope,
-                        Some((&bot.principal, &bot.effective_config.knowledge_read)),
-                        recall_query,
-                    )
-                    .await
-                {
-                    Some(brief) => tool_context.with_recall_brief(brief),
-                    None => tool_context,
-                }
-            } else {
-                tool_context
-            }
-        } else if mindspace_enabled {
+        let tool_context = if mindspace_enabled {
             let route = self.mindspace.route(session_scope);
             if route.backend == mindspace::KnowledgeBackend::MindSpace {
-                let tool_context = match self.mindspace.access_resource() {
-                    Some(resource) => tool_context.with_memory(resource),
-                    None => tool_context,
+                let tool_context = match bot_context {
+                    Some(bot) => {
+                        tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
+                            bot.execution_root.clone(),
+                            vault_root.clone(),
+                        ))
+                    }
+                    None => match self.mindspace.access_resource() {
+                        Some(resource) => tool_context.with_memory(resource),
+                        None => tool_context,
+                    },
                 };
                 match self
                     .mindspace
@@ -2977,46 +2958,102 @@ impl Application {
                 leveler_core::SessionId::new(scope.to_string()),
             )));
         }
-        let (registry, registered_tools) = if let Some(bot) = bot_context {
-            // The Bot's own turn registry is narrowed to its allowlist and,
-            // on a no-workspace host, to tools that are structurally
-            // workspace-independent. A managed session directory explicitly
-            // selected by the user adds ordinary file/shell tools within that
-            // session-owned root; projectless pure chat adds none.
-            let available = registry.names();
-            let scoped = if self.layout.primary_workspace().is_none() {
-                let mut subset = registry.workspace_independent_subset();
-                if managed_workspace || bot.execution_root.is_some() {
-                    for name in ["read", "edit", "write", "command", "secret_apply"] {
-                        if let Some(tool) = registry.get(name) {
-                            subset.register(tool.clone());
-                        }
-                    }
-                }
-                subset
-            } else {
-                registry
-            };
-            (
-                scoped.filtered_subset(|name| {
-                    crate::bot::policy::tool_in_scope(name, &bot.effective_config)
-                }),
-                available,
-            )
-        } else if self.layout.primary_workspace().is_none() {
+        // Same registry for ordinary Agents and Bots: a no-workspace host
+        // exposes only workspace-independent tools (a user-selected managed
+        // session directory adds the ordinary file/shell tools within its
+        // root); a project host exposes the full registry. Bot domain tools
+        // are attached later by the caller, never by a Bot allowlist here.
+        let mut registry = if self.layout.primary_workspace().is_none() {
             let mut subset = registry.workspace_independent_subset();
-            if managed_workspace {
+            if managed_workspace || bot_context.is_some_and(|bot| bot.execution_root.is_some()) {
                 for name in ["read", "edit", "write", "command", "secret_apply"] {
                     if let Some(tool) = registry.get(name) {
                         subset.register(tool.clone());
                     }
                 }
             }
-            (subset, Vec::new())
+            subset
         } else {
-            (registry, Vec::new())
+            registry
         };
+        // A read-only Worker keeps the ordinary read-only surface: its tools
+        // are the observe class one, so a mutation is absent rather than
+        // merely refused.
+        if bot_context
+            .and_then(|bot| bot.worker.as_ref())
+            .is_some_and(|worker| worker.read_only)
+        {
+            registry = registry.read_only_subset();
+        }
+        let registered_tools = registry.names();
         Ok((available_packs, tool_context, registry, registered_tools))
+    }
+
+    /// Real tool surface names for a Worker that would run in `workspace`
+    /// with `mode`/`read_only`: the ordinary Agent registry (available packs,
+    /// configured MCP tools, schedule adapters when the host store opens)
+    /// minus Bot-orchestration tools a Worker never receives, reduced to the
+    /// read-only subset for a read-only Worker. Used by WorkerCreate's
+    /// `required_tools` preflight so it checks real capabilities, not a
+    /// retired Bot allowlist.
+    pub(crate) async fn worker_effective_tool_names(
+        &self,
+        model: Option<&ModelRef>,
+        mode: PermissionProfile,
+        workspace: Option<&std::path::Path>,
+        read_only: bool,
+    ) -> Vec<String> {
+        let snapshot = self.config.snapshot();
+        let resolved_model = model.cloned().or_else(|| self.configured_default_model());
+        let search_provider = resolve_search_provider(
+            snapshot.loaded.web_search.as_ref(),
+            self.environment.as_ref(),
+        );
+        let packs = match &resolved_model {
+            Some(model) => self.capability_availability(&snapshot, model).await,
+            None => leveler_tools::CapabilityPacks {
+                code_intelligence: workspace.is_some(),
+                web_fetch: true,
+                web_search: search_provider.is_some(),
+                media: false,
+                skills: workspace.is_some(),
+                browser: false,
+                computer_use: leveler_cua::ComputerUse::platform_supported(),
+                native_actions: leveler_native::NativeActions::platform_supported(),
+            },
+        };
+        let capabilities = leveler_tools::Capabilities::in_process(self.environment.clone())
+            .with_background_tasks(self.background_tasks.clone())
+            .with_browser(self.browser.clone())
+            .with_computer_use(self.computer.clone())
+            .with_native_actions(self.native.clone())
+            .with_search_provider(search_provider);
+        let mut registry = leveler_tools::model_surface(packs, &capabilities);
+        if workspace.is_none() {
+            registry = registry.workspace_independent_subset();
+        }
+        let mut names: std::collections::BTreeSet<String> = registry.names().into_iter().collect();
+        if self.schedule_manager().await.is_ok() {
+            for name in ["schedule_inspect", "schedule_manage", "session_schedule"] {
+                names.insert(name.to_owned());
+            }
+        }
+        for tool in self.mcp_tools(&snapshot, mode).await {
+            names.insert(tool.name().to_owned());
+        }
+        if read_only {
+            let read_only_names: std::collections::HashSet<String> =
+                leveler_tools::default_registry()
+                    .read_only_subset()
+                    .names()
+                    .into_iter()
+                    .collect();
+            names.retain(|name| read_only_names.contains(name));
+        }
+        for name in crate::bot::policy::BOT_ORCHESTRATION_TOOLS {
+            names.remove(*name);
+        }
+        names.into_iter().collect()
     }
 
     /// The observe-only tool surface a `/btw` side question may use.
@@ -3317,11 +3354,12 @@ impl Application {
         };
         // Bot business task/worker tools are host-domain adapters over the
         // existing Runtime session/turn paths. They exist only for a Bot's
-        // main conversation, never for a Worker session (whose effective tool
-        // allowlist already strips them) and only when this process has an
-        // interactive host serving Bot sessions.
+        // main conversation, never for a Worker session (whose surface never
+        // receives them) and only when this process has an interactive host
+        // serving Bot sessions.
         if let Some(bot) = &bot_context
             && bot.worker.is_none()
+            && !bot.automation_run
             && let Some(host) = self.bot_work_host_client()
         {
             crate::bot::tools::register_bot_work_tools(
@@ -3331,14 +3369,6 @@ impl Application {
                 group_route,
                 registered_tools,
             );
-        }
-        if let Some(bot) = &bot_context {
-            // Harness controls and MCP tools are attached after the base
-            // surface; apply the Bot scope once more to the final registry.
-            // Admission enforces the same allowlists for late-discovered tools.
-            registry = registry.filtered_subset(|name| {
-                crate::bot::policy::tool_in_scope(name, &bot.effective_config)
-            });
         }
         use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
         // One host fact controls both registration and disclosure: a store
@@ -3398,19 +3428,9 @@ impl Application {
                 _ => true,
             })
             .collect();
-        // A Bot's explicit tool/skill/MCP configuration is its own authority
-        // boundary: capability disclosure can never offer a pack its config
-        // does not grant, even though the host could technically provide it.
-        let permitted: Vec<CapabilityId> = match &bot_context {
-            Some(bot) => {
-                let allowed = crate::bot::policy::permitted_capabilities(&bot.effective_config);
-                base_permitted
-                    .into_iter()
-                    .filter(|id| allowed.contains(id))
-                    .collect()
-            }
-            None => base_permitted,
-        };
+        // Capability packs are an ordinary Agent authority: a Bot uses the
+        // same base permission set as any other session in this context.
+        let permitted: Vec<CapabilityId> = base_permitted;
         // A configured MCP server that is not up yet leaves the pack with no
         // tools; say so instead of presenting the gap as "nothing configured".
         let mut unavailable = std::collections::BTreeMap::new();
@@ -3443,34 +3463,24 @@ impl Application {
                 .await
                 .map_err(AppError::Engine)?;
         }
-        let default_active = match &bot_context {
-            Some(bot) => {
-                let mut active =
-                    crate::bot::policy::default_active_capabilities(&bot.effective_config);
-                if !host_input {
-                    active.retain(|id| *id != CapabilityId::HostInteraction);
-                }
-                active
+        // Secret custody is part of the first surface. A credential can be
+        // pasted into the first message of a session; hiding the only safe
+        // placement path behind an enable round trip would leave the model
+        // holding a reference it cannot act on, and invite it to write the
+        // reference as text instead. Bots use the same first surface.
+        let default_active = {
+            let mut active = vec![CapabilityId::Secrets];
+            if host_input {
+                // A human-attached turn gets the structured question tool on
+                // its FIRST request. `host_interaction` exposes exactly that
+                // tool (`request_user_input`; `ask_user` is only a parser
+                // alias), so this is the narrow tool exposure the product
+                // needs, not a broader pack. Headless runs keep it hidden:
+                // advertising a channel that can only answer "unattended"
+                // would be a fake capability.
+                active.push(CapabilityId::HostInteraction);
             }
-            None => {
-                // Secret custody is part of the first surface. A credential
-                // can be pasted into the first message of a session; hiding
-                // the only safe placement path behind an enable round trip
-                // would leave the model holding a reference it cannot act on,
-                // and invite it to write the reference as text instead.
-                let mut active = vec![CapabilityId::Secrets];
-                if host_input {
-                    // A human-attached turn gets the structured question tool
-                    // on its FIRST request. `host_interaction` exposes exactly
-                    // that tool (`request_user_input`; `ask_user` is only a
-                    // parser alias), so this is the narrow tool exposure the
-                    // product needs, not a broader pack. Headless runs keep it
-                    // hidden: advertising a channel that can only answer
-                    // "unattended" would be a fake capability.
-                    active.push(CapabilityId::HostInteraction);
-                }
-                active
-            }
+            active
         };
         let capabilities = Arc::new(
             CapabilityDisclosure::for_session(available, permitted, activation)
@@ -3536,14 +3546,9 @@ impl Application {
                 // Project config wins over global when set; both default true.
                 // An explicit delegation kill-switch is a capability boundary,
                 // not a permission prompt, so FullAccess does not override it.
+                // Bots share the same delegation authority as ordinary Agents.
                 allow_delegation: self.project_config().agents.delegation
-                    && snapshot.loaded.agents_delegation
-                    && bot_context.as_ref().is_none_or(|bot| {
-                        bot.effective_config
-                            .allowed_tools
-                            .iter()
-                            .any(|tool| tool == "spawn_agent")
-                    }),
+                    && snapshot.loaded.agents_delegation,
                 // The same host fact the capability disclosure reads: only a
                 // turn with a real answerer may offer the question tool. The
                 // two must agree, or the candidate surface and the advertised

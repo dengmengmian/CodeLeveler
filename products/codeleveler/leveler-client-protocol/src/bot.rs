@@ -28,10 +28,6 @@ pub const WORKSPACE_CHANNEL: &str = "bot:workspace";
 pub const BOT_NAME_MAX_CHARS: usize = 80;
 pub const BOT_DESCRIPTION_MAX_CHARS: usize = 2000;
 pub const BOT_SOUL_MAX_BYTES: usize = 64 * 1024;
-pub const BOT_MCP_NAME_MAX_CHARS: usize = 80;
-pub const BOT_TOOL_NAME_MAX_CHARS: usize = 80;
-pub const BOT_KNOWLEDGE_PREFIX_MAX_CHARS: usize = 256;
-pub const BOT_KNOWLEDGE_PREFIX_MAX_ITEMS: usize = 32;
 pub const BOT_SESSION_PAGE_MAX: usize = 200;
 
 /// Stable persistent Bot identity. Never derived from a mutable display name.
@@ -125,8 +121,16 @@ pub enum BotRuntimeState {
 /// Effective Bot configuration. All fields except credentials: secrets stay in
 /// the existing Secret Broker / Credential authority and are referenced by the
 /// existing provider/model configuration.
+///
+/// A Bot has no capability allowlists. Tools, Skills, MCP servers, Browser,
+/// Computer Use and MindSpace access come from the same host composition and
+/// authorization as an ordinary Agent session in the same execution context;
+/// the user configures one permission mode. Unknown fields are rejected: an
+/// older client sending the retired allowlist fields must fail loudly rather
+/// than silently create a Bot with wider authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct BotConfig {
     /// Explicit model for new Bot sessions; `None` follows the configured default.
     #[serde(default)]
@@ -141,31 +145,15 @@ pub struct BotConfig {
     pub default_workspace: Option<String>,
     /// Maximum permission tier for Bot sessions. Default: RequestApproval.
     pub permission_mode: PermissionProfile,
-    /// Allowlisted capability tools. Harness lifecycle controls are separate
-    /// and always present. An empty list grants no capability tool.
-    #[serde(default)]
-    pub allowed_tools: Vec<String>,
-    /// Allowlisted Skill names. Empty grants no Skill discovery or load.
-    #[serde(default)]
-    pub allowed_skills: Vec<String>,
-    /// Allowlisted MCP server names. Empty grants no MCP tool.
-    #[serde(default)]
-    pub allowed_mcp: Vec<String>,
-    /// MindSpace relative path prefixes this Bot may read. `"*"` means all
-    /// user knowledge; empty means none.
-    #[serde(default)]
-    pub knowledge_read: Vec<String>,
-    /// MindSpace relative path prefixes this Bot may contribute to. Empty means
-    /// read-only knowledge access.
-    #[serde(default)]
-    pub knowledge_write: Vec<String>,
 }
 
 /// Request to create a Bot. Omitted optional fields receive safe host defaults
-/// (RequestApproval permission, current workspace, core coding tools, no
-/// skills, MCP servers or MindSpace grants).
+/// (RequestApproval permission, no default project, default model). Tools,
+/// Skills, MCP and knowledge follow the ordinary Agent capability surface of
+/// the execution context; retired capability allowlist fields are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct BotCreate {
     pub name: String,
     #[serde(default)]
@@ -181,16 +169,6 @@ pub struct BotCreate {
     pub default_workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionProfile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_tools: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_skills: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_mcp: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_read: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_write: Option<Vec<String>>,
 }
 
 /// Explicit mutation of the optional default project. Kept separate from the
@@ -212,6 +190,7 @@ pub enum BotDefaultWorkspaceChange {
 /// Complete configuration replacement under an expected config version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct BotUpdate {
     pub name: String,
     pub description: String,

@@ -205,11 +205,7 @@ async fn harness(
     }
 }
 
-async fn create_bot_with(
-    h: &Harness,
-    name: &str,
-    allowed_tools: Option<Vec<String>>,
-) -> leveler_client_protocol::bot::BotView {
+async fn create_bot(h: &Harness, name: &str) -> leveler_client_protocol::bot::BotView {
     expect_bot(
         ask_bots(
             &h.client,
@@ -224,20 +220,11 @@ async fn create_bot_with(
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
                     ),
-                    allowed_tools,
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
         .await,
     )
-}
-
-async fn create_bot(h: &Harness, name: &str) -> leveler_client_protocol::bot::BotView {
-    create_bot_with(h, name, None).await
 }
 
 async fn open_chat(h: &Harness, bot_id: &str) -> SessionId {
@@ -1087,23 +1074,7 @@ async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
     .await;
     let model_a = h.main_model.clone();
     let _ = model_a;
-    let bot = create_bot_with(
-        &h,
-        "Coding Lead",
-        Some(vec![
-            "read".into(),
-            "write".into(),
-            "edit".into(),
-            "command".into(),
-            "update_plan".into(),
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Coding Lead").await;
     let bot_id = bot.id.to_string();
     let task = create_task(
         &h,
@@ -2727,21 +2698,7 @@ async fn worker_cannot_write_outside_its_workspace_and_symlink_evidence_is_refus
         vec![("mockw", "m2", &worker_server)],
     )
     .await;
-    let bot = create_bot_with(
-        &h,
-        "Confinement",
-        Some(vec![
-            "read".into(),
-            "write".into(),
-            "update_plan".into(),
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Confinement").await;
     let bot_id = bot.id.to_string();
     let task = create_task(&h, &bot_id, "Confined", "stay inside workspace", vec![]).await;
     let worker = expect_worker(
@@ -3495,15 +3452,6 @@ async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::
                     model: Some(h.main_model.clone()),
                     default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
-                    allowed_tools: Some(vec![
-                        "write".into(),
-                        "task_inspect".into(),
-                        "task_manage".into(),
-                    ]),
-                    allowed_skills: Some(Vec::new()),
-                    allowed_mcp: Some(Vec::new()),
-                    knowledge_read: Some(Vec::new()),
-                    knowledge_write: Some(Vec::new()),
                 },
             },
         )
@@ -3842,19 +3790,8 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
     let main_server = MockServer::start(vec![]).await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let tools = vec![
-        "read".to_string(),
-        "write".to_string(),
-        "edit".to_string(),
-        "command".to_string(),
-        "task_inspect".to_string(),
-        "task_manage".to_string(),
-        "worker_create".to_string(),
-        "worker_inspect".to_string(),
-        "worker_control".to_string(),
-    ];
-    let leader = create_bot_with(&h, "Lead", Some(tools.clone())).await;
-    let member = create_bot_with(&h, "QA Member", Some(tools)).await;
+    let leader = create_bot(&h, "Lead").await;
+    let member = create_bot(&h, "QA Member").await;
     let leader_id = leader.id.clone();
     let member_id = member.id.clone();
     let mut config = member.config.clone();
@@ -4406,19 +4343,7 @@ async fn completion_adopts_host_projected_task_version_but_keeps_external_cas() 
 async fn bot_work_tool_schemas_express_per_action_conditions() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![text_response("ok")], |_| {}).await;
-    let bot = create_bot_with(
-        &h,
-        "Schema Bot",
-        Some(vec![
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-            "worker_deliver".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Schema Bot").await;
     let chat = open_chat(&h, &bot.id.to_string()).await;
     submit_main_turn(&h.client, &chat, "Say ok.").await;
     let bodies = h.main_server.request_bodies().await;
@@ -4529,12 +4454,7 @@ async fn task_list_and_worker_result_tools_do_not_repeat_full_payloads() {
     .await;
     let main_server = MockServer::start(vec![text_response("Worker event received.")]).await;
     let h = harness_with_server(main_server, &worker_server).await;
-    let bot = create_bot_with(
-        &h,
-        "Compact Reader",
-        Some(vec!["task_inspect".into(), "worker_inspect".into()]),
-    )
-    .await;
+    let bot = create_bot(&h, "Compact Reader").await;
     let bot_id = bot.id.to_string();
     let chat = open_chat(&h, &bot_id).await;
     let task = create_task(
@@ -4693,12 +4613,7 @@ async fn task_list_and_worker_result_tools_do_not_repeat_full_payloads() {
 async fn exhausted_group_task_cannot_be_reopened_or_completed_by_the_bot() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let bot = create_bot_with(
-        &h,
-        "Exhausted Owner",
-        Some(vec!["task_inspect".into(), "task_manage".into()]),
-    )
-    .await;
+    let bot = create_bot(&h, "Exhausted Owner").await;
     let bot_id = bot.id.to_string();
     let chat = open_chat(&h, &bot_id).await;
     let task = expect_task(
@@ -4824,13 +4739,8 @@ async fn exhausted_group_task_cannot_be_reopened_or_completed_by_the_bot() {
 async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools = vec![
-        "write".to_string(),
-        "task_inspect".to_string(),
-        "task_manage".to_string(),
-    ];
-    let leader = create_bot_with(&h, "Budget Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Budget Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Budget Lead").await;
+    let peer = create_bot(&h, "Budget Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -5043,22 +4953,8 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
     let main_server = MockServer::start(vec![]).await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let tools: Vec<String> = [
-        "read",
-        "write",
-        "edit",
-        "command",
-        "task_inspect",
-        "task_manage",
-        "worker_create",
-        "worker_inspect",
-        "worker_control",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let leader = create_bot_with(&h, "Budget Lead", Some(tools.clone())).await;
-    let member = create_bot_with(&h, "Budget Member", Some(tools)).await;
+    let leader = create_bot(&h, "Budget Lead").await;
+    let member = create_bot(&h, "Budget Member").await;
     let leader_id = leader.id.clone();
     let member_id = member.id.clone();
     let mut config = member.config.clone();
@@ -5305,13 +5201,8 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
 async fn new_groups_have_no_implicit_budget_and_explicit_limits_set_and_clear() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools = vec![
-        "task_inspect".to_string(),
-        "task_manage".to_string(),
-        "worker_create".to_string(),
-    ];
-    let leader = create_bot_with(&h, "Optional Budget Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Optional Budget Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Optional Budget Lead").await;
+    let peer = create_bot(&h, "Optional Budget Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -5519,9 +5410,8 @@ async fn new_groups_have_no_implicit_budget_and_explicit_limits_set_and_clear() 
 async fn exhausted_group_budget_recovers_only_by_trusted_reevaluation_without_resetting_usage() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools = vec!["task_inspect".to_string(), "task_manage".to_string()];
-    let leader = create_bot_with(&h, "Recovery Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Recovery Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Recovery Lead").await;
+    let peer = create_bot(&h, "Recovery Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -5816,9 +5706,8 @@ async fn exhausted_group_budget_recovers_only_by_trusted_reevaluation_without_re
 async fn group_duration_budget_excludes_real_human_approval_wait_without_active_worker() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools = vec!["task_inspect".to_string(), "task_manage".to_string()];
-    let leader = create_bot_with(&h, "Duration Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Duration Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Duration Lead").await;
+    let peer = create_bot(&h, "Duration Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -6059,17 +5948,7 @@ async fn verification_passed_uses_runtime_verified_records_without_generated_fil
         vec![("mockw", "m2", &worker_server)],
     )
     .await;
-    let tools = vec![
-        "read".into(),
-        "command".into(),
-        "update_plan".into(),
-        "task_inspect".into(),
-        "task_manage".into(),
-        "worker_create".into(),
-        "worker_inspect".into(),
-        "worker_control".into(),
-    ];
-    let bot = create_bot_with(&h, "Verification Lead", Some(tools)).await;
+    let bot = create_bot(&h, "Verification Lead").await;
     let bot_id = bot.id.to_string();
     let task = create_task(&h, &bot_id, "Verified task", "Pass the real check", vec![]).await;
     let worker = expect_worker(
@@ -6229,16 +6108,7 @@ async fn verification_passed_refuses_model_claim_without_runtime_verified_record
         vec![("mockw", "m2", &worker_server)],
     )
     .await;
-    let tools = vec![
-        "read".into(),
-        "update_plan".into(),
-        "task_inspect".into(),
-        "task_manage".into(),
-        "worker_create".into(),
-        "worker_inspect".into(),
-        "worker_control".into(),
-    ];
-    let bot = create_bot_with(&h, "Claim Lead", Some(tools)).await;
+    let bot = create_bot(&h, "Claim Lead").await;
     let bot_id = bot.id.to_string();
     let task = create_task(
         &h,
@@ -6327,21 +6197,7 @@ async fn worker_deliver_moves_only_declared_settlement_verified_files_with_overw
     let main_server = MockServer::start(vec![]).await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let bot = create_bot_with(
-        &h,
-        "Delivery Lead",
-        Some(vec![
-            "read".into(),
-            "write".into(),
-            "update_plan".into(),
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Delivery Lead").await;
     let bot_id = bot.id.to_string();
     let chat = open_chat(&h, &bot_id).await;
     let task = expect_task(
@@ -6603,17 +6459,7 @@ async fn multi_worker_same_path_requires_explicit_worker_binding_and_keeps_diges
         vec![("mocka", "ma", &server_a), ("mockb", "mb", &server_b)],
     )
     .await;
-    let tools = vec![
-        "read".into(),
-        "write".into(),
-        "update_plan".into(),
-        "task_inspect".into(),
-        "task_manage".into(),
-        "worker_create".into(),
-        "worker_inspect".into(),
-        "worker_control".into(),
-    ];
-    let bot = create_bot_with(&h, "Digest Lead", Some(tools)).await;
+    let bot = create_bot(&h, "Digest Lead").await;
     let bot_id = bot.id.to_string();
     let task = create_task(
         &h,
@@ -6828,28 +6674,13 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
     .await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let coordinator_tools = vec![
-        "task_inspect".to_string(),
-        "task_manage".to_string(),
-        "worker_create".to_string(),
-        "worker_inspect".to_string(),
-        "worker_control".to_string(),
-    ];
-    let leader = create_bot_with(&h, "Coordinator", Some(coordinator_tools.clone())).await;
-    let member = create_bot_with(&h, "Developer", Some(coordinator_tools)).await;
+    let leader = create_bot(&h, "Coordinator").await;
+    let member = create_bot(&h, "Developer").await;
     let leader_id = leader.id.clone();
     let member_id = member.id.clone();
     let mut member_config = member.config.clone();
     member_config.model = Some(ModelRef::parse("mockw/m2").unwrap());
     member_config.permission_mode = leveler_client_protocol::PermissionProfile::FullAccess;
-    member_config.allowed_tools = vec![
-        "read".into(),
-        "write".into(),
-        "edit".into(),
-        "command".into(),
-        "task_inspect".into(),
-        "task_manage".into(),
-    ];
     let member = expect_bot(
         ask_bots(
             &h.client,
@@ -7035,20 +6866,8 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
 async fn group_inspect_roster_projects_member_effective_tools_from_runtime_surface() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let coordinator_tools = vec![
-        "task_inspect".into(),
-        "task_manage".into(),
-        "worker_create".into(),
-        "worker_inspect".into(),
-        "worker_control".into(),
-    ];
-    let coordinator = create_bot_with(&h, "Coordinator", Some(coordinator_tools)).await;
-    let developer = create_bot_with(
-        &h,
-        "Developer",
-        Some(vec!["read".into(), "write".into(), "command".into()]),
-    )
-    .await;
+    let coordinator = create_bot(&h, "Coordinator").await;
+    let developer = create_bot(&h, "Developer").await;
     let coordinator_id = coordinator.id.clone();
     let developer_id = developer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -7120,10 +6939,7 @@ async fn group_inspect_roster_projects_member_effective_tools_from_runtime_surfa
         }
     }
     assert!(
-        any_string_contains(
-            &first,
-            r#""permitted_worker_tools":["read","write","command"]"#,
-        ),
+        any_string_contains(&first, r#""permitted_worker_tools":["#),
         "the group brief roster must project the member's effective tools before the model chooses a target"
     );
     let second: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
@@ -7143,11 +6959,43 @@ async fn group_inspect_roster_projects_member_effective_tools_from_runtime_surfa
         .iter()
         .find(|m| m["id"] == developer_id.as_str())
         .unwrap();
+    let member_tools = member["permitted_worker_tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("member permitted tools: {roster}"))
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    for shared in ["read", "write", "command"] {
+        assert!(
+            member_tools.iter().any(|name| name == shared),
+            "the roster projects the shared Agent tool {shared}: {roster}"
+        );
+    }
+    for orchestration in [
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
+        "group_inspect",
+    ] {
+        assert!(
+            !member_tools.iter().any(|name| name == orchestration),
+            "Worker orchestration tool {orchestration} leaked into the roster: {roster}"
+        );
+    }
+    let coordinator_member = roster["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == coordinator_id.as_str())
+        .unwrap();
     assert_eq!(
-        member["permitted_worker_tools"],
-        serde_json::json!(["read", "write", "command"]),
-        "the roster must project the member's own effective tools, not the sender's tool list: {roster}"
+        coordinator_member["permitted_worker_tools"], member["permitted_worker_tools"],
+        "equal execution conditions give both members the same projected capability surface: {roster}"
     );
+    assert!(member["permission_ceiling"].is_string(), "{roster}");
     assert_eq!(
         roster["eligible_targets"],
         serde_json::json!([developer_id.as_str()]),
@@ -7166,12 +7014,7 @@ async fn required_tools_precheck_blocks_impossible_workers_and_reasoning_only_wo
         |_| {},
     )
     .await;
-    let bot = create_bot_with(
-        &h,
-        "No File Tools",
-        Some(vec!["task_inspect".into(), "task_manage".into()]),
-    )
-    .await;
+    let bot = create_bot(&h, "No File Tools").await;
     let bot_id = bot.id.to_string();
     let task = create_task(&h, &bot_id, "Reasoning task", "pure reasoning", vec![]).await;
     let refused = ask_bots(
@@ -7181,18 +7024,43 @@ async fn required_tools_precheck_blocks_impossible_workers_and_reasoning_only_wo
             request_id: Some(CommandId::generate()),
             create: BotWorkerCreate {
                 task_id: task.id.clone(),
-                title: "Needs write".into(),
-                brief: "Must legally write.".into(),
+                title: "Needs missing tool".into(),
+                brief: "Requires a capability that does not exist.".into(),
                 workspace: BotWorkerWorkspaceRequest::Default,
                 model: None,
                 read_only: false,
+                timeout_secs: None,
+                required_tools: vec!["definitely_missing_tool".into()],
+            },
+        },
+    )
+    .await;
+    let (code, message) = expect_error(refused);
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("definitely_missing_tool"), "{message}");
+    assert!(message.contains("required tool"), "{message}");
+    // A Worker with the shared surface is now legal: `write` is no longer a
+    // Bot-allowlist privilege. The structural read-only restriction still
+    // refuses write for a read-only Worker.
+    let refused_read_only = ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotWorkerCreate {
+                task_id: task.id.clone(),
+                title: "Read only needing write".into(),
+                brief: "Read-only Workers cannot write.".into(),
+                workspace: BotWorkerWorkspaceRequest::Default,
+                model: None,
+                read_only: true,
                 timeout_secs: None,
                 required_tools: vec!["write".into()],
             },
         },
     )
     .await;
-    let (code, message) = expect_error(refused);
+    let (code, message) = expect_error(refused_read_only);
     assert_eq!(code, "blocked", "{message}");
     assert!(message.contains("write"), "{message}");
     assert!(message.contains("required tool"), "{message}");
@@ -7244,14 +7112,7 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
         vec![("mockw", "m2", &worker_server)],
     )
     .await;
-    let tools = vec![
-        "task_inspect".into(),
-        "task_manage".into(),
-        "worker_create".into(),
-        "worker_inspect".into(),
-        "worker_control".into(),
-    ];
-    let bot = create_bot_with(&h, "Wake Router", Some(tools.clone())).await;
+    let bot = create_bot(&h, "Wake Router").await;
     let bot_id = bot.id.to_string();
     let first_home = match ask_bots(
         &h.client,
@@ -7403,21 +7264,8 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
 async fn r7_model_visible_budget_state_is_explicit_only_and_contracts_stay_bounded() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools: Vec<String> = [
-        "read",
-        "write",
-        "task_inspect",
-        "task_manage",
-        "worker_create",
-        "worker_inspect",
-        "worker_control",
-        "worker_deliver",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let leader = create_bot_with(&h, "Measure Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Measure Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Measure Lead").await;
+    let peer = create_bot(&h, "Measure Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -7657,18 +7505,8 @@ async fn r7_model_visible_budget_state_is_explicit_only_and_contracts_stay_bound
 async fn group_usage_counts_spawn_agent_child_requests_under_explicit_budget() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![], |_| {}).await;
-    let tools: Vec<String> = [
-        "read",
-        "task_inspect",
-        "task_manage",
-        "spawn_agent",
-        "update_plan",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let leader = create_bot_with(&h, "Subagent Lead", Some(tools.clone())).await;
-    let peer = create_bot_with(&h, "Subagent Peer", Some(tools)).await;
+    let leader = create_bot(&h, "Subagent Lead").await;
+    let peer = create_bot(&h, "Subagent Peer").await;
     let leader_id = leader.id.clone();
     let peer_id = peer.id.clone();
     let BotResponse::Group { group } = ask_bots(
@@ -7824,21 +7662,7 @@ async fn model_worker_deliver_requires_explicit_overwrite_approval_then_complete
     let main_server = MockServer::start(vec![]).await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let bot = create_bot_with(
-        &h,
-        "Model Delivery",
-        Some(vec![
-            "read".into(),
-            "write".into(),
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-            "worker_deliver".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Model Delivery").await;
     let bot_id = bot.id.to_string();
     let chat = open_chat(&h, &bot_id).await;
     let task = expect_task(
@@ -8040,18 +7864,7 @@ async fn worker_assignment_projects_exact_task_acceptance_verification_command()
         vec![("mockw", "m2", &worker_server)],
     )
     .await;
-    let bot = create_bot_with(
-        &h,
-        "Exact Acceptance Lead",
-        Some(vec![
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Exact Acceptance Lead").await;
     let bot_id = bot.id.to_string();
     let task = create_task(
         &h,
@@ -8179,21 +7992,7 @@ async fn worker_deliver_projects_post_delivery_task_version_and_blockers() {
     let main_server = MockServer::start(vec![]).await;
     let h =
         harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
-    let bot = create_bot_with(
-        &h,
-        "Delivery Projection Lead",
-        Some(vec![
-            "read".into(),
-            "write".into(),
-            "update_plan".into(),
-            "task_inspect".into(),
-            "task_manage".into(),
-            "worker_create".into(),
-            "worker_inspect".into(),
-            "worker_control".into(),
-        ]),
-    )
-    .await;
+    let bot = create_bot(&h, "Delivery Projection Lead").await;
     let bot_id = bot.id.to_string();
     let chat = open_chat(&h, &bot_id).await;
     let task = expect_task(

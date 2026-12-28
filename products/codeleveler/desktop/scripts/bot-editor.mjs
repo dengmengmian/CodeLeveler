@@ -91,9 +91,9 @@ auto_dream=false
   await page.locator('#workspace-list .session-row').waitFor({ state: 'detached' });
   assert.equal(bot.config.workspace, workspace);
   assert.equal(bot.config.permission_mode, 'request_approval');
-  assert.ok(bot.config.allowed_tools.includes('read') && bot.config.allowed_tools.includes('worker_create'));
+  assert.equal(bot.config.permission_mode, 'request_approval');
   assert.ok(!bot.config.model);
-  for (const key of ['allowed_skills', 'allowed_mcp', 'knowledge_read', 'knowledge_write']) assert.deepEqual(bot.config[key], []);
+  for (const key of ['allowed_tools', 'allowed_skills', 'allowed_mcp', 'knowledge_read', 'knowledge_write']) assert.equal(Object.hasOwn(bot.config, key), false);
   assert.ok(bot.soul.includes('Review document changes'));
   record('Home chat opens with selected workspace, safe defaults and real responsibility');
   const shortcut = target => target.locator(`.bot-quick-row[data-entry-id="${bot.id}"] .bot-quick`);
@@ -129,24 +129,14 @@ auto_dream=false
   record('Declining the Full access confirmation leaves permissions unchanged');
   await act('bot-permission').click();
   await page.getByRole('menuitemradio', { name: '替我审批' }).click();
-  const grant = async (key, value) => {
-    const row = page.locator(`[data-choice="${key}"]`);
-    await row.locator('summary').click();
-    if (key === 'tools') await row.locator('input[type=search]').fill(value);
-    await row.locator(`input[value="${value}"]`).check();
-  };
-  await grant('tools', 'web_fetch');
-  await grant('skills', 'local-review');
-  await grant('mcp', 'local-only');
-  await grant('read', 'One, Two/');
-  await grant('write', 'One, Two/');
   await field('soul').fill('Updated instructions');
   await screenshot('capabilities');
   await act('close-bots').click();
   await openEditor();
   assert.equal(await field('name').inputValue(), 'Release assistant');
   assert.equal(await field('soul').inputValue(), 'Updated instructions');
-  record('Config, grants and SOUL survive navigation');
+  record('Config and SOUL survive navigation');
+  assert.equal(await page.locator('[data-choice]').count(), 0, 'retired capability choosers are absent');
   await act('save-config').click();
   await page.locator('.toast[data-tone="success"]').filter({ hasText: '配置已保存' }).waitFor();
   const saved = (await query({ type: 'get', bot_ref: bot.id })).bot;
@@ -155,12 +145,10 @@ auto_dream=false
   assert.equal(saved.description, 'New description');
   assert.equal(saved.config.permission_mode, 'assisted');
   assert.equal(saved.config.model.model, 'alternate');
-  assert.ok(saved.config.allowed_tools.includes('web_fetch'));
-  assert.deepEqual(saved.config.allowed_skills, ['local-review']);
-  assert.deepEqual(saved.config.allowed_mcp, ['local-only']);
-  assert.deepEqual(saved.config.knowledge_read, ['One, Two/']);
-  assert.deepEqual(saved.config.knowledge_write, ['One, Two/']);
-  record('Model, permission, tool, Skill, MCP and directory grants persisted without implicit SOUL rewrite');
+  for (const key of ['allowed_tools', 'allowed_skills', 'allowed_mcp', 'knowledge_read', 'knowledge_write']) {
+    assert.equal(Object.hasOwn(saved.config, key), false, key);
+  }
+  record('Model and permission persisted without implicit SOUL rewrite');
   await act('save-soul').click();
   await page.locator('.toast[data-tone="success"]').filter({ hasText:'SOUL' }).waitFor();
   await field('name').fill('Local draft');

@@ -927,6 +927,8 @@ pub struct InProcessRuntimeClient {
     session_wakeups_started: Arc<std::sync::atomic::AtomicBool>,
     /// Guards spawning the single Bot work driver loop.
     bot_work_driver_started: Arc<std::sync::atomic::AtomicBool>,
+    /// Guards spawning the peer-Host Bot change watcher for this runtime.
+    bot_authority_watcher_started: Arc<std::sync::atomic::AtomicBool>,
     bot_projection_version: Arc<Mutex<Option<(i64, i64)>>>,
 
     /// Active Worker sessions that already have a terminal-event watcher.
@@ -2536,6 +2538,7 @@ impl InProcessRuntimeClient {
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_wakeups_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_work_driver_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bot_authority_watcher_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bot_projection_version: Arc::new(Mutex::new(None)),
             bot_worker_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_automation_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -11459,6 +11462,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
+                // Knowledge contribution follows the ordinary Agent path for
+                // every session: the shared MindSpace while it is the active
+                // backend, otherwise legacy memory. A Bot inherits the same
+                // authorization instead of a Bot-specific knowledge scope; its
+                // persistent audit keeps the Bot principal as the source.
                 let target = if content.trim().is_empty() {
                     Ok(self.app.mindspace().enabled())
                 } else {
@@ -11467,101 +11475,64 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         .ensure_for_write(session_id.as_str(), false)
                         .await
                 };
-                let bot_membership = self.app.bot_runtime_context(&session_id).await;
-                let bot_lane = !matches!(bot_membership, Ok(None));
-                if bot_lane && !matches!(target, Ok(true)) {
-                    let message = match (&bot_membership, &target) {
-                        (Ok(Some(_)), Ok(false)) => "Bot knowledge contributions require the shared MindSpace backend; MindSpace is disabled, so nothing was saved".to_owned(),
-                        (Ok(Some(_)), Err(error)) => format!(
-                            "Bot knowledge contributions require the shared MindSpace backend; MindSpace is unavailable ({error}), so nothing was saved"
-                        ),
-                        (Err(error), _) => error.to_string(),
-                        (Ok(None), _) | (Ok(Some(_)), Ok(true)) => unreachable!(),
-                    };
-                    let failed = mindspace_failed_action("remember_note", &message);
-                    let memory_result = UiMemoryActionResult {
-                        action: "remember".to_owned(),
-                        ok: false,
-                        message: message.clone(),
-                    };
-                    let _ =
-                        self.events_for(&session_id)
-                            .send(RuntimeEvent::MindSpaceActionFinished {
-                                query_id: query_id.clone(),
-                                action: failed.action.clone(),
-                                result: Box::new(failed),
-                            });
-                    let _ = self
-                        .events_for(&session_id)
-                        .send(RuntimeEvent::MemoryActionFinished {
-                            query_id,
-                            result: memory_result,
-                        });
-                    return Ok(());
-                }
                 if !matches!(target, Ok(false)) {
-                    let bot_principal = match bot_membership {
-                        Ok(Some(context)) => Some(Ok((
-                            context.principal,
-                            context.effective_config.knowledge_write,
-                        ))),
-                        Ok(None) => None,
-                        Err(error) => Some(Err(mindspace_failed_action(
-                            "remember_note",
-                            &error.to_string(),
-                        ))),
-                    };
-                    let bot_principal = match bot_principal {
-                        Some(Ok(principal)) => Some(principal),
-                        Some(Err(failed)) => {
-                            let memory_result = UiMemoryActionResult {
-                                action: "remember".to_owned(),
-                                ok: false,
-                                message: failed.message.clone(),
-                            };
-                            let _ = self.events_for(&session_id).send(
-                                RuntimeEvent::MindSpaceActionFinished {
-                                    query_id: query_id.clone(),
-                                    action: failed.action.clone(),
-                                    result: Box::new(failed),
-                                },
-                            );
-                            let _ = self.events_for(&session_id).send(
-                                RuntimeEvent::MemoryActionFinished {
-                                    query_id,
-                                    result: memory_result,
-                                },
-                            );
-                            return Ok(());
-                        }
-                        None => None,
-                    };
                     let mindspace_result = match target {
                         Err(error) => mindspace_failed_action("remember_note", &error),
                         Ok(_) => {
                             let app = self.app.clone();
                             let task_session = session_id.clone();
-                            let principal = bot_principal;
-                            tokio::task::spawn_blocking(move || match principal {
-                                Some((principal, write_scope)) => {
-                                    app.mindspace().remember_active_as(
-                                        &principal,
-                                        &write_scope,
+                            let bot_principal = self
+                                .app
+                                .session_bot_record(&session_id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|record| {
+                                    (
+                                        record.id.clone(),
+                                        crate::bot::policy::BotRuntimeContext::principal_id(
+                                            &record,
+                                        ),
+                                    )
+                                });
+                            let principal_for_write = bot_principal
+                                .as_ref()
+                                .map(|(_, principal)| principal.clone());
+                            let result =
+                                tokio::task::spawn_blocking(move || match &principal_for_write {
+                                    Some(principal) => app.mindspace().remember_note_as_principal(
+                                        principal,
                                         Some(task_session.as_str()),
                                         &content,
+                                    ),
+                                    None => app
+                                        .mindspace()
+                                        .remember_active(Some(task_session.as_str()), &content),
+                                })
+                                .await
+                                .unwrap_or_else(|error| {
+                                    mindspace_failed_action(
+                                        "remember_note",
+                                        &format!("MindSpace remember task failed: {error}"),
                                     )
-                                }
-                                None => app
-                                    .mindspace()
-                                    .remember_active(Some(task_session.as_str()), &content),
-                            })
-                            .await
-                            .unwrap_or_else(|error| {
-                                mindspace_failed_action(
-                                    "remember_note",
-                                    &format!("MindSpace remember task failed: {error}"),
-                                )
-                            })
+                                });
+                            if result.ok
+                                && let Some((bot_id, principal)) = bot_principal
+                                && let Ok(store) = self.app.bot_store()
+                            {
+                                let _ = store.audit(
+                                    &bot_id,
+                                    &principal,
+                                    "knowledge_remember",
+                                    serde_json::json!({
+                                        "ok": result.ok,
+                                        "status": result.status,
+                                        "path": result.path,
+                                        "node_id": result.node_id,
+                                    }),
+                                );
+                            }
+                            result
                         }
                     };
                     let memory_result = UiMemoryActionResult {
@@ -15516,18 +15487,37 @@ impl InProcessRuntimeClient {
             ..
         } = &envelope.command
         {
-            let pending = self.pending.lock().unwrap();
-            let Some(entry) = pending.get(request_id) else {
-                return Err(ClientError::Runtime(
-                    "pending approval not found or already resolved".to_string(),
-                ));
+            let waiting_session = {
+                let pending = self.pending.lock().unwrap();
+                let Some(entry) = pending.get(request_id) else {
+                    return Err(ClientError::Runtime(
+                        "pending approval not found or already resolved".to_string(),
+                    ));
+                };
+                crate::prompt_bridge::approval_decision_allowed(
+                    &entry.request,
+                    execution_decision(*decision),
+                    source,
+                )
+                .map_err(ClientError::Runtime)?;
+                entry.binding.session_id.clone()
             };
-            crate::prompt_bridge::approval_decision_allowed(
-                &entry.request,
-                execution_decision(*decision),
-                source,
-            )
-            .map_err(ClientError::Runtime)?;
+            // A Bot approval binds one action under the authority that asked
+            // for it. If the Bot's lifecycle was paused-with-cancel or
+            // archived while the request waited (possibly on another Host),
+            // this old answer cannot widen the authority now in force: refuse
+            // it without consuming it, drop the waiter (safe Deny) so the call
+            // cannot run, and say why.
+            if let Err(reason) = self.app.bot_session_permits_action(&waiting_session).await {
+                self.pending.lock().unwrap().remove(request_id);
+                let _ = self
+                    .events_for(&waiting_session)
+                    .send(RuntimeEvent::Notification {
+                        level: leveler_client_protocol::NotificationLevel::Warning,
+                        message: reason.clone(),
+                    });
+                return Err(ClientError::Runtime(reason));
+            }
         }
 
         let versioned = envelope

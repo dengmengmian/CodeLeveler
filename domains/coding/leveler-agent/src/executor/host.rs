@@ -284,8 +284,11 @@ impl Executor {
         }
         // A bounded product execution's tool allowlist is structural: it is
         // checked before policy resolution and approval, so neither Full nor
-        // an approved call can reach a tool the instance does not grant.
-        if let Some(reason) = ctx.policy.tool_access_denied(&call.name) {
+        // an approved call can reach a tool the instance does not grant. The
+        // same check covers a live authority gate (a Bot whose config or
+        // lifecycle was narrowed on another Host while this turn runs).
+        ctx.policy.apply_admission_sync();
+        if let Some(reason) = ctx.policy.admission_denied(&call.name, &call.arguments) {
             return Err(AdmitError::Refused {
                 reason,
                 call,
@@ -459,6 +462,16 @@ impl Executor {
                 });
             }
         };
+        // Re-check after authorization: an authority narrowing that landed
+        // while the approval was being recorded must still refuse the call
+        // before it can produce a side effect.
+        if let Some(reason) = ctx.policy.admission_denied(&call.name, &call.arguments) {
+            return Err(AdmitError::Refused {
+                call,
+                reason,
+                kind: RefusalKind::Permission,
+            });
+        }
         // Side-effect barrier, second wait: authorization may have produced
         // ApprovalRequested/Resolved — the decision must be durable before
         // the tool it authorized can produce a side effect (else a crash
@@ -609,6 +622,11 @@ impl Executor {
         // the profile owner drives each supersession, and a loop it can drive
         // forever is a bug in the owner, not a question to answer.
         for _ in 0..MAX_SUPERSEDE_RETRIES {
+            // The permission identity a pending question is asked under. If
+            // it changes while the question waits, the answer is re-resolved
+            // instead of executing under the earlier premise.
+            ctx.policy.apply_admission_sync();
+            let asked_state = ctx.policy.permission_state();
             let pending = match self.resolve_policy(call, ctx, cancellation).await {
                 PolicyResolution::Allow(resolved) => return Ok(resolved),
                 PolicyResolution::Deny(PolicyDenial { reason }) => {
@@ -648,6 +666,20 @@ impl Executor {
             );
             match outcome {
                 AskOutcome::Allowed(evidence) => {
+                    // A narrower permission identity that landed while this
+                    // question waited invalidates the answer's premise; a
+                    // stale approval must never widen the authority now in
+                    // force. Re-resolve under the current policy.
+                    ctx.policy.apply_admission_sync();
+                    if ctx.policy.permission_state() != asked_state {
+                        continue;
+                    }
+                    if let Some(reason) = ctx
+                        .policy
+                        .admission_gate_denied(&call.name, &call.arguments)
+                    {
+                        return Err(AdmissionRefusal::permission(reason));
+                    }
                     // An approval of `secret_apply` authorizes one exact
                     // `(reference, target, field)` use. Record it in the vault
                     // so the tool can distinguish a confirmed unbound use from
@@ -857,6 +889,17 @@ impl Executor {
         ctx: &ToolContext,
         cancellation: &CancellationToken,
     ) -> PolicyResolution {
+        // A bounded execution's live authority can narrow while this turn
+        // runs (a Bot whose configuration, permission scope or lifecycle
+        // changed on another Host). Re-check it on every resolution attempt,
+        // before permission policy, approvals and the Full shortcut.
+        ctx.policy.apply_admission_sync();
+        if let Some(reason) = ctx
+            .policy
+            .admission_gate_denied(&call.name, &call.arguments)
+        {
+            return PolicyResolution::Deny(PolicyDenial { reason });
+        }
         // Extract command for run_command / shell_command so the policy can
         // classify it. shell_command uses a platform wrapper for classification
         // but permission rules match the raw `cmd` string.
@@ -1538,7 +1581,11 @@ impl Executor {
                 // that can itself write outside the workspace; a network
                 // fetch or a definition write keeps the scope admission
                 // resolved. The prompt says so explicitly.
+                // A host-fixed boundary outranks any approval: consent can
+                // never lift the write scope, so the prompt must not claim it
+                // does.
                 let widens_write = write.root().is_some()
+                    && !ctx.policy.has_hard_write_root()
                     && (self.registry.runs_command(&call.name)
                         || self.requires_write_admission(call)
                         || call.name.starts_with("mcp__"));
