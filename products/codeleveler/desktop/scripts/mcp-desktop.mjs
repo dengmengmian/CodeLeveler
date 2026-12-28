@@ -1,7 +1,7 @@
 // R3a isolated Desktop acceptance: real Electron, real leveler runtime, real
 // local MCP stdio and Streamable HTTP servers, temporary HOME/workspace.
 //
-// Nothing here calls a model. It proves the management/connection/discovery
+// Model turns use the local loopback fixture. It proves the management/connection/discovery
 // surface and CLI↔Desktop configuration consistency. The real-provider Agent
 // call is covered by scripts/mcp-dogfood.mjs on the actual HOME.
 import { _electron as electron } from 'playwright';
@@ -40,6 +40,7 @@ const HTTP_SECRET = 'r3a-http-secret-must-never-appear';
 
 let activationPhase = 'idle';
 let planPhase = 'idle';
+let planRefused = false;
 let toolCallSeq = 0;
 const sseText = text => [
   `data: ${JSON.stringify({ id: 'r3a', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}`,
@@ -58,6 +59,11 @@ const provider = createServer(async (request, response) => {
   let body = {};
   try { body = JSON.parse(raw); } catch { /* a malformed prediction call gets the setup answer */ }
   const tools = (body.tools ?? []).map(tool => tool.function?.name ?? tool.name).filter(Boolean);
+  if (planPhase === 'denied') {
+    const result = body.messages?.filter(m => m.role === 'tool').at(-1);
+    planRefused = result?.tool_call_id === 'call_plan_' + toolCallSeq &&
+      result.content.includes('Plan mode is read-only') && result.content.includes('mcp__r3a-renamed__echo');
+  }
   const hasMcp = tools.some(name => name.startsWith('mcp__'));
   const hasCapability = tools.includes('capability');
   try { appendFileSync(providerLogPath, `${JSON.stringify({ tools, activationPhase, planPhase })}\n`); } catch { /* test log only */ }
@@ -100,7 +106,7 @@ const providerRequests = async () => {
 const configBefore = await configHash();
 
 const evidence = {
-  scope: 'isolated HOME + real Electron + real runtime + real local MCP servers; no model call',
+  scope: 'isolated HOME + real Electron + real runtime + real local MCP servers and loopback inference',
   binary,
   home,
   workspace: canonicalWorkspace,
@@ -290,9 +296,13 @@ try {
     await page.locator('#message').fill('R3A_SETUP_ONLY');
     await page.locator('#send').click();
     await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'));
-    await page.waitForFunction(() => {
-      const status = document.querySelector('#conversation-status')?.textContent ?? '';
-      return status !== '连接 Runtime…' && !['运行中', '等待你处理'].includes(status);
+    // A row can exist before the setup message starts. Wait for both the
+    // fixture answer and Host settlement before writing MCP configuration.
+    await page.locator('#conversation').getByText('R3A_SETUP_OK', { exact: true }).first().waitFor();
+    await page.waitForFunction(async () => {
+      const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+      const session = id && await window.desktop.snapshot(id);
+      return session && !['running', 'waiting_user'].includes(session.task_status ?? session.status);
     }, null, { timeout: 120000 });
     const id = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
     createdSessions.push(id);
@@ -425,8 +435,8 @@ try {
   await step('D09b_plan_approval_denied', async () => {
     // Activate external_tools in Chat first (the fixture provider emits one
     // real capability call), then switch to Plan. In Plan the provider emits
-    // one MCP echo call; the Desktop must show an approval card, and denying
-    // it must keep the call away from the server.
+    // one MCP echo call. Explicit Plan blocks it before ordinary approval.
+    // Check the exact tool response and the independent server log.
     activationPhase = 'request';
     await sendTurn('R3A_ACTIVATE_EXTERNAL_TOOLS');
     assert.equal(activationPhase, 'idle', 'the external_tools capability was enabled');
@@ -437,18 +447,14 @@ try {
     const turn = await sendTurn('R3A_PLAN_MCP 请调用 echo', { approval: 'deny' });
     const planRequests = (await providerRequests()).slice(requestMark).filter(request => request.planPhase === 'call');
     const exposed = planRequests.some(request => request.tools.some(name => name.startsWith('mcp__')));
-    if (exposed) {
-      assert.equal(turn.denied >= 1, true, 'an exposed Plan MCP call reached the approval boundary');
-    } else {
-      // The stronger product behavior: the Plan surface does not offer MCP at
-      // all, so there is nothing to approve and nothing can reach the server.
-      assert.equal(turn.denied, 0, 'no approval card without an exposed MCP tool');
-    }
+    assert.equal(turn.denied, 0, 'explicit Plan cannot be overridden through an approval');
+    assert.equal(turn.approved, 0);
+    if (exposed) assert.ok(planRefused, 'the exact MCP call received the structural Plan refusal');
     const calls = (await serverCalls()).slice(before);
     assert.equal(calls.filter(call => call.tool === 'echo' && call.args?.text === 'PLAN_MUST_NOT_RUN').length, 0, 'the denied Plan call never reached the server');
     await switchMode('对话');
     await capture('r3a-02-plan-denied.png');
-    return { denied: turn.denied, tools_exposed: exposed, request_tools: planRequests.at(-1)?.tools ?? [], server_called: false };
+    return { denied: turn.denied, plan_refused: planRefused, tools_exposed: exposed, request_tools: planRequests.at(-1)?.tools ?? [], server_called: false };
   });
 
   await step('D09c_reload_failure_is_not_success', async () => {

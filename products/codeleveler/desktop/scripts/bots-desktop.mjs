@@ -142,38 +142,36 @@ context_window=131072
     assert.equal(session.session.repository, workspace);
   }
   await openProject();
-  const action = name => page.locator(`[data-bot-act="${name}"]`).first();
-  const field = name => page.locator(`[data-bot-field="${name}"]`);
-  const view = name => page.locator(`[data-bot-act="view"][data-view="${name}"]`).click();
+  const action = name => page.locator(`[data-bot-act="${name}"]:visible`).first();
+  const field = name => page.locator(`[data-bot-field="${name}"]:visible`);
+  const view = async name => {
+    if (await page.locator('#entry-page').isVisible()) await action('close-bots').click();
+    if (name === 'automations') {
+      await page.locator('#bot-shortcuts .bot-quick').filter({hasText: bot.name}).click({button: 'right'});
+      await page.getByRole('menuitem', {name: '自动化', exact: true}).click();
+    } else await page.locator(name === 'settings' ? '#bot-edit' : '#bot-tasks').click();
+  };
   const query = request => page.evaluate(request => window.desktop.bots({ request, query_id: crypto.randomUUID() }), request);
-  await page.locator('#nav-bots').click();
-  await action('new-bot').click();
-  await field('newName').fill('Release review');
-  await field('newDescription').fill('Review documentation and track deliverables');
-  await field('newWorkspace').fill(workspace);
-  await field('model').fill('fixture/m');
-  if (!await field('newSoul').isVisible()) await page.locator('.bot-modal summary').click();
-  if (probe || groupTest) await field('newPermission').selectOption('assisted');
-  await field('newSoul').fill('Review requests only.');
-  await action('create-bot').click();
-  await page.locator('.bot-header-title').waitFor();
-  const bot = (await query({ type: 'list' })).bots[0];
-  assert.equal(bot.accessible_here, true);
+  // Seed explicit grants for the scripted exercises only. The separate
+  // creation journeys exercise the minimal form and safe defaults.
+  const { bot } = await query({type: 'create', request_id: randomUUID(), create: {
+    name: 'Release review', workspace, permission_mode: probe || groupTest ? 'assisted' : 'request_approval',
+    soul: 'Review requests only.', model: { provider:'fixture', model:'m' },
+  }});
+  assert.ok(bot.accessible_here);
   assert.equal(bot.soul.trim(), 'Review requests only.');
   assert.equal(bot.config.model.provider, 'fixture');
   assert.deepEqual(bot.config.knowledge_read, []);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
+  await page.locator('#bot-shortcuts').getByText(bot.name,{exact:true}).click();
+  await page.locator('#bot-tasks').waitFor();
   if (groupTest) {
     const groups = await query({ type: "group_list" });
     assert.deepEqual(groups.groups, []);
-    const quick = page.locator('#bot-shortcuts');
-    await quick.getByText(bot.name).waitFor();
-    await action('close-bots').click();
-    await quick.getByText(bot.name).click();
-    await page.locator('.bot-return').waitFor();
+    const quick = page.locator('.bot-sections');
     const second = (await query({ type: 'create', request_id: randomUUID(), create: { name: '测试助手', workspace } })).bot;
     await quick.getByText(second.name).waitFor();
-    await page.locator('#bot-add').click();
-    await page.getByRole('menuitem', { name: '创建群组' }).click();
+    await page.locator('#group-add').click();
     const dialog = page.locator('#bot-group-create');
     await dialog.locator('input[type=text]').fill('研发组');
     await dialog.getByText(bot.name).click();
@@ -207,13 +205,13 @@ context_window=131072
     // that collapses for one frame while the bridge reattaches.
     await quick.evaluate(list => {
       const rows = [...list.querySelectorAll('.bot-quick-row')];
-      const below = document.querySelector('#nav-automation');
+      const below = document.querySelector('.sidebar-workspaces');
       const top = below.getBoundingClientRect().top;
       const changes = new Set();
       const observer = new MutationObserver(() => {
         if (below.getBoundingClientRect().top !== top) changes.add('layout shift');
         if (rows.some(row => !row.isConnected)) changes.add('detached shortcut');
-        if (rows.some((row, i) => row !== list.children[i])) changes.add('reordered shortcuts');
+        if (rows.some((row, i) => row !== list.querySelectorAll('.bot-quick-row')[i])) changes.add('reordered shortcuts');
         if (list.querySelectorAll('[aria-current="true"]').length !== 1) changes.add('missing selection');
         if (document.querySelector('#workspace-list').textContent.includes('GROUP_DELIVERY')) changes.add('group in session list');
       });
@@ -332,15 +330,17 @@ context_window=131072
     await page.locator('#stop').waitFor({ state: 'hidden' });
     await screenshot('delegation');
     await page.locator('.group-handoff').click();
-    await page.locator('.bot-modal-head').filter({ hasText: 'Acceptance' }).waitFor();
-    assert.equal(await action('worker-continue').getAttribute('data-id'), current.handoffs[0].worker_id);
-    assert.equal(await page.locator('.bot-task-row.active').getAttribute('data-id'), task.task.id);
+    const detail = page.locator('.bot-worker-detail');
+    await detail.waitFor();
+    assert.equal(await detail.getAttribute('data-id'), current.handoffs[0].worker_id);
     await screenshot('handoff-result');
-    const resultDetails = await page.locator('.bot-modal').innerText();
-    assert.ok(resultDetails.includes('Sky') && resultDetails.includes(second.id.slice(-6)), 'missing handoff recipient');
+    const resultDetails = await detail.innerText();
+    assert.ok(resultDetails.includes('Sky'), 'missing handoff recipient');
     assert.ok(resultDetails.includes(task.task.title), 'missing root task');
-    await action('close-modal').click();
-    await action('close-bots').click();
+    await action('back-task').click();
+    assert.equal(await page.locator('.bot-task-detail').getAttribute('data-id'), task.task.id);
+    await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+    await recipient.waitFor();
     const internalMessages = () => page.locator('.message.user').filter({ hasText: '[BOT INTERNAL EVENT]' }).count();
     const observed = { initialRecipient, leaderPending, liveNotices: await internalMessages() };
     const countBeforeReads = groupCalls.length + nonStreamingCalls;
@@ -356,22 +356,24 @@ context_window=131072
     for (const name of ['Docs', 'Infra', 'Research']) {
       assert.equal((await query({ type: 'create', create: { name, workspace } })).type, 'bot');
     }
-    await quick.locator('.bot-show-all').filter({ hasText: '8' }).click();
+    await quick.locator('.bot-show-all').filter({ hasText: '6' }).waitFor();
+    await page.locator('#nav-bots').click();
     const directory = page.locator('#bot-directory');
     await directory.locator('input').fill('CHECK_RELEASE');
     assert.deepEqual(await directory.locator('.bot-quick-name').allTextContents(), ['研发组']);
     await page.keyboard.press('Escape');
     await directory.waitFor({ state: 'hidden' });
     assert.equal(await quick.locator('.bot-quick-row').count(), 6);
-    assert.equal(await quick.locator('.bot-quick-name').first().innerText(), '研发组');
+    assert.equal(await page.locator('#group-shortcuts .bot-quick-name').first().innerText(), '研发组');
     await page.locator('#bot-fold').click();
-    await quick.waitFor({ state: 'hidden' });
+    await page.locator('#bot-shortcuts').waitFor({ state: 'hidden' });
+    await page.locator('#group-shortcuts').waitFor();
     await page.locator('#bot-fold').click();
-    await quick.waitFor();
+    await page.locator('#bot-shortcuts').waitFor();
     record('Mixed shortcuts fold, pin and search eight real entries by role.');
     const sameName = (await query({ type: 'create', request_id: randomUUID(), create: { name: 'Sky', workspace } })).bot;
     assert.ok(sameName && sameName.id !== second.id);
-    await quick.locator('.bot-show-all').filter({ hasText: '9' }).waitFor();
+    await quick.locator('.bot-show-all').filter({ hasText: '7' }).waitFor();
     await page.locator('.bot-return').click();
     const duplicate = dialog.getByRole('checkbox', { name: new RegExp(sameName.id.slice(-6)) });
     await duplicate.check();
@@ -463,16 +465,20 @@ context_window=131072
       evidence.background = { stateWhileClosed: run?.state, outcome: run?.outcome };
       assert.equal(run?.state, 'completed');
       await launch();
+      const otherWorkspace = path.join(dir, 'other');
+      await mkdir(otherWorkspace);
+      await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, otherWorkspace);
+      await page.evaluate(async () => window.desktop.connectBotProject((await window.desktop.chooseFolder()).id));
       await page.locator('#nav-bots').click();
-      await view('automations');
-      await page.getByText('请在该 Bot 所属的工作区打开项目后再管理任务和自动化。').waitFor();
-      assert.equal(await action('new-rule').isDisabled(), true);
+      await page.locator('#bot-directory').getByText(bot.name, {exact: true}).waitFor();
+      assert.equal(await action('new-rule').count(), 0);
       assert.equal(await action('open-rule').count(), 0);
+      const directory = await query({type:'list'});
+      assert.equal(directory.bots.find(item => item.id === bot.id)?.accessible_here, false);
       await screenshot('restricted');
       record('D07 unrelated workspace cannot manage the automation');
-      await page.locator('#nav-bots').click();
+      await page.keyboard.press('Escape');
       await openProject();
-      await page.locator('#nav-bots').click();
       await view('automations');
       await page.locator('.bot-rule-main').filter({ hasText: 'Manual cancellation' }).click();
       const history = page.locator(`[data-bot-act="open-run"][data-id="${runId}"]`);
@@ -491,14 +497,15 @@ context_window=131072
       BrowserWindow.getAllWindows()[0].setSize(...bounds);
     }, [width, height]);
     await page.waitForFunction(width => window.innerWidth === width, width);
-    assert.equal(await page.locator('.bot-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+    assert.equal(await page.locator('.bot-page:visible,.bot-task-panel:visible').first().evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   }
+  await view('settings');
   await resize(1440, 900);
   if (!reconnect) {
     const before = Date.now();
     for (let i = 0; i < 6; i++) {
       await action('close-bots').click();
-      await page.locator('#nav-bots').click();
+      await view('settings');
       await page.locator('.bot-header-title').waitFor();
     }
     evidence.reopenMs = Date.now() - before;
@@ -506,7 +513,7 @@ context_window=131072
   }
   record('D01 created in the isolated workspace with explicit SOUL and model');
   await page.locator('.toast').waitFor({ state: 'hidden' });
-  if (!reconnect) await screenshot('overview');
+  if (!reconnect) await screenshot('editing');
   await page.evaluate(() => {
     window.botEvents = [];
     window.desktop.onEvent(frame => { if (frame.event === 'bots_changed') window.botEvents.push(frame.data.reason); });
@@ -525,6 +532,7 @@ context_window=131072
     fixtureServer.kill('SIGKILL');
     await stopped;
     await page.waitForFunction(() => window.botEvents.some(reason => ['disconnected', 'reconnected'].includes(reason)));
+    await screenshot('link-change');
     evidence.pause = JSON.parse((await external('pause')).stdout).lifecycle;
     assert.equal(evidence.pause, 'paused');
     const paused = Date.now();
@@ -585,6 +593,7 @@ context_window=131072
   await screenshot('tasks');
   await view('automations');
   await action('new-rule').click();
+  await page.locator('.bot-modal summary').click();
   assert.match(await page.locator('.bot-modal').innerText(), /在途请求/);
   await field('ruleName').fill('Release reminder');
   await field('rulePrompt').fill('Prepare a reminder.');
@@ -595,6 +604,22 @@ context_window=131072
   assert.equal(await field('ruleGrant').isChecked(), false);
   await field('ruleGrant').check();
   await field('ruleExternal').check();
+  const current = (await query({ type: 'get', bot_ref: bot.id })).bot;
+  const expanded = await query({
+    type: 'update', bot_ref: bot.id, expected_version: current.config_version,
+    update: { name: current.name, description: current.description, config: { ...current.config, permission_mode: 'assisted' } },
+  });
+  assert.ok(expanded.bot, expanded.message);
+  await page.locator('.bot-modal').filter({ hasText: '替我审批' }).waitFor();
+  assert.equal(await field('ruleGrant').isChecked(), false, 'A prior grant cannot cover expanded Bot permissions');
+  assert.equal(await field('ruleExternal').isChecked(), false);
+  assert.match(await page.locator('.bot-modal [role=alert]').innerText(), /原授权已清除/);
+  assert.equal(await field('ruleName').inputValue(), 'Release reminder');
+  assert.equal(await field('rulePrompt').inputValue(), 'Prepare a reminder.');
+  assert.equal(await field('ruleTokens').inputValue(), '32000');
+  await field('ruleGrant').check();
+  await field('ruleExternal').check();
+  record('D04 a concurrent permission change cleared both grants and kept the schedule draft');
   await action('create-rule').click();
   await action('edit-rule').waitFor();
   const rule = (await query({ type: 'automation_list', bot_ref: bot.id })).automations[0];
@@ -612,17 +637,13 @@ context_window=131072
   assert.equal(regranted.enabled, false);
   assert.ok(regranted.version > rule.version + 1);
   record('D04 explicitly reissued grant at the selected rule version without enabling the schedule');
-  await action('view-needs').click();
+  await page.locator('#nav-needs').click();
+  await page.locator('.bot-pane').waitFor();
   await screenshot('needs');
-  await action('select-bot').click();
-  await action('chat-bot').click();
-  await page.locator('.bot-return').waitFor();
-  await page.locator('.bot-return').click();
-  await page.locator('.bot-header-title').waitFor();
+  await action('close-bots').click();
+  await page.locator('#bot-history').click();
   await action('open-session').click();
   await page.locator('.bot-return').waitFor();
-  await page.locator('.bot-return').click();
-  await page.locator('.bot-header-title').waitFor();
   assert.equal((await query({ type: 'list' })).bots[0].sessions.length, 1);
   record('D01 opened and revisited the same real Bot chat without submitting a message');
   await page.locator('#nav-automation').click();
@@ -643,7 +664,7 @@ context_window=131072
   await field('name').waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await screenshot('settings-dark-narrow');
-  record('D08 overview at 1440x900, tasks at 1024x768 and settings at 860x680 fit the viewport');
+  record('D08 editor at 1440x900, tasks at 1024x768 and settings at 860x680 fit the viewport');
   evidence.eventCount = await page.evaluate(() => window.botEvents.length);
   assert.ok(evidence.eventCount < 25, 'Snapshot reads must not cause a feedback loop.');
   await view('tasks');
@@ -658,9 +679,10 @@ context_window=131072
   const rows = page.locator('.bot-task-row');
   await rows.last().scrollIntoViewIfNeeded();
   await rows.last().click();
-  await page.locator('.bot-detail-head').filter({ hasText: 'Review docs' }).waitFor();
-  assert.equal(await page.locator('.bot-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  await page.locator('.bot-task-detail').filter({ hasText: 'Review docs' }).waitFor();
+  assert.equal(await page.locator('.bot-page:visible,.bot-task-panel:visible').first().evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
   await screenshot('long-list');
+  await action('task-list').click();
   await field('search').fill('Documentation review 21 ');
   await page.waitForFunction(() => document.querySelectorAll('.bot-task-row').length === 1);
   assert.ok((await rows.first().textContent()).includes('Documentation review 21'));

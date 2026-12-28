@@ -35,10 +35,12 @@ try {
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, {timeout:10000}).catch(async error => { console.error('TERMINAL STATUS', await page.locator('.terminal-status').innerText()); throw error; });
   const input = page.locator('.xterm-helper-textarea');
   await input.focus();
-  await page.keyboard.type("printf 'TERMINAL_REAL_%s\\n' OK; pwd; echo $$"); await page.keyboard.press('Enter');
+  await page.keyboard.type("printf 'TERMINAL_REAL_%s\\n' OK; printf 'CWD_BEGIN%sCWD_END\\n' \"$(pwd)\"; echo $$"); await page.keyboard.press('Enter');
   const content = () => page.locator('.xterm-rows').innerText();
   await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent.includes('TERMINAL_REAL_OK'));
-  assert.ok((await content()).includes(await realpath(workspace)));
+  // innerText inserts newlines at xterm's soft wraps on long temporary paths.
+  const cwd = await realpath(workspace);
+  await page.waitForFunction(path => document.querySelector('.xterm-rows')?.textContent.includes('CWD_BEGIN' + path + 'CWD_END'), cwd);
   const terminalId = await page.locator('.terminal-view').getAttribute('data-terminal-id');
   terminalParams={session_id:id,terminal_id:terminalId};
   await input.focus();

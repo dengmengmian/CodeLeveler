@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
 
-const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' });
+const browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: process.env.CHROME_CHANNEL || 'chrome' });
 try {
   const page = await browser.newPage({ viewport: { width: 920, height: 690 } });
   const errors = [];
@@ -11,16 +11,28 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    if (!file) return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><link rel="stylesheet" href="styles.css"><div class="bot-entry" id="entry-page"></div>' });
-    if (!['styles.css', 'bots.mjs', 'ui.mjs', 'icons.mjs'].includes(file)) return route.abort();
+    if (file === 'packages/conversation-presentation/conversation.mjs') {
+      return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../../' + file, import.meta.url)) });
+    }
+    if (!file) return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><link rel="stylesheet" href="styles.css"><div class="bot-entry" id="entry-page"></div><aside id="rightbar"></aside>' });
+    if (file !== 'styles.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
     await route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await readFile(new URL('../src/' + file, import.meta.url)) });
   });
   await page.goto('http://localhost/');
   await page.evaluate(async () => {
     const { createBotsPage } = await import('./bots.mjs');
-    const bot = { id: 'a', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: { workspace: '/workspace', permission_mode: 'full_access' } };
+    const { createBotTasks } = await import('./bot-tasks.mjs');
+    const task = {
+      id: 't', bot_id: 'a', title: 'Check report', state: 'waiting', version: 4, pending: [], acceptance: [], workspace: '/workspace',
+      workers: [{ title: 'Writer', id: 'w', task_id: 't', bot_id: 'a', attempt: 1, controlled_by: 'bot',
+        state: 'completed', workspace: { kind: 'worktree', state: 'ready', path: '/work' }, session_id: 'worker',
+        result: { attempt: 1, worker_id: 'w', task_id: 't', modified_files: ['test.md'] } }],
+    };
+    const bot = { id: 'a', description: '', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: { workspace: '/workspace', permission_mode: 'full_access' } };
     const other = { ...bot, id: 'b', name: 'Bravo', config: { workspace: '/other' }, pending: [{ state: 'pending', session_id: 'approval', kind: 'approval' }] };
     const api = {
+      async listModels() { return { models: [], bot_tools: [] }; },
+      async skillCatalog() { return { skills: [] }; },
       async scanSecrets(value) { return { findings: value === 'blocked test draft' ? [{}] : [] }; },
       onEvent(handler) { window.eventHandler = handler; return () => { window.eventHandler = null; }; },
       async botsSubscribe() { window.subscribed = true; return { subscribed: true }; },
@@ -40,7 +52,10 @@ try {
           return { run: { id: 'run', automation_id: 'r', state: 'waiting_workers', session_id: 'run-session' } };
         }
         if (request.type === 'get') return { bot };
-        if (request.type === 'task_list') return { tasks: [{ id: 't', title: 'Check report', state: 'waiting', version: 4, workers: [{ title: 'Writer', id: 'w', state: 'completed', workspace: { kind: 'worktree', path: '/work' }, session_id: 'worker', result: { modified_files: ['test.md'] } }] }] };
+        if (request.type === 'update') return { type: 'error', code: 'conflict', current_version: bot.config_version };
+        if (request.type === 'set_soul') return { bot };
+        if (request.type === 'task_list') return { tasks: request.bot_ref === 'a' ? [task] : [] };
+        if (request.type === 'task_get' || request.type === 'task_create') return { task };
         if (request.type === 'automation_list') return { automations: [{ id: 'r', name: 'report', version: 2, trigger: { kind: 'schedule', trigger: { kind: 'daily', time: '08:30' } }, budget: { max_model_requests: 40, max_duration_secs: 900, max_model_tokens: 1500000 }, prompt: 'Create report', enabled: true, state: 'needs_grant', grant_valid: false }] };
         if (request.type === 'automation_runs') return { runs: [] };
         return {};
@@ -49,21 +64,32 @@ try {
     bot.sessions = [{ session_id: 'run-session', title: '[automation-run:brun_ec2bddf2-df0c-4cec-' }];
     window.bot = bot;
     window.sent = [];
-    window.app = createBotsPage({ api, locale: () => 'en', openSession(...args) { window.opened = args; } });
-    await window.app.open(document.querySelector('#entry-page'));
+    const rightbar = document.querySelector('#rightbar');
+    const context = { api, locale: () => 'en', source: () => 'fixture', isGroupSession: () => false,
+      folder: () => ({ id: 'project' }), workspace: () => '/workspace', session: () => 'home',
+      openSession(...args) { window.opened = args; }, persist() {},
+      openTab(kind, tab) { rightbar.replaceChildren(tasks.view(tab)); },
+      openTasks(route) { tasks.open(route); },
+    };
+    const tasks = createBotTasks(context);
+    tasks.sync({ sessionId: 'home', bots: [bot, other] });
+    window.app = createBotsPage(context);
+    window.openPage = view => window.app.open(document.querySelector('#entry-page'), { view, selectedBot: 'a' });
+    await window.openPage('history');
   });
   const action = name => page.locator(`[data-bot-act="${name}"]`).first();
   const field = name => page.locator(`[data-bot-field="${name}"]`);
   const view = name => page.locator(`[data-bot-act="view"][data-view="${name}"]`).click();
   const request = type => page.evaluate(type => window.sent.filter(r => r.type === type).at(-1), type);
-  const runTitle = await page.locator('.bot-card [data-bot-act="open-session"] strong').textContent();
+  const runTitle = await page.locator('.bot-row[data-bot-act="open-session"] strong').textContent();
   // Opening a tab while the selected Bot is still loading must win over that older snapshot.
-  await page.evaluate(() => { window.defer = true; });
-  await action('select-bot').click();
+  await page.evaluate(() => { window.defer = true; window.stale = window.app.refresh(); });
+  await page.waitForFunction(() => window.release);
   await view('tasks');
   await page.locator('.bot-task-row').filter({ hasText: 'Check report' }).waitFor();
-  await page.evaluate(() => window.release());
-  assert.equal(await page.locator('.bot-tab.active').getAttribute('data-view'), 'tasks');
+  await page.evaluate(() => { window.release(); return window.stale; });
+  assert.equal(await page.locator('#rightbar .bot-task-row').count(), 1);
+  await page.evaluate(() => document.querySelector('#rightbar').replaceChildren());
   await view('automations');
   assert.match(await page.locator('.bot-detail').innerText(), /08:30/);
   await action('rule-grant').click();
@@ -77,6 +103,7 @@ try {
   await field('ruleKind').selectOption('weekly');
   await field('ruleWeekdays').fill('mon,fri');
   await field('ruleValue').fill('09:45');
+  await page.locator('details:has([data-bot-field="ruleTokens"]) > summary').click();
   await field('ruleTokens').fill('45000');
   await field('ruleGrant').check();
   await field('ruleExternal').check();
@@ -103,7 +130,7 @@ try {
   assert.equal(await page.evaluate(() => window.opened[2].view.runId), 'run');
   await action('close-modal').click();
   await view('settings');
-  assert.equal(await field('permission').inputValue(), 'full_access');
+  assert.equal(await action('bot-permission').textContent(), 'Full');
   await field('name').fill('My draft');
   await page.evaluate(() => { window.bot.config_version++; window.bot.name = 'Latest'; window.eventHandler({ event: 'bots_changed', data: { reason: 'changed' } }); });
   await page.getByText('Latest', { exact: true }).first().waitFor();
@@ -119,8 +146,9 @@ try {
   assert.equal((await request('set_soul')).expected_version, 2);
   await view('tasks');
   await field('search').fill('unknown project');
-  assert.equal(await action('open-worker').count(), 0);
+  assert.equal(await action('open-task').count(), 0);
   await field('search').fill('Writer');
+  await action('open-task').click();
   await action('open-worker').click();
   await page.locator('[data-file="test.md"]').click();
   const [worker, root, route] = await page.evaluate(() => window.opened);
@@ -130,13 +158,19 @@ try {
   assert.equal(route.workerFile, 'test.md');
   assert.equal(route.diff, true);
   assert.equal(runTitle, 'Automation run');
-  await action('close-modal').click();
+  assert.equal(route.view.returnSession, 'home');
+  assert.equal(route.view.returnWorkspace, '/workspace');
+  await action('back-task').click();
+  await action('task-list').click();
   await action('new-task').click();
   await field('taskTitle').fill('Check');
   await field('taskFiles').fill('report.md');
   await action('create-task').click();
   assert.equal((await request('task_create')).create.acceptance[0].check.kind, 'workspace_file');
-  await action('view-needs').click();
+  await page.evaluate(() => {
+    document.querySelector('#rightbar').replaceChildren();
+    return window.openPage('needs');
+  });
   await action('open-session').click();
   assert.deepEqual(await page.evaluate(() => window.opened.slice(0, 2)), ['approval', '/other']);
   await page.evaluate(() => {
@@ -154,6 +188,7 @@ try {
     window.eventHandler({ event: 'bots_changed', data: { reason: 'reconnected' } });
   });
   await page.locator('.bot-error').waitFor({ state: 'hidden' });
+  await page.evaluate(() => window.openPage('history'));
   await page.evaluate(async () => {
     window.defer = true;
     const stale = window.app.refresh();
