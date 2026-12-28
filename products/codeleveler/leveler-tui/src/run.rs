@@ -215,6 +215,10 @@ pub async fn run_with_bot_tools(
     }
 
     let mut events = client.subscribe_session(&state.session_id);
+    let mut session_drafts: std::collections::HashMap<
+        SessionId,
+        (crate::composer::Composer, Vec<leveler_client_protocol::AttachmentRef>),
+    > = std::collections::HashMap::new();
     // Subscribe first so events that arrive during the snapshot can still be
     // applied. A failed read cannot establish an empty session or crash window.
     let snapshot = client.snapshot(&state.session_id).await.map_err(|error| {
@@ -439,6 +443,48 @@ pub async fn run_with_bot_tools(
                         if let RuntimeEvent::SessionOpened { session } = &event
                             && session.id != state.session_id
                         {
+                            // Stash the unsent draft (text, cursor, edit state,
+                            // attachments) under its owning Session. Switching
+                            // context never copies a draft or attachment into
+                            // another project's composer.
+                            let previous = state.session_id.clone();
+                            let previous_text = state.composer.canonical_text();
+                            if !previous_text.trim().is_empty()
+                                || !state.pending_attachments.is_empty()
+                            {
+                                session_drafts.insert(
+                                    previous.clone(),
+                                    (
+                                        state.composer.clone(),
+                                        state.pending_attachments.clone(),
+                                    ),
+                                );
+                                if let Some(base) = state.draft_path() {
+                                    persist_draft(
+                                        &session_draft_path(base, &previous),
+                                        &previous_text,
+                                    );
+                                }
+                            } else {
+                                session_drafts.remove(&previous);
+                                if let Some(base) = state.draft_path() {
+                                    let _ = std::fs::remove_file(session_draft_path(
+                                        base, &previous,
+                                    ));
+                                }
+                            }
+                            if let Some((composer, attachments)) =
+                                session_drafts.remove(&session.id)
+                            {
+                                state.composer = composer;
+                                state.pending_attachments = attachments;
+                            } else {
+                                let restored = state.draft_path().and_then(|base| {
+                                    load_persisted_draft(&session_draft_path(base, &session.id))
+                                });
+                                state.composer.replace(restored.unwrap_or_default());
+                                state.pending_attachments.clear();
+                            }
                             events = client.subscribe_session(&session.id);
                             events_open = true;
                         }
@@ -700,9 +746,14 @@ pub async fn run_with_bot_tools(
     }
 
     crate::pending_steer::restore_draft(&mut state);
-    // Persist (or clear) the composer draft for next launch (spec §24).
+    // Persist (or clear) the composer draft for next launch (spec §24), and
+    // keep the owning Session's per-session copy in step with the live draft.
     if let Some(path) = state.draft_path() {
         persist_draft(path, &state.composer.canonical_text());
+        persist_draft(
+            &session_draft_path(path, &state.session_id),
+            &state.composer.canonical_text(),
+        );
     }
     // Persist the input history (last HISTORY_CAP entries) for ↑ recall. The
     // same rule applies: every detected candidate is masked, so recall cannot
@@ -2156,6 +2207,24 @@ fn mask_sensitive_values(text: &str) -> String {
         );
     }
     out
+}
+
+/// Per-Session draft file beside the legacy single draft file. Session IDs are
+/// UUID-like; any path separator or other non-identifier character is folded
+/// to `_` so the path can never escape the state directory.
+fn session_draft_path(base: &std::path::Path, session_id: &SessionId) -> std::path::PathBuf {
+    let safe: String = session_id
+        .as_str()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    base.with_file_name(format!("draft-{safe}.txt"))
 }
 
 /// Read a draft only when it holds no undecided candidate. An unsafe file is

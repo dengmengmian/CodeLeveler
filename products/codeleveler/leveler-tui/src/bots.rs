@@ -41,6 +41,34 @@ mod form;
 pub use form::BotForm;
 pub(crate) use form::{insert_text, permission_label};
 
+#[derive(Debug, Clone)]
+pub enum PlacementChoice {
+    FollowContext,
+    NoProject,
+    Project(String),
+    EnterPath,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectPicker {
+    pub choices: Vec<PlacementChoice>,
+    pub selected: usize,
+    /// `Some` while editing a manual directory path.
+    pub input: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ConversationChoice {
+    NewContext,
+    Existing { id: String, label: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct ConversationPicker {
+    pub choices: Vec<ConversationChoice>,
+    pub selected: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct BotsState {
     pub list: Vec<BotView>,
@@ -62,6 +90,8 @@ pub struct BotsState {
     /// Application-level placement override chosen with `/bot project ...`.
     /// `None` follows the current session context (repository or projectless).
     pub placement: Option<BotSessionPlacement>,
+    pub project_picker: Option<ProjectPicker>,
+    pub conversation_picker: Option<ConversationPicker>,
     /// GroupConversation selected with `/bot conversation <id>`; `None` lets
     /// `GroupOpen` resolve a new/default conversation in the current context.
     pub conversation: Option<String>,
@@ -684,7 +714,193 @@ pub fn back(state: &mut AppState) {
     state.screen_scroll = 0;
 }
 
+fn open_project_picker(state: &mut AppState) {
+    let mut choices = vec![PlacementChoice::FollowContext, PlacementChoice::NoProject];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut add = |path: Option<&str>, choices: &mut Vec<PlacementChoice>| {
+        if let Some(path) = path.map(str::trim).filter(|path| !path.is_empty())
+            && seen.insert(path.to_owned())
+        {
+            choices.push(PlacementChoice::Project(path.to_owned()));
+        }
+    };
+    add(state.repository.as_deref(), &mut choices);
+    for bot in &state.bots.list {
+        add(bot.config.default_workspace.as_deref(), &mut choices);
+        for session in &bot.sessions {
+            if session.workspace_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project {
+                add(session.workspace.as_deref(), &mut choices);
+            }
+        }
+    }
+    choices.push(PlacementChoice::EnterPath);
+    state.bots.project_picker = Some(ProjectPicker { choices, selected: 0, input: None });
+}
+
+fn handle_project_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    let Some(mut picker) = state.bots.project_picker.take() else {
+        return Vec::new();
+    };
+    if let Some(input) = picker.input.as_mut() {
+        match key.code {
+            KeyCode::Esc => {
+                picker.input = None;
+            }
+            KeyCode::Enter => {
+                let value = input.trim().to_owned();
+                match std::fs::canonicalize(&value) {
+                    Ok(path) if path.is_dir() => {
+                        state.bots.placement = Some(BotSessionPlacement::Project {
+                            path: path.to_string_lossy().into_owned(),
+                        });
+                        state.bots.conversation = None;
+                        state.bots.notice = Some(
+                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ")
+                                .to_owned()
+                                + &path.to_string_lossy(),
+                        );
+                        return Vec::new();
+                    }
+                    _ => {
+                        state.notification = Some(Notification {
+                            level: leveler_client_protocol::NotificationLevel::Warning,
+                            message: tr(state, "Project directory is unavailable", "项目目录不可用")
+                                .to_owned(),
+                        });
+                        picker.input = None;
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(ch) => input.push(ch),
+            _ => {}
+        }
+        state.bots.project_picker = Some(picker);
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {}
+        KeyCode::Up | KeyCode::Char('k') => {
+            picker.selected = picker.selected.saturating_sub(1);
+            state.bots.project_picker = Some(picker);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if picker.selected + 1 < picker.choices.len() {
+                picker.selected += 1;
+            }
+            state.bots.project_picker = Some(picker);
+        }
+        KeyCode::Enter => {
+            if let Some(choice) = picker.choices.get(picker.selected).cloned() {
+                match choice {
+                    PlacementChoice::FollowContext => {
+                        state.bots.placement = None;
+                        state.bots.conversation = None;
+                        state.bots.notice = Some(
+                            tr(
+                                state,
+                                "Bot placement follows the current session context",
+                                "Bot 执行位置跟随当前会话上下文",
+                            )
+                            .to_owned(),
+                        );
+                    }
+                    PlacementChoice::NoProject => {
+                        state.bots.placement = Some(BotSessionPlacement::Projectless);
+                        state.bots.conversation = None;
+                        state.bots.notice = Some(
+                            tr(state, "Bot placement: No project", "Bot 执行位置：无项目").to_owned(),
+                        );
+                    }
+                    PlacementChoice::Project(path) => {
+                        state.bots.placement = Some(BotSessionPlacement::Project { path: path.clone() });
+                        state.bots.conversation = None;
+                        state.bots.notice = Some(
+                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ").to_owned() + &path,
+                        );
+                    }
+                    PlacementChoice::EnterPath => {
+                        picker.input = Some(String::new());
+                        state.bots.project_picker = Some(picker);
+                    }
+                }
+            }
+        }
+        _ => state.bots.project_picker = Some(picker),
+    }
+    Vec::new()
+}
+
+fn open_conversation_picker(state: &mut AppState) -> Vec<Effect> {
+    let Some(group) = state.bots.selected_group().cloned() else {
+        return Vec::new();
+    };
+    let mut choices = vec![ConversationChoice::NewContext];
+    for conversation in &group.conversations {
+        let scope = match (&conversation.workspace, conversation.workspace_kind) {
+            (Some(path), _) => path.clone(),
+            (None, leveler_client_protocol::bot::BotWorkspaceKind::Managed) => {
+                tr(state, "Session folder", "会话目录").to_owned()
+            }
+            _ => tr(state, "No project", "无项目").to_owned(),
+        };
+        choices.push(ConversationChoice::Existing {
+            id: conversation.id.clone(),
+            label: format!("{} · {scope}", conversation.id),
+        });
+    }
+    state.bots.conversation_picker = Some(ConversationPicker { choices, selected: 0 });
+    Vec::new()
+}
+
+fn handle_conversation_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    let Some(mut picker) = state.bots.conversation_picker.take() else {
+        return Vec::new();
+    };
+    match key.code {
+        KeyCode::Esc => Vec::new(),
+        KeyCode::Up | KeyCode::Char('k') => {
+            picker.selected = picker.selected.saturating_sub(1);
+            state.bots.conversation_picker = Some(picker);
+            Vec::new()
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if picker.selected + 1 < picker.choices.len() {
+                picker.selected += 1;
+            }
+            state.bots.conversation_picker = Some(picker);
+            Vec::new()
+        }
+        KeyCode::Enter => {
+            match picker.choices.get(picker.selected).cloned() {
+                Some(ConversationChoice::NewContext) => state.bots.conversation = None,
+                Some(ConversationChoice::Existing { id, .. }) => {
+                    state.bots.conversation = Some(id);
+                }
+                None => {}
+            }
+            group::handle_key(
+                state,
+                &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            )
+            .unwrap_or_default()
+        }
+        _ => {
+            state.bots.conversation_picker = Some(picker);
+            Vec::new()
+        }
+    }
+}
+
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    if state.bots.project_picker.is_some() {
+        return handle_project_picker_key(state, key);
+    }
+    if state.bots.conversation_picker.is_some() {
+        return handle_conversation_picker_key(state, key);
+    }
     if state.bots.groups.dialog.is_some() {
         return group::handle_dialog(state, key);
     }
@@ -843,6 +1059,17 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             });
             vec![Effect::OpenExternalEditor { text: bot.soul }]
         }
+        KeyCode::Char('P') => {
+            open_project_picker(state);
+            Vec::new()
+        }
+        KeyCode::Char('C') => {
+            if state.bots.selected_group().is_some() {
+                open_conversation_picker(state)
+            } else {
+                Vec::new()
+            }
+        }
         KeyCode::Char('p') => {
             let Some(bot) = state.bots.selected_bot().cloned() else {
                 return Vec::new();
@@ -934,8 +1161,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         status: crate::secondary::main_status_spans(state, area.width as usize),
         hint: tr(
             state,
-            "↑↓ select · Enter chat · ! Needs You · A automations · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
-            "↑↓ 选择 · Enter 对话 · ! 待处理 · A 自动化 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
+            "↑↓ select · Enter chat · P project · C conversation · ! Needs You · A automations · t Tasks · w Workers · n new chat · o open session · c new Bot · e edit · s SOUL · p pause/resume · a archive · d delete · r refresh · Esc back",
+            "↑↓ 选择 · Enter 对话 · P 项目 · C 群聊会话 · ! 待处理 · A 自动化 · t 任务 · w Workers · n 新会话 · o 打开选中会话 · c 新建 Bot · e 编辑 · s 编辑 SOUL · p 暂停/恢复 · a 归档 · d 删除 · r 刷新 · Esc 返回",
         ),
     };
     let layout = crate::secondary::page_layout(state, area, 0);
@@ -951,6 +1178,14 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     }
     if state.bots.group_dialog() {
         group::render_dialog(frame, body, state);
+        return;
+    }
+    if state.bots.project_picker.is_some() {
+        render_project_picker(frame, body, state);
+        return;
+    }
+    if state.bots.conversation_picker.is_some() {
+        render_conversation_picker(frame, body, state);
         return;
     }
     if let Some(id) = &state.bots.confirm_delete {
@@ -1010,6 +1245,85 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .split(body);
     render_list(frame, columns[0], state, &theme);
     render_detail(frame, columns[2], state, &theme);
+}
+
+fn render_project_picker(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let theme = state.theme.clone();
+    let Some(picker) = state.bots.project_picker.as_ref() else {
+        return;
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        tr(state, "Choose Bot execution context", "选择 Bot 执行位置"),
+        Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD),
+    ))];
+    if let Some(input) = &picker.input {
+        lines.push(Line::from(format!(
+            "{} {input}_",
+            tr(state, "Project directory:", "项目目录：")
+        )));
+        lines.push(Line::from(tr(state, "Enter confirm · Esc cancel", "Enter 确认 · Esc 取消")));
+    } else {
+        for (index, choice) in picker.choices.iter().enumerate() {
+            let label = match choice {
+                PlacementChoice::FollowContext => {
+                    tr(state, "Follow current session context", "跟随当前会话上下文").to_owned()
+                }
+                PlacementChoice::NoProject => tr(state, "No project", "无项目").to_owned(),
+                PlacementChoice::Project(path) => path.clone(),
+                PlacementChoice::EnterPath => {
+                    tr(state, "Enter another project path…", "输入其他项目路径…").to_owned()
+                }
+            };
+            let marker = if index == picker.selected { "› " } else { "  " };
+            let style = if index == picker.selected {
+                Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
+        }
+        lines.push(Line::from(tr(
+            state,
+            "↑↓ choose · Enter apply · Esc cancel",
+            "↑↓ 选择 · Enter 应用 · Esc 取消",
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+}
+
+fn render_conversation_picker(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let theme = state.theme.clone();
+    let Some(picker) = state.bots.conversation_picker.as_ref() else {
+        return;
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        tr(state, "Choose Group conversation", "选择群聊会话"),
+        Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD),
+    ))];
+    for (index, choice) in picker.choices.iter().enumerate() {
+        let label = match choice {
+            ConversationChoice::NewContext => tr(
+                state,
+                "New conversation in the chosen project context",
+                "在选择的项目上下文中新建群聊",
+            )
+            .to_owned(),
+            ConversationChoice::Existing { label, .. } => label.clone(),
+        };
+        let marker = if index == picker.selected { "› " } else { "  " };
+        let style = if index == picker.selected {
+            Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
+    }
+    lines.push(Line::from(tr(
+        state,
+        "↑↓ choose · Enter open · Esc cancel",
+        "↑↓ 选择 · Enter 打开 · Esc 取消",
+    )));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
 }
 
 fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crate::theme::Theme) {

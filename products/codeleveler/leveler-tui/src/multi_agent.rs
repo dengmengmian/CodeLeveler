@@ -2071,7 +2071,7 @@ pub fn roster_rows(
                 if child.nickname.trim().is_empty() {
                     role
                 } else {
-                    format!("{role} · {}", child.nickname.trim().to_string())
+                    format!("{role} · {}", child.nickname.trim())
                 }
             },
             narrow_label: display_role_short(&child.role, t),

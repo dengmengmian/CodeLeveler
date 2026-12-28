@@ -729,6 +729,104 @@ fn mixed_group(state: &mut AppState) -> leveler_client_protocol::bot::BotGroup {
 }
 
 #[test]
+fn project_picker_lists_known_contexts_and_sets_placement_without_internal_ids() {
+    let mut state = fresh_state();
+    state.repository = Some("/tmp/current-project".into());
+    let bot = bot_view(
+        "alpha",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    refresh_list(&mut state, vec![bot]);
+    press(&mut state, KeyCode::Char('P'));
+    let picker = state.bots.project_picker.as_ref().expect("project picker");
+    assert!(matches!(picker.choices[0], leveler_tui::bots::PlacementChoice::FollowContext));
+    assert!(picker.choices.iter().any(|choice| matches!(
+        choice,
+        leveler_tui::bots::PlacementChoice::NoProject
+    )));
+    let mut found_bot_project: Option<usize> = None;
+    let mut found_current = false;
+    let mut enter_path = None;
+    for (index, choice) in picker.choices.iter().enumerate() {
+        match choice {
+            leveler_tui::bots::PlacementChoice::Project(path) if path == "/tmp/workspace-a" => {
+                found_bot_project = Some(index);
+            }
+            leveler_tui::bots::PlacementChoice::Project(path) if path == "/tmp/current-project" => {
+                found_current = true;
+            }
+            leveler_tui::bots::PlacementChoice::EnterPath => enter_path = Some(index),
+            _ => {}
+        }
+    }
+    assert!(found_current, "current project is offered");
+    let index = found_bot_project.expect("Bot default project is offered");
+    state.bots.project_picker.as_mut().unwrap().selected = index;
+    press(&mut state, KeyCode::Enter);
+    assert!(state.bots.project_picker.is_none());
+    assert!(matches!(
+        state.bots.placement.as_ref(),
+        Some(leveler_client_protocol::bot::BotSessionPlacement::Project { path }) if path == "/tmp/workspace-a"
+    ));
+    // Reopen and use the explicit path input without embedding ids.
+    press(&mut state, KeyCode::Char('P'));
+    let enter_index = {
+        let picker = state.bots.project_picker.as_ref().unwrap();
+        picker
+            .choices
+            .iter()
+            .position(|choice| matches!(choice, leveler_tui::bots::PlacementChoice::EnterPath))
+            .expect("manual path choice")
+    };
+    state.bots.project_picker.as_mut().unwrap().selected = enter_index;
+    press(&mut state, KeyCode::Enter);
+    for ch in "/tmp".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    press(&mut state, KeyCode::Enter);
+    assert!(state.bots.project_picker.is_none());
+    assert!(matches!(
+        state.bots.placement.as_ref(),
+        Some(leveler_client_protocol::bot::BotSessionPlacement::Project { path }) if path.ends_with("/tmp")
+    ));
+    let _ = enter_path;
+    // Follow current context clears the override.
+    press(&mut state, KeyCode::Char('P'));
+    state.bots.project_picker.as_mut().unwrap().selected = 0;
+    press(&mut state, KeyCode::Enter);
+    assert!(state.bots.placement.is_none());
+}
+
+#[test]
+fn conversation_picker_opens_selected_group_conversation_explicitly() {
+    let mut state = fresh_state();
+    mixed_group(&mut state);
+    state.bots.conversation_picker = Some(leveler_tui::bots::ConversationPicker {
+        choices: vec![
+            leveler_tui::bots::ConversationChoice::NewContext,
+            leveler_tui::bots::ConversationChoice::Existing {
+                id: "conv-project-a".into(),
+                label: "conv-project-a · /tmp/workspace-a".into(),
+            },
+        ],
+        selected: 1,
+    });
+    let effects = press(&mut state, KeyCode::Enter);
+    assert!(state.bots.conversation_picker.is_none());
+    assert_eq!(state.bots.conversation.as_deref(), Some("conv-project-a"));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Send(ClientCommand::ManageBots { request, .. })
+            if matches!(request.as_ref(), BotRequest::GroupOpen {
+                conversation_id: Some(id), placement: None, ..
+            } if id == "conv-project-a")
+    )), "{effects:?}");
+}
+
+#[test]
 fn mixed_row_opens_only_selected_recipient_and_never_falls_back_to_private_chat() {
     for valid in [false, true] {
         let mut state = fresh_state();
