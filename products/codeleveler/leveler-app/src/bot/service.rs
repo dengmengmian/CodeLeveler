@@ -404,7 +404,7 @@ impl Application {
     pub(crate) async fn group_brief(
         &self,
         bot: &BotRuntimeContext,
-        registry: &leveler_tools::ToolRegistry,
+        registered_tools: &[String],
     ) -> Result<(Option<String>, Option<super::groups::GroupRoute>), AppError> {
         let Some(group) = &bot.group else {
             return Ok((None, None));
@@ -434,7 +434,9 @@ impl Application {
         let (roster, route) = self
             .bot_store()
             .map_err(|e| AppError::Bot(e.to_string()))?
-            .group_roster(group, record, |name| registry.get(name).is_some())
+            .group_roster(group, record, |name| {
+                registered_tools.iter().any(|tool| tool == name)
+            })
             .map_err(|e| AppError::Bot(e.to_string()))?;
         let guidance = if route.is_some() {
             "To delegate, pick an eligible ID by responsibility and permitted tools; call worker_create with group_member_id on a task bound to this session (the member's own authorized tools are bounded by the stricter permission mode). Pass required_tools for needed capabilities so impossible Workers fail before launch. Supply base_ref for committed changes. Isolated Worker edits stay in the Worker workspace: either deliver declared settlement-verified files with `worker_deliver`, or use Worker-scoped `deliverable_file`/`worker_completed`/`verification_passed` acceptance and cite `worker` + `file` evidence. Roster and recent public messages are included below; verify results before accepting work, and ask if the recipient is unclear."

@@ -2731,7 +2731,15 @@ impl Application {
         session_scope: Option<&str>,
         recall_query: Option<&str>,
         bot_context: Option<&crate::bot::policy::BotRuntimeContext>,
-    ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
+    ) -> Result<
+        (
+            CapabilityPacks,
+            ToolContext,
+            leveler_tools::ToolRegistry,
+            Vec<String>,
+        ),
+        AppError,
+    > {
         if let Some(bot) = bot_context
             && self.layout.primary_workspace().is_none()
         {
@@ -2966,10 +2974,17 @@ impl Application {
                 leveler_core::SessionId::new(scope.to_string()),
             )));
         }
-        let registry = if let Some(bot) = bot_context {
-            registry.filtered_subset(|name| {
-                crate::bot::policy::tool_in_scope(name, &bot.effective_config)
-            })
+        let (registry, registered_tools) = if let Some(bot) = bot_context {
+            // The Bot's own turn registry is narrowed to its allowlist, while
+            // the group roster needs the runtime's mechanically available tool
+            // set to project each member's effective tools honestly.
+            let available = registry.names();
+            (
+                registry.filtered_subset(|name| {
+                    crate::bot::policy::tool_in_scope(name, &bot.effective_config)
+                }),
+                available,
+            )
         } else if self.layout.primary_workspace().is_none() {
             let mut subset = registry.workspace_independent_subset();
             if managed_workspace {
@@ -2979,11 +2994,11 @@ impl Application {
                     }
                 }
             }
-            subset
+            (subset, Vec::new())
         } else {
-            registry
+            (registry, Vec::new())
         };
-        Ok((available_packs, tool_context, registry))
+        Ok((available_packs, tool_context, registry, registered_tools))
     }
 
     /// The observe-only tool surface a `/btw` side question may use.
@@ -3014,7 +3029,7 @@ impl Application {
             }
             None => None,
         };
-        let (_available, tool_context, registry) = self
+        let (_available, tool_context, registry, _registered) = self
             .compose_tool_surface(
                 &snapshot,
                 model,
@@ -3246,7 +3261,7 @@ impl Application {
         // servers and tool policy all come from this snapshot, so a reload in
         // the middle of the turn cannot mix two configurations.
         let snapshot = self.config.snapshot();
-        let (available_packs, mut tool_context, mut registry) = self
+        let (available_packs, mut tool_context, mut registry, registered_tools) = self
             .compose_tool_surface(
                 &snapshot,
                 model,
@@ -3279,7 +3294,7 @@ impl Application {
         }
         // Resolve the roster and tool targets from the same turn snapshot.
         let (group_context, group_route) = match &bot_context {
-            Some(bot) if bot.group.is_some() => self.group_brief(bot, &registry).await?,
+            Some(bot) if bot.group.is_some() => self.group_brief(bot, &registered_tools).await?,
             _ => (None, None),
         };
         // Bot business task/worker tools are host-domain adapters over the
@@ -3291,7 +3306,13 @@ impl Application {
             && bot.worker.is_none()
             && let Some(host) = self.bot_work_host_client()
         {
-            crate::bot::tools::register_bot_work_tools(&mut registry, host, bot, group_route);
+            crate::bot::tools::register_bot_work_tools(
+                &mut registry,
+                host,
+                bot,
+                group_route,
+                registered_tools,
+            );
         }
         if let Some(bot) = &bot_context {
             // Harness controls and MCP tools are attached after the base

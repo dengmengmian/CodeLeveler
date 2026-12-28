@@ -31,17 +31,10 @@ pub(crate) fn register_bot_work_tools(
     host: Arc<InProcessRuntimeClient>,
     bot: &super::policy::BotRuntimeContext,
     group_route: Option<super::groups::GroupRoute>,
+    registered: Vec<String>,
 ) {
     let bot_id = &bot.record.id;
     if let Some(group) = &bot.group {
-        let registered = bot
-            .record
-            .config
-            .allowed_tools
-            .iter()
-            .filter(|n| registry.get(n).is_some())
-            .cloned()
-            .collect();
         registry.register(Arc::new(GroupInspectTool {
             host: host.clone(),
             bot_id: bot_id.clone(),

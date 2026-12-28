@@ -6797,6 +6797,127 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
 }
 
 #[tokio::test]
+async fn group_inspect_roster_projects_member_effective_tools_from_runtime_surface() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let coordinator_tools = vec![
+        "task_inspect".into(),
+        "task_manage".into(),
+        "worker_create".into(),
+        "worker_inspect".into(),
+        "worker_control".into(),
+    ];
+    let coordinator = create_bot_with(&h, "Coordinator", Some(coordinator_tools)).await;
+    let developer = create_bot_with(
+        &h,
+        "Developer",
+        Some(vec!["read".into(), "write".into(), "command".into()]),
+    )
+    .await;
+    let coordinator_id = coordinator.id.clone();
+    let developer_id = developer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Capability Team".into(),
+            members: vec![coordinator_id.clone(), developer_id.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create group")
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Collaborative,
+            leader: None,
+            budget: None,
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("update group")
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: coordinator_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group")
+    };
+    let session = group.sessions[&coordinator_id].clone();
+    h.main_server
+        .push(tool_call_response(
+            "roster-inspect",
+            "group_inspect",
+            serde_json::json!({"history": false}),
+        ))
+        .await;
+    h.main_server.push(text_response("Roster inspected.")).await;
+    submit_main_turn(&h.client, &session, "Inspect the group capabilities.").await;
+    let bodies = h.main_server.request_bodies().await;
+    let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    fn any_string_contains(value: &serde_json::Value, needle: &str) -> bool {
+        match value {
+            serde_json::Value::String(text) => text.contains(needle),
+            serde_json::Value::Array(items) => {
+                items.iter().any(|item| any_string_contains(item, needle))
+            }
+            serde_json::Value::Object(map) => {
+                map.values().any(|item| any_string_contains(item, needle))
+            }
+            _ => false,
+        }
+    }
+    assert!(
+        any_string_contains(
+            &first,
+            r#""permitted_worker_tools":["read","write","command"]"#,
+        ),
+        "the group brief roster must project the member's effective tools before the model chooses a target"
+    );
+    let second: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    let result_text = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let roster: serde_json::Value = serde_json::from_str(result_text).unwrap();
+    let member = roster["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == developer_id.as_str())
+        .unwrap();
+    assert_eq!(
+        member["permitted_worker_tools"],
+        serde_json::json!(["read", "write", "command"]),
+        "the roster must project the member's own effective tools, not the sender's tool list: {roster}"
+    );
+    assert_eq!(
+        roster["eligible_targets"],
+        serde_json::json!([developer_id.as_str()]),
+        "a member without file tools must still discover eligible specialists: {roster}"
+    );
+}
+
+#[tokio::test]
 async fn required_tools_precheck_blocks_impossible_workers_and_reasoning_only_worker_is_legal() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(

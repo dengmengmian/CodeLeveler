@@ -164,6 +164,11 @@ impl ToolRegistry {
         let _ = subset.definitions_cache.set(kept);
     }
 
+    /// Names of every registered tool in stable order.
+    pub fn names(&self) -> Vec<String> {
+        self.tools.keys().cloned().collect()
+    }
+
     /// Look up a tool by name.
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.tools.get(name)
