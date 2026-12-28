@@ -325,22 +325,40 @@ pub enum BotWorkerWorkspaceRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotTaskCheck {
-    /// The referenced Worker settled with a Runtime success terminal.
-    WorkerCompleted { worker_id: BotWorkerId },
-    /// A regular file exists inside the referenced Worker's workspace.
+    /// A Worker on this task settled with a Runtime success terminal. When
+    /// `worker_id` is absent the Host resolves it through the task's own
+    /// trusted Worker association (no model guessing before creation).
+    WorkerCompleted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_id: Option<BotWorkerId>,
+    },
+    /// A regular file exists inside the referenced (or task-associated) Worker
+    /// workspace and matches that Worker's settlement digest.
     DeliverableFile {
-        worker_id: BotWorkerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_id: Option<BotWorkerId>,
         /// Workspace-relative path; absolute paths and escapes are refused.
         path: String,
         #[serde(default = "default_min_bytes")]
         min_bytes: u64,
     },
     /// A regular file exists inside the task's authorized main workspace and
-    /// was produced by the task's bound direct-execution Bot session.
+    /// was produced by the task's bound direct-execution Bot session or by a
+    /// controlled delivery of a Worker's settlement-verified file.
     WorkspaceFile {
         path: String,
         #[serde(default = "default_min_bytes")]
         min_bytes: u64,
+    },
+    /// Trusted structured Runtime verification: the referenced Worker's
+    /// settled verification report reached `verified`, and when `command` is
+    /// given the matching verified record exited 0. No generated file is
+    /// required for this check.
+    VerificationPassed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_id: Option<BotWorkerId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     /// Requires explicit trusted-user acceptance; a Bot model cannot satisfy it.
     Manual { description: String },
@@ -428,6 +446,12 @@ pub struct BotWorkerCreate {
     /// Optional wall-clock deadline after which the host requests cancellation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    /// Tools the caller explicitly requires this Worker to be able to use.
+    /// The host rejects creation before starting a Worker when the effective
+    /// permission intersection lacks any of them. Empty means no explicit
+    /// requirement (a reasoning-only Worker may legitimately have no tools).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,12 +605,38 @@ pub struct BotWorkerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Box<BotWorkerResultView>>,
     pub created_by: String,
+    /// Latest task version observed when this Worker view was projected; lets
+    /// the model avoid an inspect round only to learn a Host projection bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_version: Option<u64>,
     pub created_at: String,
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+}
+
+/// One declared deliverable produced by a controlled Worker delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotDeliveredFileView {
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    /// `written | already_current`
+    pub status: String,
+}
+
+/// Result of a controlled Worker-to-main-workspace delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotWorkerDeliveryView {
+    pub task_id: BotTaskId,
+    pub worker_id: BotWorkerId,
+    pub attempt: u32,
+    #[serde(default)]
+    pub files: Vec<BotDeliveredFileView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -626,6 +676,14 @@ pub struct BotTaskView {
     pub origin_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_automation_id: Option<String>,
+    /// Present when this group task has an explicit budget snapshot. Absent
+    /// means no Group business budget constrains it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_budget: Option<crate::bot::GroupBudgetLimits>,
+    /// Current usage/dimensions for a budgeted group task; absent when no
+    /// budget exists (clients/models never see fabricated remaining caps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_budget_usage: Option<crate::bot::BotGroupTaskUsage>,
     /// Host-derived reasons this task cannot complete right now. Computed for
     /// single-task reads (`TaskGet` and task mutations); absent on list
     /// projections to keep them cheap. An empty list means no blocker was

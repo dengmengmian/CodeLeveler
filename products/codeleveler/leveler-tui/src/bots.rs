@@ -469,6 +469,7 @@ pub fn apply_response(
         | BotResponse::Tasks { .. }
         | BotResponse::Worker { .. }
         | BotResponse::Workers { .. }
+        | BotResponse::WorkerDelivery { .. }
         | BotResponse::Automation { .. }
         | BotResponse::Automations { .. }
         | BotResponse::AutomationRun { .. }

@@ -105,7 +105,7 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
             id: "file-1".into(),
             description: "report.md exists".into(),
             check: Some(BotTaskCheck::DeliverableFile {
-                worker_id: BotWorkerId::new("bworker_1"),
+                worker_id: Some(BotWorkerId::new("bworker_1")),
                 path: "report.md".into(),
                 min_bytes: 8,
             }),
@@ -127,6 +127,8 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
         origin_run_id: None,
         origin_automation_id: None,
         completion_blockers: None,
+        group_budget: None,
+        group_budget_usage: None,
     }
 }
 
@@ -196,6 +198,7 @@ fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
         updated_at: "2026-12-26T00:01:30Z".into(),
         started_at: Some("2026-12-26T00:00:25Z".into()),
         finished_at: None,
+        task_version: None,
     }
 }
 

@@ -938,6 +938,8 @@ pub struct InProcessRuntimeClient {
     /// Serializes Worker creation, admission and observation transitions so
     /// reader-triggered reconciliation cannot race the background driver.
     bot_worker_transition: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes controlled Worker-to-main-workspace file delivery.
+    bot_delivery_lock: Arc<tokio::sync::Mutex<()>>,
     /// Serializes R3 automation rule mutations that touch both the Bot store
     /// and the linked schedule definition.
     bot_automation_lock: Arc<tokio::sync::Mutex<()>>,
@@ -2539,6 +2541,7 @@ impl InProcessRuntimeClient {
             bot_automation_watchers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             bot_event_delivery: Arc::new(tokio::sync::Mutex::new(())),
             bot_worker_transition: Arc::new(tokio::sync::Mutex::new(())),
+            bot_delivery_lock: Arc::new(tokio::sync::Mutex::new(())),
             bot_automation_lock: Arc::new(tokio::sync::Mutex::new(())),
             user_shells: Arc::new(crate::user_shell::UserShellStore::default()),
             checkpoints: Arc::new(crate::checkpoints::CheckpointStore::default()),

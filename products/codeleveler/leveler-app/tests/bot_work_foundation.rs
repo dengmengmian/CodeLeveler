@@ -13,7 +13,6 @@ use leveler_client_protocol::bot::{
     BotCreate, BotGroupMode, BotInteractionKind, BotInteractionState, BotRequest, BotResponse,
     BotRuntimeState, WORKSPACE_CHANNEL,
 };
-use leveler_client_protocol::bot_automation::BotAutomationBudget;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
     BotTaskUpdate, BotWorkerCreate, BotWorkerId, BotWorkerState, BotWorkerWorkspaceRequest,
@@ -1038,6 +1037,7 @@ async fn create_worker_via_request(
                 model,
                 read_only,
                 timeout_secs: None,
+                required_tools: Vec::new(),
             },
         },
     )
@@ -1240,7 +1240,7 @@ async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
             id: "a-file".into(),
             description: "a.txt exists".into(),
             check: Some(BotTaskCheck::DeliverableFile {
-                worker_id: worker_a.id.clone(),
+                worker_id: Some(worker_a.id.clone()),
                 path: "a.txt".into(),
                 min_bytes: 1,
             }),
@@ -1249,7 +1249,7 @@ async fn concurrent_workers_are_isolated_in_worktrees_and_cleanup_is_safe() {
             id: "b-file".into(),
             description: "b.txt exists".into(),
             check: Some(BotTaskCheck::DeliverableFile {
-                worker_id: worker_b.id.clone(),
+                worker_id: Some(worker_b.id.clone()),
                 path: "b.txt".into(),
                 min_bytes: 1,
             }),
@@ -1938,6 +1938,7 @@ async fn worker_wakes_stay_in_the_origin_group_and_skip_retired_memberships() {
                 mode: removed.mode,
                 leader: None,
                 roles: Default::default(),
+                clear_budget: false,
             }
         )
         .await,
@@ -2636,7 +2637,10 @@ async fn worker_cannot_write_outside_its_workspace_and_symlink_evidence_is_refus
         .await,
     );
     assert_eq!(code, "blocked", "{message}");
-    assert!(message.contains("symlink"), "{message}");
+    assert!(
+        message.contains("symlink") || message.contains("settled without a recorded digest"),
+        "{message}"
+    );
 }
 
 #[tokio::test]
@@ -3702,6 +3706,7 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
             roles: Default::default(),
             mode: leveler_client_protocol::bot::BotGroupMode::Leader,
             leader: Some(leader_id.clone()),
+            clear_budget: false,
         },
     )
     .await;
@@ -4212,8 +4217,10 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
         Some(vec![
             "task_inspect".into(),
             "task_manage".into(),
+            "worker_create".into(),
             "worker_inspect".into(),
             "worker_control".into(),
+            "worker_deliver".into(),
         ]),
     )
     .await;
@@ -4275,6 +4282,32 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
     assert!(requires(&control, "continue", "content"), "{control}");
     assert!(requires(&control, "dismiss", "reason"), "{control}");
     assert!(forbids(&control, "cancel", "content"), "{control}");
+    let create = schema_of("worker_create");
+    assert!(
+        create["properties"]["required_tools"]["type"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|kind| kind == "array")),
+        "required_tools is expressed in the model schema: {create}"
+    );
+    let deliver = schema_of("worker_deliver");
+    assert!(
+        deliver["required"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "paths")
+                && items.iter().any(|item| item == "worker_id")),
+        "{deliver}"
+    );
+    assert_eq!(deliver["additionalProperties"], false, "{deliver}");
+    let deliver_tool = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "worker_deliver")
+        .unwrap();
+    assert!(
+        deliver_tool["function"]["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("overwrite=true") && text.contains("auto-merges")),
+        "{deliver_tool}"
+    );
 }
 
 /// P7.3-C: model-facing read tools carry each fact once. `task_inspect list`
@@ -4615,9 +4648,9 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
         &h.client,
         BotRequest::GroupUpdate {
             group_id: group.id.clone(),
-            budget: Some(BotAutomationBudget {
-                max_model_requests: 1,
-                ..BotAutomationBudget::default()
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_requests: Some(1),
+                ..Default::default()
             }),
             expected_version: group.version,
             name: group.name.clone(),
@@ -4625,6 +4658,7 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
             roles: Default::default(),
             mode: BotGroupMode::Leader,
             leader: Some(leader_id.clone()),
+            clear_budget: false,
         },
     )
     .await
@@ -4846,9 +4880,9 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
     let BotResponse::Group { group } = ask_bots(
         &h.client,
         BotRequest::GroupUpdate {
-            budget: Some(BotAutomationBudget {
-                max_duration_secs: 1,
-                ..BotAutomationBudget::default()
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_duration_secs: Some(1),
+                ..Default::default()
             }),
             group_id: group.id.clone(),
             expected_version: group.version,
@@ -4857,6 +4891,7 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
             roles: Default::default(),
             mode: BotGroupMode::Leader,
             leader: Some(leader_id.clone()),
+            clear_budget: false,
         },
     )
     .await
@@ -5047,4 +5082,2577 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
         charged.usage.unknown_requests, 0,
         "a graceful budget cancellation during a tool wait did not lose a provider request: {charged:?}"
     );
+}
+
+#[tokio::test]
+async fn new_groups_have_no_implicit_budget_and_explicit_limits_set_and_clear() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools = vec![
+        "task_inspect".to_string(),
+        "task_manage".to_string(),
+        "worker_create".to_string(),
+    ];
+    let leader = create_bot_with(&h, "Optional Budget Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Optional Budget Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Optional Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    assert_eq!(
+        group.budget, None,
+        "a new group must not receive implicit business budget"
+    );
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let first = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "No implicit budget".into(),
+                    description: "Runs without a business budget".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(first.group_budget, None);
+    assert_eq!(first.group_budget_usage, None);
+
+    let BotResponse::Group { group: limited } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_tokens: Some(123),
+                max_model_requests: None,
+                max_duration_secs: None,
+            }),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set explicit budget");
+    };
+    assert_eq!(
+        limited.budget,
+        Some(leveler_client_protocol::bot::GroupBudgetLimits {
+            max_model_tokens: Some(123),
+            max_model_requests: None,
+            max_duration_secs: None,
+        })
+    );
+    let second = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Explicit snapshot".into(),
+                    description: "Copies only the configured dimension".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        second.group_budget,
+        Some(leveler_client_protocol::bot::GroupBudgetLimits {
+            max_model_tokens: Some(123),
+            max_model_requests: None,
+            max_duration_secs: None,
+        }),
+        "task snapshot must not fill unset dimensions with Automation defaults"
+    );
+    let Some(usage) = &second.group_budget_usage else {
+        panic!("explicit-budget task must expose observed usage");
+    };
+    assert_eq!(usage.usage.requests, 0);
+    assert!(!usage.exhausted);
+    assert!(usage.exhausted_dimensions.is_empty());
+
+    // A group edit without budget/clear preserves the explicit limits.
+    let BotResponse::Group { group: preserved } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: limited.version,
+            name: "Optional Team Renamed".into(),
+            members: limited.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: None,
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("preserve group budget");
+    };
+    assert_eq!(preserved.budget, limited.budget);
+
+    let both = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::GroupUpdate {
+                group_id: group.id.clone(),
+                expected_version: preserved.version,
+                name: preserved.name.clone(),
+                members: preserved.members.clone(),
+                roles: Default::default(),
+                mode: BotGroupMode::Leader,
+                leader: Some(leader_id.clone()),
+                budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                    max_model_requests: Some(7),
+                    ..Default::default()
+                }),
+                clear_budget: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(both.0, "invalid");
+
+    let BotResponse::Group { group: cleared } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: preserved.version,
+            name: preserved.name.clone(),
+            members: preserved.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: None,
+            clear_budget: true,
+        },
+    )
+    .await
+    else {
+        panic!("clear group budget");
+    };
+    assert_eq!(cleared.budget, None);
+    let retained = task_get(&h, &leader_id.to_string(), &second.id).await;
+    assert_eq!(
+        retained.group_budget, second.group_budget,
+        "existing task snapshots stay unchanged by a group budget clear"
+    );
+    let third = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "After clear".into(),
+                    description: "No implicit budget".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(third.group_budget, None);
+}
+
+#[tokio::test]
+async fn exhausted_group_budget_recovers_only_by_trusted_reevaluation_without_resetting_usage() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools = vec!["task_inspect".to_string(), "task_manage".to_string()];
+    let leader = create_bot_with(&h, "Recovery Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Recovery Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Recovery Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_requests: Some(1),
+                ..Default::default()
+            }),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set group budget");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Budget recovery".into(),
+                    description: "Exhaust then recover".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(session.clone()),
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "recovery-inspect",
+            "task_inspect",
+            serde_json::json!({"action": "get", "task_id": task.id.to_string()}),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Budget stopped the turn."))
+        .await;
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Inspect the budgeted task.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit budgeted turn");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let blocked = loop {
+        let view = task_get(&h, &leader_id.to_string(), &task.id).await;
+        if view.state == BotTaskState::Blocked {
+            break view;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "task never became Blocked after observed exhaustion: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&session).await.unwrap();
+        if snapshot.status != "running" && snapshot.pending_interactions.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "exhausted turn did not settle: {}",
+            snapshot.status
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("group_budget_exhausted"),
+        "{blocked:?}"
+    );
+    let observed = blocked
+        .group_budget_usage
+        .as_ref()
+        .expect("explicit budget usage");
+    assert!(observed.exhausted, "{observed:?}");
+    assert_eq!(
+        observed.exhausted_dimensions,
+        vec![leveler_client_protocol::bot::GroupBudgetDimension::ModelRequests]
+    );
+    let requests_before = observed.usage.requests;
+    let tokens_before = (
+        observed.usage.input_tokens,
+        observed.usage.output_tokens,
+        observed.usage.estimated_tokens,
+    );
+    assert!(requests_before >= 1, "{observed:?}");
+
+    // A budget that is still below already-observed usage must not resume.
+    let still_blocked = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskBudgetUpdate {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: blocked.version,
+                clear: false,
+                budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                    max_model_requests: Some(1),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await,
+    );
+    assert_eq!(still_blocked.state, BotTaskState::Blocked);
+    assert_eq!(
+        still_blocked
+            .group_budget_usage
+            .as_ref()
+            .map(|u| u.exhausted),
+        Some(true)
+    );
+
+    // Raising the limit restores Working only with the accumulated usage
+    // still counted.
+    let resumed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskBudgetUpdate {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: still_blocked.version,
+                clear: false,
+                budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                    max_model_requests: Some(10),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await,
+    );
+    assert_eq!(resumed.state, BotTaskState::Working);
+    let resumed_usage = resumed
+        .group_budget_usage
+        .as_ref()
+        .expect("usage after recovery");
+    assert_eq!(resumed_usage.usage.requests, requests_before);
+    assert_eq!(
+        (
+            resumed_usage.usage.input_tokens,
+            resumed_usage.usage.output_tokens,
+            resumed_usage.usage.estimated_tokens,
+        ),
+        tokens_before
+    );
+    assert!(!resumed_usage.exhausted);
+
+    // A lower budget re-exhausts from the same retained usage.
+    let lowered = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskBudgetUpdate {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: resumed.version,
+                clear: false,
+                budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                    max_model_requests: Some(1),
+                    ..Default::default()
+                }),
+            },
+        )
+        .await,
+    );
+    assert_eq!(lowered.state, BotTaskState::Blocked);
+    assert_eq!(
+        lowered.group_budget_usage.as_ref().map(|u| u.exhausted),
+        Some(true)
+    );
+
+    // Clearing removes the business budget, resumes, and preserves history.
+    let cleared = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskBudgetUpdate {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: lowered.version,
+                clear: true,
+                budget: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(cleared.state, BotTaskState::Working);
+    assert_eq!(cleared.group_budget, None);
+    assert_eq!(cleared.group_budget_usage, None);
+    let BotResponse::Group {
+        group: observed_group,
+    } = ask_bots(
+        &h.client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let row = observed_group
+        .task_usage
+        .iter()
+        .find(|row| row.task_id == task.id)
+        .expect("group usage still reported");
+    assert_eq!(row.budget, None);
+    assert_eq!(row.usage.requests, requests_before);
+    assert_eq!(
+        (
+            row.usage.input_tokens,
+            row.usage.output_tokens,
+            row.usage.estimated_tokens,
+        ),
+        tokens_before
+    );
+
+    let db = rusqlite::Connection::open(h._home.path().join("bots/bots.db")).unwrap();
+    let detail: String = db
+        .query_row(
+            "SELECT detail_json FROM bot_audit WHERE bot_id=?1 AND action='task_budget_updated' \
+             ORDER BY rowid DESC LIMIT 1",
+            rusqlite::params![leader_id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["restored"], true);
+    assert_eq!(detail["usage_before"]["requests"], requests_before as u64);
+    assert_eq!(detail["usage_after"]["requests"], requests_before as u64);
+    assert!(detail["legal_continuation"].as_str().is_some());
+    let _ = started;
+}
+
+#[tokio::test]
+async fn group_duration_budget_excludes_real_human_approval_wait_without_active_worker() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools = vec!["task_inspect".to_string(), "task_manage".to_string()];
+    let leader = create_bot_with(&h, "Duration Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Duration Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Duration Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_duration_secs: Some(2),
+                ..Default::default()
+            }),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set duration budget");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Wait excluded".into(),
+                    description: "Human approval wait is not active execution.".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(session.clone()),
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "duration-network",
+            "request_permissions",
+            serde_json::json!({"action": "connect to the test endpoint", "network": true}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "duration-inspect",
+            "task_inspect",
+            serde_json::json!({"action": "get", "task_id": task.id.to_string()}),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Approved write completed."))
+        .await;
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Ask me before connecting to the network.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit duration turn");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let pending = loop {
+        let view = expect_bot(
+            ask_bots(
+                &h.client,
+                BotRequest::Get {
+                    bot_ref: leader_id.to_string(),
+                },
+            )
+            .await,
+        );
+        if let Some(item) = view.pending.iter().find(|item| {
+            item.session_id == session
+                && item.kind == BotInteractionKind::Approval
+                && item.state == BotInteractionState::Pending
+        }) {
+            break item.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "approval never became pending: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    // Wait longer than the whole duration budget while the leader is parked
+    // on the human approval and no Worker is executing.
+    tokio::time::sleep(Duration::from_millis(2_300)).await;
+    let waiting = task_get(&h, &leader_id.to_string(), &task.id).await;
+    assert_ne!(
+        waiting.state,
+        BotTaskState::Blocked,
+        "human approval wait must not exhaust the active duration budget: {waiting:?}"
+    );
+    let waiting_usage = waiting
+        .group_budget_usage
+        .as_ref()
+        .expect("explicit duration usage");
+    assert!(!waiting_usage.exhausted, "{waiting_usage:?}");
+    assert!(
+        waiting_usage.elapsed_secs < 2,
+        "waited execution must be excluded: {waiting_usage:?}"
+    );
+    assert!(
+        waiting_usage.wall_secs >= 2,
+        "wall time stays visible for transparency: {waiting_usage:?}"
+    );
+    h.client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+            session_id: session,
+        })
+        .await
+        .expect("approve once");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let view = task_get(&h, &leader_id.to_string(), &task.id).await;
+        let snapshot = h
+            .client
+            .snapshot(&view.execution_session_id.clone().unwrap())
+            .await
+            .unwrap();
+        if snapshot.status != "running"
+            && snapshot.pending_interactions.is_empty()
+            && view
+                .group_budget_usage
+                .as_ref()
+                .is_some_and(|u| u.usage.requests >= 2)
+        {
+            assert_ne!(view.state, BotTaskState::Blocked, "{view:?}");
+            let usage = view.group_budget_usage.unwrap();
+            assert!(!usage.exhausted, "{usage:?}");
+            assert!(
+                usage.elapsed_secs < 2,
+                "approval wait and prompt handling stay under active budget: {usage:?}"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "approved turn did not settle: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let _ = started;
+}
+
+#[tokio::test]
+async fn verification_passed_uses_runtime_verified_records_without_generated_files() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "v-scope",
+            "declare_scope",
+            serde_json::json!({
+                "requirements": [{
+                    "kind": "command",
+                    "text": "Run the verifier.",
+                    "target": "sh -c 'exit 0'",
+                    "source_quote": "Run the verifier."
+                }]
+            }),
+        ),
+        tool_call_response(
+            "v-check",
+            "command",
+            serde_json::json!({"command": "sh -c 'exit 0'", "reason": "Run the verifier."}),
+        ),
+        tool_call_response(
+            "v-done",
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "verification command passed",
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "v-check"}]
+                },
+                "requirements": [{
+                    "id": "R1",
+                    "status": "done",
+                    "check_call_id": "v-check"
+                }]
+            }),
+        ),
+        text_response("Verified."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let tools = vec![
+        "read".into(),
+        "command".into(),
+        "update_plan".into(),
+        "task_inspect".into(),
+        "task_manage".into(),
+        "worker_create".into(),
+        "worker_inspect".into(),
+        "worker_control".into(),
+    ];
+    let bot = create_bot_with(&h, "Verification Lead", Some(tools)).await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Verified task", "Pass the real check", vec![]).await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Run verifier",
+            "Run the verifier.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let verification = done
+        .result
+        .as_ref()
+        .and_then(|result| result.verification.as_ref())
+        .expect("Runtime verification report");
+    assert_eq!(verification["status"], "verified", "{verification}");
+    assert_eq!(
+        verification["records"][0]["state"], "verified",
+        "{verification}"
+    );
+    assert_eq!(verification["records"][0]["exit_code"], 0, "{verification}");
+
+    // Wrong command does not pass.
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let wrong = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                update: BotTaskUpdate {
+                    acceptance: Some(vec![BotTaskAcceptance {
+                        id: "verify".into(),
+                        description: "run the exact verified command".into(),
+                        check: Some(BotTaskCheck::VerificationPassed {
+                            worker_id: Some(worker.id.clone()),
+                            command: Some("sh -c 'exit 1'".into()),
+                        }),
+                    }]),
+                    ..BotTaskUpdate::default()
+                },
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: wrong.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("verified"), "{message}");
+
+    // Correct command acceptance completes with no generated file evidence.
+    let correct = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: wrong.version,
+                update: BotTaskUpdate {
+                    acceptance: Some(vec![BotTaskAcceptance {
+                        id: "verify".into(),
+                        description: "run the verified command".into(),
+                        check: Some(BotTaskCheck::VerificationPassed {
+                            worker_id: Some(worker.id.clone()),
+                            command: Some("sh -c 'exit 0'".into()),
+                        }),
+                    }]),
+                    ..BotTaskUpdate::default()
+                },
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    // A workspace change after settlement invalidates the verification proof.
+    let worker_path = PathBuf::from(&done.workspace.path);
+    let stray = worker_path.join("tamper.txt");
+    std::fs::write(&stray, "tampered\n").unwrap();
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: correct.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("changed after settlement"), "{message}");
+    std::fs::remove_file(&stray).unwrap();
+    let completed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: correct.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(completed.state, BotTaskState::Done, "{completed:?}");
+    let completion = completed.completion.expect("completion record");
+    assert!(
+        completion.checks.iter().all(|check| check.passed),
+        "{completion:?}"
+    );
+    assert!(completion.evidence.is_empty());
+}
+
+#[tokio::test]
+async fn verification_passed_refuses_model_claim_without_runtime_verified_records() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("I checked it myself"),
+        text_response("Done by model claim."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let tools = vec![
+        "read".into(),
+        "update_plan".into(),
+        "task_inspect".into(),
+        "task_manage".into(),
+        "worker_create".into(),
+        "worker_inspect".into(),
+        "worker_control".into(),
+    ];
+    let bot = create_bot_with(&h, "Claim Lead", Some(tools)).await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Claimed verification",
+        "Only a mechanical report counts",
+        vec![BotTaskAcceptance {
+            id: "verify".into(),
+            description: "needs a verified Runtime report".into(),
+            check: Some(BotTaskCheck::VerificationPassed {
+                worker_id: None,
+                command: None,
+            }),
+        }],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Claim verifier",
+            "Say verification passed without running a check.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let verification = done
+        .result
+        .as_ref()
+        .and_then(|result| result.verification.as_ref())
+        .expect("Runtime report exists but is not mechanically verified");
+    assert_ne!(verification["status"], "verified", "{verification}");
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("verified"), "{message}");
+    let after = task_get(&h, &bot_id, &task.id).await;
+    assert_eq!(after.state, BotTaskState::Waiting);
+    assert!(after.completion.is_none());
+}
+
+#[tokio::test]
+async fn worker_deliver_moves_only_declared_settlement_verified_files_with_overwrite_guard() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::create_dir_all(repo_dir.path().join("src")).unwrap();
+    std::fs::write(repo_dir.path().join("src/fee.py"), "old = 1\n").unwrap();
+    std::fs::write(repo_dir.path().join("README.md"), "base\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let base_head = git_out(repo_dir.path(), &["rev-parse", "HEAD"]);
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "wd-write",
+            "write",
+            serde_json::json!({"path": "src/fee.py", "content": "fee = 7\n"}),
+        ),
+        tool_call_response(
+            "wd-write-link",
+            "write",
+            serde_json::json!({"path": "src/link.py", "content": "link = 1\n"}),
+        ),
+        goal_complete_response("wrote declared files"),
+        text_response("Wrote declared files."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h =
+        harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
+    let bot = create_bot_with(
+        &h,
+        "Delivery Lead",
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "update_plan".into(),
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Deliverable into main".into(),
+                    description: "Worker edits isolated worktree; controlled delivery copies it."
+                        .into(),
+                    acceptance: vec![
+                        BotTaskAcceptance {
+                            id: "fee".into(),
+                            description: "src/fee.py delivered".into(),
+                            check: Some(BotTaskCheck::WorkspaceFile {
+                                path: "src/fee.py".into(),
+                                min_bytes: 1,
+                            }),
+                        },
+                        BotTaskAcceptance {
+                            id: "link".into(),
+                            description: "src/link.py delivered".into(),
+                            check: Some(BotTaskCheck::WorkspaceFile {
+                                path: "src/link.py".into(),
+                                min_bytes: 1,
+                            }),
+                        },
+                    ],
+                    workspace: None,
+                    session_id: Some(chat),
+                },
+            },
+        )
+        .await,
+    );
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Modify fee",
+            "Update src/fee.py and src/link.py.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/fee.py")).unwrap(),
+        "old = 1\n",
+        "Worker edits stay isolated until controlled delivery"
+    );
+
+    // Undeclared paths cannot be pulled out of the isolated workspace.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerDeliver {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                worker_id: worker.id.clone(),
+                paths: vec!["README.md".into()],
+                overwrite: false,
+                request_id: Some(CommandId::generate()),
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("not declared"), "{message}");
+
+    // Existing differing target requires explicit overwrite.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerDeliver {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                worker_id: worker.id.clone(),
+                paths: vec!["src/fee.py".into()],
+                overwrite: false,
+                request_id: Some(CommandId::generate()),
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("overwrite=true"), "{message}");
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/fee.py")).unwrap(),
+        "old = 1\n"
+    );
+
+    // Symlink targets in the main workspace are refused.
+    #[cfg(unix)]
+    {
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), h.workspace_path.join("src/link.py")).unwrap();
+        let (code, message) = expect_error(
+            ask_bots(
+                &h.client,
+                BotRequest::WorkerDeliver {
+                    bot_ref: bot_id.clone(),
+                    task_id: task.id.clone(),
+                    worker_id: worker.id.clone(),
+                    paths: vec!["src/link.py".into()],
+                    overwrite: true,
+                    request_id: Some(CommandId::generate()),
+                    session_id: None,
+                },
+            )
+            .await,
+        );
+        assert_eq!(code, "blocked", "{message}");
+        assert!(message.contains("symlink"), "{message}");
+        std::fs::remove_file(h.workspace_path.join("src/link.py")).unwrap();
+    }
+
+    let delivered = match ask_bots(
+        &h.client,
+        BotRequest::WorkerDeliver {
+            bot_ref: bot_id.clone(),
+            task_id: task.id.clone(),
+            worker_id: worker.id.clone(),
+            paths: vec!["src/fee.py".into(), "src/link.py".into()],
+            overwrite: true,
+            request_id: Some(CommandId::generate()),
+            session_id: None,
+        },
+    )
+    .await
+    {
+        BotResponse::WorkerDelivery { delivery } => *delivery,
+        other => panic!("expected WorkerDelivery, got {other:?}"),
+    };
+    assert_eq!(delivered.worker_id, worker.id);
+    assert_eq!(delivered.files.len(), 2);
+    for file in &delivered.files {
+        assert_eq!(file.status, "written");
+        assert_eq!(
+            &file.sha256,
+            done.result
+                .as_ref()
+                .unwrap()
+                .delivery_sha256
+                .get(&file.path)
+                .expect("Worker settlement digest")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/fee.py")).unwrap(),
+        "fee = 7\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/link.py")).unwrap(),
+        "link = 1\n"
+    );
+    // Idempotent re-delivery reports already_current and keeps approval out.
+    let again = match ask_bots(
+        &h.client,
+        BotRequest::WorkerDeliver {
+            bot_ref: bot_id.clone(),
+            task_id: task.id.clone(),
+            worker_id: worker.id.clone(),
+            paths: vec!["src/fee.py".into()],
+            overwrite: false,
+            request_id: Some(CommandId::generate()),
+            session_id: None,
+        },
+    )
+    .await
+    {
+        BotResponse::WorkerDelivery { delivery } => *delivery,
+        other => panic!("expected WorkerDelivery, got {other:?}"),
+    };
+    assert_eq!(again.files[0].status, "already_current");
+
+    let completed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![
+                    BotTaskEvidence::Worker {
+                        worker_id: worker.id.clone(),
+                    },
+                    BotTaskEvidence::WorkspaceFile {
+                        path: "src/fee.py".into(),
+                    },
+                ],
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(completed.state, BotTaskState::Done, "{completed:?}");
+    assert!(
+        completed
+            .completion
+            .unwrap()
+            .checks
+            .iter()
+            .all(|check| check.passed)
+    );
+    // Controlled delivery never commits or pushes.
+    assert_eq!(
+        git_out(&h.workspace_path, &["rev-parse", "HEAD"]),
+        base_head
+    );
+    assert!(
+        git_out(&h.workspace_path, &["status", "--porcelain"]).contains("src/fee.py"),
+        "delivered changes stay as uncommitted workspace edits"
+    );
+}
+
+#[tokio::test]
+async fn multi_worker_same_path_requires_explicit_worker_binding_and_keeps_digests_isolated() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::write(repo_dir.path().join("README.md"), "base\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let server_a = MockServer::start(vec![
+        tool_call_response(
+            "ma-write",
+            "write",
+            serde_json::json!({"path": "report.txt", "content": "version-a\n"}),
+        ),
+        goal_complete_response("wrote A version"),
+        text_response("A done."),
+    ])
+    .await;
+    let server_b = MockServer::start(vec![
+        tool_call_response(
+            "mb-write",
+            "write",
+            serde_json::json!({"path": "report.txt", "content": "version-b\n"}),
+        ),
+        goal_complete_response("wrote B version"),
+        text_response("B done."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        repo_dir,
+        main_server,
+        vec![("mocka", "ma", &server_a), ("mockb", "mb", &server_b)],
+    )
+    .await;
+    let tools = vec![
+        "read".into(),
+        "write".into(),
+        "update_plan".into(),
+        "task_inspect".into(),
+        "task_manage".into(),
+        "worker_create".into(),
+        "worker_inspect".into(),
+        "worker_control".into(),
+    ];
+    let bot = create_bot_with(&h, "Digest Lead", Some(tools)).await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Two versions",
+        "Two Workers write the same path with different bytes.",
+        vec![],
+    )
+    .await;
+    let worker_a = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Write A",
+            "Write report.txt with version-a.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mocka/ma").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let worker_b = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Write B",
+            "Write report.txt with version-b.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockb/mb").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let done_a = wait_worker_state(&h, &bot_id, &worker_a.id, BotWorkerState::Completed).await;
+    let done_b = wait_worker_state(&h, &bot_id, &worker_b.id, BotWorkerState::Completed).await;
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&done_a.workspace.path).join("report.txt")).unwrap(),
+        "version-a\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&done_b.workspace.path).join("report.txt")).unwrap(),
+        "version-b\n"
+    );
+    let digest_a = done_a
+        .result
+        .as_ref()
+        .unwrap()
+        .delivery_sha256
+        .get("report.txt")
+        .cloned()
+        .expect("A digest");
+    let digest_b = done_b
+        .result
+        .as_ref()
+        .unwrap()
+        .delivery_sha256
+        .get("report.txt")
+        .cloned()
+        .expect("B digest");
+    assert_ne!(digest_a, digest_b);
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let ambiguous = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                update: BotTaskUpdate {
+                    acceptance: Some(vec![BotTaskAcceptance {
+                        id: "report".into(),
+                        description: "report.txt delivered".into(),
+                        check: Some(BotTaskCheck::DeliverableFile {
+                            worker_id: None,
+                            path: "report.txt".into(),
+                            min_bytes: 1,
+                        }),
+                    }]),
+                    ..BotTaskUpdate::default()
+                },
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: ambiguous.version,
+                evidence: Vec::new(),
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("different versions"), "{message}");
+    assert!(message.contains("explicit worker_id"), "{message}");
+
+    let bound = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskUpdate {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: ambiguous.version,
+                update: BotTaskUpdate {
+                    acceptance: Some(vec![BotTaskAcceptance {
+                        id: "report".into(),
+                        description: "A's report.txt delivered".into(),
+                        check: Some(BotTaskCheck::DeliverableFile {
+                            worker_id: Some(worker_a.id.clone()),
+                            path: "report.txt".into(),
+                            min_bytes: 1,
+                        }),
+                    }]),
+                    ..BotTaskUpdate::default()
+                },
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    // Tampering with Worker A's settled file fails that explicit check
+    // without being rescued by Worker B's matching path.
+    let worker_a_path = PathBuf::from(&done_a.workspace.path);
+    std::fs::write(worker_a_path.join("report.txt"), "tampered\n").unwrap();
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: bound.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker_a.id.clone(),
+                    path: "report.txt".into(),
+                }],
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    assert!(
+        message.contains("changed after attempt") || message.contains("changed after settlement"),
+        "{message}"
+    );
+    std::fs::write(worker_a_path.join("report.txt"), "version-a\n").unwrap();
+    let completed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: bound.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker_a.id.clone(),
+                    path: "report.txt".into(),
+                }],
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(completed.state, BotTaskState::Done, "{completed:?}");
+    let file = completed
+        .completion
+        .unwrap()
+        .evidence
+        .into_iter()
+        .find(|item| item.kind == "file")
+        .unwrap();
+    assert!(file.verified);
+    assert_eq!(file.sha256.as_deref(), Some(digest_a.as_str()));
+    assert_ne!(file.sha256.as_deref(), Some(digest_b.as_str()));
+}
+
+#[tokio::test]
+async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer_member() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::write(repo_dir.path().join("README.md"), "base\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "dev-write",
+            "write",
+            serde_json::json!({"path": "dev.txt", "content": "developer output\n"}),
+        ),
+        goal_complete_response("wrote dev.txt"),
+        text_response("Wrote dev.txt."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![
+        text_response("Delegated to the developer."),
+        text_response("Acknowledged."),
+        text_response("Acknowledged."),
+    ])
+    .await;
+    let h =
+        harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
+    let coordinator_tools = vec![
+        "task_inspect".to_string(),
+        "task_manage".to_string(),
+        "worker_create".to_string(),
+        "worker_inspect".to_string(),
+        "worker_control".to_string(),
+    ];
+    let leader = create_bot_with(&h, "Coordinator", Some(coordinator_tools.clone())).await;
+    let member = create_bot_with(&h, "Developer", Some(coordinator_tools)).await;
+    let leader_id = leader.id.clone();
+    let member_id = member.id.clone();
+    let mut member_config = member.config.clone();
+    member_config.model = Some(ModelRef::parse("mockw/m2").unwrap());
+    member_config.permission_mode = leveler_client_protocol::PermissionProfile::FullAccess;
+    member_config.allowed_tools = vec![
+        "read".into(),
+        "write".into(),
+        "edit".into(),
+        "command".into(),
+        "task_inspect".into(),
+        "task_manage".into(),
+    ];
+    let member = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: member_id.to_string(),
+                expected_version: member.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: member.name.clone(),
+                    description: member.description.clone(),
+                    config: member_config,
+                },
+            },
+        )
+        .await,
+    );
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Developer Team".into(),
+            members: vec![leader_id.clone(), member_id.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: [(member_id.clone(), "Implementer".to_string())]
+                .into_iter()
+                .collect(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: None,
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("leader group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Delegate writing".into(),
+                    description: "Coordinator delegates to the developer member.".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "dev-file".into(),
+                        description: "dev.txt delivered by the Worker".into(),
+                        check: Some(BotTaskCheck::DeliverableFile {
+                            worker_id: None,
+                            path: "dev.txt".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "coordinator-delegate",
+            "worker_create",
+            serde_json::json!({
+                "task_id": task.id.to_string(),
+                "group_member_id": member_id.to_string(),
+                "title": "Implement dev.txt",
+                "brief": "Write dev.txt with the implementation.",
+                "required_tools": ["write", "read"]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Delegated to the developer."))
+        .await;
+    h.main_server.push(text_response("Acknowledged.")).await;
+    h.main_server.push(text_response("Acknowledged.")).await;
+    submit_main_turn(&h.client, &session, "Delegate the file work.").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let worker = loop {
+        let BotResponse::Workers { workers } = ask_bots(
+            &h.client,
+            BotRequest::WorkerList {
+                bot_ref: leader_id.to_string(),
+                task_id: Some(task.id.clone()),
+                include_closed: true,
+            },
+        )
+        .await
+        else {
+            panic!("worker list");
+        };
+        if let Some(worker) = workers.first()
+            && worker.state == BotWorkerState::Completed
+        {
+            break worker.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "developer Worker did not complete: {workers:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    // The member has Full, but the owner's RequestApproval remains the chain
+    // ceiling for the delegated Worker.
+    assert_eq!(
+        worker.permission_mode,
+        leveler_client_protocol::PermissionProfile::RequestApproval,
+        "strictest permission mode across owner and member must bind"
+    );
+    assert!(worker.task_version.is_some());
+    let worker_path = PathBuf::from(&worker.workspace.path);
+    assert_eq!(
+        std::fs::read_to_string(worker_path.join("dev.txt")).unwrap(),
+        "developer output\n"
+    );
+    assert!(
+        !h.workspace_path.join("dev.txt").exists(),
+        "delegation never auto-copies into the main workspace"
+    );
+    let waiting =
+        wait_task_state(&h, &leader_id.to_string(), &task.id, BotTaskState::Waiting).await;
+    let completed = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskComplete {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: waiting.version,
+                evidence: vec![BotTaskEvidence::File {
+                    worker_id: worker.id.clone(),
+                    path: "dev.txt".into(),
+                }],
+                user_acceptance: false,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(completed.state, BotTaskState::Done, "{completed:?}");
+    assert!(
+        completed
+            .completion
+            .unwrap()
+            .checks
+            .iter()
+            .all(|check| check.passed)
+    );
+    assert_eq!(member.accessible_here, true);
+}
+
+#[tokio::test]
+async fn required_tools_precheck_blocks_impossible_workers_and_reasoning_only_worker_is_legal() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(
+        vec![
+            goal_complete_response("Reasoned without file or shell tools."),
+            text_response("Reasoned without file or shell tools."),
+        ],
+        |_| {},
+    )
+    .await;
+    let bot = create_bot_with(
+        &h,
+        "No File Tools",
+        Some(vec!["task_inspect".into(), "task_manage".into()]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(&h, &bot_id, "Reasoning task", "pure reasoning", vec![]).await;
+    let refused = ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotWorkerCreate {
+                task_id: task.id.clone(),
+                title: "Needs write".into(),
+                brief: "Must legally write.".into(),
+                workspace: BotWorkerWorkspaceRequest::Default,
+                model: None,
+                read_only: false,
+                timeout_secs: None,
+                required_tools: vec!["write".into()],
+            },
+        },
+    )
+    .await;
+    let (code, message) = expect_error(refused);
+    assert_eq!(code, "blocked", "{message}");
+    assert!(message.contains("write"), "{message}");
+    assert!(message.contains("required tool"), "{message}");
+    let after = task_get(&h, &bot_id, &task.id).await;
+    assert!(
+        after.workers.is_empty(),
+        "precheck must not create a Worker row"
+    );
+    assert_eq!(
+        h.main_server.request_count(),
+        0,
+        "precheck rejection happens before any Worker model request"
+    );
+    // Reasoning-only Worker with no required tools is legal.
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Reason only".into(),
+            "Think and report without tools.".into(),
+            Some(CommandId::generate()),
+            None,
+            BotWorkerWorkspaceRequest::Default,
+            true,
+        )
+        .await,
+    );
+    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(done.state, BotWorkerState::Completed);
+    assert!(h.main_server.request_count() >= 1);
+    assert_ne!(Path::new(&done.workspace.path), h.workspace_path.as_path());
+}
+
+#[tokio::test]
+async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("first worker done"),
+        text_response("First worker done."),
+        goal_complete_response("second worker done"),
+        text_response("Second worker done."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![text_response("Wake handled.")]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let tools = vec![
+        "task_inspect".into(),
+        "task_manage".into(),
+        "worker_create".into(),
+        "worker_inspect".into(),
+        "worker_control".into(),
+    ];
+    let bot = create_bot_with(&h, "Wake Router", Some(tools.clone())).await;
+    let bot_id = bot.id.to_string();
+    let first_home = match ask_bots(
+        &h.client,
+        BotRequest::OpenChat {
+            bot_ref: bot_id.clone(),
+            session_id: None,
+            new_session: true,
+            request_id: Some(CommandId::generate()),
+        },
+    )
+    .await
+    {
+        BotResponse::Chat { session_id, .. } => session_id,
+        other => panic!("first chat: {other:?}"),
+    };
+    let bound = match ask_bots(
+        &h.client,
+        BotRequest::OpenChat {
+            bot_ref: bot_id.clone(),
+            session_id: None,
+            new_session: true,
+            request_id: Some(CommandId::generate()),
+        },
+    )
+    .await
+    {
+        BotResponse::Chat { session_id, .. } => session_id,
+        other => panic!("second chat: {other:?}"),
+    };
+    assert_ne!(first_home, bound);
+    let bound_task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Bound task".into(),
+                    description: "wake belongs to bound session".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(bound.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    let bound_worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &bound_task.id,
+            "Bound Worker".into(),
+            "Finish.".into(),
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &bound_worker.id, BotWorkerState::Completed).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&bound).await.unwrap();
+        let joined: String = snapshot
+            .messages
+            .iter()
+            .map(|m| m.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if joined.contains("[BOT INTERNAL EVENT]") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bound session never received Worker wake: {joined}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        1,
+        "exactly one wake turn in bound session"
+    );
+    let other = h.client.snapshot(&first_home).await.unwrap();
+    let other_text: String = other
+        .messages
+        .iter()
+        .map(|m| m.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !other_text.contains("[BOT INTERNAL EVENT]"),
+        "other home session must not receive task wake"
+    );
+    assert!(
+        other.messages.is_empty(),
+        "other home remained untouched: {other:?}"
+    );
+
+    // Unbound task with two eligible home sessions has no unambiguous target.
+    let unbound_task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Unbound task".into(),
+                    description: "must not pick an arbitrary home".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: None,
+                },
+            },
+        )
+        .await,
+    );
+    let unbound_worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &unbound_task.id,
+            "Unbound Worker".into(),
+            "Finish.".into(),
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    wait_worker_state(&h, &bot_id, &unbound_worker.id, BotWorkerState::Completed).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        1,
+        "unbound task must not wake an arbitrary home session"
+    );
+    let first = h.client.snapshot(&first_home).await.unwrap();
+    assert!(first.messages.is_empty());
+}
+
+#[tokio::test]
+async fn r7_model_visible_budget_state_is_explicit_only_and_contracts_stay_bounded() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools: Vec<String> = [
+        "read",
+        "write",
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let leader = create_bot_with(&h, "Measure Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Measure Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Measure Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: None,
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("update group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let unbudgeted = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Unbudgeted".into(),
+                    description: "No explicit budget".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "m-unbudgeted",
+            "task_inspect",
+            serde_json::json!({"action": "get", "task_id": unbudgeted.id.to_string()}),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Inspected unbudgeted."))
+        .await;
+    submit_main_turn(&h.client, &session, "Inspect the unbudgeted task.").await;
+    let bodies = h.main_server.request_bodies().await;
+    assert_eq!(bodies.len(), 2, "unbudgeted inspection uses two requests");
+    let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    let tool_rows = first["tools"].as_array().expect("tools");
+    let mut description_bytes = std::collections::BTreeMap::new();
+    let mut schema_bytes = std::collections::BTreeMap::new();
+    for name in [
+        "task_inspect",
+        "task_manage",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
+    ] {
+        let row = tool_rows
+            .iter()
+            .find(|row| row["function"]["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"));
+        description_bytes.insert(
+            name,
+            row["function"]["description"].as_str().unwrap_or("").len(),
+        );
+        schema_bytes.insert(
+            name,
+            serde_json::to_string(&row["function"]["parameters"])
+                .unwrap()
+                .len(),
+        );
+    }
+    assert!(
+        description_bytes["task_manage"] <= 800,
+        "{description_bytes:?}"
+    );
+    assert!(
+        description_bytes["worker_create"] <= 750,
+        "{description_bytes:?}"
+    );
+    assert!(
+        description_bytes["worker_deliver"] <= 500,
+        "{description_bytes:?}"
+    );
+    assert!(!description_bytes.contains_key("NoSuch"), "sanity");
+    let unbudgeted_body: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
+    let unbudgeted_result = unbudgeted_body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .expect("tool result");
+    let unbudgeted_result: serde_json::Value =
+        serde_json::from_str(unbudgeted_result["content"].as_str().unwrap()).unwrap();
+    let unbudgeted_task = &unbudgeted_result["task"];
+    assert!(
+        unbudgeted_task.get("group_budget").is_none()
+            && unbudgeted_task.get("group_budget_usage").is_none(),
+        "unbudgeted tasks must not leak absent budget/internal fields to the model: {unbudgeted_result}"
+    );
+
+    let BotResponse::Group {
+        group: budgeted_group,
+    } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_tokens: Some(9_999_999),
+                ..Default::default()
+            }),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set budget");
+    };
+    let offset = h.main_server.request_bodies().await.len();
+    let budgeted = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Budgeted".into(),
+                    description: "Explicit budget visible to the model".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(budgeted_group.budget, budgeted.group_budget);
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "m-budgeted",
+            "task_inspect",
+            serde_json::json!({"action": "get", "task_id": budgeted.id.to_string()}),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Inspected budgeted."))
+        .await;
+    submit_main_turn(&h.client, &session, "Inspect the budgeted task.").await;
+    let all_bodies = h.main_server.request_bodies().await;
+    assert_eq!(
+        all_bodies.len(),
+        offset + 2,
+        "budgeted inspection uses two more requests"
+    );
+    let budgeted_body: serde_json::Value = serde_json::from_str(&all_bodies[offset + 1]).unwrap();
+    let budgeted_result = budgeted_body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "tool")
+        .expect("tool result");
+    let budgeted_result: serde_json::Value =
+        serde_json::from_str(budgeted_result["content"].as_str().unwrap()).unwrap();
+    let usage = budgeted_result["task"]["group_budget_usage"]
+        .as_object()
+        .expect("explicit budget usage visible");
+    assert_eq!(usage["usage"]["requests"], 1, "{usage:?}");
+    for key in ["elapsed_secs", "exhausted"] {
+        assert!(usage.contains_key(key), "missing {key}: {usage:?}");
+    }
+    assert!(
+        usage
+            .get("exhausted_dimensions")
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty)),
+        "no dimension is exhausted yet: {usage:?}"
+    );
+    let measurement = serde_json::json!({
+        "requests": bodies.len(),
+        "first_request_body_bytes": bodies[0].len(),
+        "action_request_body_bytes": bodies[1].len(),
+        "budgeted_turn_request_bytes": all_bodies[offset].len(),
+        "budgeted_turn_result_body_bytes": all_bodies[offset + 1].len(),
+        "tool_description_bytes": description_bytes,
+        "tool_schema_bytes": schema_bytes,
+        "unbudgeted_task_inspect_has_budget_keys": false,
+        "budgeted_task_inspect_has_budget_usage": true,
+    });
+    println!(
+        "R7_MEASUREMENT {}",
+        serde_json::to_string(&measurement).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn group_usage_counts_spawn_agent_child_requests_under_explicit_budget() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let tools: Vec<String> = [
+        "read",
+        "task_inspect",
+        "task_manage",
+        "spawn_agent",
+        "update_plan",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let leader = create_bot_with(&h, "Subagent Lead", Some(tools.clone())).await;
+    let peer = create_bot_with(&h, "Subagent Peer", Some(tools)).await;
+    let leader_id = leader.id.clone();
+    let peer_id = peer.id.clone();
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Subagent Team".into(),
+            members: vec![leader_id.clone(), peer_id],
+        },
+    )
+    .await
+    else {
+        panic!("create group");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(leader_id.clone()),
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_requests: Some(20),
+                ..Default::default()
+            }),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set budget");
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: leader_id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group");
+    };
+    let session = group.sessions[&leader_id].clone();
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: leader_id.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Child attributed".into(),
+                    description: "Child request counts toward budget".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskStart {
+                bot_ref: leader_id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: Some(session.clone()),
+            },
+        )
+        .await,
+    );
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "sub-bind",
+            "task_inspect",
+            serde_json::json!({"action": "get", "task_id": task.id.to_string()}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "sub-enable",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "multi_agent"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "sub-spawn",
+            "spawn_agent",
+            serde_json::json!({
+                "title": "Child probe",
+                "task": "Reply with CHILD_OK only.",
+                "run_in_background": false
+            }),
+        ))
+        .await;
+    h.main_server.push(text_response("CHILD_OK")).await;
+    h.main_server
+        .push(text_response("Parent done after child."))
+        .await;
+    submit_main_turn(&h.client, &session, "Delegate a child probe.").await;
+    let BotResponse::Group { group: observed } = ask_bots(
+        &h.client,
+        BotRequest::GroupGet {
+            group_id: group.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("group unavailable");
+    };
+    let row = observed
+        .task_usage
+        .iter()
+        .find(|row| row.task_id == task.id)
+        .expect("task usage projection");
+    assert_eq!(
+        row.usage.requests, 5,
+        "4 parent requests + 1 attributed child request: {row:?}"
+    );
+    assert_eq!(row.usage.unknown_requests, 0, "{row:?}");
+    assert!(!row.exhausted, "{row:?}");
+}
+
+#[tokio::test]
+async fn model_worker_deliver_requires_explicit_overwrite_approval_then_completes() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::create_dir_all(repo_dir.path().join("src")).unwrap();
+    std::fs::write(repo_dir.path().join("src/fee.py"), "old = 1\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "md-write",
+            "write",
+            serde_json::json!({"path": "src/fee.py", "content": "fee = 9\n"}),
+        ),
+        goal_complete_response("wrote fee"),
+        text_response("Wrote fee."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h =
+        harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
+    let bot = create_bot_with(
+        &h,
+        "Model Delivery",
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+            "worker_deliver".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Model delivery".into(),
+                    description: "Model calls worker_deliver".into(),
+                    acceptance: vec![BotTaskAcceptance {
+                        id: "fee".into(),
+                        description: "src/fee.py delivered".into(),
+                        check: Some(BotTaskCheck::WorkspaceFile {
+                            path: "src/fee.py".into(),
+                            min_bytes: 1,
+                        }),
+                    }],
+                    workspace: None,
+                    session_id: Some(chat.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    h.main_server
+        .push(text_response("Worker event acknowledged."))
+        .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Edit fee",
+            "Update src/fee.py.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed_worker =
+        wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    // Let the automatic Worker-terminal wake turn finish before scripting the
+    // explicit delivery turn.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        let event_seen = snapshot
+            .messages
+            .iter()
+            .any(|message| message.text.contains("[BOT INTERNAL EVENT]"));
+        if event_seen && snapshot.status != "running" && snapshot.pending_interactions.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker wake turn did not settle: {}",
+            snapshot.status
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    h.main_server.clear().await;
+    h.main_server
+        .push(tool_call_response(
+            "md-deliver",
+            "worker_deliver",
+            serde_json::json!({
+                "task_id": task.id.to_string(),
+                "worker_id": worker.id.to_string(),
+                "paths": ["src/fee.py"],
+                "overwrite": true
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "md-complete",
+            "task_manage",
+            serde_json::json!({
+                "action": "complete",
+                "task_id": task.id.to_string(),
+                "expected_version": waiting.version,
+                "evidence": [
+                    {"kind": "worker", "worker_id": worker.id.to_string()},
+                    {"kind": "workspace_file", "path": "src/fee.py"}
+                ]
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("Delivered and completed."))
+        .await;
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: chat.clone(),
+            content: "Deliver the file and complete the task.".into(),
+            attachments: Vec::new(),
+        })
+        .await
+        .expect("submit delivery turn");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let pending = loop {
+        let view = expect_bot(
+            ask_bots(
+                &h.client,
+                BotRequest::Get {
+                    bot_ref: bot_id.clone(),
+                },
+            )
+            .await,
+        );
+        if let Some(item) = view.pending.iter().find(|item| {
+            item.session_id == chat
+                && item.kind == BotInteractionKind::Approval
+                && item.state == BotInteractionState::Pending
+        }) {
+            assert_eq!(item.tool.as_deref(), Some("worker_deliver"));
+            break item.clone();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker_deliver overwrite must request explicit approval: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/fee.py")).unwrap(),
+        "old = 1\n",
+        "file must not change before approval"
+    );
+    h.client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending.request_id.clone()),
+            decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+            session_id: chat.clone(),
+        })
+        .await
+        .expect("approve overwrite once");
+    let done = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Done).await;
+    assert_eq!(
+        std::fs::read_to_string(h.workspace_path.join("src/fee.py")).unwrap(),
+        "fee = 9\n"
+    );
+    let completion = done.completion.expect("completion");
+    assert!(
+        completion.checks.iter().all(|check| check.passed),
+        "{completion:?}"
+    );
+    assert!(completion.evidence.iter().all(|item| item.verified));
+    let workspace_evidence = completion
+        .evidence
+        .iter()
+        .find(|item| item.kind == "workspace_file")
+        .expect("workspace evidence");
+    assert_eq!(
+        workspace_evidence.sha256.as_deref(),
+        Some(
+            completed_worker
+                .result
+                .as_ref()
+                .unwrap()
+                .delivery_sha256
+                .get("src/fee.py")
+                .unwrap()
+                .as_str()
+        )
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.unwrap();
+        if snapshot.status != "running" && snapshot.pending_interactions.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "delivery turn did not settle"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
 }

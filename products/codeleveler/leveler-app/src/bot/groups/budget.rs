@@ -1,16 +1,16 @@
 //! A group owns limits and attribution links. Runtime request records remain
 //! the sole measurement source, including after restart and handoff.
-use super::{BotError, BotStore, BotTaskId, SessionId, now_rfc3339};
+use super::{BotError, BotStore, BotTaskId, SessionId, now_rfc3339, parse_group_budget_json};
 use leveler_client_protocol::{
-    bot::BotGroupTaskUsage,
-    bot_automation::{BotAutomationBudget, BotAutomationUsage},
+    bot::{BotGroupTaskUsage, GroupBudgetDimension, GroupBudgetLimits},
+    bot_automation::BotAutomationUsage,
     bot_work::{BotTaskState, BotWorkerId},
 };
 use leveler_core::Timestamp;
 use leveler_model::{Message, TranscriptOrigin};
-use leveler_storage::{Database, ModelRequestRepository, TurnRepository};
+use leveler_storage::{Database, ModelRequestRepository, TurnRecord, TurnRepository};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The host reserves one attempt per new Worker and counts every continuation.
 /// A completed Worker, a dismissal or a mode switch cannot refund that slot.
@@ -259,22 +259,55 @@ impl BotStore {
         Ok(())
     }
 
-    pub(crate) fn mark_group_exhausted(&self, task: &BotTaskId) -> Result<(), BotError> {
+    pub(crate) fn mark_group_exhausted(
+        &self,
+        task: &BotTaskId,
+        dimensions: &[GroupBudgetDimension],
+    ) -> Result<(), BotError> {
         let mut conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if tx.execute(
-            "UPDATE bot_tasks SET group_exhausted_at=?2 WHERE id=?1 AND group_exhausted_at IS NULL
-             AND cancel_requested=0 AND state NOT IN ('done','failed','cancelled','cancelling')",
-            params![task.as_str(), now_rfc3339()],
-        )? == 1
-        {
-            Self::project_task_in_transaction(&tx, task, |_| {
-                Some((BotTaskState::Blocked, Some("group_budget_exhausted")))
-            })?;
+        let names: Vec<&str> = dimensions.iter().map(|d| d.as_str()).collect();
+        let names_json = serde_json::json!(names).to_string();
+        let existing: Option<(Option<String>, String)> = tx
+            .query_row(
+                "SELECT group_exhausted_at, state FROM bot_tasks WHERE id=?1",
+                [task.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((already, state)) = existing else {
+            tx.rollback()?;
+            return Ok(());
+        };
+        if already.is_none() {
+            if tx.execute(
+                "UPDATE bot_tasks SET group_exhausted_at=?2, group_exhausted_dimensions_json=?3 \
+                 WHERE id=?1 AND group_exhausted_at IS NULL \
+                 AND cancel_requested=0 AND state NOT IN ('done','failed','cancelled','cancelling')",
+                params![task.as_str(), now_rfc3339(), names_json],
+            )? == 1
+            {
+                Self::project_task_in_transaction(&tx, task, |_| {
+                    Some((BotTaskState::Blocked, Some("group_budget_exhausted")))
+                })?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE bot_tasks SET group_exhausted_dimensions_json=?2 WHERE id=?1",
+                params![task.as_str(), names_json],
+            )?;
+            if !matches!(
+                state.as_str(),
+                "blocked" | "done" | "failed" | "cancelled" | "cancelling"
+            ) {
+                Self::project_task_in_transaction(&tx, task, |_| {
+                    Some((BotTaskState::Blocked, Some("group_budget_exhausted")))
+                })?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -296,37 +329,102 @@ impl BotStore {
         .map_err(BotError::from)
     }
 
+    /// Clear the exhaustion marker after a trusted budget change that leaves
+    /// the task within its effective limits (or removed the budget entirely).
+    /// Never resets usage; callers re-evaluate accumulated usage first.
+    pub(crate) fn clear_group_exhaustion(&self, task: &BotTaskId) -> Result<(), BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.execute(
+            "UPDATE bot_tasks SET group_exhausted_at=NULL, group_exhausted_dimensions_json=NULL \
+             WHERE id=?1 AND group_exhausted_at IS NOT NULL",
+            [task.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Trusted local-user update of one group task's budget snapshot. Bumps
+    /// the task version (external CAS semantics) and records full audit facts.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_group_task_budget(
+        &self,
+        task: &BotTaskId,
+        expected_version: u64,
+        budget: Option<&GroupBudgetLimits>,
+    ) -> Result<(), BotError> {
+        let now = now_rfc3339();
+        let budget_json = budget
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| BotError::internal(format!("serialize group budget: {error}")))?;
+        let mut conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE bot_tasks SET group_budget_json=?2, version=version+1, \
+             host_projection_base=NULL, updated_at=?3 WHERE id=?1 AND version=?4 \
+             AND origin_run_id IS NULL AND execution_session_id IN \
+             (SELECT m.session_id FROM bot_group_members m JOIN bot_tasks t ON t.bot_id=m.bot_id \
+              WHERE t.id=?1 AND m.position>=0)",
+            params![task.as_str(), budget_json, now, expected_version as i64],
+        )?;
+        if changed != 1 {
+            let current: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM bot_tasks WHERE id=?1",
+                    [task.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            return Err(match current {
+                None => BotError::not_found(format!("task {task} not found")),
+                Some(version) => BotError::conflict(
+                    format!(
+                        "task {task} changed concurrently (expected version {expected_version}, current {version})"
+                    ),
+                    Some(version as u64),
+                ),
+            });
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) async fn group_usage(
         &self,
         db: &Database,
         task: &BotTaskId,
     ) -> Result<BotGroupTaskUsage, BotError> {
-        let (source, turns, workers, budget, started, ended, exhausted, cancel_requested) = {
+        let (source, turns, workers, budget, created_at, started, ended, exhausted) = {
             let conn = self
                 .inner
                 .conn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (source, raw, started, ended, exhausted, cancel_requested) = conn.query_row(
-                "SELECT m.session_id,coalesce(t.group_budget_json,'{}'),t.created_at,
-                  coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL,
-                  t.cancel_requested
+            let (source, raw_budget, created_at, started_at, ended, exhausted) = conn.query_row(
+                "SELECT m.session_id,t.group_budget_json,t.created_at,t.started_at,
+                  coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL
                  FROM bot_tasks t JOIN bot_group_members m ON t.execution_session_id=m.session_id
                  WHERE t.id=?1 AND t.bot_id=m.bot_id AND t.origin_run_id IS NULL",
                 [task.as_str()],
                 |r| {
                     Ok((
                         SessionId::new(r.get::<_, String>(0)?),
-                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
-                        r.get::<_, bool>(4)?,
-                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, bool>(5)?,
                     ))
                 },
             )?;
-            let budget: BotAutomationBudget = serde_json::from_str(&raw)
-                .map_err(|_| BotError::internal("invalid group task budget"))?;
+            let budget = parse_group_budget_json(raw_budget.as_deref())?;
             let mut links = conn.prepare(
                 "SELECT turn_id FROM bot_group_task_turns WHERE task_id=?1 AND session_id=?2",
             )?;
@@ -354,10 +452,10 @@ impl BotStore {
                 turns,
                 workers,
                 budget,
-                timestamp(&started)?,
+                timestamp(&created_at)?,
+                started_at.as_deref().map(timestamp).transpose()?,
                 ended.as_deref().map(timestamp).transpose()?,
                 exhausted,
-                cancel_requested,
             )
         };
         let mut usage = BotAutomationUsage::default();
@@ -365,6 +463,7 @@ impl BotStore {
         let mut counted = HashSet::new();
         let mut cancelled_turns = HashSet::new();
         let mut interrupted_linked = Vec::new();
+        let mut linked_turns: Vec<TurnRecord> = Vec::new();
         let mut accumulate = |row: leveler_storage::ScopedModelRequest| {
             let item = row.record;
             if !counted.insert(item.id.clone()) {
@@ -435,6 +534,7 @@ impl BotStore {
                 .filter(|turn| turn.status == "interrupted")
                 .map(|turn| turn.id.clone())
                 .collect();
+            linked_turns = linked;
         }
         for (worker_id, sid, until, _, _) in &workers {
             if let Some(sid) = sid {
@@ -458,67 +558,254 @@ impl BotStore {
                         until.as_deref(),
                     )?);
         }
-        if !cancel_requested {
-            // A graceful host/user cancellation during a tool wait is not a
-            // lost provider attempt: the durable terminal says the turn was
-            // cancelled. Only a genuinely unknown interruption contributes an
-            // extra unknown request.
-            if !interrupted_linked.is_empty() {
-                for record in leveler_storage::EventRepository::new(db)
-                    .load_by_types(&source, &["turn_finished"])
-                    .await
-                    .map_err(storage)?
-                {
-                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.payload)
-                    else {
-                        continue;
-                    };
-                    let payload = value.get("payload").unwrap_or(&value);
-                    let Some(turn_id) = payload.get("turn_id").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    if !interrupted_linked.iter().any(|id| id == turn_id) {
-                        continue;
-                    }
-                    if payload.get("stop_reason").and_then(|v| v.as_str()) == Some("cancelled") {
-                        cancelled_turns.insert(turn_id.to_owned());
-                    }
+        // A graceful cancel during a tool wait is not a lost provider attempt:
+        // durable terminal evidence says the turn was cancelled. A crash or
+        // missing terminal remains unknown even when a cancel was requested —
+        // cancel intent is not proof that no provider spend happened.
+        if !interrupted_linked.is_empty() {
+            for record in leveler_storage::EventRepository::new(db)
+                .load_by_types(&source, &["turn_finished"])
+                .await
+                .map_err(storage)?
+            {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.payload) else {
+                    continue;
+                };
+                let payload = value.get("payload").unwrap_or(&value);
+                let Some(turn_id) = payload.get("turn_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if !interrupted_linked.iter().any(|id| id == turn_id) {
+                    continue;
+                }
+                if payload.get("stop_reason").and_then(|v| v.as_str()) == Some("cancelled") {
+                    cancelled_turns.insert(turn_id.to_owned());
                 }
             }
-            // An interrupted group turn may have lost an in-flight model
-            // request before its usage row was written. Count one unknown
-            // request per such turn instead of silently resetting it to 0.
             for turn_id in &interrupted_linked {
                 if !cancelled_turns.contains(turn_id) {
                     usage.unknown_requests = usage.unknown_requests.saturating_add(1);
                 }
             }
         }
-        let elapsed_secs = ended
-            .unwrap_or_else(leveler_core::now)
-            .signed_duration_since(started)
+        let now = leveler_core::now();
+        let end_limit = ended.unwrap_or(now);
+        let wall_secs = end_limit
+            .signed_duration_since(created_at)
             .num_seconds()
             .max(0) as u64;
+        let elapsed_secs = self
+            .active_execution_secs(
+                db,
+                task,
+                &source,
+                &linked_turns,
+                &workers,
+                started,
+                end_limit,
+            )
+            .await?;
         let requests_used = usage.requests.saturating_add(usage.unknown_requests);
         let tokens_used = usage
             .input_tokens
             .saturating_add(usage.output_tokens)
             .saturating_add(usage.estimated_tokens);
-        let exhausted = exhausted
-            || elapsed_secs >= budget.max_duration_secs
-            || requests_used >= u64::from(budget.max_model_requests)
-            || tokens_used >= budget.max_model_tokens;
+        let mut exhausted_dimensions = Vec::new();
+        if let Some(budget) = &budget {
+            if budget
+                .max_model_tokens
+                .is_some_and(|cap| tokens_used >= cap)
+            {
+                exhausted_dimensions.push(GroupBudgetDimension::ModelTokens);
+            }
+            if budget
+                .max_model_requests
+                .is_some_and(|cap| requests_used >= u64::from(cap))
+            {
+                exhausted_dimensions.push(GroupBudgetDimension::ModelRequests);
+            }
+            if budget
+                .max_duration_secs
+                .is_some_and(|cap| elapsed_secs >= cap)
+            {
+                exhausted_dimensions.push(GroupBudgetDimension::Duration);
+            }
+        }
+        let exhausted = exhausted || !exhausted_dimensions.is_empty();
         Ok(BotGroupTaskUsage {
             task_id: task.clone(),
             budget,
             usage,
             elapsed_secs,
+            wall_secs,
             exhausted,
+            exhausted_dimensions,
             workers: workers.len() as u32,
             handoffs: workers.iter().filter(|w| w.3).count() as u32,
             active_workers: workers.iter().filter(|w| w.4).count() as u32,
         })
     }
+
+    /// Union of active execution intervals across the task's bound turns and
+    /// Worker attempts, with human clarification/approval waits subtracted.
+    /// Time before TaskStart and parallel Workers do not double count.
+    async fn active_execution_secs(
+        &self,
+        _db: &Database,
+        task: &BotTaskId,
+        source: &SessionId,
+        linked_turns: &[TurnRecord],
+        workers: &[(String, Option<SessionId>, Option<String>, bool, bool)],
+        started_at: Option<Timestamp>,
+        end_limit: Timestamp,
+    ) -> Result<u64, BotError> {
+        let Some(started_at) = started_at else {
+            return Ok(0);
+        };
+        let mut intervals: Vec<(Timestamp, Timestamp)> = Vec::new();
+        let (attempts, waits): (
+            Vec<(Option<SessionId>, Timestamp, Option<Timestamp>)>,
+            HashMap<SessionId, Vec<(Timestamp, Timestamp)>>,
+        ) = {
+            let conn = self
+                .inner
+                .conn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut stmt = conn.prepare(
+                "SELECT w.session_id,a.submitted_at,a.settled_at FROM bot_worker_attempts a \
+                 JOIN bot_workers w ON w.id=a.worker_id WHERE w.task_id=?1",
+            )?;
+            let rows = stmt.query_map([task.as_str()], |row| {
+                let sid = row.get::<_, Option<String>>(0)?;
+                let submitted = row.get::<_, Option<String>>(1)?;
+                let settled = row.get::<_, Option<String>>(2)?;
+                Ok((sid, submitted, settled))
+            })?;
+            let mut attempts = Vec::new();
+            for row in rows {
+                let (sid, submitted, settled) = row?;
+                let Some(submitted) = submitted else { continue };
+                let start = timestamp(&submitted)?;
+                let end = settled
+                    .as_deref()
+                    .map(timestamp)
+                    .transpose()?
+                    .unwrap_or(end_limit);
+                attempts.push((sid.map(SessionId::new), start, Some(end)));
+            }
+            let mut waits: HashMap<SessionId, Vec<(Timestamp, Timestamp)>> = HashMap::new();
+            let mut sessions = vec![source.clone()];
+            for (_, sid, _, _, _) in workers {
+                if let Some(sid) = sid
+                    && !sessions.contains(sid)
+                {
+                    sessions.push(sid.clone());
+                }
+            }
+            for sid in &sessions {
+                let mut links = conn.prepare(
+                    "SELECT created_at,resolved_at FROM bot_interactions WHERE session_id=?1",
+                )?;
+                let rows = links.query_map([sid.as_str()], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?;
+                let mut list = Vec::new();
+                for row in rows {
+                    let (created, resolved) = row?;
+                    let start = timestamp(&created)?;
+                    let end = resolved
+                        .as_deref()
+                        .map(timestamp)
+                        .transpose()?
+                        .unwrap_or(end_limit);
+                    if end > start {
+                        list.push((start, end));
+                    }
+                }
+                waits.insert(sid.clone(), list);
+            }
+            (attempts, waits)
+        };
+        let turn_waits = waits.get(source).cloned().unwrap_or_default();
+        for turn in linked_turns {
+            let start = timestamp(&turn.created_at)?.max(started_at);
+            let end = turn
+                .finished_at
+                .as_deref()
+                .map(timestamp)
+                .transpose()?
+                .unwrap_or(end_limit)
+                .min(end_limit);
+            if end > start {
+                intervals.extend(subtract_waits(start, end, &turn_waits));
+            }
+        }
+        for (sid, start, end) in attempts {
+            let Some(end) = end else { continue };
+            let start = start.max(started_at);
+            let end = end.min(end_limit);
+            if end > start {
+                let list = sid
+                    .as_ref()
+                    .and_then(|sid| waits.get(sid))
+                    .cloned()
+                    .unwrap_or_default();
+                intervals.extend(subtract_waits(start, end, &list));
+            }
+        }
+        if intervals.is_empty() {
+            return Ok(0);
+        }
+        intervals.sort_by_key(|(start, _)| *start);
+        let mut merged: Vec<(Timestamp, Timestamp)> = Vec::new();
+        for (start, end) in intervals {
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= *last_end => {
+                    if end > *last_end {
+                        *last_end = end;
+                    }
+                }
+                _ => merged.push((start, end)),
+            }
+        }
+        let ms: i64 = merged
+            .iter()
+            .map(|(start, end)| end.signed_duration_since(*start).num_milliseconds().max(0))
+            .sum();
+        Ok((ms / 1000).max(0) as u64)
+    }
+}
+
+fn subtract_waits(
+    mut start: Timestamp,
+    end: Timestamp,
+    waits: &[(Timestamp, Timestamp)],
+) -> Vec<(Timestamp, Timestamp)> {
+    let mut sorted = waits.to_vec();
+    sorted.sort_by_key(|(s, _)| *s);
+    let mut pieces = Vec::new();
+    for (wait_start, wait_end) in sorted {
+        if wait_end <= start {
+            continue;
+        }
+        if wait_start >= end {
+            break;
+        }
+        if wait_start > start {
+            pieces.push((start, wait_start.min(end)));
+        }
+        if wait_end > start {
+            start = wait_end;
+        }
+        if start >= end {
+            return pieces;
+        }
+    }
+    if start < end {
+        pieces.push((start, end));
+    }
+    pieces
 }
 
 #[cfg(test)]

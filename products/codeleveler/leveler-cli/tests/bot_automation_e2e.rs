@@ -898,6 +898,22 @@ mod crash {
                 .as_u64()
                 .expect("recovered usage");
             assert!((observed..=2).contains(&recovered), "{boundary}: {after}");
+            let unknown = after["usage"]["unknown_requests"]
+                .as_u64()
+                .expect("recovered unknown count");
+            if boundary == BEFORE_INTENT
+                || boundary == "LEVELER_TEST_AFTER_AUTOMATION_CANCEL_INTENT_BARRIER"
+            {
+                assert_eq!(
+                    unknown, 1,
+                    "an in-flight request lost around a cancel/crash stays unknown: {boundary}: {after}"
+                );
+            } else {
+                assert_eq!(
+                    unknown, 0,
+                    "durable cancellation/usage evidence prevents a false unknown: {boundary}: {after}"
+                );
+            }
             for request in [&trigger[..], &cancel[..]] {
                 let replay = cli_json(&env, request);
                 assert_eq!(replay["id"], after["id"]);

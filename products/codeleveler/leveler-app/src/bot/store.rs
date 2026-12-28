@@ -671,6 +671,7 @@ pub fn default_allowed_tools() -> Vec<String> {
         "worker_create",
         "worker_inspect",
         "worker_control",
+        "worker_deliver",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -911,6 +912,20 @@ impl BotStore {
                 root,
             }),
         };
+        {
+            let conn = store
+                .inner
+                .conn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS bot_meta (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL
+                 );",
+            )?;
+            super::groups::migrate_group_budget_policy(&conn)?;
+        }
         store.recover_soul_staging()?;
         Ok(store)
     }

@@ -579,6 +579,7 @@ async fn worker_mcp_stays_within_creation_scope(
                 model: Some(ModelRef::parse("mock/m").unwrap()),
                 read_only: false,
                 timeout_secs: None,
+                required_tools: Vec::new(),
             },
         },
     )

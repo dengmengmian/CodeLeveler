@@ -343,9 +343,10 @@ impl Application {
                     let (delegation, role) = self
                         .resolve_delegation(&group, &source, &record.id, &target)
                         .map_err(|e| AppError::Bot(e.to_string()))?;
-                    effective = policy::effective_worker_config(
+                    effective = policy::delegated_worker_effective_config(
+                        &record.config,
                         &delegation.recipient.config,
-                        &effective,
+                        &worker.config_snapshot,
                         worker.read_only,
                     );
                     soul = store
@@ -436,7 +437,7 @@ impl Application {
             .group_roster(group, record, |name| registry.get(name).is_some())
             .map_err(|e| AppError::Bot(e.to_string()))?;
         let guidance = if route.is_some() {
-            "When the user goal calls for a specialist, choose an eligible ID by responsibility and permitted tools. Use worker_create with group_member_id on a task bound to this session. Supply an exact base_ref for committed changes. Isolated Workers cannot see uncommitted changes and a member's edits stay in its isolated workspace: to cite its file through a `workspace_file` acceptance check the identical file must exist in the task main workspace, otherwise update acceptance to Worker-scoped `deliverable_file`/`worker_completed` checks with the Worker ID and complete with `worker` + `file` evidence. Verify results before accepting work. If the intended recipient is unclear, ask. The current group roster and recent public messages are included below for this turn; do not call group_inspect just to rediscover them, use it only to re-read one member's details or a filtered view."
+            "To delegate, pick an eligible ID by responsibility and permitted tools; call worker_create with group_member_id on a task bound to this session (the member's own authorized tools are bounded by the stricter permission mode). Pass required_tools for needed capabilities so impossible Workers fail before launch. Supply base_ref for committed changes. Isolated Worker edits stay in the Worker workspace: either deliver declared settlement-verified files with `worker_deliver`, or use Worker-scoped `deliverable_file`/`worker_completed`/`verification_passed` acceptance and cite `worker` + `file` evidence. Roster and recent public messages are included below; verify results before accepting work, and ask if the recipient is unclear."
         } else {
             "Group delegation is unavailable for this recipient. The current group roster and recent public messages are included below for this turn."
         };

@@ -271,7 +271,7 @@ context_window=131072
     await dialog.getByRole('combobox', { name: '负责人' }).selectOption(bot.id);
     const budgetRequests = dialog.getByRole('spinbutton', { name: '请求阈值' });
     await dialog.locator('.group-budget summary').click();
-    assert.equal(await budgetRequests.inputValue(), '40');
+    assert.equal(await budgetRequests.inputValue(), '', 'new groups have no implicit budget limits');
     await budgetRequests.fill('401');
     assert.equal(await dialog.getByRole('button', { name: '保存' }).isDisabled(), true);
     await budgetRequests.fill('22');

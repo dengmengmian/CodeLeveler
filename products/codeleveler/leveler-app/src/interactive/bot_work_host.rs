@@ -24,17 +24,20 @@ use leveler_client_protocol::bot_work::{
     BOT_TASK_DESCRIPTION_MAX_CHARS, BOT_TASK_EVIDENCE_MAX_ITEMS, BOT_TASK_TITLE_MAX_CHARS,
     BOT_WORKER_BRIEF_MAX_CHARS, BOT_WORKER_CONTINUE_MAX_CHARS, BOT_WORKER_REASON_MAX_CHARS,
     BOT_WORKER_TIMEOUT_MAX_SECS, BOT_WORKER_TITLE_MAX_CHARS, BOT_WORKER_WAIT_MAX_MS,
-    BotTaskAcceptance, BotTaskCheck, BotTaskCheckResult, BotTaskCompletionView, BotTaskCreate,
-    BotTaskEvidence, BotTaskEvidenceView, BotTaskId, BotTaskState, BotTaskUpdate, BotTaskView,
-    BotWorkerCreate, BotWorkerId, BotWorkerResultView, BotWorkerState, BotWorkerView,
-    BotWorkerWorkspaceKind, BotWorkerWorkspaceRequest, BotWorkerWorkspaceView,
+    BotDeliveredFileView, BotTaskAcceptance, BotTaskCheck, BotTaskCheckResult,
+    BotTaskCompletionView, BotTaskCreate, BotTaskEvidence, BotTaskEvidenceView, BotTaskId,
+    BotTaskState, BotTaskUpdate, BotTaskView, BotWorkerCreate, BotWorkerDeliveryView, BotWorkerId,
+    BotWorkerResultView, BotWorkerState, BotWorkerView, BotWorkerWorkspaceKind,
+    BotWorkerWorkspaceRequest, BotWorkerWorkspaceView,
 };
 use leveler_client_protocol::{ClientError, CommandId, RuntimeEvent, SessionId};
 use leveler_local_transport::{
     CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
 };
 use leveler_model::{Message, Role, TranscriptOrigin};
-use leveler_storage::{EventRepository, MessageRepository, ModelRequestRepository};
+use leveler_storage::{
+    EventRepository, MessageRepository, ModelRequestRepository, SessionIdentity, SessionRepository,
+};
 use leveler_vcs::GitWorkflow;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -185,14 +188,18 @@ fn validate_acceptance(acceptance: &[BotTaskAcceptance]) -> Result<(), BotError>
         )?;
         match &item.check {
             Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
+                if let Some(worker_id) = worker_id {
+                    validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
+                }
             }
             Some(BotTaskCheck::DeliverableFile {
                 worker_id,
                 path,
                 min_bytes,
             }) => {
-                validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
+                if let Some(worker_id) = worker_id {
+                    validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
+                }
                 validate_relative_path(path).map_err(|message| {
                     BotError::invalid(format!("acceptance deliverable file: {message}"))
                 })?;
@@ -209,6 +216,20 @@ fn validate_acceptance(acceptance: &[BotTaskAcceptance]) -> Result<(), BotError>
                 if *min_bytes > 1024 * 1024 * 1024 {
                     return Err(BotError::invalid(
                         "acceptance `min_bytes` is unreasonably large",
+                    ));
+                }
+            }
+            Some(BotTaskCheck::VerificationPassed { worker_id, command }) => {
+                if let Some(worker_id) = worker_id {
+                    validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
+                }
+                if let Some(command) = command
+                    && (command.trim().is_empty()
+                        || command.len() > 2_000
+                        || command.contains('\0'))
+                {
+                    return Err(BotError::invalid(
+                        "acceptance verification command must be non-empty text under 2000 bytes",
                     ));
                 }
             }
@@ -432,7 +453,8 @@ impl InProcessRuntimeClient {
                 | BotRequest::TaskSetState { task_id, .. }
                 | BotRequest::TaskComplete { task_id, .. }
                 | BotRequest::TaskCancel { task_id, .. }
-                | BotRequest::TaskReopen { task_id, .. } => Some(task_id.clone()),
+                | BotRequest::TaskReopen { task_id, .. }
+                | BotRequest::WorkerDeliver { task_id, .. } => Some(task_id.clone()),
                 BotRequest::WorkerCreate { create, .. } => Some(create.task_id.clone()),
                 BotRequest::WorkerList {
                     task_id: Some(task_id),
@@ -701,6 +723,44 @@ impl InProcessRuntimeClient {
                 )
                 .await
             }
+            BotRequest::TaskBudgetUpdate {
+                bot_ref,
+                task_id,
+                expected_version,
+                clear,
+                budget,
+            } => {
+                self.work_task_budget_update(
+                    actor,
+                    &bot_ref,
+                    &task_id,
+                    expected_version,
+                    clear,
+                    budget,
+                )
+                .await
+            }
+            BotRequest::WorkerDeliver {
+                bot_ref,
+                task_id,
+                worker_id,
+                paths,
+                overwrite,
+                request_id,
+                session_id,
+            } => {
+                self.work_worker_deliver(
+                    actor,
+                    &bot_ref,
+                    &task_id,
+                    &worker_id,
+                    paths,
+                    overwrite,
+                    request_id.as_ref(),
+                    session_id.as_ref(),
+                )
+                .await
+            }
             _ => Err(BotError::invalid(
                 "request is not a Bot task or Worker operation",
             )),
@@ -870,6 +930,7 @@ impl InProcessRuntimeClient {
         if let Some(acceptance) = &normalized.acceptance {
             validate_acceptance(acceptance)?;
         }
+        let expected_version = task.resolve_expected_version(expected_version)?;
         let updated = store.update_task(task_id, expected_version, &normalized, actor)?;
         self.app.bot_work_notify().notify_one();
         Ok(BotResponse::Task {
@@ -890,15 +951,7 @@ impl InProcessRuntimeClient {
     ) -> Result<BotResponse, BotError> {
         let (store, record) = self.work_deps(bot_ref, actor, "start a task").await?;
         let task = require_task(&store, &record.id, task_id)?;
-        if task.version != expected_version {
-            return Err(BotError::conflict(
-                format!(
-                    "task {task_id} changed concurrently (expected version {expected_version}, current {})",
-                    task.version
-                ),
-                Some(task.version),
-            ));
-        }
+        let expected_version = task.resolve_expected_version(expected_version)?;
         if !is_human(actor) && store.group_task_exhausted(task_id)? {
             return Err(BotError::blocked(format!(
                 "task {task_id} group budget is exhausted; only a trusted user can start its execution"
@@ -946,15 +999,7 @@ impl InProcessRuntimeClient {
             .await?;
         transition_state(state).map_err(BotError::invalid)?;
         let task = require_task(&store, &record.id, task_id)?;
-        if task.version != expected_version {
-            return Err(BotError::conflict(
-                format!(
-                    "task {task_id} changed concurrently (expected version {expected_version}, current {})",
-                    task.version
-                ),
-                Some(task.version),
-            ));
-        }
+        let expected_version = task.resolve_expected_version(expected_version)?;
         let reason = match reason.as_deref() {
             Some(raw) => validate_reason(
                 raw,
@@ -1171,15 +1216,7 @@ impl InProcessRuntimeClient {
         }
         validate_evidence(&evidence)?;
         let task = require_task(&store, &record.id, task_id)?;
-        if task.version != expected_version {
-            return Err(BotError::conflict(
-                format!(
-                    "task {task_id} changed concurrently (expected version {expected_version}, current {})",
-                    task.version
-                ),
-                Some(task.version),
-            ));
-        }
+        let _expected_version = task.resolve_expected_version(expected_version)?;
         if !is_human(actor) && store.group_task_exhausted(task_id)? {
             return Err(BotError::blocked(format!(
                 "task {task_id} group budget is exhausted; a trusted user must resolve the budget before a Bot can complete it"
@@ -1213,12 +1250,14 @@ impl InProcessRuntimeClient {
         self.refresh_task_active_workers(&store, &record, task_id)
             .await?;
         let task = store.task(task_id)?.unwrap_or(task);
-        if task.version != expected_version {
+        if task.version != before_refresh.version {
             // The Host's own mechanical projection (Worker presence changed)
             // runs inside this call and bumps the version. Adopt that version
-            // only when nothing else about the task moved; an external edit,
-            // cancellation or terminal transition still fails CAS.
-            let host_projection = !task.cancel_requested
+            // only while the projection chain is intact and nothing else about
+            // the task moved; an external edit, cancellation or terminal
+            // transition still fails CAS.
+            let host_projection = task.host_projection_base.is_some()
+                && !task.cancel_requested
                 && matches!(
                     task.state,
                     BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser
@@ -1299,25 +1338,6 @@ impl InProcessRuntimeClient {
                 blockers.join("; ")
             )));
         }
-        // Completion is the final delivery check, so it must enforce the same
-        // delegated-Worker delivery contract the blocker projection names.
-        // Otherwise a main-workspace file requirement whose size check passes
-        // on an unrelated pre-existing file would accept `workspace_file`
-        // evidence without proving the delegated Worker's delivery.
-        if !(is_human(actor) && user_acceptance) {
-            for worker in &workers {
-                if worker.dismissed || worker.state != BotWorkerState::Completed {
-                    continue;
-                }
-                if let Err(error) = self.verify_group_delivery(&store, &record, &task, worker) {
-                    return Err(BotError::blocked(format!(
-                        "task {task_id} cannot be completed: delivery evidence for Worker {}: {error}",
-                        worker.id
-                    )));
-                }
-            }
-        }
-
         let mut evidence_views = Vec::with_capacity(evidence.len());
         for item in &evidence {
             evidence_views.push(
@@ -1354,17 +1374,26 @@ impl InProcessRuntimeClient {
                     | Some(BotTaskCheck::WorkspaceFile { .. })
             )
         }) && check_results.iter().all(|check| check.passed);
+        let structured_verification = task
+            .acceptance
+            .iter()
+            .any(|item| matches!(item.check, Some(BotTaskCheck::VerificationPassed { .. })))
+            && check_results.iter().all(|check| check.passed);
         let has_file_evidence = evidence_views
             .iter()
             .any(|item| matches!(item.kind.as_str(), "file" | "workspace_file") && item.verified);
         // A Worker terminal (or its self-reported success) is execution fact,
         // not delivery proof. Unless a trusted person explicitly accepts the
-        // task, completion needs a host-verified deliverable file — either
-        // offered as evidence or declared as a passing acceptance check. This
-        // blocks "Worker said it finished but nothing exists on disk".
-        if !(is_human(actor) && user_acceptance) && !structured_file && !has_file_evidence {
+        // task, completion needs a host-verified deliverable file or a
+        // structured Runtime verification check. This blocks "Worker said it
+        // finished but nothing exists / verified on disk".
+        if !(is_human(actor) && user_acceptance)
+            && !structured_file
+            && !structured_verification
+            && !has_file_evidence
+        {
             return Err(BotError::blocked(format!(
-                "task {task_id} cannot be completed without a host-verified deliverable file; a Worker terminal or model summary alone is not proof of delivery (a trusted user may pass explicit user acceptance)"
+                "task {task_id} cannot be completed without a host-verified deliverable file or a passing structured verification check; a Worker terminal or model summary alone is not proof of delivery (a trusted user may pass explicit user acceptance)"
             )));
         }
         if !is_human(actor) && evidence.is_empty() && !has_structured {
@@ -1419,15 +1448,7 @@ impl InProcessRuntimeClient {
             None => None,
         };
         let task = require_task(&store, &record.id, task_id)?;
-        if task.version != expected_version {
-            return Err(BotError::conflict(
-                format!(
-                    "task {task_id} changed concurrently (expected version {expected_version}, current {})",
-                    task.version
-                ),
-                Some(task.version),
-            ));
-        }
+        task.resolve_expected_version(expected_version)?;
         match task.state {
             BotTaskState::Done | BotTaskState::Failed => {
                 return Err(BotError::blocked(format!(
@@ -1467,7 +1488,7 @@ impl InProcessRuntimeClient {
         let updated = if active.is_empty() {
             let updated = store.transition_task(
                 task_id,
-                expected_version,
+                task.version,
                 BotTaskState::Cancelled,
                 Some(&reason_text),
                 Some(true),
@@ -1485,7 +1506,7 @@ impl InProcessRuntimeClient {
             } else {
                 store.transition_task(
                     task_id,
-                    expected_version,
+                    task.version,
                     BotTaskState::Cancelling,
                     Some(&reason_text),
                     Some(true),
@@ -1528,15 +1549,7 @@ impl InProcessRuntimeClient {
             None => None,
         };
         let task = require_task(&store, &record.id, task_id)?;
-        if task.version != expected_version {
-            return Err(BotError::conflict(
-                format!(
-                    "task {task_id} changed concurrently (expected version {expected_version}, current {})",
-                    task.version
-                ),
-                Some(task.version),
-            ));
-        }
+        let expected_version = task.resolve_expected_version(expected_version)?;
         if !matches!(task.state, BotTaskState::Done | BotTaskState::Failed) {
             return Err(BotError::blocked(format!(
                 "task {task_id} is {}; only a Done or Failed task can be reopened",
@@ -1559,6 +1572,318 @@ impl InProcessRuntimeClient {
                 self.build_task_view(&store, &record, &updated, true)
                     .await?,
             ),
+        })
+    }
+
+    async fn work_task_budget_update(
+        &self,
+        actor: &str,
+        bot_ref: &str,
+        task_id: &BotTaskId,
+        expected_version: u64,
+        clear: bool,
+        budget: Option<leveler_client_protocol::bot::GroupBudgetLimits>,
+    ) -> Result<BotResponse, BotError> {
+        if !is_human(actor) {
+            return Err(BotError::invalid(
+                "only a trusted local user may update or clear a task budget",
+            ));
+        }
+        if clear && budget.is_some() {
+            return Err(BotError::invalid(
+                "task budget update cannot both set and clear a budget",
+            ));
+        }
+        let (store, record) = self
+            .work_deps(bot_ref, actor, "update a task budget")
+            .await?;
+        let task = require_task(&store, &record.id, task_id)?;
+        let _expected_version = task.resolve_expected_version(expected_version)?;
+        let Some(session) = task.execution_session_id.as_ref() else {
+            return Err(BotError::blocked(
+                "task has no bound group session and no editable business budget",
+            ));
+        };
+        if task.origin_run_id.is_some() || store.group_for_session(session)?.is_none() {
+            return Err(BotError::blocked(
+                "only group tasks have an editable group budget; automation budgets belong to the run",
+            ));
+        }
+        let new_budget = if clear {
+            None
+        } else {
+            let Some(budget) = budget else {
+                return Err(BotError::invalid(
+                    "provide explicit per-dimension budget limits or clear=true",
+                ));
+            };
+            Some(super::bot_automation_host::validate_group_budget(&budget)?)
+        };
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let old_budget = task.group_budget.clone();
+        let old_state = task.state;
+        let old_reason = task.reason.clone();
+        let old_exhausted_at = task.group_exhausted_at.clone();
+        let usage_before = store.group_usage(&db, task_id).await?;
+        store.set_group_task_budget(task_id, task.version, new_budget.as_ref())?;
+        let mut task_after = require_task(&store, &record.id, task_id)?;
+        let usage_after = store.group_usage(&db, task_id).await?;
+        let mut restored = false;
+        if new_budget.is_some() && !usage_after.exhausted_dimensions.is_empty() {
+            // A new budget below already-consumed usage remains exhausted; the
+            // trusted update is stored but recovery is refused.
+            store.mark_group_exhausted(task_id, &usage_after.exhausted_dimensions)?;
+            task_after = require_task(&store, &record.id, task_id)?;
+        } else {
+            let had_exhausted = task_after.group_exhausted_at.is_some();
+            if had_exhausted {
+                store.clear_group_exhaustion(task_id)?;
+            }
+            task_after = require_task(&store, &record.id, task_id)?;
+            if had_exhausted
+                && task_after.state == BotTaskState::Blocked
+                && task_after.reason.as_deref() == Some("group_budget_exhausted")
+            {
+                task_after = store.transition_task(
+                    task_id,
+                    task_after.version,
+                    BotTaskState::Working,
+                    Some("group_budget_updated"),
+                    None,
+                    None,
+                    actor,
+                    "task_budget_resumed",
+                )?;
+                restored = true;
+            } else if had_exhausted {
+                restored = true;
+            }
+        }
+        let usage_final = store.group_usage(&db, task_id).await?;
+        let detail = serde_json::json!({
+            "task_id": task_id,
+            "actor": actor,
+            "old_budget": old_budget,
+            "old_state": old_state.as_str(),
+            "old_reason": old_reason,
+            "old_exhausted_at": old_exhausted_at,
+            "usage_before": usage_before.usage,
+            "old_exhausted_dimensions": usage_before.exhausted_dimensions,
+            "new_budget": new_budget,
+            "usage_after": usage_final.usage,
+            "new_exhausted_dimensions": usage_final.exhausted_dimensions,
+            "new_state": task_after.state.as_str(),
+            "restored": restored,
+            "restored_at": restored.then(|| leveler_core::now().to_rfc3339()),
+            "legal_continuation": "Working state restored only when the effective budget is no longer exhausted; accumulated usage is never reset and prior Worker attempts/results are historical only (no replay)",
+        });
+        let _ = store.audit(&record.id, actor, "task_budget_updated", detail);
+        self.app.bot_work_notify().notify_one();
+        Ok(BotResponse::Task {
+            task: Box::new(
+                self.build_task_view(&store, &record, &task_after, true)
+                    .await?,
+            ),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn work_worker_deliver(
+        &self,
+        actor: &str,
+        bot_ref: &str,
+        task_id: &BotTaskId,
+        worker_id: &BotWorkerId,
+        paths: Vec<String>,
+        overwrite: bool,
+        request_id: Option<&CommandId>,
+        session_id: Option<&SessionId>,
+    ) -> Result<BotResponse, BotError> {
+        let (store, record) = self
+            .work_deps(bot_ref, actor, "deliver Worker files")
+            .await?;
+        let task = require_task(&store, &record.id, task_id)?;
+        if let Some(session_id) = session_id {
+            self.validate_task_caller(&store, &record, &task, Some(session_id), actor)
+                .await?;
+        } else if !is_human(actor) {
+            return Err(BotError::blocked(
+                "Worker delivery requires the task's bound Bot main session",
+            ));
+        }
+        let bound = task.execution_session_id.as_ref().ok_or_else(|| {
+            BotError::blocked(
+                "task has no bound execution session; start the task from its Bot session before delivering",
+            )
+        })?;
+        if let Some(session_id) = session_id
+            && session_id != bound
+        {
+            return Err(BotError::blocked(
+                "Worker delivery must come from the task's bound Bot session",
+            ));
+        }
+        if !is_human(actor) && store.group_task_exhausted(task_id)? {
+            return Err(BotError::blocked(
+                "task group budget is exhausted; a trusted user must resolve the budget before Bot delivery",
+            ));
+        }
+        if task.cancel_requested
+            || task.state.is_terminal()
+            || task.state == BotTaskState::Cancelling
+        {
+            return Err(BotError::blocked(format!(
+                "task {task_id} is {}; a cancelled or closed task cannot receive delivery",
+                task.state.as_str()
+            )));
+        }
+        if paths.is_empty() || paths.len() > 16 {
+            return Err(BotError::invalid(
+                "Worker delivery needs 1..=16 declared deliverable paths",
+            ));
+        }
+        let mut declared_paths: Vec<String> = Vec::new();
+        for path in &paths {
+            validate_relative_path(path)
+                .map_err(|message| BotError::invalid(format!("delivery path: {message}")))?;
+            if declared_paths.contains(path) {
+                return Err(BotError::invalid(format!(
+                    "delivery path `{path}` is repeated"
+                )));
+            }
+            let declared = task.acceptance.iter().any(|item| {
+                matches!(
+                    &item.check,
+                    Some(BotTaskCheck::WorkspaceFile { path: declared, .. })
+                        | Some(BotTaskCheck::DeliverableFile { path: declared, .. })
+                        if declared == path
+                )
+            });
+            if !declared {
+                return Err(BotError::blocked(format!(
+                    "path `{path}` is not declared as a task deliverable; declare its file acceptance before delivering it"
+                )));
+            }
+            declared_paths.push(path.clone());
+        }
+        let worker = require_worker(&store, &record.id, worker_id)?;
+        if worker.task_id != task.id {
+            return Err(BotError::blocked(format!(
+                "Worker {worker_id} belongs to task {}, not {task_id}",
+                worker.task_id
+            )));
+        }
+        if worker.dismissed {
+            return Err(BotError::blocked(format!(
+                "Worker {worker_id} was dismissed and cannot deliver"
+            )));
+        }
+        if !Self::worker_completed_with_result(&worker) {
+            return Err(BotError::blocked(format!(
+                "Worker {worker_id} is {}; only a completed Worker with a result can deliver settlement-verified files",
+                worker.state.as_str()
+            )));
+        }
+        if worker.takeover_by.is_some() && !is_human(actor) {
+            return Err(BotError::blocked(format!(
+                "Worker {worker_id} is under user control; the Bot cannot deliver its files"
+            )));
+        }
+        let root = self.direct_workspace_root(&record, &task)?;
+        let root_canon = dunce::canonicalize(&root).map_err(|error| {
+            BotError::blocked(format!(
+                "task main workspace {} is unavailable: {error}",
+                root.display()
+            ))
+        })?;
+        let worker_root =
+            dunce::canonicalize(Path::new(&worker.workspace_path)).map_err(|error| {
+                BotError::blocked(format!(
+                    "Worker {worker_id} workspace {} is unavailable: {error}",
+                    worker.workspace_path
+                ))
+            })?;
+        if worker_root == root_canon {
+            return Err(BotError::blocked(format!(
+                "Worker {worker_id} already writes in the task main workspace; no controlled delivery is needed"
+            )));
+        }
+        let _delivery = self.bot_delivery_lock.lock().await;
+        let mut delivered = Vec::with_capacity(declared_paths.len());
+        for path in declared_paths {
+            let settled = Self::settled_delivery_digest(&worker, &path).ok_or_else(|| {
+                BotError::blocked(format!(
+                    "Worker {worker_id} settled without a recorded digest for `{path}`; declare the path before settlement or run a new attempt before delivering"
+                ))
+            })?;
+            let verified = verify_workspace_file(&worker, &path).map_err(|message| {
+                BotError::blocked(format!(
+                    "cannot deliver `{path}` from Worker {worker_id}: {message}"
+                ))
+            })?;
+            if verified.sha256 != settled {
+                return Err(BotError::blocked(format!(
+                    "Worker {worker_id} file `{path}` changed after settlement (settled sha256 {settled}, current {}); run a new attempt before delivering",
+                    verified.sha256
+                )));
+            }
+            if verified.size > BOT_WORKER_DELIVERY_MAX_BYTES {
+                return Err(BotError::blocked(format!(
+                    "Worker {worker_id} file `{path}` is {} bytes; controlled delivery refuses files above {BOT_WORKER_DELIVERY_MAX_BYTES} bytes",
+                    verified.size
+                )));
+            }
+            let bytes = read_confined_workspace_bytes(&worker_root, &path).map_err(|message| {
+                BotError::blocked(format!(
+                    "cannot read settled file `{path}` from Worker {worker_id}: {message}"
+                ))
+            })?;
+            let status = write_delivered_file(&root_canon, &path, &bytes, &settled, overwrite)
+                .map_err(BotError::blocked)?;
+            let after = verify_file_in_workspace(&root_canon, &path, "the task main workspace")
+                .map_err(|message| {
+                    BotError::blocked(format!(
+                        "main workspace file `{path}` could not be verified after delivery: {message}"
+                    ))
+                })?;
+            if after.sha256 != settled {
+                return Err(BotError::blocked(format!(
+                    "main workspace file `{path}` changed concurrently during delivery (expected sha256 {settled}, observed {}); retry the bounded delivery",
+                    after.sha256
+                )));
+            }
+            delivered.push(BotDeliveredFileView {
+                path,
+                sha256: settled,
+                size_bytes: verified.size,
+                status: status.to_owned(),
+            });
+        }
+        let _ = store.audit(
+            &record.id,
+            actor,
+            "worker_delivered",
+            serde_json::json!({
+                "task_id": task_id,
+                "worker_id": worker_id,
+                "attempt": worker.attempt,
+                "files": delivered,
+                "overwrite": overwrite,
+                "request_id": request_id.map(ToString::to_string),
+            }),
+        );
+        self.app.bot_work_notify().notify_one();
+        Ok(BotResponse::WorkerDelivery {
+            delivery: Box::new(BotWorkerDeliveryView {
+                task_id: task_id.clone(),
+                worker_id: worker_id.clone(),
+                attempt: worker.attempt,
+                files: delivered,
+            }),
         })
     }
 
@@ -1615,10 +1940,11 @@ impl InProcessRuntimeClient {
         if bind {
             store.bind_group_turn(&db, source, &task.id).await?;
         }
-        if !store.group_usage(&db, &task.id).await?.exhausted {
+        let usage = store.group_usage(&db, &task.id).await?;
+        if !usage.exhausted {
             return Ok(false);
         }
-        store.mark_group_exhausted(&task.id)?;
+        store.mark_group_exhausted(&task.id, &usage.exhausted_dimensions)?;
         store.ignore_events_for_task(&task.id)?;
         for worker in store.workers_for_task(&task.id)? {
             if worker.state.is_active() && worker.takeover_by.is_none() && !worker.cancel_requested
@@ -1723,6 +2049,26 @@ impl InProcessRuntimeClient {
                 "worker timeout_secs must be between 1 and {BOT_WORKER_TIMEOUT_MAX_SECS}"
             )));
         }
+        for raw in &create.required_tools {
+            let name = raw.trim();
+            if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+                return Err(BotError::invalid(
+                    "required_tools entries must be non-empty tool names under 80 characters",
+                ));
+            }
+        }
+        let mut required_tools: Vec<String> = Vec::new();
+        for raw in &create.required_tools {
+            let name = raw.trim().to_owned();
+            if !required_tools.contains(&name) {
+                required_tools.push(name);
+            }
+        }
+        if required_tools.len() > 32 {
+            return Err(BotError::invalid(
+                "a Worker may declare at most 32 required tools",
+            ));
+        }
         let task = require_task(&store, &record.id, &create.task_id)?;
         match &create.workspace {
             BotWorkerWorkspaceRequest::Directory { .. } | BotWorkerWorkspaceRequest::Shared
@@ -1745,6 +2091,7 @@ impl InProcessRuntimeClient {
                 "model": create.model,
                 "read_only": create.read_only,
                 "timeout_secs": create.timeout_secs,
+                "required_tools": required_tools,
             });
             if let Some(d) = &delegation {
                 payload["handoff"] = serde_json::json!([d.group_id, d.source, d.recipient.id]);
@@ -1833,7 +2180,7 @@ impl InProcessRuntimeClient {
         let snapshot = match &delegation {
             Some(d) => {
                 store.read_soul(&d.recipient)?;
-                let mut config = crate::bot::policy::effective_worker_config(
+                let mut config = crate::bot::policy::delegated_worker_config(
                     &record.config,
                     &d.recipient.config,
                     create.read_only,
@@ -1845,6 +2192,31 @@ impl InProcessRuntimeClient {
             }
             None => record.config.clone(),
         };
+        let effective_preview = match &delegation {
+            Some(d) => crate::bot::policy::delegated_worker_effective_config(
+                &record.config,
+                &d.recipient.config,
+                &snapshot,
+                create.read_only,
+            ),
+            None => crate::bot::policy::effective_worker_config(
+                &record.config,
+                &snapshot,
+                create.read_only,
+            ),
+        };
+        let missing: Vec<&str> = required_tools
+            .iter()
+            .filter(|tool| !crate::bot::policy::worker_tool_available(tool, &effective_preview))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(BotError::blocked(format!(
+                "Worker cannot be started: the effective permission authority does not grant required tool(s) {}. Legal effective tools: [{}]. The Worker gets the member's own authorized tools bounded by the stricter permission mode of the owner Bot and member; widen the member's allowed_tools or lower the required set instead of starting a Worker that cannot execute the task.",
+                missing.join(", "),
+                crate::bot::policy::effective_allowed_tools(&effective_preview).join(", "),
+            )));
+        }
         let mode = snapshot.permission_mode;
         let model = create.model.clone().or_else(|| snapshot.model.clone());
         let new = NewBotWorker {
@@ -2653,6 +3025,16 @@ impl InProcessRuntimeClient {
             .into_iter()
             .filter(|item| worker_sessions.contains(&item.session_id))
             .collect();
+        let group_budget_usage = if task.group_budget.is_some() {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?;
+            Some(store.group_usage(&db, &task.id).await?)
+        } else {
+            None
+        };
         Ok(BotTaskView {
             id: task.id.clone(),
             bot_id: task.bot_id.clone(),
@@ -2675,6 +3057,8 @@ impl InProcessRuntimeClient {
             execution_session_id: task.execution_session_id.clone(),
             origin_run_id: task.origin_run_id.clone(),
             origin_automation_id: task.origin_automation_id.clone(),
+            group_budget: task.group_budget.clone(),
+            group_budget_usage,
             completion_blockers: if include_blockers {
                 Some(self.task_completion_blockers(store, record, task).await?)
             } else {
@@ -2719,6 +3103,21 @@ impl InProcessRuntimeClient {
             BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser => {}
             _ => {}
         }
+        if let Some(exhausted_at) = &task.group_exhausted_at {
+            let dimensions: Vec<&str> = task
+                .group_exhausted_dimensions
+                .iter()
+                .map(|dimension| dimension.as_str())
+                .collect();
+            blockers.push(format!(
+                "group budget is exhausted (since {exhausted_at}; reached: {}); a trusted user must update or clear the task budget (task budget update) before the Bot can continue or complete",
+                if dimensions.is_empty() {
+                    "unknown"
+                } else {
+                    &dimensions.join(", ")
+                }
+            ));
+        }
         let workers = store.workers_for_task(&task.id)?;
         let active: Vec<&BotWorkerRecord> = workers
             .iter()
@@ -2762,17 +3161,6 @@ impl InProcessRuntimeClient {
                 ));
             }
         }
-        for worker in &workers {
-            if worker.dismissed || worker.state != BotWorkerState::Completed {
-                continue;
-            }
-            if let Err(error) = self.verify_group_delivery(store, record, task, worker) {
-                let text = format!("delivery evidence for Worker {}: {error}", worker.id);
-                if !blockers.contains(&text) {
-                    blockers.push(text);
-                }
-            }
-        }
         let actor = format!("bot:{}", record.id.as_str());
         for item in &task.acceptance {
             match self
@@ -2797,9 +3185,24 @@ impl InProcessRuntimeClient {
                     | Some(BotTaskCheck::WorkspaceFile { .. })
             )
         });
-        if !structured_file {
+        let structured_verification = task
+            .acceptance
+            .iter()
+            .any(|item| matches!(item.check, Some(BotTaskCheck::VerificationPassed { .. })));
+        if !structured_file && !structured_verification {
             blockers.push(
-                "completion also needs host-verified deliverable file evidence: `file` {worker_id, path} inside a completed Worker's workspace, or `workspace_file` {path} in the task's bound main session workspace (a Worker terminal or model summary alone is not delivery proof)"
+                "completion also needs host-verified deliverable file evidence (`file` {worker_id, path} / `workspace_file` {path}) or a structured `verification_passed` acceptance check (a Worker terminal or model summary alone is not delivery proof)"
+                    .into(),
+            );
+        }
+        if !task.acceptance.is_empty()
+            && task
+                .acceptance
+                .iter()
+                .all(|item| matches!(item.check, Some(BotTaskCheck::Manual { .. }) | None))
+        {
+            blockers.push(
+                "acceptance has no structured check; requires explicit trusted-user acceptance"
                     .into(),
             );
         }
@@ -2875,6 +3278,7 @@ impl InProcessRuntimeClient {
         } else {
             None
         };
+        let task_version = store.task(&worker.task_id)?.map(|task| task.version);
         Ok(BotWorkerView {
             usage,
             attributed_usage,
@@ -2911,6 +3315,7 @@ impl InProcessRuntimeClient {
             runtime_state,
             result,
             created_by: worker.created_by.clone(),
+            task_version,
             created_at: worker.created_at.clone(),
             updated_at: worker.updated_at.clone(),
             started_at: worker.started_at.clone(),
@@ -3003,95 +3408,228 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
-    fn verify_group_delivery(
-        &self,
+    fn worker_completed_with_result(worker: &BotWorkerRecord) -> bool {
+        worker.state == BotWorkerState::Completed && worker.result.is_some()
+    }
+
+    fn settled_delivery_digest(worker: &BotWorkerRecord, path: &str) -> Option<String> {
+        worker
+            .result
+            .as_ref()?
+            .get("delivery_sha256")?
+            .get(path)?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    fn completed_acceptance_workers(
         store: &crate::bot::BotStore,
-        record: &BotRecord,
         task: &BotTaskRecord,
-        worker: &BotWorkerRecord,
-    ) -> Result<(), BotError> {
-        if store.delegated_worker(&worker.id)?.is_none() {
-            return Ok(());
+        worker_id: Option<&BotWorkerId>,
+    ) -> Result<Vec<BotWorkerRecord>, String> {
+        if let Some(worker_id) = worker_id {
+            let worker = store
+                .worker(worker_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("Worker {worker_id} does not exist"))?;
+            if worker.task_id != task.id {
+                return Err(format!(
+                    "Worker {worker_id} belongs to task {}, not {}",
+                    worker.task_id, task.id
+                ));
+            }
+            if worker.dismissed {
+                return Err(format!("Worker {worker_id} was dismissed"));
+            }
+            if !Self::worker_completed_with_result(&worker) {
+                return Err(format!(
+                    "Worker {worker_id} is {} with {}; a Runtime success terminal and result record are required",
+                    worker.state.as_str(),
+                    if worker.result.is_some() {
+                        "a result record"
+                    } else {
+                        "no result record"
+                    }
+                ));
+            }
+            return Ok(vec![worker]);
         }
-        for item in &task.acceptance {
-            let path = match &item.check {
-                Some(BotTaskCheck::WorkspaceFile { path, .. }) => path,
-                Some(BotTaskCheck::DeliverableFile { path, .. }) => path,
-                _ => continue,
-            };
-            let settled = worker
-                .result
-                .as_ref()
-                .and_then(|r| r.get("delivery_sha256"))
-                .and_then(|files| files.get(path))
-                .and_then(serde_json::Value::as_str);
-            match &item.check {
-                Some(BotTaskCheck::WorkspaceFile { path, .. }) => {
-                    let delivery = match verify_file_in_workspace(
-                        &self.direct_workspace_root(record, task)?,
-                        path,
-                        "the task main workspace",
-                    ) {
-                        Ok(file) => file,
-                        Err(message) => {
-                            return Err(BotError::blocked(format!(
-                                "acceptance [{}] workspace_file `{path}` cannot be completed from Worker {}: main workspace verification failed ({message}). A delegated group Worker edits its own isolated workspace: either place the Worker's settled file at the same relative path in the task main workspace with identical bytes, or update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence",
-                                item.id, worker.id, worker.id
-                            )));
-                        }
-                    };
-                    match settled {
-                        None => {
-                            return Err(BotError::blocked(format!(
-                                "acceptance [{}] workspace_file `{path}`: Worker {} settled without a recorded digest at this path (the acceptance changed after settlement). Either update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence, or run a new attempt (worker_control continue) so the declared path is captured at settlement",
-                                item.id, worker.id, worker.id
-                            )));
-                        }
-                        Some(tested) if tested != delivery.sha256 => {
-                            return Err(BotError::blocked(format!(
-                                "acceptance [{}] workspace_file `{path}`: the main workspace file (sha256 {}) differs from Worker {}'s settled delivery (sha256 {}). Completion requires identical bytes at the same relative path in the task main workspace. Either bring the Worker's settled version into the main workspace (copy `{path}` from the Worker workspace shown by worker_inspect) or update the task acceptance to Worker-scoped checks (`deliverable_file`/`worker_completed` with worker_id `{}`) and complete with `worker` + `file` evidence. A new Worker attempt does not change the main workspace file",
-                                item.id, delivery.sha256, worker.id, tested, worker.id
-                            )));
-                        }
-                        Some(_) => {}
-                    }
+        let workers = store
+            .workers_for_task(&task.id)
+            .map_err(|error| error.to_string())?;
+        let completed: Vec<BotWorkerRecord> = workers
+            .into_iter()
+            .filter(|worker| !worker.dismissed && Self::worker_completed_with_result(worker))
+            .collect();
+        if completed.is_empty() {
+            return Err(format!(
+                "task {} has no completed Worker with a result; name an explicit worker_id or wait for a Worker to complete",
+                task.id
+            ));
+        }
+        Ok(completed)
+    }
+
+    async fn verify_worker_settlement_fresh(&self, worker: &BotWorkerRecord) -> Result<(), String> {
+        let Some(result) = worker.result.as_ref() else {
+            return Err(format!("Worker {} has no result record", worker.id));
+        };
+        let inspection = self.inspect_workspace(worker).await;
+        if let Some(error) = inspection.error.as_deref() {
+            return Err(format!(
+                "Worker {} workspace cannot be verified now: {error}",
+                worker.id
+            ));
+        }
+        let settled_head = result
+            .get("head_commit")
+            .and_then(serde_json::Value::as_str);
+        if settled_head != inspection.head_commit.as_deref() {
+            return Err(format!(
+                "Worker {} workspace head changed after settlement (settled {:?}, current {:?}); run a new attempt",
+                worker.id, settled_head, inspection.head_commit
+            ));
+        }
+        let settled_modified: Vec<String> = result
+            .get("modified_files")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut settled_sorted = settled_modified.clone();
+        settled_sorted.sort();
+        let mut current_sorted = inspection.modified_files.clone();
+        current_sorted.sort();
+        if settled_sorted != current_sorted {
+            return Err(format!(
+                "Worker {} workspace changed after settlement; run a new attempt",
+                worker.id
+            ));
+        }
+        if let Some(digests) = result
+            .get("delivery_sha256")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (path, sha) in digests {
+                let Some(settled) = sha.as_str() else {
+                    continue;
+                };
+                let file = verify_workspace_file(worker, path).map_err(|message| {
+                    format!(
+                        "Worker {} settled file `{path}` cannot be re-verified now: {message}",
+                        worker.id
+                    )
+                })?;
+                if file.sha256 != settled {
+                    return Err(format!(
+                        "Worker {} file `{path}` changed after settlement (settled sha256 {settled}, current {}); run a new attempt",
+                        worker.id, file.sha256
+                    ));
                 }
-                Some(BotTaskCheck::DeliverableFile {
-                    worker_id, path, ..
-                }) => {
-                    let source = store
-                        .worker(worker_id)?
-                        .filter(|w| w.task_id == task.id && !w.dismissed)
-                        .ok_or_else(|| BotError::blocked(format!(
-                            "acceptance [{}] deliverable_file `{path}`: Worker {worker_id} is unavailable or dismissed",
-                            item.id
-                        )))?;
-                    let delivery = verify_workspace_file(&source, path).map_err(|message| {
-                        BotError::blocked(format!(
-                            "acceptance [{}] deliverable_file `{path}` in Worker {worker_id}: {message}",
-                            item.id
-                        ))
-                    })?;
-                    match settled {
-                        None => {
-                            return Err(BotError::blocked(format!(
-                                "acceptance [{}] deliverable_file `{path}`: Worker {} settled without a recorded digest at this path (the requirement was added or changed after settlement). Run a new attempt (worker_control continue) so the current version is settled and captured",
-                                item.id, source.id
-                            )));
-                        }
-                        Some(tested) if tested != delivery.sha256 => {
-                            return Err(BotError::blocked(format!(
-                                "acceptance [{}] deliverable_file `{path}` in Worker {} changed after settlement (settled sha256 {}, current {}). Run a new attempt (worker_control continue) to settle the current version, or restore the settled file",
-                                item.id, source.id, tested, delivery.sha256
-                            )));
-                        }
-                        Some(_) => {}
-                    }
-                }
-                _ => continue,
             }
         }
         Ok(())
+    }
+
+    fn verify_worker_verification(
+        worker: &BotWorkerRecord,
+        command: Option<&str>,
+    ) -> Result<String, String> {
+        let result = worker
+            .result
+            .as_ref()
+            .ok_or_else(|| format!("Worker {} has no result record", worker.id))?;
+        let verification = result
+            .get("verification")
+            .ok_or_else(|| format!("Worker {} has no Runtime verification report", worker.id))?;
+        let status = verification
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if status != "verified" {
+            return Err(format!(
+                "Worker {} Runtime verification status is `{status}` (a mechanical `verified` result is required; a model claim or unverified completion is not proof)",
+                worker.id
+            ));
+        }
+        let records = verification
+            .get("records")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                format!(
+                    "Worker {} verification report has no structured requirement records",
+                    worker.id
+                )
+            })?;
+        if records.is_empty() {
+            return Err(format!(
+                "Worker {} verification report has no verified requirement records",
+                worker.id
+            ));
+        }
+        for record in records {
+            let state = record
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if state != "verified" {
+                return Err(format!(
+                    "Worker {} verification record `{}` is `{state}`, not mechanically verified",
+                    worker.id,
+                    record
+                        .get("requirement_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("?")
+                ));
+            }
+        }
+        if let Some(command) = command {
+            let matched = records.iter().any(|record| {
+                record.get("command").and_then(serde_json::Value::as_str) == Some(command)
+                    && record.get("state").and_then(serde_json::Value::as_str) == Some("verified")
+                    && record.get("exit_code").and_then(serde_json::Value::as_i64) == Some(0)
+            });
+            if !matched {
+                return Err(format!(
+                    "Worker {} has no verified record for command `{command}` with exit_code 0",
+                    worker.id
+                ));
+            }
+        }
+        let commands: Vec<String> = records
+            .iter()
+            .filter_map(|record| {
+                let command = record.get("command").and_then(serde_json::Value::as_str)?;
+                let exit = record.get("exit_code").and_then(serde_json::Value::as_i64);
+                Some(match exit {
+                    Some(code) => format!("{command} (exit {code})"),
+                    None => command.to_owned(),
+                })
+            })
+            .collect();
+        Ok(format!(
+            "Worker {} attempt {} Runtime verification verified ({} record(s){}; workspace_version {})",
+            worker.id,
+            worker.attempt,
+            records.len(),
+            if commands.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", commands.join(", "))
+            },
+            records
+                .iter()
+                .filter_map(|record| record
+                    .get("workspace_version")
+                    .and_then(serde_json::Value::as_u64))
+                .max()
+                .unwrap_or(0)
+        ))
     }
 
     async fn verify_task_evidence(
@@ -3117,9 +3655,9 @@ impl InProcessRuntimeClient {
                         "evidence Worker {worker_id} was dismissed"
                     )));
                 }
-                if worker.state != BotWorkerState::Completed || worker.result.is_none() {
+                if !Self::worker_completed_with_result(&worker) {
                     return Err(BotError::blocked(format!(
-                        "evidence Worker {worker_id} is {} with {}; a Runtime success terminal is required",
+                        "evidence Worker {worker_id} is {} with {}; a Runtime success terminal and result record are required",
                         worker.state.as_str(),
                         if worker.result.is_some() {
                             "a result record"
@@ -3128,7 +3666,6 @@ impl InProcessRuntimeClient {
                         }
                     )));
                 }
-                self.verify_group_delivery(store, record, task, &worker)?;
                 Ok(BotTaskEvidenceView {
                     kind: "worker".into(),
                     worker_id: Some(worker_id.clone()),
@@ -3157,7 +3694,24 @@ impl InProcessRuntimeClient {
                         "evidence Worker {worker_id} was dismissed"
                     )));
                 }
+                if !Self::worker_completed_with_result(&worker) {
+                    return Err(BotError::blocked(format!(
+                        "evidence Worker {worker_id} is {}; a completed Worker result is required for file evidence",
+                        worker.state.as_str()
+                    )));
+                }
+                let settled = Self::settled_delivery_digest(&worker, path).ok_or_else(|| {
+                    BotError::blocked(format!(
+                        "Worker {worker_id} settled without a recorded digest for `{path}`; declare it as a task file deliverable before settlement or run a new attempt so the current version is captured"
+                    ))
+                })?;
                 let verified = verify_workspace_file(&worker, path).map_err(BotError::blocked)?;
+                if verified.sha256 != settled {
+                    return Err(BotError::blocked(format!(
+                        "file `{path}` in Worker {worker_id} changed after settlement (settled sha256 {settled}, current {}); run a new attempt or restore the settled file",
+                        verified.sha256
+                    )));
+                }
                 Ok(BotTaskEvidenceView {
                     kind: "file".into(),
                     worker_id: Some(worker_id.clone()),
@@ -3166,8 +3720,8 @@ impl InProcessRuntimeClient {
                     size_bytes: Some(verified.size),
                     verified: true,
                     detail: format!(
-                        "file {} exists in Worker {} workspace ({} bytes)",
-                        path, worker.id, verified.size
+                        "file {} exists in Worker {} workspace ({} bytes) and matches its attempt {} settlement digest",
+                        path, worker.id, verified.size, worker.attempt
                     ),
                 })
             }
@@ -3240,55 +3794,110 @@ impl InProcessRuntimeClient {
         };
         match &item.check {
             Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                let Some(worker) = store.worker(worker_id)? else {
-                    return Ok(fail(format!("Worker {worker_id} does not exist")));
-                };
-                if worker.task_id != task.id {
-                    return Ok(fail(format!("Worker {worker_id} belongs to another task")));
-                }
-                if worker.dismissed {
-                    return Ok(fail(format!("Worker {worker_id} was dismissed")));
-                }
-                if worker.state == BotWorkerState::Completed && worker.result.is_some() {
-                    self.verify_group_delivery(store, record, task, &worker)?;
-                    Ok(pass(format!(
-                        "Worker {} reached a Runtime success terminal",
-                        worker.id
-                    )))
-                } else {
-                    Ok(fail(format!(
-                        "Worker {} is {} (a Runtime success terminal is required)",
-                        worker.id,
-                        worker.state.as_str()
-                    )))
+                match Self::completed_acceptance_workers(store, task, worker_id.as_ref()) {
+                    Ok(workers) => Ok(pass(format!(
+                        "Worker(s) {} reached a Runtime success terminal with a result record",
+                        workers
+                            .iter()
+                            .map(|worker| format!("{} (attempt {})", worker.id, worker.attempt))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))),
+                    Err(reason) => Ok(fail(reason)),
                 }
             }
             Some(BotTaskCheck::DeliverableFile {
                 worker_id,
                 path,
                 min_bytes,
-            }) => {
-                let Some(worker) = store.worker(worker_id)? else {
-                    return Ok(fail(format!("Worker {worker_id} does not exist")));
-                };
-                if worker.task_id != task.id {
-                    return Ok(fail(format!("Worker {worker_id} belongs to another task")));
+            }) => match Self::completed_acceptance_workers(store, task, worker_id.as_ref()) {
+                Err(reason) => Ok(fail(reason)),
+                Ok(workers) if worker_id.is_some() => {
+                    let worker = &workers[0];
+                    let Some(settled) = Self::settled_delivery_digest(worker, path) else {
+                        return Ok(fail(format!(
+                            "Worker {} settled without a recorded digest for `{path}`; declare it as this Worker's deliverable_file acceptance before settlement or run a new attempt",
+                            worker.id
+                        )));
+                    };
+                    match verify_workspace_file(worker, path) {
+                        Ok(verified) if verified.size < *min_bytes => Ok(fail(format!(
+                            "file {path} in Worker {} workspace is {} bytes (at least {min_bytes} required)",
+                            worker.id, verified.size
+                        ))),
+                        Ok(verified) if verified.sha256 != settled => Ok(fail(format!(
+                            "file {path} in Worker {} changed after attempt {} settled (settled sha256 {settled}, current {}); run a new attempt or restore the settled file",
+                            worker.id, worker.attempt, verified.sha256
+                        ))),
+                        Ok(verified) => Ok(pass(format!(
+                            "file {path} exists in Worker {} workspace ({} bytes) and matches attempt {} settlement digest",
+                            worker.id, verified.size, worker.attempt
+                        ))),
+                        Err(message) => Ok(fail(message)),
+                    }
                 }
-                if worker.dismissed {
-                    return Ok(fail(format!("Worker {worker_id} was dismissed")));
+                Ok(workers) => {
+                    let mut valid: Vec<(BotWorkerRecord, VerifiedFile)> = Vec::new();
+                    let mut notes: Vec<String> = Vec::new();
+                    for worker in workers {
+                        let Some(settled) = Self::settled_delivery_digest(&worker, path) else {
+                            notes.push(format!(
+                                "Worker {} settled without a recorded digest for `{path}`",
+                                worker.id
+                            ));
+                            continue;
+                        };
+                        match verify_workspace_file(&worker, path) {
+                            Ok(verified)
+                                if verified.size >= *min_bytes && verified.sha256 == settled =>
+                            {
+                                valid.push((worker, verified));
+                            }
+                            Ok(verified) if verified.size < *min_bytes => notes.push(format!(
+                                "file {path} in Worker {} is {} bytes (at least {min_bytes} required)",
+                                worker.id, verified.size
+                            )),
+                            Ok(verified) if verified.sha256 != settled => notes.push(format!(
+                                "file {path} in Worker {} changed after settlement (settled sha256 {settled}, current {})",
+                                worker.id, verified.sha256
+                            )),
+                            Ok(_) => {}
+                            Err(message) => notes.push(format!("Worker {}: {message}", worker.id)),
+                        }
+                    }
+                    if valid.is_empty() {
+                        return Ok(fail(format!(
+                            "no completed Worker delivered `{path}` matching its settlement: {}",
+                            if notes.is_empty() {
+                                "no completed Worker".to_owned()
+                            } else {
+                                notes.join("; ")
+                            }
+                        )));
+                    }
+                    let first_sha = valid[0].1.sha256.clone();
+                    if valid
+                        .iter()
+                        .any(|(_, verified)| verified.sha256 != first_sha)
+                    {
+                        return Ok(fail(format!(
+                            "multiple completed Workers delivered different versions of `{path}`; name an explicit worker_id for this acceptance check"
+                        )));
+                    }
+                    Ok(pass(format!(
+                        "file {path} matches the settlement digest of Worker(s) {} ({} bytes)",
+                        valid
+                            .iter()
+                            .map(|(worker, _)| format!(
+                                "{} (attempt {})",
+                                worker.id, worker.attempt
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        valid[0].1.size
+                    )))
                 }
-                match verify_workspace_file(&worker, path) {
-                    Ok(verified) if verified.size < *min_bytes => Ok(fail(format!(
-                        "file {path} in Worker {worker_id} workspace is {} bytes (at least {min_bytes} required)",
-                        verified.size
-                    ))),
-                    Ok(verified) => Ok(pass(format!(
-                        "file {path} exists in Worker {worker_id} workspace ({} bytes)",
-                        verified.size
-                    ))),
-                    Err(message) => Ok(fail(message)),
-                }
-            }
+            },
             Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
                 if task.execution_session_id.is_none() {
                     return Ok(fail(
@@ -3304,11 +3913,80 @@ impl InProcessRuntimeClient {
                         "file {path} in the task main workspace is {} bytes (at least {min_bytes} required)",
                         verified.size
                     ))),
-                    Ok(verified) => Ok(pass(format!(
-                        "file {path} exists in the task main workspace ({} bytes)",
-                        verified.size
-                    ))),
+                    Ok(verified) => {
+                        let main_canon =
+                            dunce::canonicalize(&root).unwrap_or_else(|_| root.clone());
+                        let workers = store.workers_for_task(&task.id)?;
+                        let mut isolated_completed: Vec<&BotWorkerRecord> = Vec::new();
+                        for worker in &workers {
+                            if worker.dismissed || !Self::worker_completed_with_result(worker) {
+                                continue;
+                            }
+                            let wp = Path::new(&worker.workspace_path);
+                            let same = dunce::canonicalize(wp)
+                                .map(|path| path == main_canon)
+                                .unwrap_or(false);
+                            if !same {
+                                isolated_completed.push(worker);
+                            }
+                        }
+                        if !isolated_completed.is_empty() {
+                            let mut recorded: Vec<(&BotWorkerRecord, String)> = Vec::new();
+                            for worker in &isolated_completed {
+                                if let Some(sha) = Self::settled_delivery_digest(worker, path) {
+                                    recorded.push((worker, sha));
+                                }
+                            }
+                            if recorded.is_empty() {
+                                return Ok(fail(format!(
+                                    "main workspace file `{path}` has no completed Worker settlement digest: isolated Workers never copy files into the main workspace automatically. Use the controlled `worker_deliver` operation for the declared path or switch acceptance to Worker-scoped `deliverable_file`/`verification_passed` (a Worker terminal alone is not delivery proof)"
+                                )));
+                            }
+                            if let Some((worker, settled)) = recorded
+                                .iter()
+                                .find(|(_, settled)| settled.as_str() != verified.sha256.as_str())
+                            {
+                                return Ok(fail(format!(
+                                    "main workspace file `{path}` (sha256 {}) differs from Worker {}'s settled delivery (sha256 {settled}). Use `worker_deliver` to copy the settlement-verified file into the main workspace, or switch acceptance to Worker-scoped `deliverable_file`/`worker_completed` checks; a new Worker attempt does not change the main workspace file",
+                                    verified.sha256, worker.id
+                                )));
+                            }
+                        }
+                        Ok(pass(format!(
+                            "file {path} exists in the task main workspace ({} bytes)",
+                            verified.size
+                        )))
+                    }
                     Err(message) => Ok(fail(message)),
+                }
+            }
+            Some(BotTaskCheck::VerificationPassed { worker_id, command }) => {
+                match Self::completed_acceptance_workers(store, task, worker_id.as_ref()) {
+                    Err(reason) => Ok(fail(reason)),
+                    Ok(workers) => {
+                        let mut valid = Vec::new();
+                        let mut notes = Vec::new();
+                        for worker in workers {
+                            if let Err(reason) = self.verify_worker_settlement_fresh(&worker).await
+                            {
+                                notes.push(reason);
+                                continue;
+                            }
+                            match Self::verify_worker_verification(&worker, command.as_deref()) {
+                                Ok(detail) => valid.push(detail),
+                                Err(reason) => notes.push(reason),
+                            }
+                        }
+                        if valid.is_empty() {
+                            return Ok(fail(if notes.is_empty() {
+                                "no completed Worker has a verified Runtime verification report"
+                                    .to_owned()
+                            } else {
+                                notes.join("; ")
+                            }));
+                        }
+                        Ok(pass(valid.join("; ")))
+                    }
                 }
             }
             Some(BotTaskCheck::Manual { description }) => {
@@ -4855,21 +5533,29 @@ impl InProcessRuntimeClient {
         }
         let inspection = self.inspect_workspace(worker).await;
         let mut delivery_sha256 = std::collections::BTreeMap::new();
-        // Keep settlement possible even when an assignment was revoked or a
-        // declared file is missing. Missing proof fails closed at acceptance.
-        if state == BotWorkerState::Completed
-            && worker.takeover_by.is_none()
-            && matches!(store.delegated_worker(&worker.id), Ok(Some(_)))
-        {
+        // Keep settlement possible even when a declared file is missing.
+        // Missing proof fails closed at acceptance. Every Completed Worker
+        // records a settlement digest for its declared acceptance paths and
+        // the bounded modified-file list it produced (never a full worktree
+        // scan); legacy/non-group Workers use the same evidence contract.
+        if state == BotWorkerState::Completed {
             let task = require_task(store, &worker.bot_id, &worker.task_id)?;
+            let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
             for item in &task.acceptance {
                 if let Some(
                     BotTaskCheck::WorkspaceFile { path, .. }
                     | BotTaskCheck::DeliverableFile { path, .. },
                 ) = &item.check
-                    && let Ok(file) = verify_workspace_file(worker, path)
                 {
-                    delivery_sha256.insert(path.clone(), file.sha256);
+                    paths.insert(path.clone());
+                }
+            }
+            for path in &inspection.modified_files {
+                paths.insert(path.clone());
+            }
+            for path in paths {
+                if let Ok(file) = verify_workspace_file(worker, &path) {
+                    delivery_sha256.insert(path, file.sha256);
                 }
             }
         }
@@ -5347,6 +6033,41 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list active Workers"),
         }
+        // Explicit group budgets are observed continuously, including group
+        // tasks that currently have no Worker (for example a running group
+        // turn). No watcher/polling is installed for tasks without an explicit
+        // group budget.
+        match store.active_group_budget_tasks() {
+            Ok(tasks) => {
+                for task in tasks {
+                    let Some(session) = task.execution_session_id.clone() else {
+                        continue;
+                    };
+                    if store.group_for_session(&session).ok().flatten().is_none() {
+                        continue;
+                    }
+                    if !task.cancel_requested
+                        && matches!(
+                            task.state,
+                            BotTaskState::Working | BotTaskState::Waiting | BotTaskState::NeedsUser
+                        )
+                    {
+                        self.ensure_session_watcher(&session);
+                    }
+                    if let Err(error) = self.group_budget_exhausted(&store, &task, false).await {
+                        tracing::warn!(
+                            %error,
+                            task = %task.id,
+                            "Bot work driver could not observe explicit group budget"
+                        );
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                "Bot work driver: could not list explicit-budget group tasks"
+            ),
+        }
         match store.pending_event_bots(&workspace) {
             Ok(bots) => {
                 for bot_id in bots {
@@ -5456,6 +6177,80 @@ impl InProcessRuntimeClient {
         true
     }
 
+    /// Resolve the durable session that may receive a task's wake event.
+    /// Bound execution sessions are authoritative (group sessions by group
+    /// membership; non-group sessions must be a runnable main session of this
+    /// Bot, never a Worker). An unbound task may only use a unique safe main
+    /// session, never an arbitrary first session.
+    async fn task_wake_session(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        bot: &BotRecord,
+        task: &BotTaskRecord,
+    ) -> Result<Option<SessionId>, BotError> {
+        if let Some(session) = &task.execution_session_id {
+            if store.group_for_session(session)?.is_some() {
+                return Ok(Some(session.clone()));
+            }
+            if store.run_sessions_for_bot(&bot.id)?.contains(session) {
+                return Ok(None);
+            }
+            return match self.validate_direct_task_session(store, bot, session).await {
+                Ok(()) => Ok(Some(session.clone())),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        task = %task.id,
+                        session = %session,
+                        "Bot work driver: task wake session is not a valid main session for this Bot"
+                    );
+                    Ok(None)
+                }
+            };
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let identity = SessionIdentity {
+            kind: crate::bot::service::BOT_IDENTITY_KIND.to_owned(),
+            id: bot.id.to_string(),
+        };
+        let sessions = SessionRepository::new(&db)
+            .list_all_by_identity(&identity)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let mut background: HashSet<SessionId> = store
+            .workers_for_bot(&bot.id, None, true)?
+            .into_iter()
+            .filter_map(|worker| worker.session_id)
+            .collect();
+        background.extend(store.run_sessions_for_bot(&bot.id)?);
+        let mut candidates = Vec::new();
+        for linked in sessions {
+            let sid = SessionId::new(linked.session.id);
+            if linked.archived || background.contains(&sid) {
+                continue;
+            }
+            if store.group_for_session(&sid)?.is_some() {
+                continue;
+            }
+            if self
+                .validate_direct_task_session(store, bot, &sid)
+                .await
+                .is_ok()
+            {
+                candidates.push(sid);
+            }
+        }
+        if candidates.len() == 1 {
+            Ok(candidates.pop())
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn deliver_pending_events_for_bot(
         self: &Arc<Self>,
         store: &Arc<crate::bot::BotStore>,
@@ -5472,22 +6267,33 @@ impl InProcessRuntimeClient {
         if events.is_empty() {
             return Ok(());
         }
-        // A group session remains identifiable after a member is removed
-        // or the group dissolves. Never fall back to Home for such a task.
-        let home = self.default_bot_session(bot_id).await?;
+        // Route by the task's durable execution session. A group session
+        // remains identifiable after a member is removed or the group
+        // dissolves; never fall back to Home for such a task. Non-group tasks
+        // must target their bound Bot main session (verified identity,
+        // non-Worker, non-group), never an arbitrary first Home session.
         let mut batches: HashMap<SessionId, Vec<BotEventRecord>> = HashMap::new();
         for event in events {
             let Some(task) = store.task(&event.task_id)? else {
                 store.ignore_events_for_task(&event.task_id)?;
                 continue;
             };
-            let session = match task.execution_session_id {
-                Some(session) if store.group_for_session(&session)?.is_some() => session,
-                _ => {
-                    let Some(session) = home.clone() else {
-                        continue;
-                    };
-                    session
+            // Automation-originated tasks are driven and budgeted by their
+            // Run; the automation inbox mirrors the event independently. A
+            // Bot conversation wake must never inject a turn into that run.
+            if task.origin_run_id.is_some() {
+                store.ignore_events_for_task(&task.id)?;
+                continue;
+            }
+            let session = match self.task_wake_session(store, &bot, &task).await? {
+                Some(session) => session,
+                None => {
+                    tracing::warn!(
+                        task = %task.id,
+                        bot = %bot_id,
+                        "Bot work driver: no safe task wake session; skipping pending events"
+                    );
+                    continue;
                 }
             };
             batches.entry(session).or_default().push(event);
@@ -5762,6 +6568,163 @@ impl InProcessRuntimeClient {
                 .is_some_and(|payload| payload.contains(marker))
         }))
     }
+}
+
+const BOT_WORKER_DELIVERY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+fn read_confined_workspace_bytes(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    validate_relative_path(relative)?;
+    let workspace = leveler_execution::Workspace::new(root)
+        .map_err(|_| format!("cannot open workspace {}", root.display()))?;
+    let candidate = root.join(relative);
+    let mut file = workspace
+        .open_confined(&candidate)
+        .ok_or_else(|| "file cannot be opened safely inside the workspace".to_owned())?;
+    let before = file
+        .metadata()
+        .map_err(|error| format!("cannot inspect file: {error}"))?;
+    if !before.is_file() {
+        return Err("path is not a regular file".into());
+    }
+    if before.len() > BOT_WORKER_DELIVERY_MAX_BYTES {
+        return Err(format!(
+            "file is {} bytes; limit is {BOT_WORKER_DELIVERY_MAX_BYTES} bytes",
+            before.len()
+        ));
+    }
+    let mut bytes = Vec::with_capacity(before.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read file: {error}"))?;
+    let after = std::fs::symlink_metadata(&candidate)
+        .map_err(|error| format!("file disappeared while reading: {error}"))?;
+    if after.file_type().is_symlink() || !after.is_file() || after.len() != bytes.len() as u64 {
+        return Err("file changed while reading".into());
+    }
+    Ok(bytes)
+}
+
+fn write_delivered_file(
+    root: &Path,
+    relative: &str,
+    bytes: &[u8],
+    expected_sha256: &str,
+    overwrite: bool,
+) -> Result<&'static str, String> {
+    validate_relative_path(relative)?;
+    if !root.is_dir() {
+        return Err(format!(
+            "task main workspace {} is unavailable",
+            root.display()
+        ));
+    }
+    let components: Vec<Component<'_>> = Path::new(relative).components().collect();
+    let mut parent = root.to_path_buf();
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        let Component::Normal(part) = component else {
+            return Err("delivery path must contain normal components only".into());
+        };
+        parent.push(part);
+        match std::fs::symlink_metadata(&parent) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "delivery parent {} is a symlink or not a directory",
+                    parent.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&parent)
+                    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect delivery parent {}: {error}",
+                    parent.display()
+                ));
+            }
+        }
+    }
+    let target = parent.join(
+        components
+            .last()
+            .and_then(|component| match component {
+                Component::Normal(part) => Some(*part),
+                _ => None,
+            })
+            .ok_or_else(|| "delivery path has no file name".to_owned())?,
+    );
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!(
+                    "delivery target {} is a symlink or not a regular file",
+                    target.display()
+                ));
+            }
+            let mut file = std::fs::File::open(&target)
+                .map_err(|error| format!("cannot inspect existing target: {error}"))?;
+            let (_, current_sha) = sha256_file(&mut file)?;
+            if current_sha == expected_sha256 {
+                return Ok("already_current");
+            }
+            if !overwrite {
+                return Err(format!(
+                    "delivery target {} already exists with different content (sha256 {current_sha}, source {expected_sha256}); pass overwrite=true (a real user approval decision under the existing permission policy) or reconcile the target first",
+                    target.display()
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!(
+                "cannot inspect delivery target {}: {error}",
+                target.display()
+            ));
+        }
+    }
+    let temp = parent.join(format!(
+        ".leveler-delivery-{}.tmp",
+        leveler_core::ids::new_uuid_string()
+    ));
+    let write_result = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|error| format!("cannot create delivery temp file: {error}"))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("cannot write delivery temp file: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("cannot sync delivery temp file: {error}"))?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    #[cfg(windows)]
+    if target.exists() {
+        std::fs::remove_file(&target)
+            .map_err(|error| format!("cannot replace existing delivery target: {error}"))?;
+    }
+    if let Err(error) = std::fs::rename(&temp, &target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!(
+            "cannot finalize delivery target {}: {error}",
+            target.display()
+        ));
+    }
+    let mut file = std::fs::File::open(&target)
+        .map_err(|error| format!("cannot verify delivered target: {error}"))?;
+    let (_, sha) = sha256_file(&mut file)?;
+    if sha != expected_sha256 {
+        return Err(format!(
+            "delivered target {} digest mismatch after write",
+            target.display()
+        ));
+    }
+    Ok("written")
 }
 
 fn require_task(

@@ -593,6 +593,7 @@ async fn delegated_read_rechecks_recipient(
             roles: Default::default(),
             mode: BotGroupMode::Collaborative,
             leader: None,
+            clear_budget: false,
         },
     )
     .await;

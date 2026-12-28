@@ -342,6 +342,7 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                     mode: BotGroupMode::Manual,
                     leader: None,
                     budget: None,
+                    clear_budget: false,
                 });
             }
             KeyCode::Char('n' | 'N') => back(state),
@@ -441,6 +442,7 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                         mode: g.mode,
                         leader: g.leader.clone(),
                         budget: None,
+                        clear_budget: false,
                     }
                 } else {
                     BotRequest::GroupCreate {
@@ -598,31 +600,72 @@ pub(super) fn render_dialog(frame: &mut Frame, area: Rect, state: &mut AppState)
                 }
                 if let Some(task) = group.task_usage.iter().find(|u| u.task_id == item.task_id) {
                     let usage = &task.usage;
-                    let budget = &task.budget;
+                    let budget = task.budget.as_ref();
                     let heading = if task.exhausted {
                         tr(state, "Task budget exhausted", "任务预算耗尽")
                     } else {
                         tr(state, "Task usage", "任务用量")
                     };
-                    lines.push(Line::from(format!(
-                        "{heading} · {} {}/{} · {}s/{}s",
-                        tr(state, "requests", "请求"),
-                        usage.requests,
-                        budget.max_model_requests,
-                        task.elapsed_secs,
-                        budget.max_duration_secs
-                    )));
-                    lines.push(Line::from(format!(
-                        "{} {} · {} {} · {} {} · {} {}",
-                        tr(state, "Input", "输入"),
-                        usage.input_tokens,
-                        tr(state, "cached", "缓存"),
-                        usage.cached_input_tokens,
-                        tr(state, "output", "输出"),
-                        usage.output_tokens,
-                        tr(state, "token limit", "Token 阈值"),
-                        budget.max_model_tokens
-                    )));
+                    if let Some(budget) = budget {
+                        let requests = budget
+                            .max_model_requests
+                            .map(|cap| format!("{}/{}", usage.requests, cap))
+                            .unwrap_or_else(|| usage.requests.to_string());
+                        let duration = budget
+                            .max_duration_secs
+                            .map(|cap| format!("{}s/{}s", task.elapsed_secs, cap))
+                            .unwrap_or_else(|| format!("{}s", task.elapsed_secs));
+                        lines.push(Line::from(format!(
+                            "{heading} · {} {requests} · {duration}",
+                            tr(state, "requests", "请求"),
+                        )));
+                        let tokens = budget
+                            .max_model_tokens
+                            .map(|cap| cap.to_string())
+                            .unwrap_or_else(|| tr(state, "unset", "未设").to_owned());
+                        lines.push(Line::from(format!(
+                            "{} {} · {} {} · {} {} · {} {}",
+                            tr(state, "Input", "输入"),
+                            usage.input_tokens,
+                            tr(state, "cached", "缓存"),
+                            usage.cached_input_tokens,
+                            tr(state, "output", "输出"),
+                            usage.output_tokens,
+                            tr(state, "token limit", "Token 阈值"),
+                            tokens
+                        )));
+                    } else {
+                        lines.push(Line::from(format!(
+                            "{heading} · {} {} · {} {}s · {} {}",
+                            tr(state, "requests", "请求"),
+                            usage.requests,
+                            tr(state, "active", "有效执行"),
+                            task.elapsed_secs,
+                            tr(state, "explicit budget", "显式预算"),
+                            tr(state, "none", "未设置"),
+                        )));
+                        lines.push(Line::from(format!(
+                            "{} {} · {} {} · {} {}",
+                            tr(state, "Input", "输入"),
+                            usage.input_tokens,
+                            tr(state, "cached", "缓存"),
+                            usage.cached_input_tokens,
+                            tr(state, "output", "输出"),
+                            usage.output_tokens,
+                        )));
+                    }
+                    if !task.exhausted_dimensions.is_empty() {
+                        let dims: Vec<String> = task
+                            .exhausted_dimensions
+                            .iter()
+                            .map(|dimension| dimension.as_str().to_owned())
+                            .collect();
+                        lines.push(Line::from(format!(
+                            "{} {}",
+                            tr(state, "Exhausted dimensions", "耗尽维度"),
+                            dims.join(", ")
+                        )));
+                    }
                     lines.push(Line::from(format!(
                         "Workers {} · {} {} · {} {}",
                         task.workers,

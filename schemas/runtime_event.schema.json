@@ -5530,6 +5530,33 @@
         }
       }
     },
+    "BotDeliveredFileView": {
+      "description": "One declared deliverable produced by a controlled Worker delivery.",
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "size_bytes",
+        "status"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "description": "`written | already_current`",
+          "type": "string"
+        }
+      }
+    },
     "BotEventKind": {
       "description": "Registered Bot-domain event kinds an automation rule may subscribe to.\n\nThis is a closed set of internally produced event facts; external webhook or connector payloads are not part of R3 and cannot reach a rule.",
       "oneOf": [
@@ -5629,15 +5656,13 @@
       ],
       "properties": {
         "budget": {
-          "description": "Defaults for future tasks. Existing tasks keep their original limits.",
-          "default": {
-            "max_duration_secs": 900,
-            "max_model_requests": 40,
-            "max_model_tokens": 1500000
-          },
-          "allOf": [
+          "description": "Explicit limits copied to future tasks. `None` means no Group business budget is configured. Existing tasks keep their original snapshot.",
+          "anyOf": [
             {
-              "$ref": "#/definitions/BotAutomationBudget"
+              "$ref": "#/definitions/GroupBudgetLimits"
+            },
+            {
+              "type": "null"
             }
           ]
         },
@@ -5796,7 +5821,6 @@
       "type": "object",
       "required": [
         "active_workers",
-        "budget",
         "elapsed_secs",
         "exhausted",
         "handoffs",
@@ -5811,15 +5835,31 @@
           "minimum": 0.0
         },
         "budget": {
-          "$ref": "#/definitions/BotAutomationBudget"
+          "description": "Task budget snapshot. `None` means no business budget constrains this task (usage is still reported).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GroupBudgetLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "elapsed_secs": {
+          "description": "Active execution seconds (human clarification/approval waits and time before TaskStart excluded); the value compared against an explicit duration budget.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
         },
         "exhausted": {
           "type": "boolean"
+        },
+        "exhausted_dimensions": {
+          "description": "Structured dimensions that reached their configured threshold.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GroupBudgetDimension"
+          }
         },
         "handoffs": {
           "type": "integer",
@@ -5831,6 +5871,13 @@
         },
         "usage": {
           "$ref": "#/definitions/BotAutomationUsage"
+        },
+        "wall_secs": {
+          "description": "Wall-clock seconds since task creation, reported for transparency only.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "workers": {
           "type": "integer",
@@ -6197,6 +6244,25 @@
           }
         },
         {
+          "description": "Outcome of a controlled Worker delivery into the task main workspace.",
+          "type": "object",
+          "required": [
+            "delivery",
+            "type"
+          ],
+          "properties": {
+            "delivery": {
+              "$ref": "#/definitions/BotWorkerDeliveryView"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "worker_delivery"
+              ]
+            }
+          }
+        },
+        {
           "type": "object",
           "required": [
             "type",
@@ -6480,11 +6546,10 @@
       "description": "Structured acceptance requirement of a BotTask.",
       "oneOf": [
         {
-          "description": "The referenced Worker settled with a Runtime success terminal.",
+          "description": "A Worker on this task settled with a Runtime success terminal. When `worker_id` is absent the Host resolves it through the task's own trusted Worker association (no model guessing before creation).",
           "type": "object",
           "required": [
-            "kind",
-            "worker_id"
+            "kind"
           ],
           "properties": {
             "kind": {
@@ -6494,17 +6559,19 @@
               ]
             },
             "worker_id": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         },
         {
-          "description": "A regular file exists inside the referenced Worker's workspace.",
+          "description": "A regular file exists inside the referenced (or task-associated) Worker workspace and matches that Worker's settlement digest.",
           "type": "object",
           "required": [
             "kind",
-            "path",
-            "worker_id"
+            "path"
           ],
           "properties": {
             "kind": {
@@ -6524,12 +6591,15 @@
               "type": "string"
             },
             "worker_id": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         },
         {
-          "description": "A regular file exists inside the task's authorized main workspace and was produced by the task's bound direct-execution Bot session.",
+          "description": "A regular file exists inside the task's authorized main workspace and was produced by the task's bound direct-execution Bot session or by a controlled delivery of a Worker's settlement-verified file.",
           "type": "object",
           "required": [
             "kind",
@@ -6550,6 +6620,33 @@
             },
             "path": {
               "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Trusted structured Runtime verification: the referenced Worker's settled verification report reached `verified`, and when `command` is given the matching verified record exited 0. No generated file is required for this check.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "verification_passed"
+              ]
+            },
+            "worker_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         },
@@ -6817,6 +6914,28 @@
             }
           ]
         },
+        "group_budget": {
+          "description": "Present when this group task has an explicit budget snapshot. Absent means no Group business budget constrains it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GroupBudgetLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "group_budget_usage": {
+          "description": "Current usage/dimensions for a budgeted group task; absent when no budget exists (clients/models never see fabricated remaining caps).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BotGroupTaskUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -6969,6 +7088,35 @@
           "minimum": 0.0
         },
         "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "BotWorkerDeliveryView": {
+      "description": "Result of a controlled Worker-to-main-workspace delivery.",
+      "type": "object",
+      "required": [
+        "attempt",
+        "task_id",
+        "worker_id"
+      ],
+      "properties": {
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "files": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BotDeliveredFileView"
+          }
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "worker_id": {
           "type": "string"
         }
       }
@@ -7337,6 +7485,15 @@
         },
         "task_id": {
           "type": "string"
+        },
+        "task_version": {
+          "description": "Latest task version observed when this Worker view was projected; lets the model avoid an inspect round only to learn a Host projection bump.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "timeout_secs": {
           "type": [
@@ -8333,6 +8490,48 @@
           ]
         }
       ]
+    },
+    "GroupBudgetDimension": {
+      "description": "Which configured Group budget dimension was reached.",
+      "type": "string",
+      "enum": [
+        "model_tokens",
+        "model_requests",
+        "duration"
+      ]
+    },
+    "GroupBudgetLimits": {
+      "description": "Explicit, independently optional business budget for one Group task.\n\n`None` means the dimension is not configured and therefore unlimited. The type is deliberately distinct from [`crate::bot_automation::BotAutomationBudget`]: Automation keeps its own bounded defaults; a Group never receives implicit limits when the user configured none.",
+      "type": "object",
+      "properties": {
+        "max_duration_secs": {
+          "description": "Maximum active execution duration in seconds (human waits excluded).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "max_model_requests": {
+          "description": "Maximum observed model requests (including unknown interrupted requests).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "max_model_tokens": {
+          "description": "Maximum provider-reported or estimated input + output tokens.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "McpConnectionState": {
       "description": "What the runtime currently knows about one configured server.\n\n`NotConnected` is a fact, not a failure: the runtime connects on a turn boundary or on an explicit reconnect. `Unknown` means the runtime cannot answer at all (for example, it has no workspace and therefore cannot launch a stdio server).",

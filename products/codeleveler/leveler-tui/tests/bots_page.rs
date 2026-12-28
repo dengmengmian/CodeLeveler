@@ -835,10 +835,10 @@ fn group_handoffs_link_to_the_senders_exact_task_and_worker() {
             .task_usage
             .push(leveler_client_protocol::bot::BotGroupTaskUsage {
                 task_id: "task_second".into(),
-                budget: leveler_client_protocol::bot_automation::BotAutomationBudget {
-                    max_model_requests: 7,
+                budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                    max_model_requests: Some(7),
                     ..Default::default()
-                },
+                }),
                 usage: leveler_client_protocol::bot_automation::BotAutomationUsage {
                     requests: 8,
                     input_tokens: 440,
@@ -850,7 +850,11 @@ fn group_handoffs_link_to_the_senders_exact_task_and_worker() {
                 active_workers: 1,
                 handoffs: 1,
                 elapsed_secs: 16,
+                wall_secs: 16,
                 exhausted: true,
+                exhausted_dimensions: vec![
+                    leveler_client_protocol::bot::GroupBudgetDimension::ModelRequests,
+                ],
             });
         apply_response(&mut state, id, BotResponse::Group { group });
         press(&mut state, KeyCode::Down);

@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use leveler_client_protocol::PermissionProfile;
-use leveler_client_protocol::bot::{BotConfig, BotId};
+use leveler_client_protocol::bot::{BotConfig, BotId, GroupBudgetDimension, GroupBudgetLimits};
 use leveler_client_protocol::bot_automation::BotAutomationUsage;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCompletionView, BotTaskId, BotTaskState, BotTaskUpdate, BotWorkerId,
@@ -45,6 +45,42 @@ pub struct BotTaskRecord {
     pub origin_automation_id: Option<String>,
     /// Bound Bot main session authorized to submit direct-workspace evidence.
     pub execution_session_id: Option<SessionId>,
+    /// Explicit group budget snapshot; `None` means no Group business budget.
+    pub group_budget: Option<GroupBudgetLimits>,
+    /// Durable exhaustion timestamp, if the budget was ever exhausted.
+    pub group_exhausted_at: Option<String>,
+    /// Structured dimensions recorded at exhaustion.
+    pub group_exhausted_dimensions: Vec<GroupBudgetDimension>,
+    /// Earliest task version before a chain of Host-only state projections.
+    /// Present only while no explicit user/model task mutation has happened
+    /// since; lets Host-projection bumps avoid false CAS conflicts without
+    /// hiding real external edits.
+    pub host_projection_base: Option<u64>,
+}
+
+impl BotTaskRecord {
+    /// Resolve a caller's expected version against this task. A stale version
+    /// produced by a chain of Host-only projections is adopted at the current
+    /// version; anything older than that chain, or newer than current, is a
+    /// real CAS conflict.
+    pub fn resolve_expected_version(&self, expected_version: u64) -> Result<u64, BotError> {
+        if expected_version == self.version {
+            return Ok(self.version);
+        }
+        if let Some(base) = self.host_projection_base
+            && expected_version >= base
+            && expected_version < self.version
+        {
+            return Ok(self.version);
+        }
+        Err(BotError::conflict(
+            format!(
+                "task {} changed concurrently (expected version {expected_version}, current {})",
+                self.id, self.version
+            ),
+            Some(self.version),
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +223,26 @@ impl BotStore {
                     Box::new(error),
                 )
             })?;
+        let raw_budget: Option<String> = row.get(20)?;
+        let group_budget =
+            super::groups::parse_group_budget_json(raw_budget.as_deref()).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    raw_budget.as_ref().map_or(0, String::len),
+                    rusqlite::types::Type::Text,
+                    Box::new(std::io::Error::other(error.to_string())),
+                )
+            })?;
+        let dims_json: Option<String> = row.get(21)?;
+        let group_exhausted_dimensions: Vec<GroupBudgetDimension> = dims_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| GroupBudgetDimension::parse(name))
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(BotTaskRecord {
             id: BotTaskId::new(row.get::<_, String>(0)?),
             bot_id: BotId::new(row.get::<_, String>(1)?),
@@ -207,13 +263,18 @@ impl BotStore {
             origin_run_id: row.get(16)?,
             origin_automation_id: row.get(17)?,
             execution_session_id: row.get::<_, Option<String>>(18)?.map(SessionId::new),
+            group_budget,
+            group_exhausted_at: row.get(19)?,
+            group_exhausted_dimensions,
+            host_projection_base: row.get::<_, Option<i64>>(22)?.map(|v| v.max(0) as u64),
         })
     }
 
     const TASK_COLUMNS: &'static str = "id, bot_id, title, description, acceptance_json, state, \
         version, cancel_requested, reason, created_by, created_at, updated_at, started_at, \
         completed_at, workspace, completion_json, origin_run_id, origin_automation_id, \
-        execution_session_id";
+        execution_session_id, group_exhausted_at, group_budget_json, \
+        group_exhausted_dimensions_json, host_projection_base";
 
     pub fn task(&self, id: &BotTaskId) -> Result<Option<BotTaskRecord>, BotError> {
         let conn = self
@@ -347,7 +408,7 @@ impl BotStore {
         if let Some(session) = execution_session_id {
             tx.execute(
                 "UPDATE bot_tasks SET group_budget_json=(
-                  SELECT coalesce(s.budget_json,'{}') FROM bot_group_members m
+                  SELECT s.budget_json FROM bot_group_members m
                   LEFT JOIN bot_group_settings s ON m.group_id=s.group_id
                   WHERE m.session_id=?2 AND m.bot_id=?3 AND m.position>=0)
                 WHERE id=?1",
@@ -473,7 +534,8 @@ impl BotStore {
         };
         tx.execute(
             "UPDATE bot_tasks SET title = ?2, description = ?3, acceptance_json = ?4, \
-             version = version + 1, updated_at = ?5 WHERE id = ?1 AND version = ?6",
+             version = version + 1, host_projection_base = NULL, updated_at = ?5 \
+             WHERE id = ?1 AND version = ?6",
             params![
                 id.as_str(),
                 title,
@@ -597,7 +659,7 @@ impl BotStore {
         tx.execute(
             "UPDATE bot_tasks SET state = ?2, reason = ?3, cancel_requested = \
              COALESCE(?4, cancel_requested), started_at = ?5, completed_at = ?6, \
-             completion_json = ?7, version = version + 1, \
+             completion_json = ?7, version = version + 1, host_projection_base = NULL, \
              updated_at = ?8 WHERE id = ?1 AND version = ?9",
             params![
                 id.as_str(),
@@ -704,6 +766,7 @@ impl BotStore {
             tx.execute(
                 "UPDATE bot_tasks SET state = ?2, reason = COALESCE(?3, reason), started_at = ?4, \
                  completed_at = COALESCE(?5, completed_at), version = version + 1, \
+                 host_projection_base = COALESCE(host_projection_base, ?7), \
                  updated_at = ?6 WHERE id = ?1 AND version = ?7",
                 params![
                     id.as_str(),
@@ -1936,6 +1999,30 @@ impl BotStore {
         )?;
         let rows = stmt.query_map(params![bot_id.as_str(), now], Self::event_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
+    }
+
+    /// Active non-automation group tasks that carry an explicit business
+    /// budget. The work driver observes these continuously (even without any
+    /// Worker) and installs a session watcher for their bound group session.
+    pub fn active_group_budget_tasks(&self) -> Result<Vec<BotTaskRecord>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sql = format!(
+            "SELECT {} FROM bot_tasks WHERE origin_run_id IS NULL \
+             AND group_budget_json IS NOT NULL AND execution_session_id IS NOT NULL \
+             AND state NOT IN ('done','failed','cancelled') ORDER BY created_at, id",
+            Self::TASK_COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], Self::task_from_row)?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            tasks.push(row?);
+        }
+        Ok(tasks)
     }
 
     pub fn pending_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {

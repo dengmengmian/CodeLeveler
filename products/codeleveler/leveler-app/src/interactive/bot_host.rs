@@ -244,6 +244,8 @@ impl InProcessRuntimeClient {
                 | BotRequest::WorkerTakeover { .. }
                 | BotRequest::WorkerDismiss { .. }
                 | BotRequest::WorkerCleanup { .. }
+                | BotRequest::TaskBudgetUpdate { .. }
+                | BotRequest::WorkerDeliver { .. }
         ) {
             return self.handle_bot_work_request(actor, request).await;
         }
@@ -274,6 +276,7 @@ impl InProcessRuntimeClient {
             BotRequest::GroupUpdate {
                 group_id,
                 budget,
+                clear_budget,
                 expected_version,
                 name,
                 members,
@@ -281,10 +284,18 @@ impl InProcessRuntimeClient {
                 mode,
                 leader,
             } => {
+                if clear_budget && budget.is_some() {
+                    return Err(BotError::invalid(
+                        "GroupUpdate cannot both set and clear the group budget",
+                    ));
+                }
                 let mut group = self.app.local_group(&group_id)?;
                 group.version = expected_version;
-                if let Some(budget) = budget {
-                    group.budget = super::bot_automation_host::validate_budget(&budget)?;
+                if clear_budget {
+                    group.budget = None;
+                } else if let Some(budget) = budget {
+                    group.budget =
+                        Some(super::bot_automation_host::validate_group_budget(&budget)?);
                 }
                 group.name = name;
                 group.members = members;

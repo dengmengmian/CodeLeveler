@@ -93,6 +93,7 @@ async fn group_replay_and_home_isolation() {
     let create = json!({"type":"group_create","name":"Team","members":&ids[..2],"request_id":CommandId::generate()});
     let result = query(&client, create.clone()).await;
     assert_eq!(result["type"], "group", "{result}");
+    assert_eq!(result["group"]["budget"], Value::Null);
     assert_eq!(query(&client, create.clone()).await, result);
     let mut conflict = create.clone();
     conflict["name"] = json!("Other");
@@ -150,7 +151,8 @@ async fn group_replay_and_home_isolation() {
     update["budget"] = json!({"max_model_requests": 7});
     let revised = query(&client, update.clone()).await;
     assert_eq!(revised["group"]["budget"]["max_model_requests"], 7);
-    assert_eq!(revised["group"]["budget"]["max_duration_secs"], 900);
+    assert_eq!(revised["group"]["budget"]["max_duration_secs"], Value::Null);
+    assert_eq!(revised["group"]["budget"]["max_model_tokens"], Value::Null);
     assert_eq!(revised["group"]["version"], 2, "{revised}");
     assert_eq!(query(&other, update).await["code"], "conflict");
     assert_eq!(query(&client, open(&ids[1])).await["code"], "not_found");

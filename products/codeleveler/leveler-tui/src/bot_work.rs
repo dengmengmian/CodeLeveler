@@ -340,6 +340,7 @@ impl TaskForm {
                         model: None,
                         read_only,
                         timeout_secs: None,
+                        required_tools: Vec::new(),
                     },
                 })
             }
@@ -384,15 +385,13 @@ impl TaskForm {
                     .acceptance
                     .iter()
                     .filter_map(|item| match item.check.as_ref()? {
-                        BotTaskCheck::WorkerCompleted { worker_id } => {
-                            Some(BotTaskEvidence::Worker {
-                                worker_id: worker_id.clone(),
-                            })
-                        }
+                        BotTaskCheck::WorkerCompleted { worker_id } => worker_id
+                            .clone()
+                            .map(|worker_id| BotTaskEvidence::Worker { worker_id }),
                         BotTaskCheck::DeliverableFile {
                             worker_id, path, ..
-                        } => Some(BotTaskEvidence::File {
-                            worker_id: worker_id.clone(),
+                        } => worker_id.clone().map(|worker_id| BotTaskEvidence::File {
+                            worker_id,
                             path: path.clone(),
                         }),
                         _ => None,
@@ -1395,16 +1394,39 @@ fn task_detail_lines(
         for item in &task.acceptance {
             let check = match &item.check {
                 Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                    format!(
-                        "{} {worker_id}",
-                        tr(state, "Completed Worker", "已完成的 Worker")
-                    )
+                    let who = worker_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| {
+                            tr(state, "any completed Worker", "任一已完成 Worker").to_owned()
+                        });
+                    format!("{} {who}", tr(state, "Completed Worker", "已完成的 Worker"))
                 }
                 Some(BotTaskCheck::DeliverableFile {
                     worker_id,
                     path,
                     min_bytes,
-                }) => format!("file {path} in {worker_id} >= {min_bytes}B"),
+                }) => {
+                    let who = worker_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| {
+                            tr(state, "a matching Worker", "匹配的 Worker").to_owned()
+                        });
+                    format!("file {path} in {who} >= {min_bytes}B")
+                }
+                Some(BotTaskCheck::VerificationPassed { worker_id, command }) => {
+                    let who = worker_id
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| {
+                            tr(state, "any verified Worker", "任一已验证 Worker").to_owned()
+                        });
+                    match command.as_deref().filter(|c| !c.is_empty()) {
+                        Some(command) => format!("verification `{command}` passed in {who}"),
+                        None => format!("verification passed in {who}"),
+                    }
+                }
                 Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
                     format!(
                         "{} {path} ≥ {min_bytes}B",

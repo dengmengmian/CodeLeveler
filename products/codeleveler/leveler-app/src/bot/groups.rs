@@ -8,6 +8,11 @@ use super::{
 };
 use leveler_client_protocol::bot::{
     BotGroup, BotGroupHandoff, BotGroupMessage, BotGroupMode, BotId, BotLifecycle, BotRequest,
+    GroupBudgetLimits,
+};
+use leveler_client_protocol::bot_automation::{
+    BOT_AUTOMATION_MAX_DURATION_SECS, BOT_AUTOMATION_MAX_MODEL_REQUESTS,
+    BOT_AUTOMATION_MAX_MODEL_TOKENS,
 };
 use leveler_client_protocol::bot_work::{BotTaskId, BotWorkerId, BotWorkerState};
 use leveler_core::{CommandId, SessionId};
@@ -15,6 +20,194 @@ use leveler_model::{Message, Role, TranscriptOrigin};
 use leveler_storage::{MessageRepository, SessionRepository};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, HashSet};
+
+/// Legacy implicit Group budget values from before the optional policy
+/// separation. Used only to preserve existing persisted constraints during
+/// one-time migration; new groups and tasks never receive them implicitly.
+const LEGACY_GROUP_BUDGET_DURATION_SECS: u64 = 900;
+const LEGACY_GROUP_BUDGET_REQUESTS: u32 = 40;
+const LEGACY_GROUP_BUDGET_TOKENS: u64 = 1_500_000;
+
+pub(super) fn legacy_group_budget() -> GroupBudgetLimits {
+    GroupBudgetLimits {
+        max_model_tokens: Some(LEGACY_GROUP_BUDGET_TOKENS),
+        max_model_requests: Some(LEGACY_GROUP_BUDGET_REQUESTS),
+        max_duration_secs: Some(LEGACY_GROUP_BUDGET_DURATION_SECS),
+    }
+}
+
+pub(crate) fn validate_group_budget(
+    budget: &GroupBudgetLimits,
+) -> Result<GroupBudgetLimits, BotError> {
+    let valid = budget
+        .max_model_tokens
+        .is_none_or(|value| (1..=BOT_AUTOMATION_MAX_MODEL_TOKENS).contains(&value))
+        && budget
+            .max_model_requests
+            .is_none_or(|value| (1..=BOT_AUTOMATION_MAX_MODEL_REQUESTS).contains(&value))
+        && budget
+            .max_duration_secs
+            .is_none_or(|value| (1..=BOT_AUTOMATION_MAX_DURATION_SECS).contains(&value));
+    if !valid {
+        return Err(BotError::invalid(format!(
+            "group budget values must be between 1 and the supported maximums (tokens <= {BOT_AUTOMATION_MAX_MODEL_TOKENS}, requests <= {BOT_AUTOMATION_MAX_MODEL_REQUESTS}, duration <= {BOT_AUTOMATION_MAX_DURATION_SECS}s); omit a dimension to leave it unset"
+        )));
+    }
+    if budget.is_unset() {
+        return Err(BotError::invalid(
+            "a group budget must configure at least one dimension; pass clear_budget to remove all limits",
+        ));
+    }
+    Ok(budget.clone())
+}
+
+/// Parse a persisted Group budget. `NULL`/empty means no budget. A legacy
+/// `{}` row was interpreted as the old implicit default and keeps that
+/// constraint; new code never writes `{}`. All-`None` objects canonicalize
+/// to no budget.
+pub(super) fn parse_group_budget_json(
+    raw: Option<&str>,
+) -> Result<Option<GroupBudgetLimits>, BotError> {
+    let Some(raw) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if raw == "{}" {
+        return Ok(Some(legacy_group_budget()));
+    }
+    let parsed: GroupBudgetLimits =
+        serde_json::from_str(raw).map_err(|_| BotError::internal("invalid group budget"))?;
+    Ok((!parsed.is_unset()).then_some(parsed))
+}
+
+fn normalize_legacy_budget_json(raw: Option<&str>) -> String {
+    let value = raw
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let field = |key: &str, fallback: u64| -> u64 {
+        value
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(fallback)
+    };
+    serde_json::json!({
+        "max_duration_secs": field("max_duration_secs", LEGACY_GROUP_BUDGET_DURATION_SECS),
+        "max_model_requests": field("max_model_requests", u64::from(LEGACY_GROUP_BUDGET_REQUESTS)),
+        "max_model_tokens": field("max_model_tokens", LEGACY_GROUP_BUDGET_TOKENS),
+    })
+    .to_string()
+}
+
+/// One-time, traceable migration of pre-existing Groups and Group tasks.
+///
+/// Existing rows keep their interpreted constraints (the old implicit
+/// 900/40/1.5M default or explicit values), materialized as explicit values.
+/// New Groups created after this marker keep `None` and never write defaults.
+pub(super) fn migrate_group_budget_policy(conn: &rusqlite::Connection) -> Result<(), BotError> {
+    const MARKER: &str = "group_budget_optional_v2";
+    let done: Option<String> = conn
+        .query_row("SELECT value FROM bot_meta WHERE key=?1", [MARKER], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut groups_migrated = 0u64;
+    let mut tasks_migrated = 0u64;
+    let group_ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM bot_groups")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for group_id in &group_ids {
+        let existing: Option<Option<String>> = tx
+            .query_row(
+                "SELECT budget_json FROM bot_group_settings WHERE group_id=?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing {
+            None => {
+                tx.execute(
+                    "INSERT INTO bot_group_settings(group_id,version,dissolved,mode,leader,roles,budget_json,policy_version)
+                     VALUES(?1,1,0,?2,NULL,'{}',?3,1)",
+                    params![
+                        group_id,
+                        serde_json::json!(BotGroupMode::Manual).to_string(),
+                        normalize_legacy_budget_json(None)
+                    ],
+                )?;
+                groups_migrated += 1;
+            }
+            Some(raw) => {
+                let normalized = normalize_legacy_budget_json(raw.as_deref());
+                if raw.as_deref() != Some(normalized.as_str()) {
+                    tx.execute(
+                        "UPDATE bot_group_settings SET budget_json=?2 WHERE group_id=?1",
+                        params![group_id, normalized],
+                    )?;
+                    groups_migrated += 1;
+                }
+            }
+        }
+        let normalized = normalize_legacy_budget_json(
+            tx.query_row(
+                "SELECT budget_json FROM bot_group_settings WHERE group_id=?1",
+                [group_id],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .as_deref(),
+        );
+        let tasks: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT t.id FROM bot_tasks t JOIN bot_group_members m ON m.session_id=t.execution_session_id
+                 WHERE m.group_id=?1 AND m.bot_id=t.bot_id AND t.origin_run_id IS NULL",
+            )?;
+            let rows = stmt.query_map([group_id], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for task_id in tasks {
+            let current: Option<String> = tx.query_row(
+                "SELECT group_budget_json FROM bot_tasks WHERE id=?1",
+                [&task_id],
+                |row| row.get(0),
+            )?;
+            let legacy = normalize_legacy_budget_json(
+                current
+                    .as_deref()
+                    .or(Some(normalized.as_str()))
+                    .filter(|raw| {
+                        let trimmed = raw.trim();
+                        !trimmed.is_empty() && trimmed != "null"
+                    }),
+            );
+            if current.as_deref() != Some(legacy.as_str()) {
+                tx.execute(
+                    "UPDATE bot_tasks SET group_budget_json=?2 WHERE id=?1",
+                    params![task_id, legacy],
+                )?;
+                tasks_migrated += 1;
+            }
+        }
+    }
+    let record = serde_json::json!({
+        "migrated_at": now_rfc3339(),
+        "legacy_default": legacy_group_budget(),
+        "groups": groups_migrated,
+        "tasks": tasks_migrated,
+        "note": "pre-existing Group constraints preserved; new Groups default to no business budget",
+    });
+    tx.execute(
+        "INSERT INTO bot_meta(key,value) VALUES(?1,?2)",
+        params![MARKER, record.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
 
 pub(super) fn ensure_group_columns(conn: &rusqlite::Connection) -> Result<(), BotError> {
     use super::store::ensure_store_column;
@@ -43,6 +236,18 @@ pub(super) fn ensure_group_columns(conn: &rusqlite::Connection) -> Result<(), Bo
         "bot_tasks",
         "group_exhausted_at",
         "group_exhausted_at TEXT",
+    )?;
+    ensure_store_column(
+        &tx,
+        "bot_tasks",
+        "group_exhausted_dimensions_json",
+        "group_exhausted_dimensions_json TEXT",
+    )?;
+    ensure_store_column(
+        &tx,
+        "bot_tasks",
+        "host_projection_base",
+        "host_projection_base INTEGER",
     )?;
     ensure_store_column(
         &tx,
@@ -167,10 +372,7 @@ impl BotStore {
             if groups.last().is_none_or(|g| g.id != id) {
                 groups.push(BotGroup {
                     version: row.get(5)?,
-                    budget: serde_json::from_str(
-                        row.get::<_, Option<String>>(9)?.as_deref().unwrap_or("{}"),
-                    )
-                    .map_err(|_| BotError::internal("invalid group budget"))?,
+                    budget: parse_group_budget_json(row.get::<_, Option<String>>(9)?.as_deref())?,
                     task_usage: vec![],
                     mode: match row.get::<_, Option<String>>(6)? {
                         Some(value) => serde_json::from_str(&value)
@@ -261,6 +463,12 @@ impl BotStore {
             "UPDATE bot_groups SET name=?2 WHERE id=?1",
             params![group.id, group.name],
         )?;
+        let budget_json = group
+            .budget
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| BotError::internal(format!("serialize group budget: {error}")))?;
         tx.execute(
             "INSERT INTO bot_group_settings(group_id,version,dissolved,mode,leader,roles,budget_json,policy_version)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?2)
@@ -272,7 +480,7 @@ impl BotStore {
                 group.id, group.version, group.dissolved,
                 serde_json::json!(group.mode).to_string(),
                 group.leader.as_ref().map(BotId::as_str),
-                serde_json::json!(group.roles).to_string(), serde_json::json!(group.budget).to_string(), membership_changed
+                serde_json::json!(group.roles).to_string(), budget_json, membership_changed
             ],
         )?;
         if !group.dissolved {
@@ -560,6 +768,9 @@ impl BotStore {
                 }
                 true
             }
+            BotRequest::WorkerDeliver {
+                task_id, worker_id, ..
+            } => tasks.contains(task_id) && visible_worker(worker_id)?,
             _ => false,
         };
         if !valid {
@@ -598,7 +809,7 @@ impl BotStore {
                 targets.push(id.clone());
             }
             let mut config =
-                super::policy::effective_worker_config(&sender.config, &member.config, false);
+                super::policy::delegated_worker_config(&sender.config, &member.config, false);
             config.allowed_tools.retain(|name| registered(name));
             members.push(serde_json::json!({
                 "id":id, "name":public_label(&member.name), "responsibility":public_role(group, &member),
@@ -817,7 +1028,7 @@ mod tests {
         assert_eq!(data["group_id"], group.id);
         assert_eq!(
             data["members"][1]["permitted_mcp"],
-            serde_json::json!(["common"])
+            serde_json::json!(["common", "two"])
         );
         assert_eq!(
             data["members"][1]["permitted_worker_tools"],
@@ -867,5 +1078,187 @@ mod tests {
                 .current_recipient(&group, &group.sessions[&sender.id], &sender.id, &target.id)
                 .is_err()
         );
+    }
+    #[test]
+    fn group_budget_parse_and_validation_never_silently_defaults() {
+        assert_eq!(parse_group_budget_json(None).unwrap(), None);
+        assert_eq!(parse_group_budget_json(Some("")).unwrap(), None);
+        assert_eq!(parse_group_budget_json(Some("  ")).unwrap(), None);
+        let legacy = parse_group_budget_json(Some("{}")).unwrap().unwrap();
+        assert_eq!(legacy.max_duration_secs, Some(900));
+        assert_eq!(legacy.max_model_requests, Some(40));
+        assert_eq!(legacy.max_model_tokens, Some(1_500_000));
+        assert_eq!(
+            parse_group_budget_json(Some(
+                r#"{"max_model_tokens":null,"max_model_requests":null,"max_duration_secs":null}"#
+            ))
+            .unwrap(),
+            None
+        );
+        let partial = parse_group_budget_json(Some(r#"{"max_model_tokens":120}"#))
+            .unwrap()
+            .unwrap();
+        assert_eq!(partial.max_model_tokens, Some(120));
+        assert_eq!(partial.max_model_requests, None);
+        assert_eq!(partial.max_duration_secs, None);
+
+        assert!(validate_group_budget(&GroupBudgetLimits::default()).is_err());
+        assert!(
+            validate_group_budget(&GroupBudgetLimits {
+                max_model_requests: Some(0),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        let valid = validate_group_budget(&GroupBudgetLimits {
+            max_model_requests: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(valid.max_model_requests, Some(3));
+    }
+
+    #[test]
+    fn legacy_group_budget_migration_preserves_existing_constraints_once() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE bot_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE bot_groups(id TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE bot_group_settings(group_id TEXT PRIMARY KEY, version INTEGER NOT NULL, dissolved INTEGER NOT NULL,
+               mode TEXT NOT NULL, leader TEXT, roles TEXT NOT NULL, budget_json TEXT, policy_version INTEGER NOT NULL);
+             CREATE TABLE bot_group_members(group_id TEXT NOT NULL, bot_id TEXT NOT NULL, position INTEGER NOT NULL, session_id TEXT);
+             CREATE TABLE bot_tasks(id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, execution_session_id TEXT, origin_run_id TEXT, group_budget_json TEXT);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_groups VALUES('legacy-empty','w','Legacy A','2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_groups VALUES('legacy-explicit','w','Legacy B','2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_group_settings VALUES('legacy-explicit',3,0,'manual',NULL,'{}',?1,1)",
+            [r#"{"max_model_requests":7,"max_model_tokens":100,"max_duration_secs":50}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_group_members VALUES('legacy-empty','b1',0,'s1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_group_members VALUES('legacy-explicit','b2',0,'s2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_tasks VALUES('task-null','b1','s1',NULL,NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_tasks VALUES('task-explicit','b2','s2',NULL,?1)",
+            [r#"{"max_model_requests":2,"max_model_tokens":10,"max_duration_secs":5}"#],
+        )
+        .unwrap();
+        // Automation-origin tasks are outside Group business budget migration.
+        conn.execute(
+            "INSERT INTO bot_tasks VALUES('task-automation','b1','s1','run-1',NULL)",
+            [],
+        )
+        .unwrap();
+
+        migrate_group_budget_policy(&conn).unwrap();
+
+        let legacy_default = legacy_group_budget();
+        let task_null: Option<String> = conn
+            .query_row(
+                "SELECT group_budget_json FROM bot_tasks WHERE id='task-null'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            parse_group_budget_json(task_null.as_deref()).unwrap(),
+            Some(legacy_default.clone())
+        );
+        let explicit_task: Option<String> = conn
+            .query_row(
+                "SELECT group_budget_json FROM bot_tasks WHERE id='task-explicit'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let explicit_task = parse_group_budget_json(explicit_task.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit_task.max_model_requests, Some(2));
+        assert_eq!(explicit_task.max_model_tokens, Some(10));
+        assert_eq!(explicit_task.max_duration_secs, Some(5));
+        let automation: Option<String> = conn
+            .query_row(
+                "SELECT group_budget_json FROM bot_tasks WHERE id='task-automation'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(automation, None);
+
+        let legacy_group: Option<String> = conn
+            .query_row(
+                "SELECT budget_json FROM bot_group_settings WHERE group_id='legacy-empty'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            parse_group_budget_json(legacy_group.as_deref()).unwrap(),
+            Some(legacy_default)
+        );
+        let explicit_group: Option<String> = conn
+            .query_row(
+                "SELECT budget_json FROM bot_group_settings WHERE group_id='legacy-explicit'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let explicit_group = parse_group_budget_json(explicit_group.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit_group.max_model_requests, Some(7));
+        assert_eq!(explicit_group.max_model_tokens, Some(100));
+        assert_eq!(explicit_group.max_duration_secs, Some(50));
+
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM bot_meta WHERE key='group_budget_optional_v2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let audit: serde_json::Value = serde_json::from_str(&marker).unwrap();
+        assert_eq!(audit["groups"], 2);
+        assert_eq!(audit["tasks"], 2);
+
+        // Marker makes the migration one-shot: a later NULL row is not
+        // silently re-filled with the legacy default.
+        conn.execute(
+            "INSERT INTO bot_tasks VALUES('task-new','b1','s1',NULL,NULL)",
+            [],
+        )
+        .unwrap();
+        migrate_group_budget_policy(&conn).unwrap();
+        let new_task: Option<String> = conn
+            .query_row(
+                "SELECT group_budget_json FROM bot_tasks WHERE id='task-new'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_task, None);
     }
 }

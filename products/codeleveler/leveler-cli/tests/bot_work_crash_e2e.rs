@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use leveler_client_protocol::bot::{
     BotCreate, BotGroupMode, BotRequest, BotResponse, WORKSPACE_CHANNEL,
 };
-use leveler_client_protocol::bot_automation::BotAutomationBudget;
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskId, BotTaskState, BotTaskView,
     BotWorkerCreate, BotWorkerId, BotWorkerState, BotWorkerView, BotWorkerWorkspaceRequest,
@@ -324,6 +323,7 @@ fn worker_create_request(setup: &Setup) -> BotRequest {
             model: None,
             read_only: false,
             timeout_secs: None,
+            required_tools: Vec::new(),
         },
     }
 }
@@ -1792,9 +1792,9 @@ async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_
         &client,
         BotRequest::GroupUpdate {
             group_id: group.id.clone(),
-            budget: Some(BotAutomationBudget {
-                max_model_requests: 1,
-                ..BotAutomationBudget::default()
+            budget: Some(leveler_client_protocol::bot::GroupBudgetLimits {
+                max_model_requests: Some(1),
+                ..Default::default()
             }),
             expected_version: group.version,
             name: group.name.clone(),
@@ -1802,6 +1802,7 @@ async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_
             roles: Default::default(),
             mode: BotGroupMode::Leader,
             leader: Some(leader_id.clone()),
+            clear_budget: false,
         },
     )
     .await
@@ -1856,6 +1857,7 @@ async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_
                     model: None,
                     read_only: true,
                     timeout_secs: None,
+                    required_tools: Vec::new(),
                 },
             },
         )
@@ -1956,6 +1958,7 @@ async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_
                     model: None,
                     read_only: true,
                     timeout_secs: None,
+                    required_tools: Vec::new(),
                 },
             },
         )
@@ -2075,6 +2078,7 @@ async fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_onc
             roles: Default::default(),
             mode: BotGroupMode::Leader,
             leader: Some(leader_id.clone()),
+            clear_budget: false,
         },
     )
     .await
@@ -2129,6 +2133,7 @@ async fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_onc
                     model: None,
                     read_only: true,
                     timeout_secs: None,
+                    required_tools: Vec::new(),
                 },
             },
         )

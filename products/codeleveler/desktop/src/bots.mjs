@@ -367,11 +367,32 @@ function tasksHtml(bot) {
     <div class="bot-task-grid"><div class="bot-task-list">${tasks.length ? tasks.map(t => `<button class="bot-task-row ${selected?.id === t.id ? 'active' : ''}" data-bot-act="open-task" data-id="${esc(t.id)}"><div><strong>${esc(t.title)}</strong>${taskBadge(t.state)}</div><p>${esc(t.description || '')}</p><small>${esc(fmtTime(t.updated_at))}${(t.workers || []).length ? ` · ${t.workers.length} ${ui('个 Worker', 'Workers')}` : ''}</small></button>`).join('') : `<div class="bot-empty"><strong>${esc(query || state.filter ? ui('没有符合条件的任务', 'No matching tasks') : ui('还没有任务', 'No tasks yet'))}</strong><p>${esc(ui('创建一个带验收条件的任务。', 'Create a task with acceptance criteria.'))}</p></div>`}</div>
       <div class="bot-detail">${selected ? taskDetailHtml(bot, selected) : ''}</div></div></div>`;
 }
+function taskBudgetHtml(task) {
+  const budget = task.group_budget;
+  const usage = task.group_budget_usage;
+  if (!budget && !usage) return '';
+  const en = (language || ctx.locale()) === 'en';
+  const fmt = (value, unit) => value == null ? (en ? 'unset' : '未设') : `${value}${unit}`;
+  const limits = budget
+    ? `<div class="bot-kv"><span>${esc(ui('请求阈值', 'Request threshold'))}</span><b>${esc(fmt(budget.max_model_requests, ''))}</b><span>Token</span><b>${esc(fmt(budget.max_model_tokens, ''))}</b><span>${esc(ui('有效执行时长', 'Active duration'))}</span><b>${esc(fmt(budget.max_duration_secs, 's'))}</b></div>`
+    : `<p class="bot-muted">${esc(ui('未设置显式群组业务预算。', 'No explicit group business budget.'))}</p>`;
+  let detail = '';
+  if (usage) {
+    const u = usage.usage;
+    const tokens = u.input_tokens + u.output_tokens + (u.estimated_tokens || 0);
+    const dims = (usage.exhausted_dimensions || []).join(', ');
+    detail = `<p class="bot-muted">${esc(ui('已观测用量', 'Observed usage'))}: ${u.requests} req · ${tokens} tokens · ${usage.elapsed_secs}s ${esc(ui('有效执行', 'active'))} (${usage.wall_secs}s ${esc(ui('总耗时', 'wall'))})${dims ? ` · ${esc(ui('耗尽维度', 'exhausted'))}: ${esc(dims)}` : ''}</p>`;
+  }
+  return `<section><h4>${esc(ui('群组预算', 'Group budget'))}</h4>${limits}${detail}</section>`;
+}
+
 function taskDetailHtml(bot, task) {
   const active = task.workers || [];
   return `<div class="bot-detail-head"><div><h3>${esc(task.title)} ${taskBadge(task.state)}</h3><small>${esc(ui('创建于', 'Created'))} ${esc(fmtTime(task.created_at))}</small></div></div>
     <p class="bot-prose">${esc(task.description || '')}</p>
     ${task.reason ? `<div class="bot-error ${task.state === 'failed' ? '' : 'warn'}">${esc(task.reason)}</div>` : ''}
+    ${(task.completion_blockers || []).length ? `<div class="bot-error warn"><strong>${esc(ui('完成阻塞', 'Completion blockers'))}</strong>${(task.completion_blockers || []).map(item => `<div>· ${esc(item)}</div>`).join('')}</div>` : ''}
+    ${taskBudgetHtml(task)}
     <div class="bot-actions">
       ${['planned', 'working'].includes(task.state) && !task.execution_session_id && !task.origin_run_id ? `<button class="button secondary" data-bot-act="task-chat" data-id="${esc(task.id)}">${esc(ui('开始并打开会话', 'Start in chat'))}</button>` : ''}
       ${task.state === 'planned' ? `<button class="button primary" data-bot-act="task-start" data-id="${esc(task.id)}">${esc(ui('开始', 'Start'))}</button>` : ''}
@@ -380,10 +401,16 @@ function taskDetailHtml(bot, task) {
       ${['working', 'waiting', 'needs_user'].includes(task.state) && !task.cancel_requested && !active.some(w => w.state === 'running' || w.state === 'waiting_user' || w.state === 'preparing' || w.state === 'created') ? `<button class="button primary" data-bot-act="task-accept" data-id="${esc(task.id)}">${esc(ui('人工验收', 'Accept'))}</button>` : ''}
       ${['working', 'planned', 'waiting', 'needs_user', 'blocked'].includes(task.state) && !task.cancel_requested ? `<button class="button danger" data-bot-act="task-cancel" data-id="${esc(task.id)}">${esc(ui('取消', 'Cancel'))}</button>` : ''}
       ${['done', 'failed'].includes(task.state) ? `<button class="button secondary" data-bot-act="task-reopen" data-id="${esc(task.id)}">${esc(ui('重新打开', 'Reopen'))}</button>` : ''}
+      ${!task.origin_run_id && task.group_budget ? `<button class="button secondary" data-bot-act="task-budget" data-id="${esc(task.id)}">${esc(ui('调整预算', 'Adjust budget'))}</button>` : ''}
     </div>
     <section><h4>${esc(ui('验收条件', 'Acceptance'))}</h4>${(task.acceptance || []).length ? (task.acceptance || []).map(a => {
       const check = a.check || { kind: 'manual' };
-      const label = check.kind === 'workspace_file' ? ui(`主工作区文件 ${check.path}`, `workspace file ${check.path}`) : check.kind === 'deliverable_file' ? ui(`Worker 文件 ${check.path}`, `Worker file ${check.path}`) : check.kind === 'worker_completed' ? ui('Worker 完成', 'Worker completed') : ui('人工验收', 'Human acceptance');
+      const who = check.worker_id ? ` (${check.worker_id})` : '';
+      const label = check.kind === 'workspace_file' ? ui(`主工作区文件 ${check.path}`, `workspace file ${check.path}`)
+        : check.kind === 'deliverable_file' ? ui(`Worker 文件 ${check.path}${who}`, `Worker file ${check.path}${who}`)
+        : check.kind === 'worker_completed' ? ui(`Worker 完成${who}`, `Worker completed${who}`)
+        : check.kind === 'verification_passed' ? ui(`结构化验证通过${who}${check.command ? ' · ' + check.command : ''}`, `Structured verification passed${who}${check.command ? ' · ' + check.command : ''}`)
+        : ui('人工验收', 'Human acceptance');
       return `<div class="bot-check"><span>·</span><div><strong>${esc(a.description)}</strong><small>${esc(label)}</small>
         ${check.kind === 'workspace_file' && task.execution_session_id ? fileButton(task.execution_session_id, check.path) : ''}
         ${check.kind === 'deliverable_file' ? workerFileButton(active.find(w => w.id === check.worker_id), check.path) : ''}</div></div>`;
@@ -646,13 +673,23 @@ function modalHtml() {
     <p class="bot-prose">${esc(run.error || (budgetStop(run) ? ui('运行已停止，请检查预算和用量。', 'Run stopped. Review the budget and usage.') : run.reason || run.summary || ''))}</p>
     ${run.cancel_requested && !run.finished_at ? `<p class="bot-muted">${esc(ui('已请求取消，等待结算。', 'Cancellation requested. Waiting for settlement.'))}</p>` : ''}
     <div class="bot-actions">${!run.cancel_requested && ['queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'].includes(run.state) ? `<button class="button danger" data-bot-act="run-cancel" data-id="${esc(run.id)}">${esc(ui('取消运行', 'Cancel run'))}</button>` : ''}${run.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(run.session_id)}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}</div></div></div>`; }
+  if (m.type === 'task-budget') { const t = m.task; const b = t.group_budget || {}; return `<div class="bot-modal-backdrop"><div class="bot-modal">
+    <div class="bot-modal-head"><h3>${esc(ui('调整任务预算', 'Adjust task budget'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('取消', 'Cancel'))}</button></div>
+    <p class="bot-muted">${esc(ui('只调整此任务，不影响群组默认或其他任务。历史真实用量不会清零；新的预算仍不足以覆盖已观测用量时任务不会恢复。清除预算后按无显式预算继续。', 'Adjusts this task only, not the group default or other tasks. Recorded usage is never reset; a new budget still below observed usage does not resume the task. Clearing removes the explicit limit.'))}</p>
+    ${field('taskBudgetRequests', ui('请求阈值（留空不设）', 'Request threshold (blank = none)'), b.max_model_requests ?? '', 'number')}
+    ${field('taskBudgetTokens', ui('Token 阈值（留空不设）', 'Token threshold (blank = none)'), b.max_model_tokens ?? '', 'number')}
+    ${field('taskBudgetDuration', ui('有效执行时长限制（秒，留空不设）', 'Active duration limit (s, blank = none)'), b.max_duration_secs ?? '', 'number')}
+    <label class="bot-check-line"><input type="checkbox" data-bot-field="taskBudgetClear">${esc(ui('清除显式预算（忽略上面字段）', 'Clear explicit budget (ignore fields above)'))}</label>
+    <div class="bot-actions"><button class="button primary" data-bot-act="save-task-budget">${esc(ui('保存预算', 'Save budget'))}</button></div>
+  </div></div>`; }
   if (m.type === 'new-worker') return `<div class="bot-modal-backdrop"><div class="bot-modal">
     <div class="bot-modal-head"><h3>${esc(ui('派发 Worker', 'Dispatch Worker'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('取消', 'Cancel'))}</button></div>
     ${field('workerTitle', ui('标题', 'Title'), m.task.title)}
     <div class="bot-field"><label>${esc(ui('执行说明', 'Instructions'))}<textarea rows="5" data-bot-field="workerBrief">${esc(m.task.description)}</textarea></label></div>
     ${select('workerWorkspace', ui('隔离方式', 'Workspace'), [['default', ui('自动选择隔离工作区', 'Automatic isolation')], ['worktree', 'Git worktree']], 'default')}
     <label class="bot-check-line"><input type="checkbox" data-bot-field="workerReadOnly" checked>${esc(ui('只读', 'Read only'))}</label>
-    <p class="bot-muted">${esc(ui('派发会启动 Worker，使用模型额度。', 'Dispatch starts a Worker and uses model credits.'))}</p>
+    <div class="bot-field"><label>${esc(ui('必需工具（逗号分隔，启动前预检；留空不要求）', 'Required tools (comma separated; prechecked before launch; blank = none)'))}<input data-bot-field="workerRequiredTools" placeholder="read, write"></label></div>
+    <p class="bot-muted">${esc(ui('派发会启动 Worker，使用模型额度。Worker 的有效工具与权限取自身授权、委派请求与三档权限模式的最严格交集。', 'Dispatch starts a Worker and uses model credits. A Worker’s effective tools and permission are the strictest intersection of its own grant, the delegation request and the three permission modes.'))}</p>
     <div class="bot-actions"><button class="button primary" data-bot-act="create-worker">${esc(ui('确认派发', 'Dispatch'))}</button></div>
   </div></div>`;
   if (m.type === 'worker') { const w = m.worker; return `<div class="bot-modal-backdrop"><div class="bot-modal"><div class="bot-modal-head"><h3>${esc(w.title)} ${workerBadge(w.state)}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('关闭', 'Close'))}</button></div>
@@ -662,6 +699,7 @@ function modalHtml() {
     <p class="bot-muted">${esc(workspaceKind(w.workspace.kind))} · ${esc(workspaceState(w.workspace.state))} · ${esc(permLabel(w.permission_mode))} ${esc(w.read_only ? ui('只读', 'Read only') : '')}</p>
     ${w.cancel_requested && !w.finished_at ? `<p class="bot-muted">${esc(ui('正在取消', 'Cancelling'))}</p>` : ''}
     ${w.result ? `<p class="bot-prose">${esc([w.result.error || w.result.reason, w.result.workspace_error].filter(Boolean).join('\n'))}</p>
+      ${w.result.verification ? `<p class="bot-muted">${esc(ui('结构化验证', 'Structured verification'))}: ${esc(w.result.verification.status || 'unknown')}${w.result.verification.workspace_version ? ` · ${esc(w.result.verification.workspace_version.slice(0, 12))}` : ''}</p>` : ''}
       <div class="bot-actions">${(w.result.modified_files || []).map(path => workerFileButton(w, path)).join('')}</div>` : ''}
     ${['completed', 'failed', 'cancelled', 'interrupted', 'unknown'].includes(w.state) ? `<div class="bot-field"><label>${esc(ui('继续执行的说明', 'Continuation instructions'))}<textarea data-bot-field="workerContinue" rows="3"></textarea></label></div>` : ''}
     <div class="bot-actions">${w.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(w.session_id)}" data-diff="1">${esc(ui('查看变更', 'View diff'))}</button>` : ''}${w.session_id ? `<button class="button primary" data-bot-act="open-session" data-session="${esc(w.session_id)}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}${!w.cancel_requested && ['created', 'preparing', 'running', 'waiting_user'].includes(w.state) ? `<button class="button danger" data-bot-act="worker-cancel" data-id="${esc(w.id)}">${esc(ui('取消', 'Cancel'))}</button>` : ''}${['completed', 'failed', 'cancelled', 'interrupted', 'unknown'].includes(w.state) ? `<button class="button secondary" data-bot-act="worker-continue" data-id="${esc(w.id)}">${esc(ui('继续', 'Continue'))}</button>` : ''}${!w.controlled_by || w.controlled_by === 'bot' ? `<button class="button secondary" data-bot-act="worker-takeover" data-id="${esc(w.id)}" data-release="0">${esc(ui('接管', 'Take over'))}</button>` : `<button class="button secondary" data-bot-act="worker-takeover" data-id="${esc(w.id)}" data-release="1">${esc(ui('释放控制', 'Release'))}</button>`}</div></div></div>`; }
@@ -783,7 +821,9 @@ async function act(name, data) {
       const brief = input('workerBrief').trim();
       if (!title || !brief) throw new Error(ui('请输入标题和执行说明。', 'Enter a title and instructions.'));
       const task_id = state.modal.task.id;
+      const required_tools = csv(input('workerRequiredTools'));
       const create = { task_id, title, brief, read_only: checked('workerReadOnly'), workspace: { kind: input('workerWorkspace') } };
+      if (required_tools.length) create.required_tools = required_tools;
       const response = await call({ type: 'worker_create', bot_ref: bot.id, request_id: crypto.randomUUID(), create });
       setState({ modal: null, workerId: response.worker?.id, taskId: task_id }); await load(); return;
     }
@@ -800,6 +840,27 @@ async function act(name, data) {
       await call({ type: 'task_cancel', bot_ref: bot.id, task_id: data.id, expected_version: task.version, reason: 'cancelled from Desktop' }); await load(); return;
     }
     if (name === 'task-reopen') { const task = (state.tasks || []).find(t => t.id === data.id); await call({ type: 'task_reopen', bot_ref: bot.id, task_id: data.id, expected_version: task.version, reason: 'reopened from Desktop' }); await load(); return; }
+    if (name === 'task-budget') { const task = (state.tasks || []).find(t => t.id === data.id); if (!task) return; setState({ modal: { type: 'task-budget', task } }); paint(); return; }
+    if (name === 'save-task-budget') {
+      const task = state.modal.task;
+      const clear = checked('taskBudgetClear');
+      const budget = {};
+      for (const [fieldName, key, max] of [
+        ['taskBudgetRequests', 'max_model_requests', 400],
+        ['taskBudgetTokens', 'max_model_tokens', 50000000],
+        ['taskBudgetDuration', 'max_duration_secs', 86400],
+      ]) {
+        const raw = input(fieldName).trim();
+        if (!raw) continue;
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 1 || value > max) throw new Error(ui(`请输入 1 到 ${max} 之间的整数，或留空表示不设该维度。`, `Enter a whole number from 1 to ${max}, or leave blank for no limit.`));
+        budget[key] = value;
+      }
+      if (clear) { if (Object.keys(budget).length) throw new Error(ui('清除预算时请忽略上面的字段。', 'Leave the fields above empty when clearing.')); }
+      else if (!Object.keys(budget).length) throw new Error(ui('请至少设置一个预算维度，或勾选清除显式预算。', 'Set at least one budget dimension or clear the explicit budget.'));
+      await call({ type: 'task_budget_update', bot_ref: bot.id, task_id: task.id, expected_version: task.version, clear, ...(clear ? {} : { budget }) });
+      setState({ modal: null }); await load(); toast(clear ? ui('已清除任务预算', 'Task budget cleared') : ui('已更新任务预算', 'Task budget updated'), { tone: 'success' }); return;
+    }
     if (name === 'task-accept') {
       const task = (state.tasks || []).find(t => t.id === data.id);
       if (!await confirmDialog({ title: ui('人工验收并完成任务？', 'Accept and complete task?'), body: ui(`你将确认“${task?.title || ''}”的交付物满足验收条件。Host 会记录你的显式验收。`, `You confirm deliverables for “${task?.title || ''}” meet the criteria. The host records your explicit acceptance.`), confirm: ui('确认验收', 'Accept and complete'), danger: true })) return;

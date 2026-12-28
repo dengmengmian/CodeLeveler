@@ -380,15 +380,73 @@ pub enum BotGroupMode {
     Leader,
 }
 
+/// Explicit, independently optional business budget for one Group task.
+///
+/// `None` means the dimension is not configured and therefore unlimited. The
+/// type is deliberately distinct from [`crate::bot_automation::BotAutomationBudget`]:
+/// Automation keeps its own bounded defaults; a Group never receives implicit
+/// limits when the user configured none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct GroupBudgetLimits {
+    /// Maximum provider-reported or estimated input + output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_tokens: Option<u64>,
+    /// Maximum observed model requests (including unknown interrupted requests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_requests: Option<u32>,
+    /// Maximum active execution duration in seconds (human waits excluded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_duration_secs: Option<u64>,
+}
+
+impl GroupBudgetLimits {
+    pub fn is_unset(&self) -> bool {
+        self.max_model_tokens.is_none()
+            && self.max_model_requests.is_none()
+            && self.max_duration_secs.is_none()
+    }
+}
+
+/// Which configured Group budget dimension was reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBudgetDimension {
+    ModelTokens,
+    ModelRequests,
+    Duration,
+}
+
+impl GroupBudgetDimension {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelTokens => "model_tokens",
+            Self::ModelRequests => "model_requests",
+            Self::Duration => "duration",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "model_tokens" => Some(Self::ModelTokens),
+            "model_requests" => Some(Self::ModelRequests),
+            "duration" => Some(Self::Duration),
+            _ => None,
+        }
+    }
+}
+
 /// Workspace-local membership. Each recipient has a dedicated ordinary Bot
 /// session. Only the Runtime transcript owns user messages and replies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotGroup {
     pub version: u64,
-    /// Defaults for future tasks. Existing tasks keep their original limits.
-    #[serde(default)]
-    pub budget: crate::bot_automation::BotAutomationBudget,
+    /// Explicit limits copied to future tasks. `None` means no Group business
+    /// budget is configured. Existing tasks keep their original snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<GroupBudgetLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_usage: Vec<BotGroupTaskUsage>,
     pub mode: BotGroupMode,
@@ -412,13 +470,25 @@ pub struct BotGroup {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotGroupTaskUsage {
     pub task_id: BotTaskId,
-    pub budget: crate::bot_automation::BotAutomationBudget,
+    /// Task budget snapshot. `None` means no business budget constrains this
+    /// task (usage is still reported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<GroupBudgetLimits>,
     pub usage: crate::bot_automation::BotAutomationUsage,
     pub workers: u32,
     pub active_workers: u32,
     pub handoffs: u32,
+    /// Active execution seconds (human clarification/approval waits and time
+    /// before TaskStart excluded); the value compared against an explicit
+    /// duration budget.
     pub elapsed_secs: u64,
+    /// Wall-clock seconds since task creation, reported for transparency only.
+    #[serde(default)]
+    pub wall_secs: u64,
     pub exhausted: bool,
+    /// Structured dimensions that reached their configured threshold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exhausted_dimensions: Vec<GroupBudgetDimension>,
 }
 
 /// A projection of a group-scoped Worker. Worker state remains authoritative.
@@ -459,8 +529,12 @@ pub enum BotRequest {
     },
     GroupUpdate {
         group_id: String,
+        /// Set explicit per-dimension limits. Absent keeps the stored value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        budget: Option<crate::bot_automation::BotAutomationBudget>,
+        budget: Option<GroupBudgetLimits>,
+        /// Explicitly clear all Group budget limits (no business budget).
+        #[serde(default)]
+        clear_budget: bool,
         expected_version: u64,
         name: String,
         members: Vec<BotId>,
@@ -612,12 +686,43 @@ pub enum BotRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Trusted local user changes or clears this group task's budget snapshot.
+    /// The host re-evaluates accumulated usage; it never resets usage or
+    /// bypasses a limit that still binds.
+    TaskBudgetUpdate {
+        bot_ref: String,
+        task_id: BotTaskId,
+        expected_version: u64,
+        /// Remove the task's group budget limit (restores no-budget execution
+        /// when the trusted user chooses so).
+        #[serde(default)]
+        clear: bool,
+        /// Explicit per-dimension limits. Ignored when `clear` is true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<GroupBudgetLimits>,
+    },
     /// Create an independent Worker for this task.
     WorkerCreate {
         bot_ref: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<CommandId>,
         create: BotWorkerCreate,
+    },
+    /// Copy declared, settlement-verified Worker files into the task main
+    /// workspace through a controlled Host operation. Requires explicit
+    /// overwrite approval for differing existing targets.
+    WorkerDeliver {
+        bot_ref: String,
+        task_id: BotTaskId,
+        worker_id: BotWorkerId,
+        paths: Vec<String>,
+        #[serde(default)]
+        overwrite: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<CommandId>,
+        /// Trusted execution-session stamp for the Bot main session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
     },
     /// List this Bot's Workers, optionally filtered to one task.
     WorkerList {
@@ -805,6 +910,10 @@ pub enum BotResponse {
     },
     Worker {
         worker: Box<BotWorkerView>,
+    },
+    /// Outcome of a controlled Worker delivery into the task main workspace.
+    WorkerDelivery {
+        delivery: Box<crate::bot_work::BotWorkerDeliveryView>,
     },
     Workers {
         workers: Vec<BotWorkerView>,

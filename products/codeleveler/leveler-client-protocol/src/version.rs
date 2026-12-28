@@ -30,6 +30,9 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     //       commands and events (additive).
     // 1.27: MindSpace R4.1 model-native vision/OCR typed commands, asset
     //       detail/action fields, and live analysis update event (additive).
+    // 1.28: Bot optional Group business budget (explicit set/clear), task
+    //       budget recovery, controlled Worker delivery, structured
+    //       verification acceptance and additive task/worker projections.
     //
     // Minor bumps are normally additive per-message changes, not envelope
     // changes: a peer that does not know an event variant skips it. 1.23 is
@@ -40,7 +43,7 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 27,
+    minor: 28,
 };
 
 /// Features this build announces on every envelope it writes.
@@ -170,7 +173,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":27},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
+            r#"{"protocol":{"major":1,"minor":28},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

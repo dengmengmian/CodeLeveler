@@ -34,7 +34,7 @@ use leveler_client_protocol::schedule::{
 };
 use leveler_client_protocol::{ClientError, CommandId, RuntimeEvent, SessionId, UiTaskStatus};
 use leveler_model::{Message, Role};
-use leveler_storage::{EventRepository, MessageRepository, ModelRequestRepository};
+use leveler_storage::{EventRepository, MessageRepository, ModelRequestRepository, TurnRepository};
 use serde_json::json;
 use tokio::sync::broadcast;
 
@@ -138,6 +138,14 @@ pub(super) fn validate_budget(
         )));
     }
     Ok(budget.clone())
+}
+
+/// Group budgets are independently optional per dimension and default to no
+/// limits; they never reuse Automation's implicit defaults or zero sentinel.
+pub(super) fn validate_group_budget(
+    budget: &leveler_client_protocol::bot::GroupBudgetLimits,
+) -> Result<leveler_client_protocol::bot::GroupBudgetLimits, BotError> {
+    crate::bot::groups::validate_group_budget(budget)
 }
 
 fn dedupe_push<T: PartialEq>(items: &mut Vec<T>, value: T) {
@@ -3485,20 +3493,41 @@ impl InProcessRuntimeClient {
         }
         // A crashed/interrupted main run turn may have lost an in-flight
         // request before its usage row was written. Count one unknown request
-        // unless a recorded cancellation row already accounts for that turn.
-        if !run.cancel_requested
-            && let Ok(turns) = leveler_storage::TurnRepository::new(db).list(session).await
+        // unless durable terminal evidence proves a graceful cancel; cancel
+        // intent (`cancel_requested`) alone is not proof that no provider
+        // spend happened and must not hide a crashed attempt.
+        if let Ok(turns) = TurnRepository::new(db).list(session).await
             && let Some(last) = turns.last()
             && last.status == "interrupted"
         {
             let rows = repo.load_for_session(session).await.unwrap_or_default();
-            let graceful = rows.iter().any(|row| {
+            let mut graceful = rows.iter().any(|row| {
                 row.turn_id.as_deref() == Some(last.id.as_str())
                     && row
                         .error_kind
                         .as_deref()
                         .is_some_and(|kind| kind.contains("cancel"))
             });
+            if !graceful {
+                for record in EventRepository::new(db)
+                    .load_by_types(session, &["turn_finished"])
+                    .await
+                    .unwrap_or_default()
+                {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&record.payload)
+                    else {
+                        continue;
+                    };
+                    let payload = value.get("payload").unwrap_or(&value);
+                    if payload.get("turn_id").and_then(|v| v.as_str()) != Some(last.id.as_str()) {
+                        continue;
+                    }
+                    if payload.get("stop_reason").and_then(|v| v.as_str()) == Some("cancelled") {
+                        graceful = true;
+                        break;
+                    }
+                }
+            }
             if !graceful {
                 usage.unknown_requests = usage.unknown_requests.saturating_add(1);
             }

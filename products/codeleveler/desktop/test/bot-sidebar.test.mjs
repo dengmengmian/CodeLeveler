@@ -38,3 +38,30 @@ test('a handoff shows the matching task budget, independent of new group default
   assert.match(summary, /1\/2/);
   assert.doesNotMatch(groupTaskUsage(snapshot, 'other', 'en'), /exhausted/);
 });
+
+
+test('an unbudgeted task reports real usage without fabricated limits or exotic fields', () => {
+  const task = {
+    task_id: 'task',
+    usage: { requests: 2, input_tokens: 50, cached_input_tokens: 10, output_tokens: 5 },
+    workers: 1, active_workers: 0, handoffs: 0, elapsed_secs: 9, wall_secs: 30,
+    exhausted: false, exhausted_dimensions: [],
+  };
+  const snapshot = { ...group, task_usage: [task] };
+  const zh = groupTaskUsage(snapshot, 'task', 'zh');
+  assert.match(zh, /任务用量/);
+  assert.match(zh, /2 次请求（未设显式上限）/);
+  assert.match(zh, /55 tokens/);
+  assert.match(zh, /9s 有效执行/);
+  assert.doesNotMatch(zh, /undefined|null|预算耗尽/);
+  const en = groupTaskUsage(snapshot, 'task', 'en');
+  assert.match(en, /2 requests \(no explicit limit\)/);
+  assert.match(en, /9s active/);
+  const partial = { ...task, task_id: 'partial', budget: { max_duration_secs: 120 },
+    exhausted: true, exhausted_dimensions: ['duration'] };
+  const format = groupTaskUsage({ ...group, task_usage: [partial] }, 'partial', 'en');
+  assert.match(format, /Budget exhausted/);
+  assert.match(format, /2 requests \(no explicit limit\)/);
+  assert.match(format, /9\/120s active/);
+  assert.match(format, /exhausted: duration/);
+});

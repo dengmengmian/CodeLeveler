@@ -66,6 +66,7 @@ pub async fn cmd_bot(
             | BotTaskCommand::Start { json, .. }
             | BotTaskCommand::SetState { json, .. }
             | BotTaskCommand::Complete { json, .. }
+            | BotTaskCommand::Budget { json, .. }
             | BotTaskCommand::Cancel { json, .. }
             | BotTaskCommand::Reopen { json, .. } => *json,
         },
@@ -125,7 +126,7 @@ mod imp {
 
     use leveler_client_protocol::bot::{
         BotGroup, BotGroupMode, BotId, BotInteractionState, BotRequest, BotResponse,
-        BotRuntimeState, BotView, WORKSPACE_CHANNEL,
+        BotRuntimeState, BotView, GroupBudgetLimits, WORKSPACE_CHANNEL,
     };
     use leveler_client_protocol::bot_automation::{
         BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
@@ -256,6 +257,7 @@ mod imp {
             | BotResponse::Tasks { .. }
             | BotResponse::Worker { .. }
             | BotResponse::Workers { .. }
+            | BotResponse::WorkerDelivery { .. }
             | BotResponse::Automation { .. }
             | BotResponse::Automations { .. }
             | BotResponse::AutomationRun { .. }
@@ -385,6 +387,18 @@ mod imp {
         Ok(evidence)
     }
 
+    fn fmt_limit_u64(value: Option<u64>) -> String {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unset".into())
+    }
+
+    fn fmt_limit_u32(value: Option<u32>) -> String {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unset".into())
+    }
+
     fn print_task(task: &BotTaskView) {
         println!("{}  {}", task.id, task.title);
         println!(
@@ -408,6 +422,48 @@ mod imp {
         if let Some(reason) = &task.reason {
             println!("  reason:      {reason}");
         }
+        match &task.group_budget {
+            Some(budget) => println!(
+                "  group budget: {} tokens  {} requests  {}s active",
+                fmt_limit_u64(budget.max_model_tokens),
+                fmt_limit_u32(budget.max_model_requests),
+                fmt_limit_u64(budget.max_duration_secs)
+            ),
+            None => println!("  group budget: none (no explicit group business budget)"),
+        }
+        if let Some(usage) = &task.group_budget_usage {
+            println!(
+                "  group usage:  requests={}  input={}  cached={}  output={}  estimated={}  unmeasured={}  unknown={}  active={}s  wall={}s  exhausted={}  dimensions={}",
+                usage.usage.requests,
+                usage.usage.input_tokens,
+                usage.usage.cached_input_tokens,
+                usage.usage.output_tokens,
+                usage.usage.estimated_tokens,
+                usage.usage.unmeasured_requests,
+                usage.usage.unknown_requests,
+                task.group_budget_usage
+                    .as_ref()
+                    .map(|u| u.elapsed_secs)
+                    .unwrap_or(0),
+                task.group_budget_usage
+                    .as_ref()
+                    .map(|u| u.wall_secs)
+                    .unwrap_or(0),
+                task.group_budget_usage
+                    .as_ref()
+                    .map(|u| u.exhausted)
+                    .unwrap_or(false),
+                task.group_budget_usage
+                    .as_ref()
+                    .map(|u| u
+                        .exhausted_dimensions
+                        .iter()
+                        .map(|d| d.as_str())
+                        .collect::<Vec<_>>()
+                        .join(","))
+                    .unwrap_or_default()
+            );
+        }
         println!(
             "  created:     {} by {} at {}",
             task.created_at, task.created_by, task.updated_at
@@ -416,14 +472,32 @@ mod imp {
             println!("  acceptance:");
             for item in &task.acceptance {
                 let check = match &item.check {
-                    Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                        format!("worker_completed({worker_id})")
-                    }
+                    Some(BotTaskCheck::WorkerCompleted { worker_id }) => match worker_id {
+                        Some(worker_id) => format!("worker_completed({worker_id})"),
+                        None => "worker_completed(any completed Worker)".into(),
+                    },
                     Some(BotTaskCheck::DeliverableFile {
                         worker_id,
                         path,
                         min_bytes,
-                    }) => format!("deliverable_file({worker_id}, {path}, >= {min_bytes} bytes)"),
+                    }) => match worker_id {
+                        Some(worker_id) => {
+                            format!("deliverable_file({worker_id}, {path}, >= {min_bytes} bytes)")
+                        }
+                        None => format!(
+                            "deliverable_file(any matching Worker, {path}, >= {min_bytes} bytes)"
+                        ),
+                    },
+                    Some(BotTaskCheck::VerificationPassed { worker_id, command }) => {
+                        let who = worker_id
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "any verified Worker".into());
+                        match command.as_deref().filter(|c| !c.is_empty()) {
+                            Some(command) => format!("verification_passed({who}, `{command}`)"),
+                            None => format!("verification_passed({who})"),
+                        }
+                    }
                     Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
                         format!("workspace_file({path}, >= {min_bytes} bytes)")
                     }
@@ -808,13 +882,19 @@ mod imp {
                 max_duration_secs,
                 max_model_requests,
                 max_model_tokens,
+                clear_budget,
                 json,
             } => {
                 let budget_changed = max_duration_secs.is_some()
                     || max_model_requests.is_some()
                     || max_model_tokens.is_some();
                 anyhow::ensure!(
+                    !(clear_budget && budget_changed),
+                    "--clear-budget cannot be combined with explicit budget limits"
+                );
+                anyhow::ensure!(
                     budget_changed
+                        || clear_budget
                         || name.is_some()
                         || !members.is_empty()
                         || !roles.is_empty()
@@ -867,14 +947,22 @@ mod imp {
                 } else {
                     None
                 };
-                let budget = budget_changed.then(|| {
-                    build_budget(
-                        current.budget,
-                        max_duration_secs,
-                        max_model_requests,
-                        max_model_tokens,
+                let (budget, clear_budget) = if clear_budget {
+                    (None, true)
+                } else if budget_changed {
+                    let base = current.budget.unwrap_or_default();
+                    (
+                        Some(merge_group_budget(
+                            Some(base),
+                            max_duration_secs,
+                            max_model_requests,
+                            max_model_tokens,
+                        )),
+                        false,
                     )
-                });
+                } else {
+                    (None, false)
+                };
                 (
                     BotRequest::GroupUpdate {
                         group_id: group,
@@ -885,6 +973,7 @@ mod imp {
                         mode,
                         leader,
                         budget,
+                        clear_budget,
                     },
                     json,
                 )
@@ -909,12 +998,15 @@ mod imp {
                 "{}  {}  v{}  {:?}  dissolved={}",
                 group.id, group.name, group.version, group.mode, group.dissolved
             );
-            println!(
-                "  per-task thresholds: {} requests  {} tokens  {}s (observed usage, in-flight calls may exceed limits)",
-                group.budget.max_model_requests,
-                group.budget.max_model_tokens,
-                group.budget.max_duration_secs
-            );
+            match &group.budget {
+                Some(budget) => println!(
+                    "  per-task thresholds: {} requests  {} tokens  {}s active (observed usage, in-flight calls may exceed limits)",
+                    fmt_limit_u32(budget.max_model_requests),
+                    fmt_limit_u64(budget.max_model_tokens),
+                    fmt_limit_u64(budget.max_duration_secs)
+                ),
+                None => println!("  per-task thresholds: none (no explicit group business budget)"),
+            }
             for member in &group.members {
                 let leader = if group.leader.as_ref() == Some(member) {
                     " [leader]"
@@ -936,11 +1028,26 @@ mod imp {
             print_handoffs(&group);
             for task in &group.task_usage {
                 let usage = &task.usage;
+                let request_cap = task
+                    .budget
+                    .as_ref()
+                    .map(|budget| fmt_limit_u32(budget.max_model_requests))
+                    .unwrap_or_default();
+                let dims = task
+                    .exhausted_dimensions
+                    .iter()
+                    .map(|dimension| dimension.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
                 println!(
-                    "  task={}  requests={}/{}  input={}  cached={}  output={}  estimated={}  unmeasured={}  unknown={}  elapsed={}s  workers={}  active={}  handoffs={}  exhausted={}",
+                    "  task={}  requests={}{}  input={}  cached={}  output={}  estimated={}  unmeasured={}  unknown={}  active={}s  wall={}s  workers={}  active_workers={}  handoffs={}  exhausted={}  dimensions={}",
                     task.task_id,
                     usage.requests,
-                    task.budget.max_model_requests,
+                    if request_cap.is_empty() {
+                        String::new()
+                    } else {
+                        format!("/{request_cap}")
+                    },
                     usage.input_tokens,
                     usage.cached_input_tokens,
                     usage.output_tokens,
@@ -948,10 +1055,12 @@ mod imp {
                     usage.unmeasured_requests,
                     usage.unknown_requests,
                     task.elapsed_secs,
+                    task.wall_secs,
                     task.workers,
                     task.active_workers,
                     task.handoffs,
-                    task.exhausted
+                    task.exhausted,
+                    dims
                 );
             }
         }
@@ -1265,6 +1374,20 @@ mod imp {
             );
         }
         Ok(None)
+    }
+
+    fn merge_group_budget(
+        base: Option<GroupBudgetLimits>,
+        max_duration_secs: Option<u64>,
+        max_model_requests: Option<u32>,
+        max_model_tokens: Option<u64>,
+    ) -> GroupBudgetLimits {
+        let base = base.unwrap_or_default();
+        GroupBudgetLimits {
+            max_model_tokens: max_model_tokens.or(base.max_model_tokens),
+            max_model_requests: max_model_requests.or(base.max_model_requests),
+            max_duration_secs: max_duration_secs.or(base.max_duration_secs),
+        }
     }
 
     fn build_budget(
@@ -2346,6 +2469,61 @@ mod imp {
                 }
                 Ok(std::process::ExitCode::SUCCESS)
             }
+            BotTaskCommand::Budget {
+                bot,
+                task,
+                expected_version,
+                max_duration_secs,
+                max_model_requests,
+                max_model_tokens,
+                clear,
+                json,
+            } => {
+                let (_layout, client, view) = connect_for_bot(layout, config_dir, &bot).await?;
+                let bot_ref = view.id.to_string();
+                let current = current_task(&client, &bot_ref, &task).await?;
+                let version = expected_version.unwrap_or(current.version);
+                let budget_changed = max_duration_secs.is_some()
+                    || max_model_requests.is_some()
+                    || max_model_tokens.is_some();
+                anyhow::ensure!(
+                    clear || budget_changed,
+                    "provide at least one budget limit or --clear"
+                );
+                anyhow::ensure!(
+                    !(clear && budget_changed),
+                    "--clear cannot be combined with explicit budget limits"
+                );
+                let budget = if clear {
+                    None
+                } else {
+                    Some(merge_group_budget(
+                        current.group_budget,
+                        max_duration_secs,
+                        max_model_requests,
+                        max_model_tokens,
+                    ))
+                };
+                let updated = unwrap_task(
+                    send_bot(
+                        &client,
+                        BotRequest::TaskBudgetUpdate {
+                            bot_ref,
+                            task_id: BotTaskId::new(task.trim()),
+                            expected_version: version,
+                            clear,
+                            budget,
+                        },
+                    )
+                    .await?,
+                )?;
+                if json {
+                    print_json(&updated)?;
+                } else {
+                    print_task(&updated);
+                }
+                Ok(std::process::ExitCode::SUCCESS)
+            }
             BotTaskCommand::Cancel {
                 bot,
                 task,
@@ -2468,6 +2646,7 @@ mod imp {
                 model,
                 read_only,
                 timeout_secs,
+                required_tools,
                 request_id,
                 json,
             } => {
@@ -2511,6 +2690,7 @@ mod imp {
                                 model,
                                 read_only,
                                 timeout_secs,
+                                required_tools,
                             },
                         },
                     )

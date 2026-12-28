@@ -2168,6 +2168,7 @@ async fn worker_terminal_event_triggers_automation_after_real_worker_completion(
                 model: None,
                 read_only: false,
                 timeout_secs: None,
+                required_tools: Vec::new(),
             },
         },
     )
@@ -2697,6 +2698,7 @@ async fn waiting_workers_budget_counts_worker_requests_and_stops_dispatch() {
                 model: Some(ModelRef::parse("mockw/m2").unwrap()),
                 read_only: true,
                 timeout_secs: None,
+                required_tools: Vec::new(),
             },
         },
     )
@@ -2808,6 +2810,7 @@ async fn cumulative_worker_cap_survives_settlement_concurrent_creation_and_repla
             model: Some(ModelRef::parse("mockw/m2").unwrap()),
             read_only: true,
             timeout_secs: None,
+            required_tools: Vec::new(),
         },
     };
     let mut first = None;
@@ -3032,6 +3035,7 @@ async fn request_threshold_overrun_is_bounded_by_inflight_admissions() {
                     model: Some(ModelRef::parse("mockw/m2").unwrap()),
                     read_only: true,
                     timeout_secs: None,
+                    required_tools: Vec::new(),
                 },
             },
         )
@@ -3112,10 +3116,66 @@ async fn request_threshold_overrun_is_bounded_by_inflight_admissions() {
                 model: Some(ModelRef::parse("mockw/m2").unwrap()),
                 read_only: true,
                 timeout_secs: None,
+                required_tools: Vec::new(),
             },
         },
     )
     .await;
     let error = expect_error(refused);
     assert_eq!(error.0, "blocked", "{error:?}");
+}
+
+#[tokio::test]
+async fn cancel_during_human_wait_is_graceful_and_counts_no_unknown_request() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![
+        tool_call_response(
+            "wait-perm",
+            "request_permissions",
+            serde_json::json!({"action": "connect to the test endpoint", "network": true}),
+        ),
+        text_response("SHOULD_NOT_RUN"),
+    ])
+    .await;
+    let bot = create_bot(&h, "Cancel Wait Bot").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Cancel while waiting",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Ask for approval.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let waiting =
+        wait_run_state(&h, &bot_id, &run.id, BotAutomationRunState::WaitingApproval).await;
+    assert_eq!(waiting.pending_count, 1);
+    assert_eq!(h.main_server.request_count(), 1);
+    let cancelled = expect_run(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCancelRun {
+                bot_ref: bot_id.clone(),
+                run_id: run.id.clone(),
+                request_id: Some(CommandId::generate()),
+                reason: Some("no longer needed while waiting".into()),
+            },
+        )
+        .await,
+    );
+    assert!(cancelled.cancel_requested);
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Cancelled, "{done:?}");
+    let usage = done.usage.expect("cancelled run usage");
+    assert_eq!(usage.requests, 1, "{usage:?}");
+    assert_eq!(
+        usage.unknown_requests, 0,
+        "graceful cancellation while waiting for a human is not an unknown provider attempt: {usage:?}"
+    );
+    assert_eq!(h.main_server.request_count(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.main_server.request_count(), 1);
 }

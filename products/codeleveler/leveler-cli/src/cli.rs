@@ -3840,7 +3840,7 @@ pub enum BotGroupCommand {
         mode: Option<BotGroupModeArg>,
         #[arg(long, value_name = "BOT_ID")]
         leader: Option<String>,
-        /// Elapsed time threshold for a group task.
+        /// Active execution duration threshold for a group task (waits excluded).
         #[arg(long)]
         max_duration_secs: Option<u64>,
         /// Observed requests per group task. In-flight calls can exceed this threshold.
@@ -3849,6 +3849,9 @@ pub enum BotGroupCommand {
         /// Observed model token threshold per group task.
         #[arg(long)]
         max_model_tokens: Option<u64>,
+        /// Remove the explicit group business budget (omitted limits are preserved).
+        #[arg(long, conflicts_with_all = ["max_duration_secs", "max_model_requests", "max_model_tokens"])]
+        clear_budget: bool,
         #[arg(long)]
         json: bool,
     },
@@ -4003,6 +4006,27 @@ pub enum BotTaskCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Set or clear this group task's explicit business budget (trusted user only).
+    Budget {
+        bot: String,
+        task: String,
+        #[arg(long = "expected-version")]
+        expected_version: Option<u64>,
+        /// Active execution duration threshold (waits excluded).
+        #[arg(long)]
+        max_duration_secs: Option<u64>,
+        /// Observed requests threshold. In-flight calls may exceed this.
+        #[arg(long)]
+        max_model_requests: Option<u32>,
+        /// Observed model token threshold.
+        #[arg(long)]
+        max_model_tokens: Option<u64>,
+        /// Remove the task's explicit group budget and resume when no longer exhausted.
+        #[arg(long, conflicts_with_all = ["max_duration_secs", "max_model_requests", "max_model_tokens"])]
+        clear: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Cancel the task and every active Worker it owns.
     Cancel {
         bot: String,
@@ -4062,6 +4086,9 @@ pub enum BotWorkerCommand {
         read_only: bool,
         #[arg(long = "timeout-secs")]
         timeout_secs: Option<u64>,
+        /// Tool the Worker must be able to use; checked before launch (repeatable).
+        #[arg(long = "required-tool", value_name = "NAME")]
+        required_tools: Vec<String>,
         #[arg(long)]
         json: bool,
         /// Stable id for retrying this command after a lost response.

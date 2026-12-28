@@ -36,20 +36,32 @@ export function groupRecipient(groups, sessionId) {
 // changed, and cached input is already part of the ledger's input total.
 export function groupTaskUsage(group, taskId, locale) {
   const task = group.task_usage?.find(row => row.task_id === taskId);
-  if (!task?.usage || !task.budget) return null;
+  if (!task?.usage) return null;
   const { usage, budget } = task;
   const estimated = usage.estimated_tokens || 0;
   const tokens = usage.input_tokens + usage.output_tokens + estimated;
   const incomplete = (usage.unmeasured_requests || 0) + (usage.unknown_requests || 0);
   const en = locale === 'en';
+  const requests = budget?.max_model_requests != null
+    ? usage.requests + '/' + budget.max_model_requests + (en ? ' requests' : ' 次请求')
+    : usage.requests + (en ? ' requests (no explicit limit)' : ' 次请求（未设显式上限）');
+  const tokenText = budget?.max_model_tokens != null
+    ? tokens + '/' + budget.max_model_tokens + ' tokens'
+    : tokens + ' tokens';
+  const duration = budget?.max_duration_secs != null
+    ? task.elapsed_secs + '/' + budget.max_duration_secs + 's' + (en ? ' active' : ' 有效执行')
+    : task.elapsed_secs + 's' + (en ? ' active' : ' 有效执行');
   const rows = [
     task.exhausted ? (en ? 'Budget exhausted' : '预算耗尽') : (en ? 'Task usage' : '任务用量'),
-    usage.requests + '/' + budget.max_model_requests + (en ? ' requests' : ' 次请求'),
-    tokens + '/' + budget.max_model_tokens + ' tokens',
-    task.elapsed_secs + '/' + budget.max_duration_secs + 's',
+    requests,
+    tokenText,
+    duration,
     task.active_workers + '/' + task.workers + (en ? ' Workers active' : ' 个 Worker 活跃'),
     task.handoffs + (en ? ' handoffs' : ' 次交接'),
   ];
+  if ((task.exhausted_dimensions || []).length) {
+    rows.push((en ? 'exhausted: ' : '耗尽维度: ') + task.exhausted_dimensions.join(', '));
+  }
   if (incomplete > 0) rows.push(en ? 'usage incomplete' : '用量不完整');
   return rows.join(' · ');
 }
@@ -157,10 +169,9 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     } catch (e) { error(e); }
     finally { if (version === navigating) opening = null; }
   }
-  const cancellationNote = group => group.budget
-    ? ui(' 系统将请求取消仍由 Bot 管理的活动交接 Worker。已接管的 Worker 不受影响。',
-      ' Cancellation will be requested for active handoffs managed by Bots. Workers you took over are unaffected.')
-    : ui(' 已派发的 Worker 请在任务中单独取消。', ' Cancel existing Workers from Tasks.');
+  const cancellationNote = _group =>
+    ui(' 系统将请求取消仍由 Bot 管理的活动交接 Worker。已接管的 Worker 不受影响。',
+      ' Cancellation will be requested for active handoffs managed by Bots. Workers you took over are unaffected.');
   function menu(anchor, entry) {
     const pinned = prefs.pins.includes(entry.id);
     const items = [{
@@ -351,23 +362,23 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const budget = el('details', 'group-budget');
     const budgetError = el('p', 'bot-error');
     budgetError.setAttribute('role', 'status');
-    if (group?.budget) {
+    if (group) {
       const fields = el('div', 'group-budget-fields');
       for (const [key, label, max] of [
         ['max_model_requests', ui('请求阈值', 'Request threshold'), 400],
         ['max_model_tokens', ui('Token 阈值', 'Token threshold'), 50000000],
-        ['max_duration_secs', ui('时长（秒）', 'Duration (s)'), 86400],
+        ['max_duration_secs', ui('有效执行时长（秒）', 'Active duration (s)'), 86400],
       ]) {
         const input = el('input');
-        Object.assign(input, { type: 'number', name: key, required: true, min: '1', max, value: group.budget[key] });
+        Object.assign(input, { type: 'number', name: key, min: '1', max, placeholder: ui('未设置', 'Not set'), value: group.budget?.[key] ?? '' });
         const field = el('label', '', label);
         field.append(input);
         fields.append(field);
         budgetInputs.push(input);
       }
-      budget.append(el('summary', '', ui('每个新任务的协作预算', 'Collaboration budget per new task')), fields,
-        el('p', 'bot-muted', ui('仅影响新任务。主会话与所属 Worker 共享预算，按已记录用量判断，在途请求可能超出阈值。',
-          'Only new tasks are affected. The main session and its Workers share a budget based on recorded usage. Requests in flight can exceed the thresholds.')), budgetError);
+      budget.append(el('summary', '', ui('每个新任务的协作预算（可选）', 'Collaboration budget per new task (optional)')), fields,
+        el('p', 'bot-muted', ui('仅影响新任务；留空的维度不设上限，全部留空保存会清除显式预算。主会话与所属 Worker 共享预算，按已记录用量判断，在途请求可能超出阈值；时长只计有效执行，不含未开始与澄清/审批等待。已创建的任务保留其快照，请在其任务中调整或清除。',
+          'Only new tasks are affected. Blank dimensions have no limit; saving all blank clears the explicit budget. The main session and its Workers share a budget based on recorded usage; requests in flight can exceed thresholds. Duration counts active execution only, excluding pre-start and clarification/approval waits. Existing tasks keep their snapshot; adjust or clear it on the task.')), budgetError);
     }
     const chosen = () => [...members.keys()].filter(id => members.get(id).check.checked);
     function update() {
@@ -384,10 +395,10 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         return option;
       }));
       for (const { check, role } of members.values()) role.disabled = !check.checked;
-      const invalid = budgetInputs.find(input => !input.validity.valid);
+      const invalid = budgetInputs.find(input => input.value.trim() !== '' && !input.validity.valid);
       budget.classList.toggle('invalid', !!invalid);
       budgetError.hidden = !invalid;
-      if (invalid) budgetError.textContent = ui('请输入 1 到 ' + invalid.max + ' 之间的整数。', 'Enter a whole number from 1 to ' + invalid.max + '.');
+      if (invalid) budgetError.textContent = ui('请输入 1 到 ' + invalid.max + ' 之间的整数，或留空表示不设该维度。', 'Enter a whole number from 1 to ' + invalid.max + ', or leave blank for no limit.');
       submit.disabled = !!invalid || !name.value.trim() || ids.length < 2 || ids.length > 12 || (!leader.hidden && !leader.value);
       note.textContent = ui('选择 2–12 个同项目成员。群聊内容向群成员共享，私聊独立。', 'Choose 2–12 project members. Group messages are shared. Private chats stay separate.');
       if (mode.value === 'leader') note.textContent += ui(' 仅负责人可向其他成员派发协作。', ' Only the leader may delegate to other members.');
@@ -400,15 +411,24 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     }
     form.append(name, note, list);
     if (group) form.append(mode, leader);
-    if (budgetInputs.length) form.append(budget);
+    if (group) form.append(budget);
     form.append(message, submit);
     form.oninput = update;
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
       const payload = { name: name.value.trim(), members: chosen() };
-      if (budgetInputs.some(input => input.valueAsNumber !== group.budget[input.name])) {
-        payload.budget = Object.fromEntries(budgetInputs.map(input => [input.name, input.valueAsNumber]));
+      if (group) {
+        const values = Object.fromEntries(budgetInputs.map(input => [
+          input.name,
+          input.value.trim() === '' ? null : input.valueAsNumber,
+        ]));
+        const baseline = group.budget || {};
+        if (budgetInputs.some(input => values[input.name] !== (baseline[input.name] ?? null))) {
+          const limits = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null));
+          if (Object.keys(limits).length) payload.budget = limits;
+          else payload.clear_budget = true;
+        }
       }
       submit.disabled = true;
       form.inert = true;

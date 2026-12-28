@@ -1221,6 +1221,11 @@ impl Executor {
         let prepared_child = self
             .child_for_spec(role, &spec, brief, review_revision)
             .with_agent_id(id.clone());
+        let parent_turn = self
+            .attribution_turn_id
+            .clone()
+            .or_else(|| self.turn_id.clone())
+            .map(|turn| turn.as_str().to_string());
         let hook_runner = self.hook_runner.clone();
         run_prepared_sub_agent(
             prepared_child,
@@ -1234,6 +1239,7 @@ impl Executor {
             residual_limits,
             cancellation,
             parent_wall,
+            parent_turn,
         )
     }
 
@@ -1256,6 +1262,11 @@ impl Executor {
         let prepared_child = self
             .child_for_spec(child.role, &child.spec, None, None)
             .with_agent_id(child.id.clone());
+        let parent_turn = self
+            .attribution_turn_id
+            .clone()
+            .or_else(|| self.turn_id.clone())
+            .map(|turn| turn.as_str().to_string());
         run_prepared_sub_agent(
             prepared_child,
             self.hook_runner.clone(),
@@ -1271,6 +1282,7 @@ impl Executor {
             residual_limits,
             cancellation,
             parent_wall,
+            parent_turn,
         )
     }
 }
@@ -1300,6 +1312,7 @@ async fn run_prepared_sub_agent(
     mut residual_limits: StepLimits,
     cancellation: CancellationToken,
     parent_wall: ParentWallBudget,
+    parent_turn_id: Option<String>,
 ) -> SubAgentRunResult {
     let _slot = match permit.acquire().await {
         Ok(slot) => slot,
@@ -1496,6 +1509,7 @@ async fn run_prepared_sub_agent(
         _ => {}
     };
     let mut sink = SubAgentProgressSink::new(id, progress, child.event_barrier.clone());
+    sink.turn_id = parent_turn_id;
     sink.model_request_store = child.model_request_store.clone();
     // Box the recursive future (agent → spawn_agent → agent) so its size is
     // finite.

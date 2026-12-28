@@ -1297,6 +1297,8 @@ pub(crate) fn model_attempt_record(
 
 struct SubAgentProgressSink {
     id: String,
+    /// Durable root-turn attribution inherited from the parent Executor.
+    turn_id: Option<String>,
     events: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     model_request_store: Option<(
         Arc<dyn leveler_storage::ModelRequestStore>,
@@ -1318,6 +1320,7 @@ impl SubAgentProgressSink {
     ) -> Self {
         Self {
             id,
+            turn_id: None,
             events,
             model_request_store: None,
             barrier,
@@ -1352,8 +1355,12 @@ impl TranscriptSink for SubAgentProgressSink {
                 agent_id: Some(self.id.clone()),
                 ..record.clone()
             };
+            let mut row = leveler_engine::storage_model_request(&record, session);
+            // Sub-agent calls belong to the durable parent turn; unlike the
+            // top-level TurnSink, this direct writer must stamp it explicitly.
+            row.turn_id = self.turn_id.clone();
             store
-                .insert(&leveler_engine::storage_model_request(&record, session))
+                .insert(&row)
                 .await
                 .map_err(|error| PortError::Persistence(error.to_string()))?;
         }
@@ -1728,6 +1735,10 @@ pub struct Executor {
     /// Durable identity of this turn, when the host owns one. Stamped into
     /// the rule-delivery audit so an event can be joined to its turn.
     turn_id: Option<leveler_core::TurnId>,
+    /// Durable root-turn identity used to attribute model calls made by this
+    /// executor or its delegated children. Unlike `turn_id`, it is inherited
+    /// by children; it never drives rule auditing or control flow.
+    attribution_turn_id: Option<leveler_core::TurnId>,
     runtime: Arc<dyn ModelRuntime>,
     registry: Arc<ToolRegistry>,
     /// Tools that became available after this turn's surface was composed (an
@@ -1946,6 +1957,7 @@ impl Executor {
             steering: None,
             seed_input_id: None,
             turn_id: None,
+            attribution_turn_id: None,
             depth: 0,
             agent_role: AgentRole::Default,
             write_allowlist: None,
@@ -2662,6 +2674,12 @@ impl Executor {
             // A child's rule audit is not part of the durable turn record;
             // only the top-level turn emits the one audit for its request.
             turn_id: None,
+            // Model calls made by the child still belong to the durable root
+            // turn for usage attribution, including nested grandchildren.
+            attribution_turn_id: self
+                .attribution_turn_id
+                .clone()
+                .or_else(|| self.turn_id.clone()),
             policy: TurnPolicy {
                 // Loop shape comes from the role's resolved policy…
                 max_parallel_tools: child_policy.max_parallel_tools,
@@ -2938,6 +2956,7 @@ impl Executor {
 
     /// Stamp the durable turn identity into this turn's rule-delivery audit.
     pub fn with_turn_id(mut self, turn_id: leveler_core::TurnId) -> Self {
+        self.attribution_turn_id = Some(turn_id.clone());
         self.turn_id = Some(turn_id);
         self
     }
@@ -4264,6 +4283,31 @@ mod ownership_authority_tests {
             leveler_model::ModelRef::new("mock", "m"),
             4,
         )
+    }
+
+    #[test]
+    fn child_executor_inherits_the_root_turn_for_attribution_only() {
+        let root = executor().with_turn_id(leveler_core::TurnId::new("turn-root"));
+        let child = root.child_for_role_on(AgentRole::Default, Vec::new(), None);
+        assert!(
+            child.turn_id.is_none(),
+            "child rule audit stays unattributed"
+        );
+        assert_eq!(
+            child
+                .attribution_turn_id
+                .as_ref()
+                .map(|turn| turn.as_str().to_owned()),
+            Some("turn-root".to_string())
+        );
+        let grandchild = child.child_for_role_on(AgentRole::Default, Vec::new(), None);
+        assert_eq!(
+            grandchild
+                .attribution_turn_id
+                .as_ref()
+                .map(|turn| turn.as_str().to_owned()),
+            Some("turn-root".to_string())
+        );
     }
 
     /// A foreign live write reservation is a task id this session does not
@@ -5651,6 +5695,22 @@ mod child_accounting_tests {
             cost_usd_micros: None,
             reasoning_effort: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_child_sink_stamps_the_parent_turn_on_persisted_rows() {
+        use leveler_storage::ModelRequestStore as _;
+        let store = Arc::new(leveler_storage::MemoryModelRequestStore::new());
+        let session = leveler_core::SessionId::new("child-turn-attribution");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut sink = SubAgentProgressSink::new("child-a".to_string(), tx, None);
+        sink.turn_id = Some("turn-parent".to_string());
+        sink.model_request_store = Some((store.clone(), session.clone()));
+        sink.record_model_request(&a_record()).await.unwrap();
+        let rows = store.load_for_session(&session).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].turn_id.as_deref(), Some("turn-parent"));
+        assert_eq!(rows[0].agent_id.as_deref(), Some("child-a"));
     }
 
     /// A child cannot borrow the parent's persistence sink, so its records

@@ -73,6 +73,11 @@ pub(crate) fn register_bot_work_tools(
         actor: actor.clone(),
     }));
     registry.register(Arc::new(WorkerControlTool {
+        host: host.clone(),
+        bot_ref: bot_id.as_str().to_owned(),
+        actor: actor.clone(),
+    }));
+    registry.register(Arc::new(WorkerDeliverTool {
         host,
         bot_ref: bot_id.as_str().to_owned(),
         actor,
@@ -97,6 +102,16 @@ trait WorkTool: Send + Sync {
     fn supports_parallel(&self) -> bool;
     fn replay_is_side_effect_free(&self) -> bool;
     fn recovery_is_skippable(&self) -> bool;
+    fn mutates_files(&self) -> bool {
+        false
+    }
+    fn approval_reason(
+        &self,
+        _input: &serde_json::Value,
+        _context: &ToolContext,
+    ) -> Option<String> {
+        None
+    }
     async fn call(
         &self,
         input: serde_json::Value,
@@ -133,6 +148,16 @@ macro_rules! impl_work_tool {
                 fn recovery_is_skippable(&self) -> bool {
                     WorkTool::recovery_is_skippable(self)
                 }
+                fn mutates_files(&self) -> bool {
+                    WorkTool::mutates_files(self)
+                }
+                fn approval_reason(
+                    &self,
+                    input: &serde_json::Value,
+                    context: &ToolContext,
+                ) -> Option<String> {
+                    WorkTool::approval_reason(self, input, context)
+                }
                 async fn execute(
                     &self,
                     input: serde_json::Value,
@@ -160,6 +185,7 @@ impl_work_tool!(
     WorkerCreateTool,
     WorkerInspectTool,
     WorkerControlTool,
+    WorkerDeliverTool,
 );
 
 async fn send(
@@ -471,6 +497,7 @@ fn compact_task_summary(
                 Some(BotTaskCheck::WorkerCompleted { .. }) => "worker_completed",
                 Some(BotTaskCheck::DeliverableFile { .. }) => "deliverable_file",
                 Some(BotTaskCheck::WorkspaceFile { .. }) => "workspace_file",
+                Some(BotTaskCheck::VerificationPassed { .. }) => "verification_passed",
                 Some(BotTaskCheck::Manual { .. }) => "manual",
             };
             serde_json::json!({"id": item.id, "kind": kind})
@@ -501,6 +528,21 @@ fn compact_task_summary(
         "acceptance": acceptance,
         "workers": workers,
     });
+    if let Some(budget) = &task.group_budget {
+        summary["group_budget"] = serde_json::json!(budget);
+    }
+    if let Some(usage) = &task.group_budget_usage {
+        summary["group_budget_usage"] = serde_json::json!({
+            "requests": usage.usage.requests,
+            "input_tokens": usage.usage.input_tokens,
+            "output_tokens": usage.usage.output_tokens,
+            "estimated_tokens": usage.usage.estimated_tokens,
+            "unknown_requests": usage.usage.unknown_requests,
+            "active_secs": usage.elapsed_secs,
+            "exhausted": usage.exhausted,
+            "exhausted_dimensions": usage.exhausted_dimensions,
+        });
+    }
     if let Some(blockers) = &task.completion_blockers {
         summary["completion_blockers"] = serde_json::json!(blockers);
     }
@@ -535,10 +577,14 @@ enum TaskStateInput {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum CheckInput {
     WorkerCompleted {
-        worker_id: String,
+        /// Omit to resolve through the task's trusted Worker association.
+        #[serde(default)]
+        worker_id: Option<String>,
     },
     DeliverableFile {
-        worker_id: String,
+        /// Omit to resolve through a unique task-associated Worker delivery.
+        #[serde(default)]
+        worker_id: Option<String>,
         path: String,
         #[serde(default)]
         min_bytes: Option<u64>,
@@ -547,6 +593,15 @@ enum CheckInput {
         path: String,
         #[serde(default)]
         min_bytes: Option<u64>,
+    },
+    /// Trusted structured Runtime verification from a Worker (test exit 0,
+    /// verified result) — no generated file needed.
+    VerificationPassed {
+        #[serde(default)]
+        worker_id: Option<String>,
+        /// Optional exact command whose verified record must show exit 0.
+        #[serde(default)]
+        command: Option<String>,
     },
     Manual,
 }
@@ -622,7 +677,10 @@ fn convert_acceptance(
             }),
             Some(CheckInput::WorkerCompleted { worker_id }) => {
                 Some(BotTaskCheck::WorkerCompleted {
-                    worker_id: BotWorkerId::new(worker_id.trim()),
+                    worker_id: worker_id
+                        .map(|id| id.trim().to_owned())
+                        .filter(|id| !id.is_empty())
+                        .map(BotWorkerId::new),
                 })
             }
             Some(CheckInput::DeliverableFile {
@@ -630,7 +688,10 @@ fn convert_acceptance(
                 path,
                 min_bytes,
             }) => Some(BotTaskCheck::DeliverableFile {
-                worker_id: BotWorkerId::new(worker_id.trim()),
+                worker_id: worker_id
+                    .map(|id| id.trim().to_owned())
+                    .filter(|id| !id.is_empty())
+                    .map(BotWorkerId::new),
                 path,
                 min_bytes: min_bytes.unwrap_or(1),
             }),
@@ -638,6 +699,17 @@ fn convert_acceptance(
                 Some(BotTaskCheck::WorkspaceFile {
                     path,
                     min_bytes: min_bytes.unwrap_or(1),
+                })
+            }
+            Some(CheckInput::VerificationPassed { worker_id, command }) => {
+                Some(BotTaskCheck::VerificationPassed {
+                    worker_id: worker_id
+                        .map(|id| id.trim().to_owned())
+                        .filter(|id| !id.is_empty())
+                        .map(BotWorkerId::new),
+                    command: command
+                        .map(|value| value.trim().to_owned())
+                        .filter(|value| !value.is_empty()),
                 })
             }
             Some(CheckInput::Manual) => Some(BotTaskCheck::Manual {
@@ -690,21 +762,15 @@ impl WorkTool for TaskManageTool {
     }
 
     fn description(&self) -> &str {
-        "Create and drive this Bot's persistent business tasks. Actions: `create` (title, \
-         optional description/acceptance), `update` (task_id + expected_version + at least one \
-         of title/description/acceptance), `start`, `set_state` (working/waiting/needs_user/ \
-         blocked/failed; reason required for blocked/failed), `complete` (task_id + \
-         expected_version + evidence; completion needs a host-verified file: `file` inside a \
-         completed Worker workspace or `workspace_file` in the task's bound session workspace, \
-         unless a passing file acceptance check already covers it. A Worker terminal or model \
-         summary alone is never proof; failed, cancelled, interrupted, unknown or active Workers \
-         block completion until resolved or explicitly dismissed), `cancel`, `reopen` (done/ \
-         failed). For a delegated group member Worker, `workspace_file` acceptance checks the \
-         task main workspace, while the Worker edits its isolated worktree: either place the \
-         identical file into the main workspace or update acceptance to Worker-scoped \
-         `deliverable_file`/`worker_completed` checks with the Worker ID and cite `file`/ \
-         `worker` evidence. Read task_id, version, completion_blockers and Worker states with \
-         task_inspect first. A Worker finishing is never proof the task is done."
+        "Create and drive this Bot's persistent business tasks: create, update, start, \
+         set_state, complete, cancel, reopen. `complete` needs task_id + expected_version + \
+         host-verified evidence: a completed Worker's settled `file`, a bound main-workspace \
+         `workspace_file`, or a passing `deliverable_file`/`verification_passed` acceptance. A \
+         Worker terminal or model summary alone is never proof; failed, cancelled, interrupted, \
+         unknown or active Workers block completion until resolved or dismissed. For isolated \
+         Workers use `worker_deliver` for declared main-workspace copies or Worker-scoped \
+         `deliverable_file`/`worker_completed`/`verification_passed` checks. Read task_inspect \
+         for version, completion_blockers, Worker states and explicit group budget usage."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -981,8 +1047,9 @@ enum WorkspaceKindInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WorkerCreateInput {
-    /// Delegate to this eligible member ID using the group's role and the
-    /// intersection of both Bots' permissions. Omit for an ordinary Worker.
+    /// Delegate to this eligible member ID using the group role; the Worker
+    /// uses the member's own authorized tools bounded by the strictest
+    /// permission mode of owner and member. Omit for an ordinary Worker.
     #[serde(default)]
     group_member_id: Option<String>,
     task_id: String,
@@ -1005,6 +1072,11 @@ struct WorkerCreateInput {
     /// Optional deadline in seconds after which the host requests cancellation.
     #[serde(default)]
     timeout_secs: Option<u64>,
+    /// Tools this Worker must legally be able to use (for example
+    /// ["read","write","command"]). Omit for reasoning-only tasks; the Host
+    /// rejects creation before starting a Worker when any is unavailable.
+    #[serde(default)]
+    required_tools: Option<Vec<String>>,
 }
 
 struct WorkerCreateTool {
@@ -1021,15 +1093,13 @@ impl WorkTool for WorkerCreateTool {
     }
 
     fn description(&self) -> &str {
-        "Start one independent persistent Worker (an isolated root Runtime session) for one of \
-         this Bot's tasks. The Worker inherits the Bot's permission ceiling and a narrowed \
-         snapshot, works in its own isolated workspace (git worktree when the project is a git \
-         repository, otherwise a host-provisioned directory) and continues after your turn \
-         ends. A delegated group specialist's changes stay in that isolated workspace; the task \
-         main workspace keeps its prior files unless you place the identical file there. \
-         Returns the stable worker id and real state; use `worker_inspect` to follow it. \
-         Concurrency is bounded per Bot, per task and globally. Do not poll in a loop; the host \
-         wakes this conversation with a structured event when a Worker settles."
+        "Start one independent persistent Worker for a task; it inherits a narrowed snapshot, \
+         works in an isolated workspace and continues after your turn. A delegated group \
+         member uses its own authorized tools bounded by the stricter permission mode of owner \
+         and member; the task main workspace keeps its prior files unless declared files are \
+         delivered with `worker_deliver`. Set `required_tools` for needed tools (omit for \
+         reasoning-only work): the Host rejects an impossible Worker before launch. Use \
+         worker_inspect to follow it; do not poll, the Host wakes you on settlement."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1038,7 +1108,7 @@ impl WorkTool for WorkerCreateTool {
             if let Some(route) = &self.group_route {
                 properties.insert("group_member_id".into(), serde_json::json!({
                     "type":"string", "enum":route.targets,
-                    "description":"Eligible group member ID for a specialist Worker. Omit model. Uses the member profile and intersected permissions. Omit this ID for an ordinary Worker."
+                    "description":"Eligible group member ID for a specialist Worker. Omit model. Uses the member's own authorized tools and skills bounded by the stricter permission mode of the owner and member; required_tools are prechecked before launch. Omit this ID for an ordinary Worker."
                 }));
             } else {
                 properties.remove("group_member_id");
@@ -1107,6 +1177,7 @@ impl WorkTool for WorkerCreateTool {
             model,
             read_only: input.read_only,
             timeout_secs: input.timeout_secs,
+            required_tools: input.required_tools.unwrap_or_default(),
         };
         if let Some(member) = input.group_member_id {
             let session =
@@ -1477,6 +1548,104 @@ impl WorkTool for WorkerControlTool {
                     expected_version: None,
                 }
             }
+        };
+        send(&self.host, &self.actor, context, request).await
+    }
+}
+
+// ── worker_deliver ──────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkerDeliverInput {
+    task_id: String,
+    worker_id: String,
+    /// Declared task deliverable path(s) to copy from the completed Worker's
+    /// settlement-verified workspace into the task main workspace.
+    paths: Vec<String>,
+    /// Required to replace an existing target whose bytes differ from the
+    /// Worker's settlement digest; follows the existing approval policy.
+    #[serde(default)]
+    overwrite: bool,
+}
+
+struct WorkerDeliverTool {
+    host: Arc<InProcessRuntimeClient>,
+    bot_ref: String,
+    actor: String,
+}
+
+#[async_trait]
+impl WorkTool for WorkerDeliverTool {
+    fn name(&self) -> &str {
+        "worker_deliver"
+    }
+
+    fn description(&self) -> &str {
+        "Copy declared, settlement-verified deliverables from a completed isolated Worker into \
+         the task main workspace. Only paths declared in task acceptance are accepted; files \
+         must match the Worker settlement digest, and symlinks, path escapes and files above \
+         16 MiB are refused. Existing targets with different content require overwrite=true \
+         (subject to the approval policy). Never auto-merges, commits or pushes."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        leveler_tools::tools::closed_schema_of::<WorkerDeliverInput>()
+    }
+
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::WorkspaceWrite
+    }
+
+    fn supports_parallel(&self) -> bool {
+        false
+    }
+
+    fn replay_is_side_effect_free(&self) -> bool {
+        false
+    }
+
+    fn recovery_is_skippable(&self) -> bool {
+        false
+    }
+
+    fn mutates_files(&self) -> bool {
+        true
+    }
+
+    fn approval_reason(&self, input: &serde_json::Value, _context: &ToolContext) -> Option<String> {
+        (input.get("overwrite").and_then(serde_json::Value::as_bool) == Some(true)).then(|| {
+            let paths = input
+                .get("paths")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            format!("Worker delivery overwrites existing files in the task main workspace: {paths}")
+        })
+    }
+
+    async fn call(
+        &self,
+        input: serde_json::Value,
+        context: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let tool = WorkTool::name(self);
+        let input: WorkerDeliverInput = leveler_tools::tools::parse_input(tool, input)?;
+        let request_id = request_id(&self.host, context, "worker_deliver").await?;
+        let request = BotRequest::WorkerDeliver {
+            bot_ref: self.bot_ref.clone(),
+            task_id: parse_task_id(tool, Some(input.task_id))?,
+            worker_id: parse_worker_id(tool, Some(input.worker_id))?,
+            paths: input.paths,
+            overwrite: input.overwrite,
+            request_id: Some(request_id),
+            session_id: context_session(context),
         };
         send(&self.host, &self.actor, context, request).await
     }
