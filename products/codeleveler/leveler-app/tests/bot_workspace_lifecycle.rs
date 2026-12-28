@@ -107,10 +107,26 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     )
     .unwrap();
     let config_dir = Some(home.path().join("configs"));
-    let layout_a = Layout::resolve(ws_a.path().to_path_buf(), config_dir.clone());
-    let layout_b = Layout::resolve(ws_b.path().to_path_buf(), config_dir.clone());
+    let environment = leveler_core::EnvSnapshot::new(
+        vec![(
+            std::ffi::OsString::from("LEVELER_HOME"),
+            home.path().as_os_str().to_owned(),
+        )],
+        ws_a.path().to_path_buf(),
+        home.path().to_path_buf(),
+    );
+    let layout_a = Layout::resolve_with_environment(
+        ws_a.path().to_path_buf(),
+        config_dir.clone(),
+        &environment,
+    );
+    let layout_b = Layout::resolve_with_environment(
+        ws_b.path().to_path_buf(),
+        config_dir.clone(),
+        &environment,
+    );
     let layout_none = Layout::no_workspace(
-        leveler_core::LevelerHome::resolve(leveler_core::environment()),
+        leveler_core::LevelerHome::from_root(home.path().to_path_buf()),
         config_dir,
     );
     let app_a = Arc::new(Application::assemble(layout_a).unwrap());
