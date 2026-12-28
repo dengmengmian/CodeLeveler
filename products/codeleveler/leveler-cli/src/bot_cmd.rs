@@ -3075,7 +3075,8 @@ mod imp {
                         allowed_tools: (!tools.is_empty()).then_some(tools),
                         allowed_skills: (!skills.is_empty()).then_some(skills),
                         allowed_mcp: (!mcp.is_empty()).then_some(mcp),
-                        knowledge_read: Some(knowledge_read),
+                        knowledge_read: (no_knowledge || !knowledge_read.is_empty())
+                            .then_some(knowledge_read),
                         knowledge_write: (!knowledge_write.is_empty()).then_some(knowledge_write),
                     },
                 };

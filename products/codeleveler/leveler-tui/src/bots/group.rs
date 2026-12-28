@@ -1,7 +1,7 @@
 //! Mixed group navigation, pinned to typed group and Bot IDs across refreshes.
 
 use super::*;
-use leveler_client_protocol::bot::{BotGroup, BotGroupMode, BotId};
+use leveler_client_protocol::bot::{BotGroup, BotGroupMode, BotId, GroupBudgetLimits};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Row {
@@ -22,6 +22,7 @@ pub(super) struct GroupState {
 pub(super) enum Dialog {
     Edit {
         original: Option<Box<BotGroup>>,
+        settings: Option<Box<GroupSettings>>,
         request_id: CommandId,
         name: String,
         members: Vec<BotId>,
@@ -46,12 +47,32 @@ pub(super) enum Dialog {
 
 impl BotsState {
     pub(crate) fn len(&self) -> usize {
-        self.list.len() + self.groups.list.len()
+        self.list.len()
+            + if self.destination.is_some() {
+                0
+            } else {
+                self.groups.list.len()
+            }
+    }
+    pub(crate) fn handoff_recipient(&self, worker_id: &str) -> Option<&str> {
+        let current = match self.groups.dialog.as_ref() {
+            Some(Dialog::Handoffs { group, .. }) => Some(group.as_ref()),
+            _ => None,
+        };
+        current
+            .into_iter()
+            .chain(&self.groups.list)
+            .flat_map(|g| &g.handoffs)
+            .find(|item| item.worker_id.as_str() == worker_id)
+            .map(|item| item.recipient.as_str())
     }
     pub(crate) fn group_dialog(&self) -> bool {
         self.groups.dialog.is_some()
     }
     pub(super) fn row(&self, i: usize) -> Row {
+        if self.destination.is_some() {
+            return Row::Bot(i);
+        }
         self.groups.rows.get(i).copied().unwrap_or(Row::Bot(i))
     }
     pub(super) fn row_id(&self, i: usize) -> Option<&str> {
@@ -114,6 +135,12 @@ impl BotsState {
     }
     pub(crate) fn group_hint(&self, zh: bool) -> Option<&'static str> {
         let pair = match self.groups.dialog {
+            Some(Dialog::Edit {
+                original: Some(_), ..
+            }) => (
+                "F2 settings · Space choose · Enter save · Esc cancel",
+                "F2 设置 · 空格选择 · Enter 保存 · Esc 取消",
+            ),
             Some(Dialog::Edit { .. }) => (
                 "↑↓ move · Space select · Enter save · Esc cancel",
                 "↑↓ 移动 · 空格选成员 · Enter 保存 · Esc 取消",
@@ -261,6 +288,7 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
                     .map(|b| b.id.clone()),
             );
             state.bots.groups.dialog = Some(Dialog::Edit {
+                settings: original.as_deref().map(GroupSettings::new).map(Box::new),
                 original,
                 request_id: CommandId::generate(),
                 name,
@@ -321,6 +349,26 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
     if state.bots.action_query.is_some() {
         return vec![];
     }
+    if let Some(Dialog::Edit {
+        original: Some(group),
+        settings: Some(settings),
+        members,
+        ..
+    }) = &mut state.bots.groups.dialog
+    {
+        if key.code == KeyCode::F(2) {
+            settings.focus = if settings.focus.is_some() {
+                None
+            } else {
+                Some(0)
+            };
+            return vec![];
+        }
+        if settings.focus.is_some() && key.code != KeyCode::Enter && key.code != KeyCode::Esc {
+            settings.key(group, members, key);
+            return vec![];
+        }
+    }
     if key.code == KeyCode::Esc {
         back(state);
         state.bots.error = None;
@@ -364,7 +412,6 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                     return vec![];
                 };
                 // The sender owns the root task and the delegated Worker.
-                state.bots.groups.dialog = None;
                 return if key.code == KeyCode::Char('t') {
                     crate::bot_work::open_tasks(state, item.sender.to_string(), Some(item.task_id))
                 } else {
@@ -394,6 +441,7 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
         },
         Dialog::Edit {
             original,
+            settings,
             request_id,
             name,
             members,
@@ -432,7 +480,34 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                 }
                 request = Some(if let Some(g) = original {
                     let mut roles = g.roles.clone();
-                    roles.retain(|id, _| members.contains(id));
+                    roles.retain(|id, role| members.contains(id) && !role.trim().is_empty());
+                    if g.mode == BotGroupMode::Leader
+                        && !g.leader.as_ref().is_some_and(|id| members.contains(id))
+                    {
+                        state.bots.error = Some(
+                            tr(
+                                state,
+                                "Choose a leader in F2 settings",
+                                "请按 F2 明确选择负责人",
+                            )
+                            .into(),
+                        );
+                        return vec![];
+                    }
+                    let Some(limits) = settings.as_ref().and_then(|s| s.limits()) else {
+                        state.bots.error = Some(
+                            tr(
+                                state,
+                                "Use whole numbers for limits or leave blank",
+                                "预算请输入正整数或留空",
+                            )
+                            .into(),
+                        );
+                        return vec![];
+                    };
+                    let clear_budget = limits.is_unset() && g.budget.is_some();
+                    let budget = (!limits.is_unset() && Some(&limits) != g.budget.as_ref())
+                        .then_some(limits);
                     BotRequest::GroupUpdate {
                         group_id: g.id.clone(),
                         expected_version: g.version,
@@ -441,8 +516,8 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
                         roles,
                         mode: g.mode,
                         leader: g.leader.clone(),
-                        budget: None,
-                        clear_budget: false,
+                        budget,
+                        clear_budget,
                     }
                 } else {
                     BotRequest::GroupCreate {
@@ -470,11 +545,7 @@ fn sharing_hint(state: &AppState) -> &'static str {
 }
 
 pub(super) fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, g: &BotGroup) {
-    let mode = match g.mode {
-        BotGroupMode::Manual => tr(state, "Manual", "按需唤醒"),
-        BotGroupMode::Collaborative => tr(state, "Collaborative", "协作"),
-        BotGroupMode::Leader => tr(state, "Leader", "负责人"),
-    };
+    let mode = mode_label(state, g.mode);
     let mut lines = vec![
         Line::from(format!("{} · v{} · {mode}", g.name, g.version)),
         Line::from(sharing_hint(state)),
@@ -740,6 +811,14 @@ pub(super) fn render_dialog(frame: &mut Frame, area: Rect, state: &mut AppState)
             }
         }
         Dialog::Edit {
+            original: Some(group),
+            settings: Some(settings),
+            members,
+            ..
+        } if settings.focus.is_some() => {
+            lines = settings.render(state, area, group, members, settings.focus.unwrap());
+        }
+        Dialog::Edit {
             original,
             name,
             members,
@@ -783,4 +862,195 @@ pub(super) fn render_dialog(frame: &mut Frame, area: Rect, state: &mut AppState)
         ));
     }
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+pub(super) fn insert_text(state: &mut AppState, text: &str) {
+    if state.bots.action_query.is_some() {
+        return;
+    }
+    let Some(Dialog::Edit {
+        name,
+        focus,
+        settings,
+        original,
+        members,
+        ..
+    }) = &mut state.bots.groups.dialog
+    else {
+        return;
+    };
+    let text = text.replace(['\n', '\r'], " ");
+    if let (Some(settings), Some(group)) = (settings, original)
+        && settings.focus.is_some()
+    {
+        if let Some(input) = settings.text(group, members) {
+            input.push_str(&text);
+        }
+    } else if *focus == 0 {
+        name.push_str(&text);
+    }
+}
+
+// GroupCreate takes only a name and members. Once the Host has allocated
+// an ID, all optional settings use one version-checked GroupUpdate.
+#[derive(Debug)]
+pub(super) struct GroupSettings {
+    focus: Option<usize>,
+    budget: [String; 3],
+}
+
+impl GroupSettings {
+    fn new(group: &BotGroup) -> Self {
+        let b = group.budget.clone().unwrap_or_default();
+        Self {
+            focus: None,
+            budget: [
+                b.max_model_requests
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                b.max_model_tokens
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                b.max_duration_secs
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ],
+        }
+    }
+    fn limits(&self) -> Option<GroupBudgetLimits> {
+        fn number<T: std::str::FromStr>(s: &str) -> Option<Option<T>> {
+            if s.is_empty() {
+                Some(None)
+            } else {
+                s.parse().ok().map(Some)
+            }
+        }
+        Some(GroupBudgetLimits {
+            max_model_requests: number(&self.budget[0])?,
+            max_model_tokens: number(&self.budget[1])?,
+            max_duration_secs: number(&self.budget[2])?,
+        })
+    }
+    fn text<'a>(&'a mut self, g: &'a mut BotGroup, members: &[BotId]) -> Option<&'a mut String> {
+        match self.focus? {
+            0 | 1 => None,
+            i @ 2..=4 => self.budget.get_mut(i - 2),
+            i => Some(g.roles.entry(members.get(i - 5)?.clone()).or_default()),
+        }
+    }
+    fn key(&mut self, group: &mut BotGroup, members: &[BotId], key: &KeyEvent) {
+        let Some(i) = self.focus else { return };
+        let n = members.len() + 5;
+        match key.code {
+            KeyCode::Down | KeyCode::Tab => self.focus = Some((i + 1) % n),
+            KeyCode::Up | KeyCode::BackTab => self.focus = Some((i + n - 1) % n),
+            KeyCode::Char(' ') if i == 0 => {
+                group.mode = match group.mode {
+                    BotGroupMode::Manual => BotGroupMode::Collaborative,
+                    BotGroupMode::Collaborative => BotGroupMode::Leader,
+                    BotGroupMode::Leader => BotGroupMode::Manual,
+                };
+                group.leader = None;
+            }
+            KeyCode::Char(' ') if i == 1 && group.mode == BotGroupMode::Leader => {
+                let next = members
+                    .iter()
+                    .position(|id| Some(id) == group.leader.as_ref())
+                    .map_or(0, |v| v + 1);
+                group.leader = members.get(next).or_else(|| members.first()).cloned();
+            }
+            _ => {
+                if let Some(field) = self.text(group, members) {
+                    match key.code {
+                        KeyCode::Backspace => {
+                            field.pop();
+                        }
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            field.clear()
+                        }
+                        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            field.push(c)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    fn render(
+        &self,
+        state: &AppState,
+        area: Rect,
+        group: &BotGroup,
+        members: &[BotId],
+        focus: usize,
+    ) -> Vec<Line<'static>> {
+        let mut rows = vec![
+            format!(
+                "{}  {}",
+                tr(state, "Mode", "协作模式"),
+                mode_label(state, group.mode)
+            ),
+            format!(
+                "{}  {}",
+                tr(state, "Leader", "负责人"),
+                group
+                    .leader
+                    .as_ref()
+                    .map(|id| state.bots.member_name(id))
+                    .unwrap_or("—")
+            ),
+        ];
+        for (label, value) in [
+            tr(state, "Request limit", "请求阈值"),
+            tr(state, "Token threshold", "Token 阈值"),
+            tr(state, "Active seconds", "执行秒数"),
+        ]
+        .iter()
+        .zip(&self.budget)
+        {
+            rows.push(format!(
+                "{label}  {}",
+                if value.is_empty() {
+                    tr(state, "Not set", "未设置")
+                } else {
+                    value
+                }
+            ));
+        }
+        rows.extend(members.iter().map(|id| {
+            format!(
+                "{} @{}  {}",
+                tr(state, "Role", "角色"),
+                state.bots.member_name(id),
+                group.roles.get(id).map_or("", String::as_str)
+            )
+        }));
+        let height = (area.height as usize).saturating_sub(2).max(1);
+        let mut lines = vec![Line::from(tr(
+            state,
+            "Space cycles settings · Blank limits remove the corresponding cap",
+            "空格切换模式与负责人 · 留空清除对应预算",
+        ))];
+        for (i, text) in rows
+            .into_iter()
+            .enumerate()
+            .skip((focus + 1).saturating_sub(height))
+            .take(height)
+        {
+            lines.push(Line::from(format!(
+                "{} {text}",
+                if focus == i { "›" } else { " " }
+            )));
+        }
+        lines
+    }
+}
+
+pub(super) fn mode_label(state: &AppState, mode: BotGroupMode) -> &'static str {
+    match mode {
+        BotGroupMode::Manual => tr(state, "Manual", "手动指定"),
+        BotGroupMode::Collaborative => tr(state, "Collaborative", "自主协作"),
+        BotGroupMode::Leader => tr(state, "Leader", "负责人协调"),
+    }
 }

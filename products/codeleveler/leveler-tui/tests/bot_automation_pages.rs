@@ -309,13 +309,27 @@ fn automation_page_lists_rules_and_runs_and_controls_them() {
     // Grant re-issues the unattended authorization for a schedule rule.
     press(&mut state, KeyCode::Down);
     let effects = press(&mut state, KeyCode::Char('g'));
+    assert!(
+        manage_request(&effects).is_none(),
+        "review the scope before granting"
+    );
+    let review = render_text(&mut state, 80, 24);
+    assert!(
+        review.contains("Hourly report")
+            && review.contains("external")
+            && review.contains("bot_alpha"),
+        "{review}"
+    );
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+    assert!(manage_request(&press(&mut state, KeyCode::Esc)).is_none());
+    press(&mut state, KeyCode::Char('g'));
+    let effects = press(&mut state, KeyCode::Char('y'));
     let (action_query, request) = manage_request(&effects).expect("grant request");
     assert!(matches!(
         request,
-        BotRequest::AutomationGrant {
-            allow_external_side_effects: true,
-            ..
-        }
+        BotRequest::AutomationUpdate { automation_id, expected_version: 1, update, .. }
+          if automation_id == second.id && update.grant_unattended == Some(true)
+            && update.allow_external_side_effects == Some(true) && update.enabled.is_none()
     ));
     let mut granted = second.clone();
     granted.grant_valid = Some(true);
@@ -424,6 +438,7 @@ fn automation_create_form_validates_trigger_and_grant_then_submits_typed_request
             assert_eq!(create.prompt, prompt);
             assert!(create.enabled);
             assert!(create.create_task);
+            assert_eq!(create.budget, BotAutomationBudget::default());
             assert!(create.grant_unattended);
             assert!(create.allow_external_side_effects);
             assert!(matches!(
@@ -496,12 +511,32 @@ fn bots_page_uppercase_a_opens_automations() {
         updated_at: "2026-12-26T00:00:00Z".into(),
         archived_at: None,
     }];
+    let mut other = state.bots.list[0].clone();
+    other.id = BotId::new("bot_beta");
+    other.name = "Beta".into();
+    state.bots.list.insert(0, other);
     state.active_screen = Screen::Bots;
+    state.bots.selected = 1;
     let effects = press(&mut state, KeyCode::Char('A'));
     let (_, request) = manage_request(&effects).expect("list request");
     assert!(matches!(request, BotRequest::AutomationList { .. }));
     assert_eq!(state.active_screen, Screen::BotAutomations);
     assert_eq!(state.bot_automations.bot_ref, "bot_alpha");
+    assert!(render_text(&mut state, 80, 24).contains("Bot: Alpha"));
+    state.bots.list[0].name = "Alpha".into();
+    assert!(render_text(&mut state, 80, 24).contains("Alpha · bot_alpha"));
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::Bots);
+    assert_eq!(state.bots.selected, 1);
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::Conversation);
+    submit_slash(&mut state, "/bot-automations");
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.active_screen, Screen::BotAutomations);
+    let selected = state.bots.selected;
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::Bots);
+    assert_eq!(state.bots.selected, selected);
 }
 
 #[test]
@@ -671,4 +706,321 @@ fn convert_event_to_schedule_requires_explicit_grant() {
         update.trigger,
         Some(BotAutomationTrigger::Schedule { .. })
     ));
+}
+
+fn scheduled_rule(id: &str) -> BotAutomationView {
+    rule(
+        id,
+        "Hourly report",
+        BotAutomationTrigger::Schedule {
+            trigger: ScheduleTriggerWire::Every {
+                every_secs: 3600,
+                anchor: None,
+            },
+        },
+        "active",
+    )
+}
+
+#[test]
+fn narrow_rule_and_grant_put_the_owner_and_scope_before_technical_ids() {
+    for locale in [leveler_tui::Locale::Zh, leveler_tui::Locale::En] {
+        let mut state = fresh_state();
+        state.locale = locale;
+        let effects = submit_slash(&mut state, "/bot-automations Updated guide");
+        let (q, _) = manage_request(&effects).unwrap();
+        let mut item = scheduled_rule("bauto_27d01b1e-fd99-438b-b83d-bfcbadd171b8");
+        item.schedule_id = Some("a5319068-e8eb-4643-885c-c4706e2f3e4c".into());
+        item.prompt = "Check release".into();
+        apply_response(
+            &mut state,
+            q,
+            BotResponse::Automations {
+                automations: vec![item],
+            },
+        );
+        for grant in [false, true] {
+            if grant {
+                press(&mut state, KeyCode::Char('g'));
+            }
+            let frame = render_text(&mut state, 80, 24);
+            assert!(
+                frame.contains("Updated guide")
+                    && frame.contains("Hourly report")
+                    && frame.contains("1500000"),
+                "{frame}"
+            );
+            let prompt = frame
+                .find("Check release")
+                .expect("the instruction fits on the first page");
+            assert!(
+                !frame[..prompt].contains("bauto_") && !frame[..prompt].contains("a5319068"),
+                "{frame}"
+            );
+            for _ in 0..10 {
+                press(&mut state, KeyCode::PageDown);
+            }
+            let end = render_text(&mut state, 80, 24);
+            assert!(
+                end.contains("bauto_27d01b1e") && end.contains("a5319068"),
+                "{end}"
+            );
+        }
+    }
+}
+
+#[test]
+fn late_refresh_cannot_move_a_confirmation_to_another_rule_or_run() {
+    for key in ['d', 'g', 'c'] {
+        let mut state = fresh_state();
+        let q = open_page(&mut state);
+        apply_response(
+            &mut state,
+            q,
+            BotResponse::Automations {
+                automations: vec![scheduled_rule("original")],
+            },
+        );
+        if key == 'c' {
+            let (q, _) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+            apply_response(
+                &mut state,
+                q,
+                BotResponse::AutomationRuns {
+                    runs: vec![run(
+                        "running",
+                        "original",
+                        BotAutomationRunState::Running,
+                        None,
+                    )],
+                },
+            );
+        }
+        let (late, _) = manage_request(&press(&mut state, KeyCode::Char('r'))).unwrap();
+        assert!(manage_request(&press(&mut state, KeyCode::Char(key))).is_none());
+        let refresh = if key == 'c' {
+            BotResponse::AutomationRuns {
+                runs: vec![run("new", "original", BotAutomationRunState::Running, None)],
+            }
+        } else {
+            BotResponse::Automations {
+                automations: vec![scheduled_rule("new")],
+            }
+        };
+        apply_response(&mut state, late, refresh);
+        assert!(manage_request(&reduce(&mut state, Action::Paste("y\n".into()))).is_none());
+        assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+        let (_, command) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+        match command {
+            BotRequest::AutomationDelete {
+                automation_id,
+                expected_version: 1,
+                ..
+            }
+            | BotRequest::AutomationUpdate {
+                automation_id,
+                expected_version: 1,
+                ..
+            } => assert_eq!(automation_id.as_str(), "original"),
+            BotRequest::AutomationCancelRun { run_id, .. } => {
+                assert_eq!(run_id.as_str(), "running")
+            }
+            other => panic!("unexpected confirmation: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn narrow_automation_view_keeps_focus_and_error_visible_in_both_locales() {
+    for locale in [leveler_tui::Locale::Zh, leveler_tui::Locale::En] {
+        let mut state = fresh_state();
+        state.locale = locale;
+        let q = open_page(&mut state);
+        apply_response(
+            &mut state,
+            q,
+            BotResponse::Automations {
+                automations: vec![],
+            },
+        );
+        let empty = render_text(&mut state, 80, 24);
+        assert!(
+            empty.contains(if locale == leveler_tui::Locale::Zh {
+                "n 新建"
+            } else {
+                "n to create"
+            }),
+            "{empty}"
+        );
+        press(&mut state, KeyCode::Char('n'));
+        let form = state.bot_automations.form.as_mut().unwrap();
+        assert_eq!(form.fields[3].value, "no");
+        form.fields[1].value = "review ".repeat(180);
+        press(&mut state, KeyCode::Up);
+        let narrow = render_text(&mut state, 62, 16);
+        assert!(narrow.contains("900▌"), "{narrow}");
+        press(&mut state, KeyCode::Enter);
+        let error = render_text(&mut state, 62, 16);
+        assert!(
+            error.contains(if locale == leveler_tui::Locale::Zh {
+                "名称不能为空"
+            } else {
+                "Name is required"
+            }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn automation_paste_changes_only_the_focused_text_without_granting() {
+    let mut state = fresh_state();
+    open_page(&mut state);
+    press(&mut state, KeyCode::Char('n'));
+    type_text(&mut state, "Report");
+    press(&mut state, KeyCode::Tab);
+    let prompt = "检查项目\n只作报告";
+    assert!(manage_request(&reduce(&mut state, Action::Paste(prompt.into()))).is_none());
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Tab);
+    assert!(manage_request(&reduce(&mut state, Action::Paste("yes\n".into()))).is_none());
+    let form = state.bot_automations.form.as_ref().unwrap();
+    assert_eq!(form.fields[0].value, "Report");
+    assert_eq!(form.fields[1].value, prompt);
+    assert_eq!(form.fields[3].value, "no");
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
+}
+
+#[test]
+fn no_argument_uses_current_bot_or_asks_for_one() {
+    let mut state = fresh_state();
+    let effects = submit_slash(&mut state, "/bot-automations");
+    assert_eq!(state.active_screen, Screen::Bots);
+    assert!(matches!(
+        manage_request(&effects),
+        Some((_, BotRequest::List))
+    ));
+    let mut state = fresh_state();
+    state.session_identity = Some(leveler_client_protocol::UiSessionIdentity {
+        kind: "bot".into(),
+        id: "bot_beta".into(),
+        name: "Beta".into(),
+        worker_id: None,
+        worker_title: None,
+    });
+    let effects = submit_slash(&mut state, "/bot-automations");
+    assert!(
+        matches!(manage_request(&effects), Some((_,BotRequest::AutomationList {bot_ref})) if bot_ref == "bot_beta")
+    );
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::Conversation);
+}
+
+fn open_two_rules() -> AppState {
+    let mut state = fresh_state();
+    let query = open_page(&mut state);
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Automations {
+            automations: vec![scheduled_rule("first"), scheduled_rule("second")],
+        },
+    );
+    state
+}
+
+#[test]
+fn cancel_ack_after_leaving_history_does_not_reopen_it() {
+    let mut state = open_two_rules();
+    let (q, _) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::AutomationRuns {
+            runs: vec![run("live", "first", BotAutomationRunState::Running, None)],
+        },
+    );
+    press(&mut state, KeyCode::Char('c'));
+    let (q, _) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Down);
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::AutomationRun {
+            run: Box::new(run("live", "first", BotAutomationRunState::Cancelled, None)),
+        },
+    );
+    assert_eq!(state.bot_automations.selected, 1);
+    assert!(!state.bot_automations.show_runs);
+    assert!(state.bot_automations.runs_for.is_none());
+    assert!(state.bot_automations.action_query.is_none());
+}
+
+#[test]
+fn trigger_ack_only_opens_history_while_the_original_selection_is_untouched() {
+    for navigation in [
+        vec![KeyCode::Down],
+        vec![KeyCode::Down, KeyCode::Up],
+        vec![KeyCode::Enter, KeyCode::Esc],
+        vec![KeyCode::Esc],
+    ] {
+        let mut state = open_two_rules();
+        let (q, _) = manage_request(&press(&mut state, KeyCode::Char('t'))).unwrap();
+        for key in navigation {
+            press(&mut state, key);
+        }
+        let screen = state.active_screen;
+        apply_response(
+            &mut state,
+            q,
+            BotResponse::AutomationRun {
+                run: Box::new(run("live", "first", BotAutomationRunState::Running, None)),
+            },
+        );
+        assert_eq!(state.active_screen, screen);
+        assert!(!state.bot_automations.show_runs);
+        assert!(state.bot_automations.action_query.is_none());
+    }
+}
+
+#[test]
+fn long_history_keeps_selected_run_on_refresh_and_scrolls_summary() {
+    let mut state = fresh_state();
+    let q = open_page(&mut state);
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Automations {
+            automations: vec![scheduled_rule("hourly")],
+        },
+    );
+    let (q, _) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    let mut previous = run("previous", "hourly", BotAutomationRunState::Completed, None);
+    previous.summary = Some("completed\n".repeat(15) + "LAST LINE");
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::AutomationRuns {
+            runs: vec![previous.clone()],
+        },
+    );
+    let (q, _) = manage_request(&press(&mut state, KeyCode::Char('r'))).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::AutomationRuns {
+            runs: vec![
+                run("new", "hourly", BotAutomationRunState::Running, None),
+                previous,
+            ],
+        },
+    );
+    assert_eq!(state.bot_automations.run_selected, 1);
+    for _ in 0..15 {
+        press(&mut state, KeyCode::PageDown);
+    }
+    let text = render_text(&mut state, 80, 24);
+    assert!(text.contains("LAST LINE"), "{text}");
 }

@@ -1287,13 +1287,14 @@ pub(crate) async fn launch_tui_session(
         model_notice,
     };
     let client: Arc<dyn InteractiveRuntimeClient> = client;
-    let exit = leveler_tui::run(
+    let exit = leveler_tui::run_with_bot_tools(
         client,
         Some(make_url_opener()),
         Some(crate::clean_cmd::clean_host()),
         boot,
         // The daemon owns its work; closing this client does not stop it.
         leveler_tui::ClientExitScope::DetachesFromRuntime,
+        leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
     )
     .await?;
     if exit == leveler_tui::TuiExit::Restart {
@@ -1517,13 +1518,14 @@ pub(crate) async fn cmd_tui(
             model_notice,
         };
         let client: Arc<dyn InteractiveRuntimeClient> = client;
-        let exit = leveler_tui::run(
+        let exit = leveler_tui::run_with_bot_tools(
             client,
             Some(make_url_opener()),
             Some(crate::clean_cmd::clean_host()),
             boot,
             // The daemon owns its work; closing this client does not stop it.
             leveler_tui::ClientExitScope::DetachesFromRuntime,
+            leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
         )
         .await;
         let exit = exit?;
@@ -1664,7 +1666,7 @@ pub(crate) async fn cmd_tui(
         model_notice,
     };
 
-    let exit = leveler_tui::run(
+    let exit = leveler_tui::run_with_bot_tools(
         client,
         Some(make_url_opener()),
         Some(crate::clean_cmd::clean_host()),
@@ -1672,6 +1674,7 @@ pub(crate) async fn cmd_tui(
         // The runtime lives in this process; exiting it ends everything the
         // runtime owns.
         leveler_tui::ClientExitScope::EndsWithClient,
+        leveler_app::InProcessRuntimeClient::bot_tool_catalog(),
     )
     .await;
     // Terminal loss is not an explicit session stop, but this process owns

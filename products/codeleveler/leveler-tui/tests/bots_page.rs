@@ -268,16 +268,14 @@ fn slash_bot_reports_ambiguous_names_with_candidates_and_never_picks_one() {
 #[test]
 fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
     let mut state = fresh_state();
+    state.repository = Some("/tmp/workspace-a".into());
     refresh_list(&mut state, Vec::new());
     press(&mut state, KeyCode::Char('c'));
     assert!(state.bots.form.is_some());
-    for ch in "Form Bot".chars() {
-        press(&mut state, KeyCode::Char(ch));
-    }
+    reduce(&mut state, Action::Paste("Maker".into()));
     press(&mut state, KeyCode::Tab);
-    for ch in "Maker".chars() {
-        press(&mut state, KeyCode::Char(ch));
-    }
+    reduce(&mut state, Action::TextInput("Form Bot".into()));
+    assert!(state.composer.is_empty());
     let effects = press(&mut state, KeyCode::Enter);
     let (query, create) = effects
         .iter()
@@ -292,13 +290,9 @@ fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
         })
         .expect("create command");
     assert_eq!(create.name, "Form Bot");
-    assert_eq!(create.knowledge_read, Some(vec![]));
+    assert!(create.knowledge_read.is_none());
     assert_eq!(create.description, "Maker");
-    assert_eq!(
-        create.permission_mode,
-        Some(PermissionProfile::RequestApproval),
-        "new Bots default to RequestApproval"
-    );
+    assert!(create.permission_mode.is_none() && create.allowed_tools.is_none());
     assert!(state.bots.form.as_ref().unwrap().submitting);
 
     let mut created = bot_view(
@@ -310,7 +304,7 @@ fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
     );
     created.description = "Maker".into();
     created.soul = "# Form Bot\n".into();
-    apply_response(
+    let opened = apply_response(
         &mut state,
         query,
         BotResponse::Bot {
@@ -330,6 +324,11 @@ fn create_form_submits_typed_fields_and_errors_stay_in_the_form() {
         state.bots.notice
     );
 
+    assert!(opened.iter().any(|effect| matches!(effect, Effect::Send(ClientCommand::ManageBots {request,..}) if matches!(request.as_ref(), BotRequest::OpenChat {bot_ref,new_session:false,..} if bot_ref=="bot_form"))));
+
+    let mut state = fresh_state();
+    state.repository = Some("/tmp/workspace-a".into());
+    refresh_list(&mut state, Vec::new());
     // A rejected create keeps the form editable with the error visible.
     press(&mut state, KeyCode::Char('c'));
     for ch in "Bad Bot".chars() {
@@ -542,7 +541,11 @@ fn soul_editor_and_delete_confirmation_use_typed_commands() {
     assert!(effects.is_empty());
     assert_eq!(state.bots.confirm_delete.as_deref(), Some("bot_alpha"));
     let text = render_text(&mut state, 100, 24);
-    assert!(text.contains("确认删除 Bot"), "{text}");
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    assert!(
+        text.contains("确认删除 Bot") && text.contains("Alpha Bot") && text.contains("bot_alpha"),
+        "{text}"
+    );
     assert!(press(&mut state, KeyCode::Char('n')).is_empty());
     assert!(state.bots.confirm_delete.is_none());
     press(&mut state, KeyCode::Char('d'));
@@ -979,4 +982,311 @@ fn narrow_group_view_distinguishes_same_name_recipients() {
     press(&mut state, KeyCode::Right);
     let next = render_text(&mut state, 76, 20);
     assert!(next.contains("ID  beta"), "{next}");
+}
+
+#[test]
+fn minimal_create_defaults_are_owned_by_the_host_and_do_not_double_submit() {
+    let mut s = fresh_state();
+    s.repository = Some("/tmp/workspace-a".into());
+    refresh_list(&mut s, vec![]);
+    press(&mut s, KeyCode::Char('c'));
+    let text = render_text(&mut s, 48, 15);
+    assert!(
+        text.contains("通用助手") && !text.contains("SOUL") && !text.contains("request_approval"),
+        "{text}"
+    );
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e, Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::Create{create,..}
+            if create.name=="通用助手" && create.description.is_empty() && create.workspace.is_none() && create.allowed_tools.is_none() && create.soul.is_none()))));
+    press(&mut s, KeyCode::Esc);
+    assert!(press(&mut s, KeyCode::Enter).is_empty());
+}
+
+#[test]
+fn bot_edit_roundtrips_unknown_and_comma_delimited_capabilities() {
+    let mut s = fresh_state();
+    let mut b = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    b.config.knowledge_read = vec!["One, Two/".into()];
+    b.config.allowed_tools.push("unknown".into());
+    let original = b.config.clone();
+    refresh_list(&mut s, vec![b]);
+    press(&mut s, KeyCode::Char('e'));
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::Update{expected_version:3,update,..} if update.config==original))));
+}
+
+#[test]
+fn group_settings_bind_leader_role_and_only_requested_budget_dimension() {
+    let mut s = fresh_state();
+    mixed_group(&mut s);
+    press(&mut s, KeyCode::Char('e'));
+    press(&mut s, KeyCode::F(2));
+    assert!(render_text(&mut s, 72, 19).contains("协作模式"));
+    press(&mut s, KeyCode::Char(' '));
+    press(&mut s, KeyCode::Char(' '));
+    press(&mut s, KeyCode::Down);
+    press(&mut s, KeyCode::Char(' '));
+    press(&mut s, KeyCode::Down);
+    press(&mut s, KeyCode::Char('4'));
+    for _ in 0..3 {
+        press(&mut s, KeyCode::Down);
+    }
+    reduce(&mut s, Action::Paste("review".into()));
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e, Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::GroupUpdate{mode:leveler_client_protocol::bot::BotGroupMode::Leader,leader:Some(id),roles,budget:Some(budget),clear_budget:false,expected_version:4,..} if id.as_str()=="alpha" && roles.get(id).is_some_and(|v|v=="review") && budget.max_model_requests==Some(4) && budget.max_duration_secs.is_none() && budget.max_model_tokens.is_none()))));
+}
+
+#[test]
+fn profile_picker_does_not_change_session_and_full_needs_confirmation() {
+    let mut s = fresh_state();
+    s.repository = Some("/tmp/workspace-a".into());
+    refresh_list(&mut s, vec![]);
+    press(&mut s, KeyCode::Char('c'));
+    press(&mut s, KeyCode::F(2));
+    for _ in 0..5 {
+        press(&mut s, KeyCode::Tab);
+    }
+    assert!(press(&mut s, KeyCode::BackTab).is_empty());
+    assert_eq!(s.bots.form.as_ref().unwrap().focus, 4);
+    press(&mut s, KeyCode::Char(' '));
+    for _ in 0..2 {
+        press(&mut s, KeyCode::Down);
+    }
+    assert!(press(&mut s, KeyCode::Enter).is_empty());
+    assert!(render_text(&mut s, 68, 16).contains("跳过沙箱"));
+    assert!(press(&mut s, KeyCode::Char('y')).is_empty());
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(), BotRequest::Create{create,..} if create.permission_mode==Some(PermissionProfile::FullAccess)))));
+}
+
+#[test]
+fn session_history_pins_selected_identity_when_another_chat_arrives() {
+    let mut s = fresh_state();
+    let mut b = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    let mut second = b.sessions[0].clone();
+    second.session_id = SessionId::new("second");
+    second.title = Some("Release checklist".into());
+    b.sessions.push(second);
+    refresh_list(&mut s, vec![b.clone()]);
+    press(&mut s, KeyCode::Right);
+    assert!(render_text(&mut s, 80, 20).contains("Release checklist"));
+    let mut incoming = b.sessions[0].clone();
+    incoming.session_id = SessionId::new("new");
+    b.sessions.insert(0, incoming);
+    let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    apply_response(&mut s, query, BotResponse::List { bots: vec![b] });
+    let effects = press(&mut s, KeyCode::Char('o'));
+    assert!(effects.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(),BotRequest::OpenChat{session_id:Some(id),..} if id.as_str()=="second"))));
+}
+
+#[test]
+fn narrow_create_keeps_workspace_tail_and_editor_caret_in_view() {
+    let mut s = fresh_state();
+    s.repository = Some(format!("/tmp/{}/workspace-a", "nested/".repeat(16)));
+    refresh_list(&mut s, vec![]);
+    press(&mut s, KeyCode::Char('c'));
+    reduce(
+        &mut s,
+        Action::Paste(format!("{}检查", "长文本".repeat(20))),
+    );
+    press(&mut s, KeyCode::Left);
+    let text = render_text(&mut s, 46, 15);
+    assert!(
+        text.contains("workspace-a") && text.contains("检▏查"),
+        "{text}"
+    );
+}
+
+#[test]
+fn picker_names_the_destination_and_keeps_diagnostics_in_context() {
+    let mut s = fresh_state();
+    s.composer.replace("/bot-tasks");
+    let query = list_query(&press(&mut s, KeyCode::Enter)).unwrap();
+    let b = bot_view(
+        "bot_alpha",
+        "Reviewer",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    apply_response(&mut s, query, BotResponse::List { bots: vec![b] });
+    let ui = render_text(&mut s, 80, 24);
+    assert!(
+        ui.contains("选择 Bot · 任务")
+            && ui.contains("Reviewer")
+            && !ui.contains("SOUL")
+            && !ui.contains("bot_alpha"),
+        "{ui}"
+    );
+    press(&mut s, KeyCode::Char('i'));
+    let details = render_text(&mut s, 80, 24);
+    assert!(
+        details.contains("bot_alpha") && details.contains("command"),
+        "{details}"
+    );
+    press(&mut s, KeyCode::Esc);
+    assert_eq!(s.active_screen, Screen::Bots);
+    press(&mut s, KeyCode::Enter);
+    assert_eq!(s.active_screen, Screen::BotTasks);
+}
+
+#[test]
+fn edit_form_shows_save_and_navigation_keys() {
+    let mut s = fresh_state();
+    refresh_list(
+        &mut s,
+        vec![bot_view(
+            "bot_alpha",
+            "Reviewer",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::Idle,
+        )],
+    );
+    press(&mut s, KeyCode::Char('e'));
+    let text = render_text(&mut s, 72, 19);
+    assert!(
+        text.contains("Enter 保存") && text.contains("Tab"),
+        "{text}"
+    );
+}
+
+#[test]
+fn confirmations_keep_backtab_away_from_conversation_permissions() {
+    let mut s = fresh_state();
+    s.bot_tasks.confirm_cancel = true;
+    s.bot_workers.confirm_cleanup = true;
+    s.bot_automations.confirm_delete = true;
+    for screen in [Screen::BotTasks, Screen::BotWorkers, Screen::BotAutomations] {
+        s.active_screen = screen;
+        let effects = press(&mut s, KeyCode::BackTab);
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::Send(ClientCommand::SetPermissionProfile { .. }))),
+            "{screen:?}"
+        );
+    }
+}
+
+#[test]
+fn late_list_does_not_undo_a_confirmed_edit_or_resurrect_a_deleted_bot() {
+    let mut s = fresh_state();
+    let old = bot_view(
+        "stable",
+        "Old",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    refresh_list(&mut s, vec![old.clone()]);
+    let load = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    press(&mut s, KeyCode::Char('e'));
+    reduce(&mut s, Action::Paste(" name".into()));
+    press(&mut s, KeyCode::Enter);
+    let save = s.bots.action_query.clone().unwrap();
+    let mut updated = old.clone();
+    updated.name = "Old name".into();
+    updated.config_version += 1;
+    apply_response(
+        &mut s,
+        save,
+        BotResponse::Bot {
+            bot: Box::new(updated.clone()),
+        },
+    );
+    apply_response(&mut s, load, BotResponse::List { bots: vec![old] });
+    assert_eq!(s.bots.list[0].name, "Old name");
+    let load = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    press(&mut s, KeyCode::Char('d'));
+    press(&mut s, KeyCode::Char('y'));
+    let deletion = s.bots.action_query.clone().unwrap();
+    apply_response(
+        &mut s,
+        deletion,
+        BotResponse::Deleted {
+            bot_id: updated.id.clone(),
+        },
+    );
+    apply_response(
+        &mut s,
+        load,
+        BotResponse::List {
+            bots: vec![updated],
+        },
+    );
+    assert!(s.bots.list.is_empty());
+}
+
+#[test]
+fn one_sentence_preview_and_saved_name_have_the_same_word_boundaries() {
+    let mut s = fresh_state();
+    s.locale = leveler_tui::Locale::En;
+    s.repository = Some("/tmp/workspace-a".into());
+    refresh_list(&mut s, vec![]);
+    press(&mut s, KeyCode::Char('c'));
+    let description = "Review documentation and track deliverables";
+    reduce(&mut s, Action::Paste(description.into()));
+    let text = render_text(&mut s, 80, 22);
+    assert!(
+        text.contains("Name  Review documentation and track ") && text.contains("Create Bot"),
+        "{text}"
+    );
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..})
+        if matches!(request.as_ref(),BotRequest::Create{create,..} if create.name=="Review documentation and track" && create.description==description && create.model.is_none()))));
+}
+
+#[test]
+fn narrow_picker_keeps_whole_status_words_and_does_not_echo_the_name() {
+    let mut s = fresh_state();
+    s.locale = leveler_tui::Locale::En;
+    s.composer.replace("/bot-tasks");
+    let query = list_query(&press(&mut s, KeyCode::Enter)).unwrap();
+    let mut bot = bot_view(
+        "reader",
+        "Desktop reader",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    bot.description = bot.name.clone();
+    bot.pending.clear();
+    let mut busy = bot.clone();
+    busy.name = "A much longer name with a specific responsibility".into();
+    busy.description = "Other work".into();
+    busy.id = BotId::new("busy");
+    busy.runtime_state = BotRuntimeState::Running;
+    apply_response(
+        &mut s,
+        query,
+        BotResponse::List {
+            bots: vec![bot, busy],
+        },
+    );
+    let text = render_text(&mut s, 80, 24);
+    assert!(
+        text.contains("Desktop reader  active")
+            && !text.contains("  idl ")
+            && text.contains("running"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Desktop reader").count(), 2, "{text}");
 }

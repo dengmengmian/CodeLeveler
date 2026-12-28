@@ -764,7 +764,7 @@ fn selected_issue(state: &AppState) -> Option<&UiMindSpaceIssueSummary> {
     )
 }
 
-fn send_status_query(state: &mut AppState, now: Instant) -> Effect {
+pub(crate) fn send_status_query(state: &mut AppState, now: Instant) -> Effect {
     let query_id = CommandId::generate();
     state.mindspace.status_query = Some(query_id.clone());
     state.mindspace.last_refresh = Some(now);

@@ -10,6 +10,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
 
 use leveler_client_protocol::bot::{
     BotCreate, BotInteractionKind, BotInteractionState, BotLifecycle, BotRequest, BotResponse,
@@ -18,6 +19,7 @@ use leveler_client_protocol::bot::{
 use leveler_client_protocol::{ClientCommand, CommandId, PermissionProfile, SessionId};
 
 use crate::action::Effect;
+use crate::presentation::path::fit_path;
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
@@ -33,131 +35,17 @@ pub struct SoulEdit {
     pub expected_sha256: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct FormField {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub value: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct BotForm {
-    pub editing: Option<(String, u64)>,
-    pub fields: Vec<FormField>,
-    pub focus: usize,
-    pub submitting: bool,
-    pub error: Option<String>,
-}
-
-impl BotForm {
-    fn create() -> Self {
-        Self {
-            editing: None,
-            fields: vec![
-                field("name", "Name", ""),
-                field("description", "Responsibility", ""),
-                field("workspace", "Workspace (blank = current)", ""),
-                field("model", "Model (blank = default)", ""),
-                field(
-                    "permission",
-                    "Permission (request_approval|assisted|full_access)",
-                    "request_approval",
-                ),
-                field(
-                    "tools",
-                    "Allowed tools (comma separated)",
-                    "read, edit, write, command, read_project_rules, update_plan",
-                ),
-                field("skills", "Allowed skills (comma separated)", ""),
-                field("mcp", "Allowed MCP servers (comma separated)", ""),
-                field(
-                    "knowledge_read",
-                    "Knowledge read prefixes (comma separated)",
-                    "",
-                ),
-                field(
-                    "knowledge_write",
-                    "Knowledge write prefixes (comma separated)",
-                    "",
-                ),
-                field("soul", "Initial SOUL (optional single line)", ""),
-            ],
-            focus: 0,
-            submitting: false,
-            error: None,
-        }
-    }
-
-    fn edit(bot: &BotView) -> Self {
-        let permission = bot.config.permission_mode.as_str().to_owned();
-        Self {
-            editing: Some((bot.id.to_string(), bot.config_version)),
-            fields: vec![
-                field("name", "Name", &bot.name),
-                field("description", "Responsibility", &bot.description),
-                field("workspace", "Workspace", &bot.config.workspace),
-                field(
-                    "model",
-                    "Model (blank = default)",
-                    &bot.config
-                        .model
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                ),
-                field("permission", "Permission", &permission),
-                field(
-                    "tools",
-                    "Allowed tools (comma separated)",
-                    &bot.config.allowed_tools.join(", "),
-                ),
-                field(
-                    "skills",
-                    "Allowed skills (comma separated)",
-                    &bot.config.allowed_skills.join(", "),
-                ),
-                field(
-                    "mcp",
-                    "Allowed MCP servers (comma separated)",
-                    &bot.config.allowed_mcp.join(", "),
-                ),
-                field(
-                    "knowledge_read",
-                    "Knowledge read prefixes",
-                    &bot.config.knowledge_read.join(", "),
-                ),
-                field(
-                    "knowledge_write",
-                    "Knowledge write prefixes",
-                    &bot.config.knowledge_write.join(", "),
-                ),
-            ],
-            focus: 0,
-            submitting: false,
-            error: None,
-        }
-    }
-
-    fn value(&self, key: &str) -> &str {
-        self.fields
-            .iter()
-            .find(|field| field.key == key)
-            .map(|field| field.value.as_str())
-            .unwrap_or("")
-    }
-}
-
-fn field(key: &'static str, label: &'static str, value: &str) -> FormField {
-    FormField {
-        key,
-        label,
-        value: value.to_owned(),
-    }
-}
+mod form;
+pub use form::BotForm;
+pub(crate) use form::insert_text;
 
 #[derive(Debug, Default)]
 pub struct BotsState {
     pub list: Vec<BotView>,
+    pub(crate) tools: (Vec<&'static str>, &'static [&'static str]),
+    destination: Option<Screen>,
+    pub(crate) details: Option<usize>,
+    created: Option<String>,
     groups: GroupState,
     pub selected: usize,
     pub session_selected: usize,
@@ -175,9 +63,27 @@ pub struct BotsState {
 
 impl BotsState {
     pub fn reset(&mut self) {
-        *self = Self::default();
+        let tools = std::mem::take(&mut self.tools);
+        *self = Self {
+            tools,
+            ..Self::default()
+        };
     }
 
+    pub(crate) fn choosing(&self) -> bool {
+        self.destination.is_some()
+    }
+    pub(crate) fn picker_title(&self, state: &AppState) -> Option<&'static str> {
+        Some(match self.destination? {
+            Screen::BotTasks => tr(state, "Choose Bot · Tasks", "选择 Bot · 任务"),
+            Screen::BotWorkers => tr(state, "Choose Bot · Workers", "选择 Bot · Worker"),
+            Screen::BotAutomations => tr(state, "Choose Bot · Automations", "选择 Bot · 自动化"),
+            _ => return None,
+        })
+    }
+    pub(crate) fn form_hint(&self, state: &AppState) -> &'static str {
+        form::hint(state)
+    }
     fn selected_bot(&self) -> Option<&BotView> {
         match self.row(self.selected) {
             Row::Bot(index) => self.list.get(index),
@@ -224,7 +130,16 @@ fn chat_effect(state: &mut AppState, request: BotRequest) -> Effect {
     })
 }
 
+pub(crate) fn open_picker(state: &mut AppState, destination: Screen) -> Vec<Effect> {
+    let effects = open(state);
+    state.bots.destination = Some(destination);
+    clamp_selection(state);
+    effects
+}
+
 pub fn open(state: &mut AppState) -> Vec<Effect> {
+    state.bots.destination = None;
+    state.bots.details = None;
     if state.active_screen == Screen::Bots {
         state.active_screen = Screen::Conversation;
         state.screen_scroll = 0;
@@ -249,11 +164,7 @@ pub fn slash_bot(state: &mut AppState, command: &str) -> Vec<Effect> {
         .map(|(_, rest)| rest.trim())
         .unwrap_or("");
     if bot_ref.is_empty() {
-        state.notification = Some(Notification {
-            level: leveler_client_protocol::NotificationLevel::Warning,
-            message: tr(state, "Usage: /bot <name-or-id>", "用法: /bot <名称或 ID>").to_owned(),
-        });
-        return Vec::new();
+        return open(state);
     }
     if state.bots.chat_query.is_some() {
         state.notification = Some(Notification {
@@ -344,10 +255,22 @@ pub fn apply_response(
         }
         BotResponse::List { bots } => {
             let selected_id = state.bots.row_id(state.bots.selected).map(str::to_owned);
+            let selected_session = state
+                .bots
+                .selected_bot()
+                .and_then(|bot| bot.sessions.get(state.bots.session_selected))
+                .map(|session| session.session_id.clone());
             state.bots.list = bots;
             state.bots.reorder();
             if let Some(id) = selected_id {
                 select_by_id(state, &id);
+            }
+            if let Some(session_id) = selected_session {
+                state.bots.session_selected = state
+                    .bots
+                    .selected_bot()
+                    .and_then(|bot| bot.sessions.iter().position(|s| s.session_id == session_id))
+                    .unwrap_or_default();
             }
             clamp_selection(state);
             state.bots.list_query = None;
@@ -368,8 +291,15 @@ pub fn apply_response(
             clamp_selection(state);
             state.bots.action_query = None;
             state.bots.form = None;
+            state.bots.list_query = None;
             state.bots.confirm_delete = None;
             state.bots.error = None;
+            if was_create
+                && state.active_screen == Screen::Bots
+                && state.bots.selected_bot().is_some_and(|b| b.accessible_here)
+            {
+                state.bots.created = Some(id.clone());
+            }
             state.bots.notice = Some(if was_create {
                 format!("{} {name}", tr(state, "Created Bot", "已创建 Bot"))
             } else {
@@ -402,6 +332,7 @@ pub fn apply_response(
             state.screen_scroll = 0;
         }
         BotResponse::Deleted { bot_id } => {
+            state.bots.list_query = None;
             state
                 .bots
                 .list
@@ -453,10 +384,10 @@ pub fn apply_response(
             }
             if state.bots.action_query.as_ref() == Some(query_id) {
                 state.bots.action_query = None;
-            }
-            if let Some(form) = state.bots.form.as_mut() {
-                form.submitting = false;
-                form.error = Some(text.clone());
+                if let Some(form) = state.bots.form.as_mut() {
+                    form.submitting = false;
+                    form.error = Some(text.clone());
+                }
             }
             state.bots.error = Some(text);
             state.notification = Some(Notification {
@@ -482,6 +413,17 @@ pub fn apply_response(
 /// Queries the open page still owes. Called from the reducer's one tail hook.
 pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
+    if let Some(bot_ref) = state.bots.created.take() {
+        effects.push(chat_effect(
+            state,
+            BotRequest::OpenChat {
+                bot_ref,
+                new_session: false,
+                session_id: None,
+                request_id: Some(CommandId::generate()),
+            },
+        ));
+    }
     if let Some(session_id) = state.bots.pending_open.take() {
         effects.push(Effect::Send(ClientCommand::OpenSessionFor {
             requester_session_id: state.session_id.clone(),
@@ -489,6 +431,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         }));
     }
     if state.active_screen == Screen::Bots
+        && state.bots.details.is_none()
         && state.bots.groups.dialog.is_none()
         && state.bots.groups.query.is_none()
         && state.bots.list_query.is_none()
@@ -529,107 +472,6 @@ pub fn observe_command_failure(state: &mut AppState, message: Option<&str>) {
         level: leveler_client_protocol::NotificationLevel::Error,
         message: text,
     });
-}
-
-fn parse_list(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn parse_wire_mode(raw: &str) -> Result<PermissionProfile, String> {
-    PermissionProfile::parse(raw).ok_or_else(|| {
-        format!("unknown permission mode `{raw}`; use request_approval, assisted or full_access")
-    })
-}
-
-fn parse_model(raw: &str) -> Result<Option<leveler_model::ModelRef>, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    leveler_model::ModelRef::parse(trimmed)
-        .map(Some)
-        .ok_or_else(|| format!("`{trimmed}` is not a valid model reference"))
-}
-
-fn submit_form(state: &mut AppState, form: BotForm) -> Vec<Effect> {
-    let name = form.value("name").trim().to_owned();
-    if name.is_empty() {
-        let mut form = form;
-        form.submitting = false;
-        form.error = Some(tr(state, "Name is required", "名称不能为空").to_owned());
-        state.bots.form = Some(form);
-        return Vec::new();
-    }
-    let description = form.value("description").trim().to_owned();
-    let workspace = form.value("workspace").trim().to_owned();
-    let model = match parse_model(form.value("model")) {
-        Ok(model) => model,
-        Err(error) => return form_error(state, form, error),
-    };
-    let permission = match parse_wire_mode(form.value("permission")) {
-        Ok(mode) => mode,
-        Err(error) => return form_error(state, form, error),
-    };
-    let tools = parse_list(form.value("tools"));
-    let skills = parse_list(form.value("skills"));
-    let mcp = parse_list(form.value("mcp"));
-    let knowledge_read = parse_list(form.value("knowledge_read"));
-    let knowledge_write = parse_list(form.value("knowledge_write"));
-    let request = match &form.editing {
-        Some((bot_id, version)) => BotRequest::Update {
-            bot_ref: bot_id.clone(),
-            expected_version: *version,
-            update: BotUpdate {
-                name,
-                description,
-                config: leveler_client_protocol::bot::BotConfig {
-                    model,
-                    workspace,
-                    permission_mode: permission,
-                    allowed_tools: tools,
-                    allowed_skills: skills,
-                    allowed_mcp: mcp,
-                    knowledge_read,
-                    knowledge_write,
-                },
-            },
-        },
-        None => {
-            let soul = form.value("soul").trim();
-            BotRequest::Create {
-                request_id: Some(CommandId::generate()),
-                create: BotCreate {
-                    name,
-                    description,
-                    soul: (!soul.is_empty()).then(|| soul.to_owned()),
-                    model,
-                    workspace: (!workspace.is_empty()).then_some(workspace),
-                    permission_mode: Some(permission),
-                    allowed_tools: Some(tools),
-                    allowed_skills: Some(skills),
-                    allowed_mcp: Some(mcp),
-                    knowledge_read: Some(knowledge_read),
-                    knowledge_write: Some(knowledge_write),
-                },
-            }
-        }
-    };
-    let mut form = form;
-    form.submitting = true;
-    form.error = None;
-    state.bots.form = Some(form);
-    vec![action_effect(state, request)]
-}
-
-fn form_error(state: &mut AppState, mut form: BotForm, error: String) -> Vec<Effect> {
-    form.submitting = false;
-    form.error = Some(error);
-    state.bots.form = Some(form);
-    Vec::new()
 }
 
 pub fn finish_soul_edit(state: &mut AppState, result: Result<String, String>) -> Vec<Effect> {
@@ -682,6 +524,10 @@ pub fn finish_soul_edit(state: &mut AppState, result: Result<String, String>) ->
 }
 
 pub fn wheel(state: &mut AppState, notches: isize) {
+    if let Some(offset) = state.bots.details.as_mut() {
+        *offset = offset.saturating_add_signed(notches);
+        return;
+    }
     if state.bots.form.is_some() || state.bots.groups.dialog.is_some() || state.bots.len() == 0 {
         return;
     }
@@ -701,16 +547,19 @@ pub fn select_row(state: &mut AppState, key: &str) {
 }
 
 pub fn back(state: &mut AppState) {
-    if state.bots.groups.dialog.take().is_some() {
+    if state.bots.action_query.is_some() {
+        return;
+    }
+    if state.bots.details.take().is_some() || state.bots.groups.dialog.take().is_some() {
         return;
     }
     if state.bots.confirm_delete.take().is_some() {
         return;
     }
-    if let Some(form) = state.bots.form.take() {
-        let _ = form;
+    if state.bots.form.take().is_some() {
         return;
     }
+    state.bots.destination = None;
     state.active_screen = Screen::Conversation;
     state.screen_scroll = 0;
 }
@@ -720,11 +569,11 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         return group::handle_dialog(state, key);
     }
     if state.bots.form.is_some() {
-        return handle_form_key(state, key);
+        return form::key(state, key);
     }
     if let Some(bot_id) = state.bots.confirm_delete.clone() {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+            KeyCode::Char('y' | 'Y') => {
                 if state.bots.action_query.is_some() {
                     return Vec::new();
                 }
@@ -736,6 +585,51 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 return Vec::new();
             }
             _ => return Vec::new(),
+        }
+    }
+    if let Some(scroll) = &mut state.bots.details {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('i') => state.bots.details = None,
+            KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+            _ => {}
+        }
+        return vec![];
+    }
+    if key.code == KeyCode::Char('i') && state.bots.selected_bot().is_some() {
+        state.bots.details = Some(0);
+        return vec![];
+    }
+    if let Some(destination) = state.bots.destination {
+        match key.code {
+            KeyCode::Enter => {
+                let Some(bot) = state.bots.selected_bot() else {
+                    return vec![];
+                };
+                if !bot.accessible_here {
+                    state.bots.error = Some(
+                        tr(
+                            state,
+                            "Open the Bot's workspace first",
+                            "请先打开 Bot 所属项目",
+                        )
+                        .into(),
+                    );
+                    return vec![];
+                }
+                let id = bot.id.to_string();
+                state.bots.destination = None;
+                select_by_id(state, &id);
+                return match destination {
+                    Screen::BotTasks => crate::bot_work::open_tasks_for_bot(state, &id),
+                    Screen::BotWorkers => crate::bot_work::open_workers_for_bot(state, &id),
+                    Screen::BotAutomations => crate::bot_automation::open_for_bot(state, &id),
+                    _ => vec![],
+                };
+            }
+            KeyCode::Esc => state.bots.destination = None,
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k' | 'r') => {}
+            _ => return vec![],
         }
     }
     if let Some(effects) = group::handle_key(state, key) {
@@ -837,16 +731,12 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             };
             vec![chat_effect(state, request)]
         }
-        KeyCode::Char('c') => {
-            state.bots.form = Some(BotForm::create());
-            Vec::new()
-        }
+        KeyCode::Char('c') => form::open(state, None),
         KeyCode::Char('e') => {
             let Some(bot) = state.bots.selected_bot().cloned() else {
                 return Vec::new();
             };
-            state.bots.form = Some(BotForm::edit(&bot));
-            Vec::new()
+            form::open(state, Some(&bot))
         }
         KeyCode::Char('s') => {
             let Some(bot) = state.bots.selected_bot().cloned() else {
@@ -956,67 +846,9 @@ fn open_chat_selected(state: &mut AppState, new_session: bool) -> Vec<Effect> {
     vec![chat_effect(state, request)]
 }
 
-fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
-    let Some(form) = state.bots.form.as_mut() else {
-        return Vec::new();
-    };
-    if form.submitting {
-        if key.code == KeyCode::Esc {
-            form.submitting = false;
-        }
-        return Vec::new();
-    }
-    match key.code {
-        KeyCode::Esc => {
-            state.bots.form = None;
-            Vec::new()
-        }
-        KeyCode::Tab | KeyCode::Down => {
-            let len = form.fields.len();
-            form.focus = (form.focus + 1) % len.max(1);
-            Vec::new()
-        }
-        KeyCode::BackTab | KeyCode::Up => {
-            let len = form.fields.len();
-            form.focus = form.focus.saturating_sub(1).min(len.saturating_sub(1));
-            Vec::new()
-        }
-        KeyCode::Enter => {
-            let Some(form) = state.bots.form.take() else {
-                return Vec::new();
-            };
-            submit_form(state, form)
-        }
-        KeyCode::Backspace => {
-            let focus = form.focus;
-            if let Some(field) = form.fields.get_mut(focus) {
-                field.value.pop();
-            }
-            Vec::new()
-        }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let focus = form.focus;
-            if let Some(field) = form.fields.get_mut(focus) {
-                field.value.clear();
-            }
-            Vec::new()
-        }
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            let focus = form.focus;
-            if let Some(field) = form.fields.get_mut(focus)
-                && field.value.chars().count() < 512
-            {
-                field.value.push(c);
-            }
-            Vec::new()
-        }
-        _ => Vec::new(),
-    }
-}
-
 pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if state.bots.form.is_some() {
-        render_form(frame, area, state);
+        form::render(frame, area, state);
         return;
     }
     let theme = state.theme.clone();
@@ -1036,17 +868,22 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if body.width == 0 || body.height == 0 {
         return;
     }
+    if let Some(offset) = state.bots.details {
+        render_diagnostics(frame, body, state, offset);
+        return;
+    }
     if state.bots.group_dialog() {
         group::render_dialog(frame, body, state);
         return;
     }
-    if state.bots.confirm_delete.is_some() {
+    if let Some(id) = &state.bots.confirm_delete {
         let target = state
             .bots
-            .confirm_delete
-            .as_deref()
-            .unwrap_or("")
-            .to_owned();
+            .list
+            .iter()
+            .find(|bot| bot.id.as_str() == id)
+            .map(|bot| format!("{} · {id}", bot.name))
+            .unwrap_or_else(|| id.clone());
         let lines = vec![
             Line::from(Span::styled(
                 tr(state, "Confirm Bot deletion", "确认删除 Bot"),
@@ -1099,6 +936,8 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         lines.push(Line::from(Span::styled(
             if state.bots.list_query.is_some() {
                 tr(state, "Loading Bots…", "正在读取 Bot…")
+            } else if state.bots.choosing() {
+                tr(state, "Create a Bot in /bots", "请到 /bots 新建 Bot")
             } else {
                 tr(
                     state,
@@ -1108,6 +947,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             },
             Style::default().fg(theme.text.muted),
         )));
+    }
+    let mut names = std::collections::HashMap::new();
+    for bot in &state.bots.list {
+        *names.entry(&bot.name).or_insert(0) += 1;
     }
     for index in 0..state.bots.len() {
         let selected = index == state.bots.selected;
@@ -1140,7 +983,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                     style,
                 ));
                 lines.push(Line::styled(
-                    format!("    {}", group.id),
+                    format!("    {}", group::mode_label(state, group.mode)),
                     Style::default().fg(theme.text.muted),
                 ));
                 continue;
@@ -1160,20 +1003,48 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         let marker = if bot.accessible_here {
             marker
         } else {
-            format!("{marker} [remote]")
+            format!("{marker} [{}]", tr(state, "Other project", "其他项目"))
         };
-        lines.push(Line::from(vec![Span::styled(
-            format!(
-                " {}  {}  {}{}",
-                bot.name,
-                lifecycle_label(state, bot.lifecycle),
-                runtime_state_label(state, bot.runtime_state),
-                marker
-            ),
-            style,
-        )]));
+        let width = area.width.saturating_sub(1) as usize;
+        let lifecycle = lifecycle_label(state, bot.lifecycle);
+        let runtime = runtime_state_label(state, bot.runtime_state);
+        let mut status = format!("  {lifecycle}  {runtime}{marker}");
+        if bot.name.width() + status.width() > width {
+            let primary = if bot.runtime_state == BotRuntimeState::Idle
+                || bot.lifecycle != BotLifecycle::Active
+            {
+                lifecycle
+            } else {
+                runtime
+            };
+            status = format!("  {primary}{marker}");
+        }
+        if status.width() + 5 > width {
+            status = marker;
+        }
+        if status.width() + 5 > width {
+            status.clear();
+        }
+        let name = crate::render::truncate_display(&bot.name, width.saturating_sub(status.width()));
+        lines.push(Line::styled(format!(" {name}{status}"), style));
         lines.push(Line::from(Span::styled(
-            format!("    {}", bot.id),
+            format!(
+                "    {}",
+                if names[&bot.name] > 1 {
+                    bot.id.to_string()
+                } else if bot.accessible_here {
+                    if bot.description.is_empty() || bot.description == bot.name {
+                        format!("{} · {}", tr(state, "Sessions", "会话"), bot.sessions.len())
+                    } else {
+                        crate::render::truncate_display(
+                            &bot.description,
+                            area.width.saturating_sub(4) as usize,
+                        )
+                    }
+                } else {
+                    fit_path(&bot.config.workspace, area.width.saturating_sub(4) as usize)
+                }
+            ),
             Style::default().fg(theme.text.muted),
         )));
         hits.push(crate::render::RowHitSpec {
@@ -1207,6 +1078,66 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
     );
 }
 
+fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offset: usize) {
+    let Some(bot) = state.bots.selected_bot() else {
+        state.bots.details = None;
+        return;
+    };
+    let c = &bot.config;
+    let mut rows = vec![
+        format!("{} · {} · v{}", bot.name, bot.id, bot.config_version),
+        c.workspace.clone(),
+        format!(
+            "{} · {}",
+            c.permission_mode.as_str(),
+            c.model
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| tr(state, "Default model", "默认模型").to_owned())
+        ),
+        format!("SOUL v{} · {}", bot.soul_version, bot.soul_sha256),
+    ];
+    for (heading, items) in [
+        (tr(state, "Tools", "工具"), &c.allowed_tools),
+        ("Skills", &c.allowed_skills),
+        ("MCP", &c.allowed_mcp),
+        (tr(state, "Knowledge read", "知识读取"), &c.knowledge_read),
+        (tr(state, "Knowledge write", "知识写入"), &c.knowledge_write),
+    ] {
+        rows.push(format!(
+            "{heading} ({})  {}",
+            items.len(),
+            items.join(" · ")
+        ));
+    }
+    for session in &bot.sessions {
+        rows.push(format!(
+            "{} · {} · {} · {}",
+            session.session_id,
+            session.status,
+            session.updated_at,
+            session.title.as_deref().unwrap_or_default()
+        ));
+    }
+    let lines = rows
+        .into_iter()
+        .flat_map(|row| crate::render::wrap(&row, area.width as usize))
+        .collect::<Vec<_>>();
+    let start = offset.min(lines.len().saturating_sub(area.height as usize));
+    state.bots.details = Some(start);
+    frame.render_widget(
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(start)
+                .take(area.height as usize)
+                .map(Line::from)
+                .collect::<Vec<_>>(),
+        ),
+        area,
+    );
+}
+
 fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate::theme::Theme) {
     if let Some(group) = state.bots.selected_group() {
         group::render_detail(frame, area, state, group);
@@ -1216,130 +1147,121 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
         frame.render_widget(Paragraph::new(""), area);
         return;
     };
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        format!("{}  {}", bot.name, bot.id),
+    let mut lines = vec![Line::styled(
+        bot.name.clone(),
         Style::default()
             .fg(theme.accent.primary)
             .add_modifier(Modifier::BOLD),
-    )));
-    if !bot.description.is_empty() {
-        lines.push(Line::from(bot.description.clone()));
+    )];
+    if !bot.description.is_empty() && bot.description != bot.name {
+        lines.push(Line::from(bot.description.replace(['\n', '\r'], " ")));
     }
-    lines.push(Line::from(format!(
-        "{}: {}",
-        tr(state, "Workspace", "工作空间"),
-        bot.config.workspace
-    )));
-    lines.push(Line::from(format!(
-        "{}: {}   {}: {}   {}: {}",
-        tr(state, "Model", "模型"),
-        bot.config
-            .model
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| tr(state, "default", "默认").to_owned()),
-        tr(state, "Permission", "权限"),
-        bot.config.permission_mode.as_str(),
-        tr(state, "Version", "版本"),
-        bot.config_version
-    )));
-    let lifecycle = format!(
-        "{} / {}",
-        lifecycle_label(state, bot.lifecycle),
-        runtime_state_label(state, bot.runtime_state)
-    );
-    lines.push(Line::from(format!(
-        "{}: {lifecycle}",
-        tr(state, "Lifecycle / Runtime", "生命周期 / 运行状态")
+    lines.push(Line::from(fit_path(
+        &bot.config.workspace,
+        area.width as usize,
     )));
     if !bot.accessible_here {
-        lines.push(Line::from(Span::styled(
+        lines.push(Line::styled(
             tr(
                 state,
                 "This runtime does not serve this Bot's workspace.",
                 "当前 Runtime 不服务该 Bot 的工作空间。",
             ),
             Style::default().fg(theme.status.warning),
-        )));
+        ));
     }
     lines.push(Line::from(format!(
-        "{}: {}",
-        tr(state, "Tools", "工具"),
-        list_text(&bot.config.allowed_tools)
+        "{} · {}",
+        form::permission_label(state, bot.config.permission_mode),
+        bot.config
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| tr(state, "Default model", "默认模型").to_owned())
     )));
-    lines.push(Line::from(format!(
-        "{}: {}   {}: {}",
-        tr(state, "Skills", "Skills"),
-        list_text(&bot.config.allowed_skills),
-        "MCP",
-        list_text(&bot.config.allowed_mcp)
-    )));
-    lines.push(Line::from(format!(
-        "{}: {}   {}: {}",
-        tr(state, "Knowledge read", "知识读"),
-        list_text(&bot.config.knowledge_read),
-        tr(state, "write", "写"),
-        list_text(&bot.config.knowledge_write)
-    )));
-    lines.push(Line::from(format!(
-        "SOUL: v{} {}",
-        bot.soul_version,
-        &bot.soul_sha256[..bot.soul_sha256.len().min(12)]
-    )));
-    if let Some(error) = &bot.soul_error {
-        lines.push(Line::from(Span::styled(
-            format!("SOUL integrity: {error}"),
-            Style::default().fg(theme.status.error),
-        )));
+    let mut focus = 0;
+    if state.bots.choosing() {
+        if state
+            .bots
+            .list
+            .iter()
+            .any(|other| other.id != bot.id && other.name == bot.name)
+        {
+            lines.extend(
+                crate::render::wrap(&format!("ID  {}", bot.id), area.width.max(1) as usize)
+                    .into_iter()
+                    .map(Line::from),
+            );
+        }
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!("{} ({})", tr(state, "Sessions", "会话"), bot.sessions.len()),
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    if bot.sessions.is_empty() {
-        lines.push(Line::from(Span::styled(
-            tr(state, "  none yet", "  暂无"),
-            Style::default().fg(theme.text.muted),
-        )));
-    }
-    for (index, session) in bot.sessions.iter().enumerate() {
-        let selected = index == state.bots.session_selected;
-        let style = if selected {
-            Style::default()
-                .fg(theme.accent.primary)
-                .add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default().fg(theme.text.secondary)
-        };
-        let worker = match (&session.worker_id, &session.worker_title) {
-            (Some(id), Some(title)) => format!(" [Worker {title} · {id}]"),
-            (Some(id), None) => format!(" [Worker {id}]"),
-            (None, _) => String::new(),
-        };
-        lines.push(Line::from(Span::styled(
+    {
+        lines.push(Line::styled(
             format!(
-                "  {} {} {} pending={} archived={}{}",
-                session.session_id,
-                runtime_state_label(state, session.runtime_state),
-                session.status,
-                session.pending_count,
-                session.archived,
-                worker
+                "{} ({}) · {}",
+                tr(state, "Sessions", "会话"),
+                bot.sessions.len(),
+                tr(state, "←→ choose · o open", "←→ 选择 · o 打开")
             ),
-            style,
-        )));
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        if bot.sessions.is_empty() {
+            lines.push(Line::styled(
+                tr(state, "Enter to start a chat", "按 Enter 开始对话"),
+                Style::default().fg(theme.text.muted),
+            ));
+        }
+        for (index, session) in bot.sessions.iter().enumerate() {
+            let selected = index == state.bots.session_selected;
+            let style = if selected {
+                focus = lines.len();
+                Style::default()
+                    .fg(theme.accent.primary)
+                    .add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default().fg(theme.text.secondary)
+            };
+            let title = session
+                .title
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+                .or(session.worker_title.as_deref())
+                .or_else(|| {
+                    (!session.goal.is_empty() && session.goal != "interactive session")
+                        .then_some(session.goal.as_str())
+                })
+                .unwrap_or_else(|| tr(state, "Untitled chat", "未命名会话"));
+            let worker = if session.worker_id.is_some() {
+                "Worker · "
+            } else {
+                ""
+            };
+            let status = if session.archived {
+                tr(state, "Archived", "已归档")
+            } else {
+                runtime_state_label(state, session.runtime_state)
+            };
+            lines.push(Line::styled(
+                format!(
+                    "{} {worker}{} · {status}",
+                    if selected { "›" } else { " " },
+                    title.replace(['\n', '\r'], " ")
+                ),
+                style,
+            ));
+        }
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!(
-            "{} ({})",
-            tr(state, "Pending / recent interactions", "待处理 / 最近事项"),
-            bot.pending.len()
-        ),
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
+    if !bot.pending.is_empty() {
+        lines.push(Line::styled(
+            tr(
+                state,
+                "Pending / recent · ! open",
+                "待处理 / 最近事项 · ! 打开",
+            ),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
     for item in bot.pending.iter().take(6) {
         let kind = match item.kind {
             BotInteractionKind::Approval => tr(state, "approval", "审批"),
@@ -1347,120 +1269,39 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
         };
         let state_label = interaction_label(state, item.state);
         lines.push(Line::from(format!(
-            "  [{kind}] {state_label} · {} · {}",
-            item.session_id,
-            item.summary.replace('\n', " ")
+            "  [{kind}] {state_label} · {}",
+            item.summary.replace(['\n', '\r'], " ")
         )));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
+    lines.push(Line::styled(
         tr(
             state,
-            "SOUL preview (press s to edit in external editor)",
-            "SOUL 预览（按 s 用外部编辑器修改）",
+            "t tasks · w Workers · A automations",
+            "t 任务 · w Worker · A 自动化",
         ),
+        Style::default().fg(theme.text.secondary),
+    ));
+    lines.push(Line::styled(
+        tr(state, "SOUL preview · s edit", "SOUL 预览 · s 编辑"),
         Style::default().fg(theme.text.muted),
-    )));
+    ));
+    if let Some(error) = &bot.soul_error {
+        lines.push(Line::styled(
+            error.clone(),
+            Style::default().fg(theme.status.error),
+        ));
+    }
     for line in bot.soul.lines().take(4) {
-        lines.push(Line::from(Span::styled(
+        lines.push(Line::styled(
             format!("  {line}"),
             Style::default().fg(theme.text.secondary),
-        )));
+        ));
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-}
-
-fn render_form(frame: &mut Frame, area: Rect, state: &mut AppState) {
-    let theme = state.theme.clone();
-    let creating = state
-        .bots
-        .form
-        .as_ref()
-        .is_some_and(|form| form.editing.is_none());
-    let page = crate::secondary::SecondaryPage {
-        title: if creating {
-            tr(state, "Create Bot", "新建 Bot")
-        } else {
-            tr(state, "Edit Bot", "编辑 Bot")
-        },
-        status: crate::secondary::main_status_spans(state, area.width as usize),
-        hint: tr(
-            state,
-            "Tab/↑↓ move · type to edit · Ctrl+U clear field · Enter save · Esc cancel",
-            "Tab/↑↓ 切换 · 输入编辑 · Ctrl+U 清空字段 · Enter 保存 · Esc 取消",
-        ),
-    };
-    let layout = crate::secondary::page_layout(state, area, 0);
-    crate::secondary::draw_header(frame, state, &layout, &page);
-    crate::secondary::draw_footer(frame, state, &layout, &page);
-    let body = layout.content;
-    if body.width == 0 || body.height == 0 {
-        return;
-    }
-    let Some(form) = state.bots.form.as_ref() else {
-        return;
-    };
-    let mut lines = Vec::new();
-    for (index, field) in form.fields.iter().enumerate() {
-        let focused = index == form.focus;
-        let style = if focused {
-            Style::default()
-                .fg(theme.accent.primary)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.text.secondary)
-        };
-        let marker = if focused { "▸" } else { " " };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{marker} {}: {}{}",
-                tr(
-                    state,
-                    field.label,
-                    match field.key {
-                        "name" => "名称",
-                        "description" => "职责",
-                        "workspace" => "工作区（留空使用当前目录）",
-                        "model" => "模型（留空沿用默认模型）",
-                        "permission" => "权限（request_approval | assisted | full_access）",
-                        "tools" => "可用工具（逗号分隔）",
-                        "skills" => "可用技能（逗号分隔）",
-                        "mcp" => "可用 MCP（逗号分隔）",
-                        "knowledge_read" => "知识可读前缀（逗号分隔）",
-                        "knowledge_write" => "知识可写前缀（逗号分隔）",
-                        "soul" => "初始 SOUL（可选单行）",
-                        _ => field.label,
-                    }
-                ),
-                field.value,
-                if focused { "▌" } else { "" }
-            ),
-            style,
-        )));
-    }
-    if let Some(error) = &form.error {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            error.replace('\n', " "),
-            Style::default().fg(theme.status.error),
-        )));
-    }
-    if form.submitting {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(state, "Saving…", "正在保存…"),
-            Style::default().fg(theme.text.muted),
-        )));
-    }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
-}
-
-fn list_text(items: &[String]) -> String {
-    if items.is_empty() {
-        "(none)".to_owned()
-    } else {
-        items.join(", ")
-    }
+    let start = (focus + 1).saturating_sub(area.height as usize);
+    frame.render_widget(
+        Paragraph::new(lines.into_iter().skip(start).collect::<Vec<_>>()),
+        area,
+    );
 }
 
 pub(crate) fn interaction_label(

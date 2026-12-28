@@ -244,6 +244,9 @@ fn card_title(state: &AppState) -> String {
         };
     }
     if state.active_screen == Screen::Bots {
+        if let Some(title) = state.bots.picker_title(state) {
+            return title.to_owned();
+        }
         if state
             .bots
             .form
@@ -510,7 +513,8 @@ fn page_status(state: &AppState) -> Option<String> {
         }
         Screen::Bots => {
             let count = state.bots.len();
-            (count > 0).then(|| count_items(w, count))
+            (count > 0 && state.bots.form.is_none() && !state.bots.group_dialog())
+                .then(|| count_items(w, count))
         }
         Screen::BotTasks => {
             let count = state.bot_tasks.tasks.len();
@@ -687,7 +691,9 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
         Screen::Bots => {
-            !state.bots.group_dialog()
+            state.bots.details.is_none()
+                && !state.bots.choosing()
+                && !state.bots.group_dialog()
                 && state.bots.form.is_none()
                 && state.bots.confirm_delete.is_none()
         }
@@ -1167,11 +1173,18 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
         }
         Screen::Bots => {
             if state.bots.form.is_some() {
+                state.bots.form_hint(state).to_owned()
+            } else if state.bots.details.is_some() {
                 if state.locale == crate::i18n::Locale::Zh {
-                    "Tab/↑↓ 切换 · 输入编辑 · Ctrl+U 清空字段 · Enter 保存 · Esc 取消".to_owned()
+                    "↑↓ 滚动 · Esc 返回".into()
                 } else {
-                    "Tab/↑↓ move · type to edit · Ctrl+U clear field · Enter save · Esc cancel"
-                        .to_owned()
+                    "↑↓ scroll · Esc back".into()
+                }
+            } else if state.bots.choosing() {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "↑↓ 选择 Bot · Enter 打开 · i 详情 · Esc 取消".into()
+                } else {
+                    "↑↓ select Bot · Enter open · i details · Esc cancel".into()
                 }
             } else if let Some(hint) = state
                 .bots
@@ -1185,9 +1198,9 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
                     "y confirm delete · n/Esc cancel".to_owned()
                 }
             } else if state.locale == crate::i18n::Locale::Zh {
-                "Enter 对话 · ! 待处理 · n 新会话 · o 会话 · c 新建 Bot · g 建群 · e 编辑 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · t 任务 · w Worker · A 自动化 · r 刷新 · Esc 返回".to_owned()
+                "Enter 对话 · c 新建 · e 编辑 · g 建群 · i 详情 · ! 待处理 · n 新会话 · o 会话 · s SOUL · p 暂停/恢复 · a 归档 · d 删除 · t 任务 · w Worker · A 自动化 · r 刷新 · Esc 返回".to_owned()
             } else {
-                "Enter chat · ! Needs You · n new · o session · c new Bot · g group · e edit · s SOUL · p pause/resume · a archive · d delete · t tasks · w Workers · A automations · r refresh · Esc back".to_owned()
+                "Enter chat · c new Bot · e edit · g group · i details · ! Needs You · n new · o session · s SOUL · p pause/resume · a archive · d delete · t tasks · w Workers · A automations · r refresh · Esc back".to_owned()
             }
         }
         Screen::BotTasks => crate::bot_work::page_hint(state, true).to_owned(),

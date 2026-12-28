@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
@@ -16,11 +16,14 @@ use leveler_client_protocol::bot::{BotInteractionKind, BotRequest, BotResponse};
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
     BotTaskUpdate, BotTaskView, BotWorkerCreate, BotWorkerId, BotWorkerResultView, BotWorkerState,
-    BotWorkerView, BotWorkerWorkspaceRequest,
+    BotWorkerView, BotWorkerWorkspaceKind, BotWorkerWorkspaceRequest,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, SessionId};
 
 use crate::action::Effect;
+use crate::render::{
+    ListRow, RowPaint, list_row_lines, render_list_focused, render_scrolled, truncate_display, wrap,
+};
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
@@ -28,6 +31,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
 pub struct BotTasksState {
+    back: Screen,
     pub(crate) form: Option<TaskForm>,
     pending_start: Option<(BotTaskId, u64)>,
     ready_start: Option<BotRequest>,
@@ -50,6 +54,9 @@ pub struct ContinuePrompt {
 
 #[derive(Debug, Default)]
 pub struct BotWorkersState {
+    back: Screen,
+    task_id: Option<BotTaskId>,
+    back_scroll: usize,
     pub bot_ref: String,
     pub workers: Vec<BotWorkerView>,
     pub selected: usize,
@@ -88,32 +95,14 @@ fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
 
 pub fn open_tasks_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
     let Some(bot_ref) = bot_ref_from_command(state, command) else {
-        state.notification = Some(Notification {
-            level: leveler_client_protocol::NotificationLevel::Warning,
-            message: tr(
-                state,
-                "Usage: /bot-tasks <bot name-or-id> (or open from /bots with t)",
-                "用法: /bot-tasks <Bot 名称或 ID>（或在 /bots 页按 t 打开）",
-            )
-            .to_owned(),
-        });
-        return Vec::new();
+        return crate::bots::open_picker(state, Screen::BotTasks);
     };
     open_tasks(state, bot_ref, None)
 }
 
 pub fn open_workers_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
     let Some(bot_ref) = bot_ref_from_command(state, command) else {
-        state.notification = Some(Notification {
-            level: leveler_client_protocol::NotificationLevel::Warning,
-            message: tr(
-                state,
-                "Usage: /bot-workers <bot name-or-id> (or open from /bots with w)",
-                "用法: /bot-workers <Bot 名称或 ID>（或在 /bots 页按 w 打开）",
-            )
-            .to_owned(),
-        });
-        return Vec::new();
+        return crate::bots::open_picker(state, Screen::BotWorkers);
     };
     open_workers(state, bot_ref, None)
 }
@@ -132,6 +121,7 @@ pub(crate) fn open_tasks(
     task: Option<BotTaskId>,
 ) -> Vec<Effect> {
     state.bot_tasks = BotTasksState {
+        back: state.active_screen,
         bot_ref,
         ..BotTasksState::default()
     };
@@ -155,6 +145,17 @@ pub(crate) fn open_workers(
     worker: Option<BotWorkerId>,
 ) -> Vec<Effect> {
     state.bot_workers = BotWorkersState {
+        back: state.active_screen,
+        task_id: if state.active_screen == Screen::BotTasks {
+            state
+                .bot_tasks
+                .tasks
+                .get(state.bot_tasks.selected)
+                .map(|t| t.id.clone())
+        } else {
+            None
+        },
+        back_scroll: state.screen_scroll,
         bot_ref,
         ..BotWorkersState::default()
     };
@@ -204,7 +205,7 @@ fn workers_list_effect(state: &mut AppState) -> Effect {
         query_id,
         request: Box::new(BotRequest::WorkerList {
             bot_ref: state.bot_workers.bot_ref.clone(),
-            task_id: None,
+            task_id: state.bot_workers.task_id.clone(),
             include_closed: true,
         }),
     })
@@ -419,6 +420,37 @@ impl TaskForm {
     }
 }
 
+pub(crate) fn insert_text(state: &mut AppState, text: &str) {
+    let field = match state.active_screen {
+        Screen::BotTasks if state.bot_tasks.action_query.is_none() => state
+            .bot_tasks
+            .form
+            .as_mut()
+            .filter(|form| {
+                !matches!(
+                    form.mode,
+                    TaskDialog::Dispatch {
+                        confirming: true,
+                        ..
+                    }
+                )
+            })
+            .and_then(|form| form.fields.get_mut(form.focus)),
+        Screen::BotWorkers if state.bot_workers.action_query.is_none() => state
+            .bot_workers
+            .continue_prompt
+            .as_mut()
+            .map(|prompt| &mut prompt.text),
+        _ => None,
+    };
+    if let Some(field) = field {
+        field.extend(
+            text.chars()
+                .filter(|c| matches!(*c, '\n' | '\t') || !c.is_control()),
+        );
+    }
+}
+
 fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     if state.bot_tasks.action_query.is_some() {
         return vec![];
@@ -429,9 +461,14 @@ fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     if let TaskDialog::Dispatch { confirming, .. } = &mut form.mode {
         if *confirming {
             match key.code {
+                KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home => {
+                    scroll_details(state, key.code);
+                    return vec![];
+                }
                 KeyCode::Char('y' | 'Y') => {}
                 KeyCode::Esc | KeyCode::Char('n' | 'N') => {
                     *confirming = false;
+                    state.screen_scroll = 0;
                     state.bot_tasks.error = None;
                     return vec![];
                 }
@@ -495,6 +532,7 @@ fn handle_task_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     && !*confirming
                 {
                     *confirming = true;
+                    state.screen_scroll = 0;
                     return vec![];
                 }
                 return vec![tasks_action_effect(state, request)];
@@ -530,6 +568,13 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
             "确认人工验收并核验证据",
         ),
     };
+    let confirming = matches!(
+        form.mode,
+        TaskDialog::Dispatch {
+            confirming: true,
+            ..
+        }
+    );
     let mut lines = vec![Line::styled(
         title,
         Style::default()
@@ -537,7 +582,15 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
             .add_modifier(Modifier::BOLD),
     )];
     if let Some(task) = &form.task {
-        lines.push(Line::from(format!("{} · v{}", task.title, task.version)));
+        lines.push(Line::from(truncate_display(
+            &format!(
+                "{} · {} · v{}",
+                bot_name(state, task.bot_id.as_str()),
+                task.title,
+                task.version
+            ),
+            body.width.into(),
+        )));
         if verify {
             for item in &task.acceptance {
                 lines.push(Line::from(format!("  • {}", item.description)));
@@ -571,7 +624,10 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
             tr(state, "Minimum bytes", "最少字节数"),
         ]
     };
-    for (idx, field) in form.fields.iter().enumerate() {
+    let mut focus_end = 0;
+    // Keep workspace and permission in view even when the brief spans pages.
+    for i in 0..form.fields.len() {
+        let idx = if confirming { [2, 3, 0, 1][i] } else { i };
         let label = if verify {
             tr(
                 state,
@@ -581,26 +637,57 @@ fn render_task_form(frame: &mut Frame, body: Rect, state: &AppState, form: &Task
         } else {
             labels[idx]
         };
-        let cursor = if idx == form.focus { "▏" } else { "" };
-        let style = if idx == form.focus {
+        let focused = !confirming && idx == form.focus;
+        let cursor = if focused { "▏" } else { "" };
+        let style = if focused {
             Style::default().fg(state.theme.accent.primary)
         } else {
             Style::default()
         };
-        lines.push(Line::styled(
-            format!("{label} · {}{cursor}", field.replace('\n', " · ")),
-            style,
-        ));
+        let text = format!("{label} · {}{cursor}", form.fields[idx]);
+        lines.extend(
+            wrap(&text, body.width.into())
+                .into_iter()
+                .map(|line| Line::styled(line, style)),
+        );
+        if focused {
+            focus_end = lines.len();
+        }
     }
-    if let Some(error) = &state.bot_tasks.error {
-        lines.push(Line::styled(
-            error.as_str(),
-            Style::default().fg(state.theme.status.error),
-        ));
-    } else if state.bot_tasks.action_query.is_some() {
-        lines.push(Line::from(tr(state, "Submitting…", "正在提交…")));
+    let mut area = body;
+    if let Some(message) = state.bot_tasks.error.as_deref().or_else(|| {
+        state
+            .bot_tasks
+            .action_query
+            .is_some()
+            .then(|| tr(state, "Submitting…", "正在提交…"))
+    }) {
+        let rows = wrap(message, body.width.into());
+        let height = rows
+            .len()
+            .min(usize::from(area.height.saturating_sub(1)))
+            .min(3) as u16;
+        area.height -= height;
+        frame.render_widget(
+            Paragraph::new(rows.join("\n")).style(Style::default().fg(state.theme.status.warning)),
+            Rect::new(body.x, area.bottom(), body.width, height),
+        );
     }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    let offset = if confirming {
+        state.screen_scroll
+    } else {
+        focus_end.saturating_sub(area.height.into())
+    };
+    crate::render::render_pane_at_offset(frame, area, lines, offset, &state.theme);
+}
+
+fn scroll_details(state: &mut AppState, key: KeyCode) {
+    state.screen_scroll = match key {
+        KeyCode::Home => 0,
+        KeyCode::End => usize::MAX,
+        KeyCode::PageUp => state.screen_scroll.saturating_sub(6),
+        _ => state.screen_scroll.saturating_add(6),
+    };
 }
 
 pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
@@ -609,7 +696,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     if state.bot_tasks.confirm_cancel {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+            KeyCode::Char('y' | 'Y') => {
                 state.bot_tasks.confirm_cancel = false;
                 let Some(task) = selected_task(state) else {
                     return Vec::new();
@@ -634,15 +721,23 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     match key.code {
         KeyCode::Esc => {
-            state.active_screen = Screen::Conversation;
+            state.active_screen = state.bot_tasks.back;
             state.screen_scroll = 0;
             Vec::new()
         }
+        KeyCode::PageDown | KeyCode::PageUp | KeyCode::Home | KeyCode::End => {
+            scroll_details(state, key.code);
+            Vec::new()
+        }
         KeyCode::Up | KeyCode::Char('k') => {
+            state.screen_scroll = 0;
+            state.bot_tasks.notice = None;
             state.bot_tasks.selected = state.bot_tasks.selected.saturating_sub(1);
             Vec::new()
         }
         KeyCode::Down | KeyCode::Char('j') => {
+            state.screen_scroll = 0;
+            state.bot_tasks.notice = None;
             if state.bot_tasks.selected + 1 < state.bot_tasks.tasks.len() {
                 state.bot_tasks.selected += 1;
             }
@@ -744,7 +839,7 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             if task.state != BotTaskState::Planned {
                 state.bot_tasks.notice = Some(format!(
                     "{} {}",
-                    tr(state, "Task is not Planned:", "任务不是 Planned 状态:"),
+                    tr(state, "Task cannot be started:", "当前状态无法开始："),
                     task_label(state, task.state)
                 ));
                 return Vec::new();
@@ -788,8 +883,8 @@ pub fn handle_tasks_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                     "{} {}",
                     tr(
                         state,
-                        "Only a Done or Failed task can be reopened (state:",
-                        "只有 Done 或 Failed 任务可以重新打开（当前:"
+                        "Only done or failed tasks can reopen:",
+                        "只有完成或失败的任务可以重开，当前状态："
                     ),
                     task_label(state, task.state)
                 ));
@@ -858,7 +953,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     if state.bot_workers.confirm_cancel {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+            KeyCode::Char('y' | 'Y') => {
                 state.bot_workers.confirm_cancel = false;
                 let Some(worker) = selected_worker(state) else {
                     return Vec::new();
@@ -882,7 +977,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     if state.bot_workers.confirm_cleanup {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+            KeyCode::Char('y' | 'Y') => {
                 state.bot_workers.confirm_cleanup = false;
                 let Some(worker) = selected_worker(state) else {
                     return Vec::new();
@@ -907,15 +1002,23 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     match key.code {
         KeyCode::Esc => {
-            state.active_screen = Screen::Conversation;
-            state.screen_scroll = 0;
+            state.active_screen = state.bot_workers.back;
+            state.screen_scroll = state.bot_workers.back_scroll;
+            Vec::new()
+        }
+        KeyCode::PageDown | KeyCode::PageUp | KeyCode::Home | KeyCode::End => {
+            scroll_details(state, key.code);
             Vec::new()
         }
         KeyCode::Up | KeyCode::Char('k') => {
+            state.screen_scroll = 0;
+            state.bot_workers.notice = None;
             state.bot_workers.selected = state.bot_workers.selected.saturating_sub(1);
             Vec::new()
         }
         KeyCode::Down | KeyCode::Char('j') => {
+            state.screen_scroll = 0;
+            state.bot_workers.notice = None;
             if state.bot_workers.selected + 1 < state.bot_workers.workers.len() {
                 state.bot_workers.selected += 1;
             }
@@ -992,7 +1095,7 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                         tr(
                             state,
                             "Worker is still active; wait, cancel or steer it in its session",
-                            "Worker 仍在运行；请等待、取消，或进入会话 steer",
+                            "Worker 仍在运行；请等待、取消，或进入会话调整指令",
                         )
                         .to_owned(),
                     );
@@ -1003,12 +1106,16 @@ pub fn handle_workers_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                         tr(
                             state,
                             "A dismissed Worker cannot be continued",
-                            "已 dismiss 的 Worker 不能继续",
+                            "已撤下的 Worker 不能继续",
                         )
                         .to_owned(),
                     );
                     return Vec::new();
                 }
+                if state.bot_workers.action_query.is_some() {
+                    return vec![];
+                }
+                state.bot_workers.list_query = None;
                 state.bot_workers.continue_prompt = Some(ContinuePrompt {
                     worker_id: worker.id,
                     text: String::new(),
@@ -1050,15 +1157,13 @@ fn upsert_task(state: &mut AppState, task: BotTaskView) {
     {
         *existing = task;
     } else {
+        // Select newly created or directly opened tasks. Updating a known
+        // task must not undo navigation while its action was in flight.
         state.bot_tasks.tasks.insert(0, task);
-    }
-    if state.bot_tasks.tasks.is_empty() {
         state.bot_tasks.selected = 0;
-    } else {
-        state.bot_tasks.selected = state
-            .bot_tasks
-            .selected
-            .min(state.bot_tasks.tasks.len() - 1);
+        if state.active_screen == Screen::BotTasks {
+            state.screen_scroll = 0;
+        }
     }
 }
 
@@ -1172,25 +1277,18 @@ pub fn apply_response(
                 state.bot_tasks.error = None;
                 state.bot_tasks.notice = Some(format!(
                     "{} {}",
-                    worker.id,
+                    worker.title,
                     worker_label(state, worker.state)
                 ));
                 state.bot_tasks.last_refresh = None;
             }
             BotResponse::Task { task } => {
                 if state.bot_tasks.action_query.as_ref() == Some(query_id) {
-                    let summary = format!("{} {}", task.id, task_label(state, task.state));
                     state.bot_tasks.form = None;
                     upsert_task(state, (**task).clone());
-                    state.bot_tasks.selected = state
-                        .bot_tasks
-                        .tasks
-                        .iter()
-                        .position(|row| row.id == task.id)
-                        .unwrap_or(0);
                     state.bot_tasks.action_query = None;
                     state.bot_tasks.error = None;
-                    state.bot_tasks.notice = Some(summary);
+                    state.bot_tasks.notice = None;
                 }
             }
             _ => {}
@@ -1240,11 +1338,10 @@ pub fn apply_response(
             }
             BotResponse::Worker { worker } => {
                 if state.bot_workers.action_query.as_ref() == Some(query_id) {
-                    let summary = format!("{} {}", worker.id, worker_label(state, worker.state));
                     upsert_worker(state, (**worker).clone());
                     state.bot_workers.action_query = None;
                     state.bot_workers.error = None;
-                    state.bot_workers.notice = Some(summary);
+                    state.bot_workers.notice = None;
                 }
             }
             _ => {}
@@ -1272,6 +1369,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         effects.push(tasks_list_effect(state));
     }
     if state.active_screen == Screen::BotWorkers
+        && state.bot_workers.continue_prompt.is_none()
         && !state.bot_workers.confirm_cancel
         && !state.bot_workers.confirm_cleanup
         && state.bot_workers.list_query.is_none()
@@ -1334,37 +1432,82 @@ pub(crate) fn worker_label(state: &AppState, value: BotWorkerState) -> &'static 
         Preparing => tr(state, "Preparing", "准备中"),
         Running => tr(state, "Running", "运行中"),
         WaitingUser => tr(state, "Needs You", "需要处理"),
-        Completed => tr(state, "Completed", "已完成"),
+        Completed => tr(state, "Finished", "已执行"),
         Failed => tr(state, "Failed", "已失败"),
         Cancelled => tr(state, "Cancelled", "已取消"),
         Interrupted => tr(state, "Interrupted", "已中断"),
         Unknown => tr(state, "Unknown", "状态未知"),
     }
 }
+
+pub(crate) fn bot_name(state: &AppState, id: &str) -> String {
+    if let Some(bot) = state.bots.list.iter().find(|b| b.id.as_str() == id) {
+        if state
+            .bots
+            .list
+            .iter()
+            .any(|b| b.name == bot.name && b.id != bot.id)
+        {
+            return format!("{} · {id}", bot.name);
+        }
+        return bot.name.clone();
+    }
+    state
+        .session_identity
+        .as_ref()
+        .filter(|identity| identity.kind == "bot" && identity.id == id && !identity.name.is_empty())
+        .map_or_else(|| id.into(), |identity| identity.name.clone())
+}
+
+fn current_result(worker: &BotWorkerView) -> Option<&BotWorkerResultView> {
+    worker.result.as_deref().filter(|result| {
+        result.worker_id == worker.id
+            && result.task_id == worker.task_id
+            && result.attempt == worker.attempt
+    })
+}
+
 fn task_detail_lines(
     state: &AppState,
     task: &BotTaskView,
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        format!(
-            "{}  [{} v{}]",
-            task.title,
-            task_label(state, task.state),
-            task.version
-        ),
+    let short_title = truncate_display(&task.title, 60);
+    let mut lines = vec![Line::styled(
+        format!("{} · {short_title}", task_label(state, task.state)),
         Style::default()
             .fg(theme.accent.primary)
             .add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(format!(
-        "{}  ·  {} {} · {}",
-        task.id,
-        tr(state, "Created", "创建"),
-        task.created_at,
-        task.created_by
-    )));
+    )];
+    if task.state == BotTaskState::Planned {
+        lines.push(Line::from(tr(
+            state,
+            "s Start this task · e Edit instructions",
+            "按 s 开始任务，按 e 编辑任务说明",
+        )));
+    }
+    // The first live request is also the destination used by Enter.
+    for (index, item) in task
+        .pending
+        .iter()
+        .filter(|i| !i.state.is_terminal())
+        .enumerate()
+    {
+        let kind = match item.kind {
+            BotInteractionKind::Approval => tr(state, "Approval", "审批"),
+            BotInteractionKind::Clarification => tr(state, "Clarification", "澄清"),
+        };
+        let key = if index == 0 { "Enter · " } else { "" };
+        lines.push(Line::styled(
+            format!("{key}{kind} · {}", item.session_id),
+            Style::default().fg(theme.status.warning),
+        ));
+        lines.push(Line::from(format!(
+            "{} · {}",
+            bot_name(state, item.bot_id.as_str()),
+            item.summary
+        )));
+    }
     if let Some(session) = &task.execution_session_id {
         lines.push(Line::from(format!(
             "{} · {session}",
@@ -1377,90 +1520,118 @@ fn task_detail_lines(
             tr(state, "Reason", "原因")
         )));
     }
+    if let Some(blockers) = &task.completion_blockers {
+        for reason in blockers {
+            lines.push(Line::styled(
+                format!("{} · {reason}", tr(state, "Blocked", "未满足")),
+                Style::default().fg(theme.status.warning),
+            ));
+        }
+    }
+    if task.state == BotTaskState::Done {
+        // A Worker digest or manual acceptance alone cannot prove a project file.
+        let mut paths = std::collections::BTreeSet::new();
+        if let Some(completion) = &task.completion {
+            let method = if completion.user_acceptance {
+                tr(state, "Accepted by user", "人工验收")
+            } else {
+                tr(state, "Accepted", "已验收")
+            };
+            lines.push(Line::from(format!(
+                "{method} · {} · {}",
+                completion.completed_by, completion.completed_at
+            )));
+            for item in &completion.evidence {
+                if item.kind == "workspace_file"
+                    && item.verified
+                    && let Some(path) = item.path.as_ref().filter(|p| !p.is_empty())
+                {
+                    paths.insert(path);
+                }
+            }
+            for item in &task.acceptance {
+                if let Some(BotTaskCheck::WorkspaceFile { path, .. }) = &item.check
+                    && !path.is_empty()
+                    && completion
+                        .checks
+                        .iter()
+                        .any(|c| c.id == item.id && c.passed)
+                {
+                    paths.insert(path);
+                }
+            }
+        }
+        if paths.is_empty() {
+            lines.push(Line::from(tr(
+                state,
+                "No confirmed main project files",
+                "主项目暂无已确认文件",
+            )));
+        }
+        for path in paths {
+            lines.push(Line::from(format!(
+                "{} · {path}",
+                tr(state, "Main project verified", "主项目已核验")
+            )));
+        }
+    }
+    if task.title != short_title {
+        lines.push(Line::from(task.title.clone()));
+    }
     if !task.description.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(state, "Description", "任务说明"),
-            Style::default().fg(theme.text.muted),
-        )));
         lines.push(Line::from(task.description.clone()));
     }
     if !task.acceptance.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(state, "Acceptance", "验收要求"),
+        lines.push(Line::styled(
+            tr(state, "Acceptance criteria", "验收要求"),
             Style::default().fg(theme.text.muted),
-        )));
+        ));
         for item in &task.acceptance {
+            let who = |id: &Option<BotWorkerId>| {
+                id.as_ref().map_or_else(
+                    || tr(state, "any Worker", "任一 Worker").to_string(),
+                    |id| {
+                        task.workers
+                            .iter()
+                            .find(|w| w.id == *id)
+                            .map_or_else(|| id.to_string(), |w| w.title.clone())
+                    },
+                )
+            };
             let check = match &item.check {
-                Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                    let who = worker_id
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            tr(state, "any completed Worker", "任一已完成 Worker").to_owned()
-                        });
-                    format!("{} {who}", tr(state, "Completed Worker", "已完成的 Worker"))
-                }
+                Some(BotTaskCheck::WorkerCompleted { worker_id }) => format!(
+                    "{} · {}",
+                    tr(state, "Require execution", "要求执行结束"),
+                    who(worker_id)
+                ),
                 Some(BotTaskCheck::DeliverableFile {
                     worker_id,
                     path,
                     min_bytes,
-                }) => {
-                    let who = worker_id
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            tr(state, "a matching Worker", "匹配的 Worker").to_owned()
-                        });
-                    format!("file {path} in {who} >= {min_bytes}B")
-                }
-                Some(BotTaskCheck::VerificationPassed { worker_id, command }) => {
-                    let who = worker_id
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            tr(state, "any verified Worker", "任一已验证 Worker").to_owned()
-                        });
-                    match command.as_deref().filter(|c| !c.is_empty()) {
-                        Some(command) => format!("verification `{command}` passed in {who}"),
-                        None => format!("verification passed in {who}"),
-                    }
-                }
-                Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => {
-                    format!(
-                        "{} {path} ≥ {min_bytes}B",
-                        tr(state, "Workspace file", "工作区文件")
-                    )
-                }
+                }) => format!("{} · {path} ≥ {min_bytes} B", who(worker_id)),
+                Some(BotTaskCheck::VerificationPassed { worker_id, command }) => format!(
+                    "{} · {} {}",
+                    tr(state, "Require verification", "要求验证通过"),
+                    who(worker_id),
+                    command.as_deref().unwrap_or_default()
+                ),
+                Some(BotTaskCheck::WorkspaceFile { path, min_bytes }) => format!(
+                    "{} · {path} ≥ {min_bytes} B",
+                    tr(state, "Main project", "主项目")
+                ),
                 Some(BotTaskCheck::Manual { .. }) | None => {
                     tr(state, "Manual acceptance", "人工验收").into()
                 }
             };
-            lines.push(Line::from(format!(
-                "  [{}] {} — {check}",
-                item.id, item.description
-            )));
+            lines.push(Line::from(format!("• {} · {check}", item.description)));
         }
     }
     if let Some(completion) = &task.completion {
-        lines.push(Line::from(""));
-        lines.push(Line::from(format!(
-            "{} · {} · {} · {}",
-            tr(state, "Completed", "已完成"),
-            completion.completed_by,
-            completion.completed_at,
-            if completion.user_acceptance {
-                tr(state, "User accepted", "人工验收")
-            } else {
-                tr(state, "Verified", "已核验")
-            }
-        )));
         for check in &completion.checks {
             lines.push(Line::from(format!(
-                "  {} [{}] {}",
+                "{} {} · {}",
                 if check.passed { "✓" } else { "✗" },
-                check.id,
+                check.description,
                 check.detail
             )));
         }
@@ -1470,10 +1641,15 @@ fn task_detail_lines(
             } else {
                 tr(state, "Unverified", "未核验")
             };
-            lines.push(Line::from(format!("  · {status} · {}", item.detail)));
+            let scope = if item.kind == "workspace_file" {
+                tr(state, "Main project", "主项目")
+            } else {
+                tr(state, "Execution", "执行记录")
+            };
+            lines.push(Line::from(format!("{scope} · {status} · {}", item.detail)));
             if let Some(path) = &item.path {
                 lines.push(Line::from(format!(
-                    "  {path} · {} B · SHA-256 {}",
+                    "{path} · {} B · SHA-256 {}",
                     item.size_bytes
                         .map_or_else(|| "-".into(), |n| n.to_string()),
                     item.sha256.as_deref().unwrap_or("-")
@@ -1481,87 +1657,151 @@ fn task_detail_lines(
             }
         }
     }
-    if !task.pending.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{}: {}",
-                tr(state, "Pending items", "待处理事项"),
-                task.pending.len()
-            ),
-            Style::default().fg(theme.status.warning),
-        )));
-        for item in &task.pending {
-            let kind = match item.kind {
-                BotInteractionKind::Approval => tr(state, "approval", "审批"),
-                BotInteractionKind::Clarification => tr(state, "question", "提问"),
-            };
+    if !task.workers.is_empty() {
+        lines.push(Line::styled(
+            format!("w · Worker × {}", task.workers.len()),
+            Style::default().fg(theme.text.muted),
+        ));
+        for worker in &task.workers {
             lines.push(Line::from(format!(
-                "  {kind} · {} · {} · {}",
-                crate::bots::interaction_label(state, item.state),
-                item.summary,
-                item.session_id
+                "{} · {} · #{}",
+                worker_label(state, worker.state),
+                worker.title,
+                worker.attempt
             )));
+            if let Some(id) = state.bots.handoff_recipient(worker.id.as_str()) {
+                lines.push(Line::from(format!(
+                    "{} · {}",
+                    tr(state, "Assigned to", "交给"),
+                    bot_name(state, id)
+                )));
+            }
+            if let Some(result) = current_result(worker) {
+                lines.extend(worker_result_lines(state, result));
+            }
         }
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!(
-            "{} ({})",
-            tr(state, "Workers", "关联 Workers"),
-            task.workers.len()
-        ),
-        Style::default().fg(theme.text.muted),
-    )));
-    if task.workers.is_empty() {
-        lines.push(Line::from(tr(state, "  (none yet)", "  （暂无）")));
-    }
-    for worker in &task.workers {
+    for item in task.pending.iter().filter(|i| i.state.is_terminal()) {
         lines.push(Line::from(format!(
-            "  {} [{}] attempt {} · {}",
-            worker.id,
-            worker_label(state, worker.state),
-            worker.attempt,
-            worker.title
+            "{} · {} · {}",
+            crate::bots::interaction_label(state, item.state),
+            item.summary,
+            item.session_id
         )));
-        if let Some(result) = &worker.result {
-            lines.extend(worker_result_lines(state, result));
-        }
+    }
+    let metadata = Style::default().fg(theme.text.muted);
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        format!(
+            "{} · {} · {}",
+            tr(state, "Created", "创建"),
+            task.created_at,
+            task.created_by
+        ),
+        metadata,
+    ));
+    lines.push(Line::styled(
+        format!("{} · v{}", task.id, task.version),
+        metadata,
+    ));
+    if let Some(path) = &task.workspace {
+        lines.push(Line::styled(
+            format!("{} · {path}", tr(state, "Project", "项目")),
+            metadata,
+        ));
     }
     lines
 }
 
+fn verification_label(state: &AppState, value: Option<&str>) -> &'static str {
+    match value {
+        Some("verified") => tr(state, "Verified at completion", "本次验证通过"),
+        Some("reported") => tr(state, "Reported only", "仅提交报告"),
+        Some("unverified") => tr(state, "Unverified", "未验证"),
+        _ => tr(state, "No report", "暂无记录"),
+    }
+}
+
 fn worker_result_lines(state: &AppState, result: &BotWorkerResultView) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    lines.push(Line::from(format!(
-        "    result: {} outcome={} files={} commits={} dirty={:?}",
-        worker_label(state, result.state),
-        result.outcome,
-        result.modified_files.len(),
-        result.commits.len(),
-        result.workspace_dirty
-    )));
-    if let Some(error) = &result.error {
-        lines.push(Line::from(format!("    error: {error}")));
+    let report = result.verification.as_ref();
+    let status = verification_label(state, report.and_then(|r| r["status"].as_str()));
+    let mut lines = vec![Line::from(format!(
+        "{} · {status}",
+        tr(state, "Verification", "验证")
+    ))];
+    if let Some(records) = report.and_then(|r| r["records"].as_array()) {
+        for record in records {
+            let mut text = record["command"]
+                .as_str()
+                .or_else(|| record["requirement_text"].as_str())
+                .unwrap_or_else(|| tr(state, "Requirement", "验收项"))
+                .to_owned();
+            if let Some(value) = record["state"].as_str() {
+                text.push_str(&format!(" · {}", verification_label(state, Some(value))));
+            }
+            if let Some(code) = record["exit_code"].as_i64() {
+                text.push_str(&format!(" · {} {code}", tr(state, "exit", "退出码")));
+            }
+            lines.push(Line::from(text));
+            if let Some(detail) = record["detail"].as_str() {
+                lines.push(Line::from(detail.to_owned()));
+            }
+        }
+    }
+    for message in [
+        result.error.as_ref(),
+        result.reason.as_ref(),
+        result.workspace_error.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(&result.warnings)
+    {
+        lines.push(Line::styled(
+            message.clone(),
+            Style::default().fg(state.theme.status.warning),
+        ));
+    }
+    if !result.modified_files.is_empty() {
+        lines.push(Line::from(format!(
+            "{}: {}",
+            tr(state, "modified", "变更"),
+            result.modified_files.join(", ")
+        )));
+    }
+    for (path, hash) in &result.delivery_sha256 {
+        lines.push(Line::from(format!(
+            "{} · {path} · SHA-256 {hash}",
+            tr(state, "Worker file", "Worker 文件")
+        )));
     }
     if let Some(summary) = &result.summary {
-        let excerpt: String = summary.chars().take(240).collect();
         lines.push(Line::from(format!(
-            "    {}: {}",
-            tr(state, "summary", "摘要"),
-            excerpt.replace('\n', " ")
+            "{} · {summary}",
+            tr(state, "Worker report", "Worker 自述")
+        )));
+    }
+    lines.push(Line::from(format!(
+        "{} · {}",
+        tr(state, "Outcome", "执行结果"),
+        result.outcome
+    )));
+    if !result.commits.is_empty() {
+        lines.push(Line::from(format!(
+            "{} · {}",
+            tr(state, "Commits", "提交"),
+            result.commits.join(", ")
         )));
     }
     if let Some(head) = &result.head_commit {
-        lines.push(Line::from(format!(
-            "    head {} (base {})",
-            &head[..head.len().min(12)],
-            result
-                .base_commit
-                .as_deref()
-                .map(|base| &base[..base.len().min(12)])
-                .unwrap_or("-")
-        )));
+        lines.push(Line::from(format!("HEAD {head}")));
+    }
+    if let Some(dirty) = result.workspace_dirty {
+        lines.push(Line::from(if dirty {
+            tr(state, "Uncommitted changes", "有未提交修改")
+        } else {
+            tr(state, "Clean at settlement", "结算时工作区干净")
+        }));
     }
     lines
 }
@@ -1571,26 +1811,108 @@ fn worker_detail_lines(
     worker: &BotWorkerView,
     theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
+    let short_title = truncate_display(&worker.title, 60);
+    let mut lines = vec![Line::styled(
         format!(
-            "{}  [{}]  attempt {}",
-            worker.title,
+            "{} · #{} · {short_title}",
             worker_label(state, worker.state),
             worker.attempt
         ),
         Style::default()
             .fg(theme.accent.primary)
             .add_modifier(Modifier::BOLD),
-    )));
+    )];
+    if let Some(id) = state.bots.handoff_recipient(worker.id.as_str()) {
+        lines.push(Line::from(format!(
+            "{} · {}",
+            tr(state, "Assigned to", "交给"),
+            bot_name(state, id)
+        )));
+    }
+    if worker.pending_count > 0 {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{}: {}",
+                tr(state, "Pending approvals/questions", "待处理审批/提问"),
+                worker.pending_count
+            ),
+            Style::default().fg(theme.status.warning),
+        )));
+    }
+    if worker.cancel_requested {
+        lines.push(Line::from(format!(
+            "{}: {}",
+            tr(state, "Cancellation requested", "已请求取消"),
+            worker.cancel_reason.as_deref().unwrap_or("-")
+        )));
+    }
+    if worker.dismissed {
+        lines.push(Line::from(format!(
+            "{}: {}",
+            tr(state, "Dismissed", "已撤下"),
+            worker.dismissed_reason.as_deref().unwrap_or("-")
+        )));
+    }
+    if let Some(session) = &worker.session_id {
+        lines.push(Line::from(format!(
+            "Enter · {} · {session}",
+            tr(state, "Session", "会话")
+        )));
+    } else {
+        lines.push(Line::from(tr(state, "No bound session", "尚未绑定会话")));
+    }
     lines.push(Line::from(format!(
-        "{}  ·  task {}  ·  v{}",
-        worker.id, worker.task_id, worker.version
-    )));
-    lines.push(Line::from(format!(
-        "{}: {}",
+        "{} · {}",
         tr(state, "Control", "控制权"),
         worker.controlled_by
+    )));
+    let scope = match worker.workspace.kind {
+        BotWorkerWorkspaceKind::Shared => tr(state, "Shared", "共享工作区"),
+        BotWorkerWorkspaceKind::Worktree => tr(state, "Isolated worktree", "独立工作树"),
+        BotWorkerWorkspaceKind::Directory => tr(state, "Separate directory", "独立目录"),
+    };
+    lines.push(Line::from(format!("{scope} · {}", worker.workspace.state)));
+    if let Some(result) = current_result(worker) {
+        lines.push(Line::from(tr(
+            state,
+            "Check project delivery in the task",
+            "主项目交付请查看所属任务",
+        )));
+        lines.extend(worker_result_lines(state, result));
+    }
+    lines.push(Line::from(worker.workspace.path.clone()));
+    if let Some(branch) = &worker.workspace.branch {
+        lines.push(Line::from(format!(
+            "{} · {branch}",
+            tr(state, "Branch", "分支")
+        )));
+    }
+    if let Some(base) = &worker.workspace.base_commit {
+        lines.push(Line::from(format!(
+            "{} · {base}",
+            tr(state, "Base", "基线")
+        )));
+    }
+    lines.push(Line::from(format!(
+        "{} · v{} · {} {}",
+        worker.id,
+        worker.version,
+        tr(state, "Task", "所属任务"),
+        worker.task_id
+    )));
+    lines.push(Line::from(format!(
+        "{} · {} · {}",
+        worker
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| tr(state, "Bot model", "Bot 模型").into()),
+        worker.permission_mode.as_str(),
+        if worker.read_only {
+            tr(state, "Read only", "只读")
+        } else {
+            tr(state, "Bot permissions", "继承 Bot 权限")
+        }
     )));
     if let Some(at) = &worker.taken_over_at {
         lines.push(Line::from(format!(
@@ -1629,71 +1951,9 @@ fn worker_detail_lines(
             }
         }
     }
-    if worker.pending_count > 0 {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{}: {}",
-                tr(state, "Pending approvals/questions", "待处理审批/提问"),
-                worker.pending_count
-            ),
-            Style::default().fg(theme.status.warning),
-        )));
+    if worker.title != short_title {
+        lines.push(Line::from(worker.title.clone()));
     }
-    if worker.cancel_requested {
-        lines.push(Line::from(format!(
-            "{}: {}",
-            tr(state, "Cancellation requested", "已请求取消"),
-            worker.cancel_reason.as_deref().unwrap_or("-")
-        )));
-    }
-    if worker.dismissed {
-        lines.push(Line::from(format!(
-            "{}: {}",
-            tr(state, "Dismissed", "已 dismiss"),
-            worker.dismissed_reason.as_deref().unwrap_or("-")
-        )));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(format!(
-        "{}: {}",
-        tr(state, "Session", "会话"),
-        worker
-            .session_id
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "-".into())
-    )));
-    lines.push(Line::from(format!(
-        "{}: {}  ·  {}  ·  read_only={}",
-        tr(state, "Model", "模型"),
-        worker
-            .model
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "(default)".into()),
-        worker.permission_mode.as_str(),
-        worker.read_only
-    )));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        tr(state, "Workspace", "工作空间"),
-        Style::default().fg(theme.text.muted),
-    )));
-    lines.push(Line::from(format!(
-        "  {}  state={}",
-        worker.workspace.path, worker.workspace.state
-    )));
-    lines.push(Line::from(format!(
-        "  kind={} branch={} base={}",
-        worker.workspace.kind.as_str(),
-        worker.workspace.branch.as_deref().unwrap_or("-"),
-        worker
-            .workspace
-            .base_commit
-            .as_deref()
-            .map(|base| &base[..base.len().min(12)])
-            .unwrap_or("-")
-    )));
     if !worker.brief.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -1701,31 +1961,6 @@ fn worker_detail_lines(
             Style::default().fg(theme.text.muted),
         )));
         lines.push(Line::from(worker.brief.clone()));
-    }
-    if let Some(result) = &worker.result {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            tr(state, "Latest result", "最近结果"),
-            Style::default().fg(theme.text.muted),
-        )));
-        lines.extend(worker_result_lines(state, result));
-        if !result.modified_files.is_empty() {
-            lines.push(Line::from(format!(
-                "    modified: {}",
-                result.modified_files.join(", ")
-            )));
-        }
-        if !result.commits.is_empty() {
-            lines.push(Line::from(format!(
-                "    commits: {}",
-                result
-                    .commits
-                    .iter()
-                    .map(|commit| &commit[..commit.len().min(10)])
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
     }
     lines
 }
@@ -1739,6 +1974,8 @@ pub fn render_workers_screen(frame: &mut Frame, area: Rect, state: &mut AppState
 }
 
 pub(crate) fn page_hint(state: &AppState, tasks: bool) -> &'static str {
+    let task = state.bot_tasks.tasks.get(state.bot_tasks.selected);
+    let worker = state.bot_workers.workers.get(state.bot_workers.selected);
     if tasks
         && matches!(
             state.bot_tasks.form.as_ref().map(|form| &form.mode),
@@ -1748,24 +1985,62 @@ pub(crate) fn page_hint(state: &AppState, tasks: bool) -> &'static str {
             })
         )
     {
-        tr(state, "y dispatch · Esc edit", "y 确认派发 · Esc 返回编辑")
+        tr(
+            state,
+            "y dispatch · PgUp/PgDn details · Esc edit",
+            "y 确认派发 · PgUp/PgDn 详情 · Esc 返回编辑",
+        )
     } else if tasks && state.bot_tasks.form.is_some() {
         tr(
             state,
-            "Tab next · Enter submit · Esc cancel",
-            "Tab 下一项 · Enter 提交 · Esc 取消",
+            "Tab/↑↓ field · Enter submit · Esc cancel",
+            "Tab/↑↓ 切换 · Enter 提交 · Esc 取消",
+        )
+    } else if (tasks && state.bot_tasks.confirm_cancel)
+        || (!tasks && (state.bot_workers.confirm_cancel || state.bot_workers.confirm_cleanup))
+    {
+        tr(state, "y confirm · Esc cancel", "y 确认 · Esc 取消")
+    } else if !tasks && state.bot_workers.continue_prompt.is_some() {
+        tr(state, "Enter submit · Esc cancel", "Enter 提交 · Esc 取消")
+    } else if tasks && state.bot_tasks.tasks.is_empty() {
+        tr(
+            state,
+            "n new task · r refresh · Esc back",
+            "n 新建任务 · r 刷新 · Esc 返回",
+        )
+    } else if !tasks && state.bot_workers.workers.is_empty() {
+        tr(state, "r refresh · Esc back", "r 刷新 · Esc 返回")
+    } else if tasks && task.is_some_and(|t| t.state == BotTaskState::Planned) {
+        tr(
+            state,
+            "↑↓ select · s start · e edit · n new · w Workers · c cancel · PgUp/PgDn details · r refresh · Esc back",
+            "↑↓ 选择 · s 开始 · e 编辑 · n 新建 · w Worker · c 取消 · PgUp/PgDn 详情 · r 刷新 · Esc 返回",
+        )
+    } else if tasks
+        && task.is_some_and(|t| matches!(t.state, BotTaskState::Done | BotTaskState::Failed))
+    {
+        tr(
+            state,
+            "↑↓ select · Enter session · PgUp/PgDn details · w Workers · u reopen · n new · r refresh · Esc back",
+            "↑↓ 选择 · Enter 会话 · PgUp/PgDn 详情 · w Worker · u 重开 · n 新建 · r 刷新 · Esc 返回",
         )
     } else if tasks {
         tr(
             state,
-            "n new · W dispatch · w Workers · e edit · s start · v verify · a accept · c cancel · u reopen · Enter session · Esc back",
-            "n 新建 · W 派发 · w Workers · e 编辑 · s 开始 · v 核验 · a 人工验收 · c 取消 · u 重开 · Enter 会话 · Esc 返回",
+            "↑↓ select · Enter session · PgUp/PgDn details · w Workers · W dispatch · n new · e edit · v verify · a accept · c cancel · r refresh · Esc back",
+            "↑↓ 选择 · Enter 会话 · PgUp/PgDn 详情 · w Worker · W 派发 · n 新建 · e 编辑 · v 核验 · a 人工验收 · c 取消 · r 刷新 · Esc 返回",
+        )
+    } else if worker.is_some_and(|w| w.state.is_active()) {
+        tr(
+            state,
+            "↑↓ select · Enter session · PgUp/PgDn details · c cancel · t control · r refresh · Esc back",
+            "↑↓ 选择 · Enter 会话 · PgUp/PgDn 详情 · c 取消 · t 切换控制权 · r 刷新 · Esc 返回",
         )
     } else {
         tr(
             state,
-            "↑↓ select · Enter open session · m continue · c cancel · t takeover · x release workspace · r refresh · Esc back",
-            "↑↓ 选择 · Enter 打开会话 · m 继续 · c 取消 · t 接管 · x 释放工作空间 · r 刷新 · Esc 返回",
+            "↑↓ select · Enter session · PgUp/PgDn details · m continue · t control · x release workspace · r refresh · Esc back",
+            "↑↓ 选择 · Enter 会话 · PgUp/PgDn 详情 · m 继续 · t 切换控制权 · x 释放工作区 · r 刷新 · Esc 返回",
         )
     }
 }
@@ -1781,7 +2056,7 @@ fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool)
         title: if tasks {
             tr(state, "Bot Tasks", "Bot 任务")
         } else {
-            tr(state, "Bot Workers", "Bot 工作代理")
+            tr(state, "Bot Workers", "Bot Worker")
         },
         status: crate::secondary::main_status_spans(state, area.width as usize),
         hint: page_hint(state, tasks),
@@ -1883,190 +2158,171 @@ fn render_page(frame: &mut Frame, area: Rect, state: &mut AppState, tasks: bool)
         return;
     }
     if !tasks && let Some(prompt) = state.bot_workers.continue_prompt.as_ref() {
-        let lines = vec![
-            Line::from(Span::styled(
-                format!(
-                    "{} {} (attempt +1, same session)",
-                    tr(state, "Continue Worker", "继续 Worker"),
-                    prompt.worker_id
-                ),
+        let [heading, input] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(body);
+        let target = state
+            .bot_workers
+            .workers
+            .iter()
+            .find(|w| w.id == prompt.worker_id)
+            .map_or(prompt.worker_id.as_str(), |w| w.title.as_str());
+        let title = format!("{} · {target}", tr(state, "Continue Worker", "继续 Worker"));
+        frame.render_widget(
+            Paragraph::new(truncate_display(&title, heading.width.into())).style(
                 Style::default()
                     .fg(theme.accent.primary)
                     .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from(format!("> {}▌", prompt.text)),
-            Line::from(""),
-            Line::from(tr(
-                state,
-                "Enter submit · Esc cancel",
-                "Enter 提交 · Esc 取消",
-            )),
-        ];
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+            ),
+            heading,
+        );
+        let lines = wrap(&format!("> {}▌", prompt.text), body.width.into())
+            .into_iter()
+            .map(Line::from)
+            .collect();
+        crate::render::render_pane_at_offset(frame, input, lines, usize::MAX, &theme);
         return;
     }
-    let header = Line::from(Span::styled(
-        format!("{}: {bot_ref}", tr(state, "Bot", "Bot")),
-        Style::default().fg(theme.text.muted),
-    ));
-    let detail = if tasks {
+    let (selected, count, loading, message) = if tasks {
+        let page = &state.bot_tasks;
+        (
+            page.selected,
+            page.tasks.len(),
+            page.list_query.is_some() || page.action_query.is_some(),
+            page.error.as_ref().or(page.notice.as_ref()),
+        )
+    } else {
+        let page = &state.bot_workers;
+        (
+            page.selected,
+            page.workers.len(),
+            page.list_query.is_some() || page.action_query.is_some(),
+            page.error.as_ref().or(page.notice.as_ref()),
+        )
+    };
+    let mut header = format!("Bot · {}", bot_name(state, &bot_ref));
+    let task_scope = state.bot_workers.task_id.as_ref().filter(|_| !tasks);
+    if let Some(id) = task_scope {
+        let title = state
+            .bot_tasks
+            .tasks
+            .iter()
+            .find(|t| t.id == *id)
+            .map_or(id.as_str(), |t| t.title.as_str());
+        header.push_str(&format!(" › {title}"));
+    }
+    let [heading, content] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    frame.render_widget(
+        Paragraph::new(truncate_display(&header, body.width.into()))
+            .style(Style::default().fg(theme.text.secondary)),
+        heading,
+    );
+    if count == 0 {
+        let text = if let Some(message) = message {
+            message.as_str()
+        } else if loading {
+            tr(state, "Loading…", "正在读取…")
+        } else if tasks {
+            tr(
+                state,
+                "No tasks yet. Press n to create one.",
+                "还没有任务，按 n 新建。",
+            )
+        } else if task_scope.is_some() {
+            tr(
+                state,
+                "No Workers for this task. Esc to return, then W to dispatch.",
+                "此任务还没有 Worker。按 Esc 返回任务页，再按 W 派发。",
+            )
+        } else {
+            tr(
+                state,
+                "No Workers yet. Select a task in /bot-tasks and press W.",
+                "还没有 Worker。在 /bot-tasks 选择任务，按 W 派发。",
+            )
+        };
+        frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), content);
+        return;
+    }
+    let [list, _, detail] = if content.width >= 56 {
+        Layout::horizontal([
+            Constraint::Percentage(36),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .areas(content)
+    } else {
+        Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(content)
+    };
+    let mut rows = Vec::new();
+    let mut focus = 0;
+    for index in 0..count {
+        let row = if tasks {
+            let task = &state.bot_tasks.tasks[index];
+            ListRow::new(task.title.clone()).description(format!(
+                "{} · Worker × {}",
+                task_label(state, task.state),
+                task.workers.len()
+            ))
+        } else {
+            let worker = &state.bot_workers.workers[index];
+            let pending = if worker.pending_count > 0 { "! " } else { "" };
+            ListRow::new(worker.title.clone()).description(format!(
+                "{pending}{} · #{}",
+                worker_label(state, worker.state),
+                worker.attempt
+            ))
+        };
+        let paint = RowPaint {
+            selected: index == selected,
+            focused: true,
+            hovered: false,
+        };
+        rows.extend(list_row_lines(&row, paint, &theme, list.width.into()));
+        if index == selected {
+            focus = rows.len().saturating_sub(1);
+        }
+    }
+    render_list_focused(frame, list, rows, focus, &theme);
+    let mut lines = if tasks {
         state
             .bot_tasks
-            .error
-            .clone()
-            .or_else(|| state.bot_tasks.notice.clone())
+            .tasks
+            .get(selected)
+            .map(|task| task_detail_lines(state, task, &theme))
     } else {
         state
             .bot_workers
-            .error
-            .clone()
-            .or_else(|| state.bot_workers.notice.clone())
-    };
-    let inner = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(body);
-    frame.render_widget(Paragraph::new(header), inner[0]);
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(40),
-            Constraint::Length(2),
-            Constraint::Percentage(58),
-        ])
-        .split(inner[1]);
-    let list_area = columns[0];
-    let detail_area = columns[2];
-    let list_height = list_area.height.max(1) as usize;
-
-    if tasks {
-        let visible = state.bot_tasks.tasks.len();
-        let selected = state.bot_tasks.selected.min(visible.saturating_sub(1));
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        if visible == 0 {
-            let text = if state.bot_tasks.list_query.is_some() {
-                tr(state, "Loading tasks…", "正在读取任务…")
-            } else {
-                tr(state, "No tasks for this Bot yet.", "该 Bot 暂无业务任务。")
-            };
-            lines.push(Line::from(Span::styled(
-                text,
-                Style::default().fg(theme.text.muted),
-            )));
-        }
-        for (index, task) in state.bot_tasks.tasks.iter().enumerate() {
-            let is_selected = index == selected;
-            let style = if is_selected {
-                Style::default()
-                    .fg(theme.accent.primary)
-                    .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.text.secondary)
-            };
-            lines.push(Line::from(Span::styled(
-                format!(
-                    " {}  [{}]  {}  ({} W)",
-                    task.title,
-                    task_label(state, task.state),
-                    task.id,
-                    task.workers.len()
-                ),
-                style,
-            )));
-        }
-        let offset = selected
-            .saturating_sub(list_height / 2)
-            .min(lines.len().saturating_sub(list_height));
-        frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), list_area);
-        let mut detail_lines = Vec::new();
-        if let Some(task) = state.bot_tasks.tasks.get(selected) {
-            detail_lines.extend(task_detail_lines(state, task, &theme));
-        }
-        if let Some(message) = detail {
-            detail_lines.insert(
-                0,
-                Line::from(Span::styled(
-                    message,
-                    Style::default().fg(theme.status.warning),
-                )),
-            );
-        }
-        frame.render_widget(
-            Paragraph::new(detail_lines).wrap(Wrap { trim: false }),
-            detail_area,
-        );
-    } else {
-        let visible = state.bot_workers.workers.len();
-        let selected = state.bot_workers.selected.min(visible.saturating_sub(1));
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        if visible == 0 {
-            let text = if state.bot_workers.list_query.is_some() {
-                tr(state, "Loading Workers…", "正在读取 Workers…")
-            } else {
-                tr(
-                    state,
-                    "No Workers for this Bot yet.",
-                    "该 Bot 暂无 Worker。",
-                )
-            };
-            lines.push(Line::from(Span::styled(
-                text,
-                Style::default().fg(theme.text.muted),
-            )));
-        }
-        for (index, worker) in state.bot_workers.workers.iter().enumerate() {
-            let is_selected = index == selected;
-            let style = if is_selected {
-                Style::default()
-                    .fg(theme.accent.primary)
-                    .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.text.secondary)
-            };
-            let pending = if worker.pending_count > 0 {
-                format!(" [{}!]", worker.pending_count)
-            } else {
-                String::new()
-            };
-            let control = if worker.controlled_by != "bot" {
-                " [user]"
-            } else {
-                ""
-            };
-            lines.push(Line::from(Span::styled(
-                format!(
-                    " {}  [{}]  {}  a{}{}{}",
-                    worker.title,
-                    worker_label(state, worker.state),
-                    worker.id,
-                    worker.attempt,
-                    pending,
-                    control
-                ),
-                style,
-            )));
-        }
-        let offset = selected
-            .saturating_sub(list_height / 2)
-            .min(lines.len().saturating_sub(list_height));
-        frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), list_area);
-        let mut detail_lines = Vec::new();
-        if let Some(worker) = state.bot_workers.workers.get(selected) {
-            detail_lines.extend(worker_detail_lines(state, worker, &theme));
-        }
-        if let Some(message) = detail {
-            detail_lines.insert(
-                0,
-                Line::from(Span::styled(
-                    message,
-                    Style::default().fg(theme.status.warning),
-                )),
-            );
-        }
-        frame.render_widget(
-            Paragraph::new(detail_lines).wrap(Wrap { trim: false }),
-            detail_area,
+            .workers
+            .get(selected)
+            .map(|worker| worker_detail_lines(state, worker, &theme))
+    }
+    .unwrap_or_default();
+    if let Some(message) = message {
+        lines.insert(
+            0,
+            Line::styled(message.clone(), Style::default().fg(theme.status.warning)),
         );
     }
+    let mut wrapped = Vec::new();
+    for line in lines {
+        let style = line
+            .spans
+            .first()
+            .map_or(line.style, |span| line.style.patch(span.style));
+        wrapped.extend(
+            wrap(&line.to_string(), usize::from(detail.width.max(1)))
+                .into_iter()
+                .map(|row| Line::styled(row, style)),
+        );
+    }
+    state.screen_scroll = state
+        .screen_scroll
+        .min(wrapped.len().saturating_sub(detail.height.into()));
+    render_scrolled(frame, detail, state, wrapped);
 }

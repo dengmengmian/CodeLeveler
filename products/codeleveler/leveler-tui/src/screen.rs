@@ -745,6 +745,10 @@ pub fn slash_usage(name: &'static str) -> &'static str {
         "/output" => "/output [tool <id>]",
         "/export" => "/export [path]",
         "/remember" => "/remember <text>",
+        "/bot" => "/bot <name-or-id>",
+        "/bot-tasks" => "/bot-tasks [name-or-id]",
+        "/bot-workers" => "/bot-workers [name-or-id]",
+        "/bot-automations" => "/bot-automations [name-or-id]",
         _ => name,
     }
 }
@@ -809,11 +813,11 @@ fn slash_copy(name: &str, t: &UiText, brief: bool) -> &'static str {
         "/clean" => s.clean,
         "/trust" => s.trust,
         "/schedules" => s.schedules,
-        "/bots" => "manage persistent Bots and their Runtime sessions",
-        "/bot" => "open a Bot conversation by name or id",
-        "/bot-tasks" => "manage a Bot's persistent business tasks and acceptance",
-        "/bot-workers" => "manage a Bot's persistent Workers and their sessions",
-        "/bot-automations" => "manage a Bot's automation rules, runs and event inbox",
+        "/bots" => s.bots,
+        "/bot" => s.bot,
+        "/bot-tasks" => s.bot_tasks,
+        "/bot-workers" => s.bot_workers,
+        "/bot-automations" => s.bot_automations,
         "/update" | "/upgrade" => s.update,
         "/reload" => s.reload,
         _ => "",
@@ -1466,6 +1470,31 @@ mod ghost_tests {
 
     fn t() -> &'static crate::i18n::UiText {
         Locale::Zh.text()
+    }
+
+    #[test]
+    fn bot_commands_explain_navigation_in_the_selected_language() {
+        for token in [
+            "/bots",
+            "/bot",
+            "/bot-tasks",
+            "/bot-workers",
+            "/bot-automations",
+        ] {
+            for copy in [super::slash_description, super::slash_popup_label] {
+                assert!(
+                    copy(token, t())
+                        .chars()
+                        .any(|ch| ('一'..='龥').contains(&ch)),
+                    "{token}"
+                );
+                assert!(copy(token, Locale::En.text()).contains("Bot"), "{token}");
+            }
+            if token != "/bots" {
+                assert!(super::slash_usage(token).contains("name-or-id"), "{token}");
+            }
+        }
+        assert_eq!(super::slash_usage("/bots"), "/bots");
     }
 
     #[test]

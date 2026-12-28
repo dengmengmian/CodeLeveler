@@ -448,13 +448,178 @@ fn bot_workers_page_shows_workspace_result_and_controls_worker() {
 }
 
 #[test]
-fn slash_bot_workers_without_a_bot_reports_usage() {
+fn no_argument_work_commands_pick_a_bot_without_opening_a_session() {
+    for cmd in ["/bot-workers", "/bot-tasks"] {
+        let mut state = fresh_state();
+        let effects = submit_slash(&mut state, cmd);
+        assert_eq!(state.active_screen, Screen::Bots);
+        assert!(matches!(
+            manage_request(&effects),
+            Some((_, BotRequest::List))
+        ));
+        assert_eq!(state.session_id, SessionId::new("bot-work-page"));
+    }
+}
+
+#[test]
+fn task_worker_drilldown_retains_scope_and_returns_to_the_selected_task() {
     let mut state = fresh_state();
-    let effects = submit_slash(&mut state, "/bot-workers");
-    assert!(effects.is_empty());
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Tasks {
+            tasks: vec![
+                task("other", BotTaskState::Working, 4),
+                task("btask_1", BotTaskState::Working, 3),
+            ],
+        },
+    );
+    press(&mut state, KeyCode::Down);
+    for key in ['w', 'r'] {
+        let (q, req) = manage_request(&press(&mut state, KeyCode::Char(key))).unwrap();
+        assert!(
+            matches!(req, BotRequest::WorkerList {task_id: Some(id), ..} if id.as_str()=="btask_1")
+        );
+        apply_response(&mut state, q, BotResponse::Workers { workers: vec![] });
+        let text = render_text(&mut state, 80, 24);
+        assert!(
+            text.contains("Ship verified report") && text.contains("No Workers"),
+            "{text}"
+        );
+    }
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::BotTasks);
+    assert_eq!(state.bot_tasks.selected, 1);
+    press(&mut state, KeyCode::Esc);
     assert_eq!(state.active_screen, Screen::Conversation);
-    let notice = state.notification.expect("usage notification");
-    assert!(notice.message.contains("Usage"), "{}", notice.message);
+}
+
+#[test]
+fn pending_session_and_enter_destination_match_on_a_short_screen() {
+    use leveler_client_protocol::bot::{
+        BotInteractionKind, BotInteractionState, BotInteractionView,
+    };
+    for kind in [
+        BotInteractionKind::Approval,
+        BotInteractionKind::Clarification,
+    ] {
+        let mut state = fresh_state();
+        state.locale = leveler_tui::Locale::Zh;
+        let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+        let mut row = task("btask_1", BotTaskState::NeedsUser, 3);
+        row.execution_session_id = Some(SessionId::new("owner-session"));
+        row.description = "长文".repeat(120);
+        row.title = "长标题".repeat(180);
+        for (name, status) in [
+            ("expired", BotInteractionState::Invalidated),
+            ("live", BotInteractionState::Pending),
+        ] {
+            row.pending.push(BotInteractionView {
+                interaction_id: name.into(),
+                bot_id: row.bot_id.clone(),
+                session_id: SessionId::new(format!("{name}-session")),
+                kind,
+                request_id: name.into(),
+                tool: None,
+                summary: "确认要写入的文件".into(),
+                state: status,
+                created_at: String::new(),
+                updated_at: String::new(),
+                resolved_at: None,
+            });
+        }
+        apply_response(&mut state, q, BotResponse::Tasks { tasks: vec![row] });
+        let text = render_text(&mut state, 80, 24);
+        let label = if kind == BotInteractionKind::Approval {
+            "审批"
+        } else {
+            "澄清"
+        };
+        for value in [label, "live-session", "确认要写入的文件", "owner-session"] {
+            assert!(text.contains(value), "{text}");
+        }
+        let effects = press(&mut state, KeyCode::Enter);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Send(ClientCommand::OpenSessionFor {session_id,..})] if session_id.as_str()=="live-session")
+        );
+    }
+}
+
+#[test]
+fn worker_verification_is_separate_from_execution_and_project_delivery() {
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-workers bot_alpha")).unwrap();
+    let mut row = worker(BotWorkerState::Completed, "bot");
+    let result = row.result.as_mut().unwrap();
+    result.verification =
+        Some(serde_json::json!({"status":"reported","records":[{"command":"test","exit_code":1}]}));
+    row.brief = format!("{}END-of-brief", "详细说明".repeat(180));
+    apply_response(&mut state, q, BotResponse::Workers { workers: vec![row] });
+    let text = render_text(&mut state, 80, 24);
+    for value in [
+        "Finished",
+        "Reported only",
+        "exit 1",
+        "Isolated",
+        "report.md",
+        "worker-session-1",
+    ] {
+        assert!(text.contains(value), "{text}");
+    }
+    for _ in 0..20 {
+        press(&mut state, KeyCode::PageDown);
+    }
+    let bottom = render_text(&mut state, 80, 24);
+    assert!(bottom.contains("END-of-brief"), "{bottom}");
+    press(&mut state, KeyCode::Home);
+    state.bot_workers.workers[0].attempt += 1;
+    let text = render_text(&mut state, 80, 24);
+    assert!(
+        !text.contains("report.md written") && !text.contains("Reported only"),
+        "{text}"
+    );
+}
+
+#[test]
+fn done_alone_does_not_prove_a_main_project_delivery() {
+    use leveler_client_protocol::bot_work::{BotTaskCompletionView, BotTaskEvidenceView};
+    let mut state = fresh_state();
+    state.locale = leveler_tui::Locale::Zh;
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    let mut row = task("btask_1", BotTaskState::Done, 4);
+    row.completion = Some(BotTaskCompletionView {
+        completed_by: "user".into(),
+        completed_at: String::new(),
+        user_acceptance: true,
+        checks: vec![],
+        evidence: vec![BotTaskEvidenceView {
+            kind: "file".into(),
+            worker_id: Some(BotWorkerId::new("bworker_1")),
+            path: Some("report.md".into()),
+            sha256: None,
+            size_bytes: Some(8),
+            verified: true,
+            detail: "result".into(),
+        }],
+    });
+    apply_response(&mut state, q, BotResponse::Tasks { tasks: vec![row] });
+    let text = render_text(&mut state, 80, 24);
+    for value in ["已完成", "人工验收", "主项目暂无已确认文件"] {
+        assert!(text.contains(value), "{text}");
+    }
+    let file = &mut state.bot_tasks.tasks[0]
+        .completion
+        .as_mut()
+        .unwrap()
+        .evidence[0];
+    file.kind = "workspace_file".into();
+    file.worker_id = None;
+    let text = render_text(&mut state, 80, 24);
+    assert!(
+        text.contains("主项目已核验") && text.contains("report.md"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -629,4 +794,151 @@ fn refresh_cannot_retarget_a_pending_worker_cancellation() {
     assert!(
         matches!(request,BotRequest::WorkerCancel {worker_id,..} if worker_id.as_str()=="bworker_1")
     );
+}
+
+#[test]
+fn long_dispatch_still_shows_focus_and_review_preserves_scope() {
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Tasks {
+            tasks: vec![task("btask_1", BotTaskState::Working, 3)],
+        },
+    );
+    press(&mut state, KeyCode::Char('W'));
+    type_text(&mut state, "Review");
+    press(&mut state, KeyCode::Tab);
+    let brief = "Read the following carefully. ".repeat(120) + "end-of-input";
+    reduce(&mut state, Action::Paste(brief.clone()));
+    let text = render_text(&mut state, 80, 24);
+    assert!(text.contains("end-of-input▏"), "{text}");
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Tab);
+    let text = render_text(&mut state, 80, 24);
+    assert!(text.contains("yes▏"), "{text}");
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    let text = render_text(&mut state, 80, 24);
+    for value in ["Confirm dispatch", "Read-only", "worktree", "bot_alpha"] {
+        assert!(text.contains(value), "{text}");
+    }
+    assert!(reduce(&mut state, Action::Paste("y\n".into())).is_empty());
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+    let (_, req) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    let BotRequest::WorkerCreate { create, .. } = req else {
+        panic!()
+    };
+    assert!(create.read_only);
+    assert_eq!(create.brief, brief);
+}
+
+#[test]
+fn continuing_a_worker_shows_the_end_of_pasted_text_and_keeps_newlines() {
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-workers bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Workers {
+            workers: vec![worker(BotWorkerState::Completed, "bot")],
+        },
+    );
+    press(&mut state, KeyCode::Char('m'));
+    let text = "Review this first\n".repeat(240) + "final line";
+    assert!(reduce(&mut state, Action::Paste(text.clone())).is_empty());
+    let screen = render_text(&mut state, 80, 24);
+    assert!(screen.contains("final line▌"), "{screen}");
+    let (_, req) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    assert!(matches!(req,BotRequest::WorkerContinue{content,..} if content==text));
+}
+
+#[test]
+fn current_bot_skips_picker_and_names_the_owner() {
+    for cmd in ["/bot-workers", "/bot-tasks"] {
+        let mut state = fresh_state();
+        state.session_identity = Some(leveler_client_protocol::UiSessionIdentity {
+            kind: "bot".into(),
+            id: "bot_alpha".into(),
+            name: "Report writer".into(),
+            worker_id: None,
+            worker_title: None,
+        });
+        let (_, req) = manage_request(&submit_slash(&mut state, cmd)).unwrap();
+        assert!(
+            matches!(req,BotRequest::WorkerList{bot_ref,..}|BotRequest::TaskList{bot_ref,..} if bot_ref=="bot_alpha")
+        );
+        let screen = render_text(&mut state, 80, 24);
+        assert!(screen.contains("Report writer"), "{screen}");
+        press(&mut state, KeyCode::Esc);
+        assert_eq!(state.active_screen, Screen::Conversation);
+    }
+}
+
+#[test]
+fn task_and_worker_confirmations_only_accept_deliberate_yes() {
+    for (cmd, key) in [
+        ("/bot-tasks bot_alpha", 'c'),
+        ("/bot-workers bot_alpha", 'c'),
+        ("/bot-workers bot_alpha", 'x'),
+    ] {
+        let mut state = fresh_state();
+        let (q, _) = manage_request(&submit_slash(&mut state, cmd)).unwrap();
+        let response = if state.active_screen == Screen::BotTasks {
+            BotResponse::Tasks {
+                tasks: vec![task("btask_1", BotTaskState::Working, 3)],
+            }
+        } else {
+            BotResponse::Workers {
+                workers: vec![worker(
+                    if key == 'x' {
+                        BotWorkerState::Completed
+                    } else {
+                        BotWorkerState::Running
+                    },
+                    "bot",
+                )],
+            }
+        };
+        apply_response(&mut state, q, response);
+        assert!(press(&mut state, KeyCode::Char(key)).is_empty());
+        assert!(reduce(&mut state, Action::Paste("y\n".into())).is_empty());
+        assert!(press(&mut state, KeyCode::Enter).is_empty());
+        assert!(manage_request(&press(&mut state, KeyCode::Char('y'))).is_some());
+    }
+}
+
+#[test]
+fn late_start_reply_does_not_move_the_parent_of_an_open_worker_list() {
+    let mut state = fresh_state();
+    let (q, _) = manage_request(&submit_slash(&mut state, "/bot-tasks bot_alpha")).unwrap();
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Tasks {
+            tasks: vec![
+                task("a", BotTaskState::Planned, 1),
+                task("b", BotTaskState::Working, 3),
+            ],
+        },
+    );
+    let (start, _) = manage_request(&press(&mut state, KeyCode::Char('s'))).unwrap();
+    press(&mut state, KeyCode::Down);
+    let (_, list) = manage_request(&press(&mut state, KeyCode::Char('w'))).unwrap();
+    assert!(matches!(list,BotRequest::WorkerList{task_id:Some(id),..} if id.as_str()=="b"));
+    apply_response(
+        &mut state,
+        start,
+        BotResponse::Task {
+            task: Box::new(task("a", BotTaskState::Working, 2)),
+        },
+    );
+    press(&mut state, KeyCode::Esc);
+    assert_eq!(state.active_screen, Screen::BotTasks);
+    assert_eq!(
+        state.bot_tasks.tasks[state.bot_tasks.selected].id.as_str(),
+        "b"
+    );
+    assert_eq!(state.bot_tasks.tasks[0].version, 2);
 }

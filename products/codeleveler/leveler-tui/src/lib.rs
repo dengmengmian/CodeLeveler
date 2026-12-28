@@ -113,7 +113,7 @@ pub use action::{CleanHost, UrlOpener};
 pub use exit::ClientExitScope;
 pub use i18n::Locale;
 pub use observability::LIVE_REFRESH_INTERVAL;
-pub use run::{TuiError, TuiExit, run};
+pub use run::{TuiError, TuiExit, run, run_with_bot_tools};
 pub use state::Boot;
 pub use theme::{Theme, ThemeId, preview_theme};
 pub use theme_config::{load_theme_id, save_theme_id};

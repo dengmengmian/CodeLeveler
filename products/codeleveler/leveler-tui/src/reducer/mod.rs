@@ -145,6 +145,23 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             search.selected = 0;
             return Vec::new();
         }
+        // Bot forms own pasted text, never a string of shortcut keys or an
+        // attachment for the conversation behind the form.
+        match state.active_screen {
+            Screen::Bots => {
+                crate::bots::insert_text(state, text);
+                return Vec::new();
+            }
+            Screen::BotTasks | Screen::BotWorkers => {
+                crate::bot_work::insert_text(state, text);
+                return Vec::new();
+            }
+            Screen::BotAutomations => {
+                crate::bot_automation::insert_text(state, text);
+                return Vec::new();
+            }
+            _ => {}
+        }
         if state.active_screen == Screen::Memory && crate::mindspace::insert_text(state, text) {
             return Vec::new();
         }
@@ -2848,6 +2865,14 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         && (matches!(key.code, KeyCode::BackTab)
             || (matches!(key.code, KeyCode::Tab) && key.modifiers.contains(KeyModifiers::SHIFT)))
     {
+        // An active Bot form must not change the conversation permission.
+        if matches!(
+            state.active_screen,
+            Screen::Bots | Screen::BotTasks | Screen::BotWorkers | Screen::BotAutomations
+        ) && !crate::workspace::nav_free(state)
+        {
+            return handle_screen_key(state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        }
         return cycle_permission_profile(state);
     }
 
