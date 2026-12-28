@@ -99,26 +99,31 @@ async fn group_replay_and_home_isolation() {
     conflict["name"] = json!("Other");
     assert_eq!(query(&client, conflict).await["code"], "conflict");
     let group = &result["group"]["id"];
-    let open = |member: &Value| json!({"type":"group_open","group_id":group,"member":member});
+    let placement = json!({"kind":"project","path":workspace.path()});
+    let open = |member: &Value| json!({"type":"group_open","group_id":group,"member":member,"placement":placement});
     assert_eq!(query(&client, open(&ids[2])).await["type"], "error");
     let first = query(&client, open(&ids[0])).await;
     assert_eq!(first["type"], "group", "{first}");
     assert_eq!(query(&client, open(&ids[0])).await, first);
     let session = &first["group"]["sessions"][ids[0].as_str().unwrap()];
     assert!(session.is_string(), "{first}");
-    let home = query(&client, json!({"type":"open_chat","bot_ref":ids[0]})).await;
-    assert_eq!(home["type"], "chat", "{home}");
-    assert_ne!(&home["session_id"], session);
+    let home_chat = query(
+        &client,
+        json!({"type":"open_chat","bot_ref":ids[0],"placement":placement}),
+    )
+    .await;
+    assert_eq!(home_chat["type"], "chat", "{home_chat}");
+    assert_ne!(&home_chat["session_id"], session);
     let second=query(&client,json!({"type":"group_create","name":"Another","members":&ids[..2],"request_id":CommandId::generate()})).await;
     let second = query(
         &client,
-        json!({"type":"group_open","group_id":second["group"]["id"],"member":ids[0]}),
+        json!({"type":"group_open","group_id":second["group"]["id"],"member":ids[0],"placement":placement}),
     )
     .await;
     assert_eq!(second["type"], "group");
     let second_session = &second["group"]["sessions"][ids[0].as_str().unwrap()];
     assert_ne!(session, second_session);
-    assert_ne!(&home["session_id"], second_session);
+    assert_ne!(&home_chat["session_id"], second_session);
     let other = Arc::new(InProcessRuntimeClient::new_with_options(
         Arc::new(Application::assemble(layout).unwrap()),
         model,
@@ -168,13 +173,17 @@ async fn group_replay_and_home_isolation() {
     assert_eq!(closed["group"]["dissolved"], true);
     assert_eq!(query(&client, open(&ids[0])).await["code"], "not_found");
     assert_eq!(
-        query(&client, json!({"type":"open_chat","bot_ref":ids[0]})).await["session_id"],
-        home["session_id"]
+        query(
+            &client,
+            json!({"type":"open_chat","bot_ref":ids[0],"placement":placement})
+        )
+        .await["session_id"],
+        home_chat["session_id"]
     );
     let foreign = Layout::from_parts(
         other_workspace.path().to_owned(),
-        other_workspace.path().join("configs"),
-        other_workspace.path().join("other-state"),
+        home.path().join("configs"),
+        home.path().join("other-state"),
     );
     let foreign = Arc::new(InProcessRuntimeClient::new_with_options(
         Arc::new(Application::assemble(foreign).unwrap()),
@@ -183,16 +192,19 @@ async fn group_replay_and_home_isolation() {
         false,
         true,
     ));
+    let foreign_groups = query(&foreign, json!({"type":"group_list"})).await;
+    assert_eq!(foreign_groups["groups"].as_array().unwrap().len(), 1);
+    let foreign_get = query(
+        &foreign,
+        json!({"type":"group_get","group_id":second["group"]["id"]}),
+    )
+    .await;
+    assert_eq!(foreign_get["type"], "group");
+    assert_eq!(foreign_get["group"]["id"], second["group"]["id"]);
+    // A global Group can be opened on each project Host; the Host whose
+    // workspace is not the requested placement refuses to guess.
     assert_eq!(
-        query(&foreign, json!({"type":"group_list"})).await["groups"],
-        json!([])
-    );
-    assert_eq!(
-        query(
-            &foreign,
-            json!({"type":"group_get","group_id":second["group"]["id"]})
-        )
-        .await["type"],
-        "error"
+        query(&foreign, json!({"type":"group_open","group_id":second["group"]["id"],"member":ids[0],"placement":placement})).await["code"],
+        "wrong_workspace"
     );
 }

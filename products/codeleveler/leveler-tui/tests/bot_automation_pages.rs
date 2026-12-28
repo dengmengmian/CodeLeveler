@@ -121,6 +121,9 @@ fn rule(id: &str, name: &str, trigger: BotAutomationTrigger, state: &str) -> Bot
     BotAutomationView {
         id: BotAutomationId::new(id),
         bot_id: BotId::new("bot_alpha"),
+        target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+            path: "/tmp/workspace-a".into(),
+        },
         name: name.into(),
         description: "Keeps the workspace healthy".into(),
         trigger_text: if schedule {
@@ -161,9 +164,13 @@ fn run(
         id: BotAutomationRunId::new(id),
         bot_id: BotId::new("bot_alpha"),
         automation_id: BotAutomationId::new(automation),
+        target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+            path: "/tmp/workspace-a".into(),
+        },
         automation_name: "Waiting review".into(),
         task_id: Some(BotTaskId::new("btask_1")),
         session_id: Some(SessionId::new("sess-run")),
+        session_source: None,
         state,
         source: BotAutomationSource::Manual,
         trigger_detail: Some("manual".into()),
@@ -517,7 +524,7 @@ fn listed_bot() -> BotView {
         lifecycle: BotLifecycle::Active,
         config: BotConfig {
             model: None,
-            workspace: "/tmp/workspace-a".into(),
+            default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
             allowed_tools: vec!["read".into()],
             allowed_skills: Vec::new(),
@@ -1100,6 +1107,10 @@ fn inbox_rechecks_the_exact_rule_and_never_grants_on_navigation() {
             group_id: None,
             member_id: None,
             session_id: None,
+            workspace: None,
+            workspace_kind: None,
+            source_id: None,
+            conversation_id: None,
             automation_id: Some("target".into()),
         }]);
         let (q, _) = manage_request(&submit_slash(&mut state, "/bots")).unwrap();

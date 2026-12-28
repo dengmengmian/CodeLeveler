@@ -160,6 +160,7 @@ fn workspace_key(workspace: &Path) -> String {
 
 async fn create_bot(
     client: &Arc<InProcessRuntimeClient>,
+    workspace: &Path,
     name: &str,
     allowed_tools: Vec<&str>,
     allowed_mcp: Vec<&str>,
@@ -176,7 +177,7 @@ async fn create_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
                     allowed_tools: Some(allowed_tools.into_iter().map(str::to_owned).collect()),
                     allowed_skills: Some(Vec::new()),
@@ -198,6 +199,7 @@ async fn open_chat(client: &Arc<InProcessRuntimeClient>, bot: &str) -> SessionId
             session_id: None,
             new_session: false,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -360,6 +362,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 
     let capability_bot = create_bot(
         &client,
+        workspace.path(),
         "Capability Limited",
         vec!["read"],
         Vec::new(),
@@ -369,6 +372,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     .await;
     let denied_mcp_bot = create_bot(
         &client,
+        workspace.path(),
         "MCP Denied",
         vec!["read"],
         Vec::new(),
@@ -378,6 +382,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     .await;
     let allowed_mcp_bot = create_bot(
         &client,
+        workspace.path(),
         "MCP Allowed",
         vec!["read"],
         vec!["echo"],
@@ -387,6 +392,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     .await;
     let shell_bot = create_bot(
         &client,
+        workspace.path(),
         "Scoped Full Access",
         vec!["read", "command"],
         Vec::new(),
@@ -505,12 +511,13 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "the shell denial is an OS-level failure, not a silent success: {}",
         bodies[10]
     );
-    worker_mcp_stays_within_creation_scope(&client, &server).await;
+    worker_mcp_stays_within_creation_scope(&client, &server, workspace.path()).await;
 }
 
 async fn worker_mcp_stays_within_creation_scope(
     client: &Arc<InProcessRuntimeClient>,
     server: &MockServer,
+    workspace: &Path,
 ) {
     use leveler_client_protocol::bot::BotUpdate;
     use leveler_client_protocol::bot_work::{BotTaskCreate, BotWorkerCreate, BotWorkerState};
@@ -518,6 +525,7 @@ async fn worker_mcp_stays_within_creation_scope(
     client.install_bot_orchestration();
     let bot = create_bot(
         client,
+        workspace,
         "MCP Worker",
         vec!["read"],
         vec!["echo"],
@@ -535,7 +543,7 @@ async fn worker_mcp_stays_within_creation_scope(
                 title: "Inspect tools".into(),
                 description: String::new(),
                 acceptance: vec![],
-                workspace: None,
+                workspace: Some(workspace.display().to_string()),
                 session_id: None,
             },
         },
@@ -610,6 +618,7 @@ async fn worker_mcp_stays_within_creation_scope(
                     name: bot.name,
                     description: bot.description,
                     config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )

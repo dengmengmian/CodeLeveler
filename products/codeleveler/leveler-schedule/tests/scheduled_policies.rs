@@ -32,7 +32,7 @@ async fn definition(
     store
         .create_definition(NewScheduleDefinition {
             name: "policy".into(),
-            workspace: workspace.to_path_buf(),
+            workspace: Some(workspace.to_path_buf()),
             action: ScheduleAction::Agent {
                 goal: "summarize".into(),
             },

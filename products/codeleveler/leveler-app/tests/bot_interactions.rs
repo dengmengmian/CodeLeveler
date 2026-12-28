@@ -97,6 +97,7 @@ async fn open_chat(
             session_id: None,
             new_session: false,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -271,7 +272,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Exercises human approvals".into(),
                     soul: Some("# Interaction SOUL\n".into()),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                     allowed_tools: Some(vec!["command".into()]),
                     allowed_skills: Some(Vec::new()),

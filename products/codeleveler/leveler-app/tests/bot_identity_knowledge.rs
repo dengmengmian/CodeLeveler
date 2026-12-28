@@ -230,7 +230,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                         "# Contributor SOUL\n\nRecord only verified project facts.\n".into(),
                     ),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                     allowed_tools: None,
                     allowed_skills: Some(Vec::new()),
@@ -252,7 +252,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Reads shared project knowledge".into(),
                     soul: Some("# Reader SOUL\n\nUse only shared project facts.\n".into()),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                     allowed_tools: Some(vec!["read".into()]),
                     allowed_skills: Some(Vec::new()),
@@ -277,7 +277,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                             .into(),
                     ),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     // Full is explicit authority for the session; the Bot's
                     // workspace and knowledge boundaries must still hold.
                     permission_mode: Some(PermissionProfile::FullAccess),
@@ -407,6 +407,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -421,6 +422,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -435,6 +437,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: None,
+            placement: Default::default(),
         },
     )
     .await
@@ -647,7 +650,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Concurrent contributor".into(),
                     soul: Some("# Second Contributor SOUL\n".into()),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                     allowed_tools: Some(vec!["read".into()]),
                     allowed_skills: Some(Vec::new()),

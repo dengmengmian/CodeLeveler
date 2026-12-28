@@ -120,7 +120,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                         "# Maintainer\n\nAudit architecture and propose minimal changes.\n".into(),
                     ),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                     allowed_tools: None,
                     allowed_skills: None,
@@ -163,7 +163,9 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
     assert!(
         created_a
             .config
-            .workspace
+            .default_workspace
+            .as_deref()
+            .unwrap()
             .ends_with(workspace.path().file_name().unwrap().to_str().unwrap())
     );
     assert!(
@@ -192,7 +194,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     description: "Maintains MuxLayer".into(),
                     soul: Some("# MuxLayer Maintainer\n\nOwn the MuxLayer surface.\n".into()),
                     model: None,
-                    workspace: Some(other_workspace.path().display().to_string()),
+                    default_workspace: Some(other_workspace.path().display().to_string()),
                     permission_mode: Some(PermissionProfile::Assisted),
                     allowed_tools: Some(vec!["read".into(), "command".into()]),
                     allowed_skills: Some(vec!["release-notes".into()]),
@@ -230,6 +232,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     name: "CodeLeveler Core Maintainer".into(),
                     description: created_a.description.clone(),
                     config: created_a.config.clone(),
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -248,6 +251,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     name: "Stale".into(),
                     description: String::new(),
                     config: created_a.config.clone(),
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -318,6 +322,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
             session_id: None,
             new_session: true,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -368,6 +373,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
             session_id: None,
             new_session: false,
             request_id: Some(first_request.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -392,6 +398,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
             session_id: None,
             new_session: false,
             request_id: Some(first_request),
+            placement: Default::default(),
         },
     )
     .await;
@@ -410,6 +417,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
             session_id: None,
             new_session: true,
             request_id: None,
+            placement: Default::default(),
         },
     )
     .await;
@@ -470,6 +478,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     session_id: Some(ordinary.clone()),
                     new_session: false,
                     request_id: None,
+                    placement: Default::default(),
                 },
             )
             .await,
@@ -506,6 +515,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                 session_id: None,
                 new_session: true,
                 request_id: None,
+                placement: Default::default(),
             },
         )
         .await,
@@ -530,6 +540,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                 session_id: Some(home_session.clone()),
                 new_session: false,
                 request_id: None,
+                placement: Default::default(),
             },
         )
         .await,
@@ -580,9 +591,14 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
     let bot_path = home.path().join("bots").join("bots.db");
     let conn = rusqlite::Connection::open(&bot_path).unwrap();
     conn.execute(
-        "INSERT INTO bot_interactions(interaction_id, bot_id, session_id, kind, request_id, tool, summary, state, created_at, updated_at) \
-         VALUES ('int_test_1', ?1, ?2, 'approval', 'appr_test_1', 'command', 'Run a risky command', 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-        rusqlite::params![created_a.id.as_str(), home_session.as_str()],
+        "INSERT INTO bot_interactions(interaction_id, bot_id, session_id, workspace_key, workspace_kind, source_id, kind, request_id, tool, summary, state, created_at, updated_at) \
+         VALUES ('int_test_1', ?1, ?2, ?3, 'project', ?4, 'approval', 'appr_test_1', 'command', 'Run a risky command', 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        rusqlite::params![
+            created_a.id.as_str(),
+            home_session.as_str(),
+            layout.database_path().parent().map(|p| p.to_string_lossy().into_owned()),
+            layout.database_path().display().to_string(),
+        ],
     )
     .unwrap();
     let view = expect_bot(
@@ -603,7 +619,13 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         panic!("list");
     };
     let foreign = bots.iter().find(|b| b.id == created_b.id).unwrap();
-    assert!(foreign.attention.is_none() && foreign.pending.is_empty());
+    assert!(
+        foreign
+            .attention
+            .as_ref()
+            .is_some_and(|items| items.is_empty())
+            && foreign.pending.is_empty()
+    );
     let local = bots.iter().find(|b| b.id == created_a.id).unwrap();
     assert!(local.attention.as_ref().unwrap().is_empty());
     // A query can race the registration or settlement of a waiter. It must
@@ -771,5 +793,8 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
     assert_eq!(persisted.name, "MuxLayer Maintainer");
     assert_eq!(persisted.soul, created_b.soul);
     assert_eq!(persisted.config_version, created_b.config_version);
-    assert_eq!(persisted.config.workspace, created_b.config.workspace);
+    assert_eq!(
+        persisted.config.default_workspace,
+        created_b.config.default_workspace
+    );
 }

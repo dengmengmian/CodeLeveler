@@ -59,7 +59,7 @@ fn bot_view(
         lifecycle,
         config: BotConfig {
             model: None,
-            workspace: "/tmp/workspace-a".into(),
+            default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
             allowed_tools: vec!["read".into(), "command".into()],
             allowed_skills: vec![],
@@ -76,6 +76,9 @@ fn bot_view(
         runtime_state: runtime,
         sessions: vec![BotSessionView {
             session_id: SessionId::new("bot-session-1"),
+            workspace: Some("/tmp/workspace-a".into()),
+            workspace_kind: leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            source_id: "test-source".into(),
             title: Some("Alpha chat".into()),
             goal: "interactive session".into(),
             status: "running".into(),
@@ -100,6 +103,10 @@ fn bot_view(
                 group_id: None,
                 member_id: None,
                 session_id: Some(SessionId::new("bot-session-1")),
+                workspace: Some("/tmp/workspace-a".into()),
+                workspace_kind: Some(leveler_client_protocol::bot::BotWorkspaceKind::Project),
+                source_id: Some("test-source".into()),
+                conversation_id: None,
                 automation_id: None,
             }]
         }),
@@ -107,6 +114,9 @@ fn bot_view(
             interaction_id: "int_1".into(),
             bot_id: BotId::new(id),
             session_id: SessionId::new("bot-session-1"),
+            workspace: Some("/tmp/workspace-a".into()),
+            workspace_kind: leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            source_id: "test-source".into(),
             kind: BotInteractionKind::Approval,
             request_id: "appr_1".into(),
             tool: Some("command".into()),
@@ -205,7 +215,10 @@ fn bots_page_paints_real_runtime_state_pending_and_workspace_access() {
     press(&mut state, KeyCode::Down);
     assert_eq!(state.bots.selected, 1);
     let beta_text = render_text(&mut state, 100, 30);
-    assert!(beta_text.contains("当前 Runtime 不服务"), "{beta_text}");
+    assert!(
+        beta_text.contains("默认项目仅用于新会话预选"),
+        "{beta_text}"
+    );
 
     // A click selects the painted row, and narrow frames still render it.
     let mut second = fresh_state();
@@ -260,13 +273,13 @@ fn slash_bot_reports_ambiguous_names_with_candidates_and_never_picks_one() {
                     id: BotId::new("bot_one"),
                     name: "Shared Name".into(),
                     lifecycle: BotLifecycle::Active,
-                    workspace: "/w1".into(),
+                    default_workspace: Some("/w1".into()),
                 },
                 leveler_client_protocol::bot::BotCandidate {
                     id: BotId::new("bot_two"),
                     name: "Shared Name".into(),
                     lifecycle: BotLifecycle::Paused,
-                    workspace: "/w2".into(),
+                    default_workspace: Some("/w2".into()),
                 },
             ],
         },
@@ -672,6 +685,7 @@ fn mixed_group(state: &mut AppState) -> leveler_client_protocol::bot::BotGroup {
         name: "Release".into(),
         members: vec![BotId::new("alpha"), BotId::new("beta")],
         sessions: Default::default(),
+        conversations: Vec::new(),
         version: 4,
         roles: Default::default(),
         mode: Default::default(),
@@ -731,7 +745,7 @@ fn mixed_row_opens_only_selected_recipient_and_never_falls_back_to_private_chat(
             .find_map(|e| match e {
                 Effect::Send(ClientCommand::ManageBots {
                     query_id, request, ..
-                }) if matches!(request.as_ref(),BotRequest::GroupOpen{group_id,member}
+                }) if matches!(request.as_ref(),BotRequest::GroupOpen{group_id,member,..}
                 if group_id=="g1"&&member.as_str()=="beta") =>
                 {
                     Some(query_id.clone())
@@ -1015,7 +1029,7 @@ fn minimal_create_defaults_are_owned_by_the_host_and_do_not_double_submit() {
     let effects = press(&mut s, KeyCode::Enter);
     assert!(effects.iter().any(|e|matches!(e, Effect::Send(ClientCommand::ManageBots{request,..})
         if matches!(request.as_ref(), BotRequest::Create{create,..}
-            if create.name=="通用助手" && create.description.is_empty() && create.workspace.is_none() && create.allowed_tools.is_none() && create.soul.is_none()))));
+            if create.name=="通用助手" && create.description.is_empty() && create.default_workspace.is_none() && create.allowed_tools.is_none() && create.soul.is_none()))));
     press(&mut s, KeyCode::Esc);
     assert!(press(&mut s, KeyCode::Enter).is_empty());
 }
@@ -1125,10 +1139,7 @@ fn narrow_create_keeps_workspace_tail_and_editor_caret_in_view() {
     );
     press(&mut s, KeyCode::Left);
     let text = render_text(&mut s, 46, 15);
-    assert!(
-        text.contains("workspace-a") && text.contains("检▏查"),
-        "{text}"
-    );
+    assert!(text.contains("无项目") && text.contains("检▏查"), "{text}");
 }
 
 #[test]
@@ -1502,7 +1513,7 @@ fn inbox_retains_the_selected_key_and_ignores_an_unavailable_projection() {
     press(&mut s, KeyCode::Char('I'));
     let text = render_text(&mut s, 80, 22);
     assert!(
-        text.contains("待我处理 2") && !text.contains("Other"),
+        text.contains("待我处理 3") && text.contains("Other"),
         "{text}"
     );
     press(&mut s, KeyCode::Down);

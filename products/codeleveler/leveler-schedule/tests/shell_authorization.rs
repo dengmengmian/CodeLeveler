@@ -51,7 +51,7 @@ async fn fixture(
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "shell authorization".into(),
-            workspace,
+            workspace: Some(workspace),
             action: ScheduleAction::Shell {
                 command: "printf scheduled".into(),
             },

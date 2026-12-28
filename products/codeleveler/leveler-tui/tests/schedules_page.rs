@@ -51,6 +51,7 @@ fn view(id: &str) -> ScheduleView {
             command: "echo hi".into(),
         },
         workspace: "/tmp/work".into(),
+        projectless: false,
         trigger: ScheduleTriggerWire::Daily {
             time: "09:00".into(),
             timezone: Some("Asia/Shanghai".into()),

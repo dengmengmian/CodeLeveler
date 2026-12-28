@@ -1,14 +1,13 @@
-//! Multi-workspace Bot routing and lifecycle: a Bot belongs to the workspace
-//! it names; another runtime can list it but cannot mutate or execute it, and
-//! moving a Bot with existing session history is refused rather than silently
-//! detaching that history.
+//! Global Bot identity with optional default project, per-session execution
+//! contexts, global management and cross-store delete safety.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
-    BotCreate, BotLifecycle, BotRequest, BotResponse, BotUpdate, WORKSPACE_CHANNEL,
+    BotCreate, BotDefaultWorkspaceChange, BotLifecycle, BotRequest, BotResponse,
+    BotSessionPlacement, BotUpdate, BotWorkspaceKind, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
@@ -56,8 +55,17 @@ fn expect_error(response: BotResponse) -> (String, String) {
     }
 }
 
+fn expect_chat(response: BotResponse) -> (SessionId, leveler_client_protocol::bot::BotView) {
+    match response {
+        BotResponse::Chat {
+            session_id, bot, ..
+        } => (session_id, *bot),
+        other => panic!("expected Chat, got {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn bot_workspace_ownership_routes_mutations_and_protects_session_history() {
+async fn bot_identity_is_global_with_optional_default_project_and_isolated_sessions() {
     let home = tempfile::tempdir().unwrap();
     let ws_a = tempfile::tempdir().unwrap();
     let ws_b = tempfile::tempdir().unwrap();
@@ -98,18 +106,16 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 "#,
     )
     .unwrap();
-    let layout_a = Layout::from_parts(
-        ws_a.path().to_path_buf(),
-        home.path().join("configs"),
-        home.path().join("state-a"),
-    );
-    let layout_b = Layout::from_parts(
-        ws_b.path().to_path_buf(),
-        home.path().join("configs"),
-        home.path().join("state-b"),
+    let config_dir = Some(home.path().join("configs"));
+    let layout_a = Layout::resolve(ws_a.path().to_path_buf(), config_dir.clone());
+    let layout_b = Layout::resolve(ws_b.path().to_path_buf(), config_dir.clone());
+    let layout_none = Layout::no_workspace(
+        leveler_core::LevelerHome::resolve(leveler_core::environment()),
+        config_dir,
     );
     let app_a = Arc::new(Application::assemble(layout_a).unwrap());
-    let app_b = Arc::new(Application::assemble(layout_b).unwrap());
+    let app_b = Arc::new(Application::assemble(layout_b.clone()).unwrap());
+    let app_none = Arc::new(Application::assemble(layout_none).unwrap());
     let model = ModelRef::parse("mock/m").unwrap();
     let client_a = Arc::new(InProcessRuntimeClient::new(
         app_a.clone(),
@@ -123,7 +129,15 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         leveler_execution::PermissionProfile::Assisted,
         false,
     ));
+    let client_none = Arc::new(InProcessRuntimeClient::new(
+        app_none.clone(),
+        model,
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
 
+    // Creation on B with an explicit default project; global identity has no
+    // single-project ownership beyond that convenience default.
     let bot_b = expect_bot(
         ask_bots(
             &client_b,
@@ -131,12 +145,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 request_id: Some(CommandId::generate()),
                 create: BotCreate {
                     name: "Workspace B Bot".into(),
-                    description: "Belongs to B".into(),
+                    description: "Global identity".into(),
                     soul: Some("# B SOUL\n".into()),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(ws_b.path().display().to_string()),
                     permission_mode: None,
-                    allowed_tools: Some(vec!["read".into()]),
+                    allowed_tools: Some(Vec::new()),
                     allowed_skills: Some(Vec::new()),
                     allowed_mcp: Some(Vec::new()),
                     knowledge_read: Some(Vec::new()),
@@ -148,11 +162,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     );
     assert!(bot_b.accessible_here);
     assert_eq!(
-        dunce::canonicalize(&bot_b.config.workspace).unwrap(),
+        dunce::canonicalize(bot_b.config.default_workspace.as_deref().unwrap()).unwrap(),
         dunce::canonicalize(ws_b.path()).unwrap()
     );
 
-    // The other runtime can list the Bot but not mutate or run it.
+    // Another runtime lists and manages the same global Bot, with no sessions
+    // from other stores attached to the local execution host.
     let listed = match ask_bots(&client_a, BotRequest::List).await {
         BotResponse::List { bots } => bots,
         other => panic!("expected List, got {other:?}"),
@@ -165,91 +180,76 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         leveler_client_protocol::bot::BotRuntimeState::Unknown
     ));
 
-    let (code, message) = expect_error(
+    // Global management: another trusted local runtime can rename, edit SOUL
+    // and change the optional default project without moving existing history.
+    let renamed = expect_bot(
         ask_bots(
             &client_a,
             BotRequest::Update {
                 bot_ref: bot_b.id.to_string(),
                 expected_version: bot_b.config_version,
                 update: BotUpdate {
-                    name: "Hijacked".into(),
-                    description: String::new(),
+                    name: "Renamed Globally".into(),
+                    description: "Updated from another host".into(),
                     config: bot_b.config.clone(),
+                    default_workspace_change: BotDefaultWorkspaceChange::Keep,
                 },
             },
         )
         .await,
     );
-    assert_eq!(code, "wrong_workspace", "{message}");
+    assert_eq!(renamed.id, bot_b.id);
+    assert_eq!(renamed.config_version, bot_b.config_version + 1);
+    assert_eq!(
+        renamed.config.default_workspace,
+        bot_b.config.default_workspace
+    );
+
+    // Default placement resolves on the owning Host only; explicit project
+    // placement creates a session in the selected project.
     let (code, _) = expect_error(
         ask_bots(
             &client_a,
-            BotRequest::SetSoul {
+            BotRequest::OpenChat {
                 bot_ref: bot_b.id.to_string(),
-                expected_version: bot_b.config_version,
-                expected_soul_sha256: Some(bot_b.soul_sha256.clone()),
-                soul: "# Hijacked\n".into(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: None,
             },
         )
         .await,
     );
     assert_eq!(code, "wrong_workspace");
-    for request in [
-        BotRequest::Pause {
-            bot_ref: bot_b.id.to_string(),
-            cancel_active: false,
-        },
-        BotRequest::Archive {
-            bot_ref: bot_b.id.to_string(),
-        },
-        BotRequest::Delete {
-            bot_ref: bot_b.id.to_string(),
-        },
-        BotRequest::OpenChat {
-            bot_ref: bot_b.id.to_string(),
-            session_id: None,
-            new_session: true,
-            request_id: None,
-        },
-        BotRequest::Remember {
-            bot_ref: bot_b.id.to_string(),
-            content: "not my workspace".into(),
-        },
-    ] {
-        let (code, message) = expect_error(ask_bots(&client_a, request).await);
-        assert_eq!(code, "wrong_workspace", "{message}");
-    }
-    let unchanged = expect_bot(
+
+    let (session_a, after_a) = expect_chat(
         ask_bots(
-            &client_b,
-            BotRequest::Get {
+            &client_a,
+            BotRequest::OpenChat {
                 bot_ref: bot_b.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Project {
+                    path: ws_a.path().display().to_string(),
+                },
+                request_id: Some(CommandId::generate()),
             },
         )
         .await,
     );
-    assert_eq!(unchanged.name, "Workspace B Bot");
-    assert_eq!(unchanged.config_version, bot_b.config_version);
-    assert_eq!(unchanged.lifecycle, BotLifecycle::Active);
-
-    // Its own workspace runtime can open a real linked session.
-    let session = match ask_bots(
-        &client_b,
-        BotRequest::OpenChat {
-            bot_ref: bot_b.id.to_string(),
-            session_id: None,
-            new_session: false,
-            request_id: Some(CommandId::generate()),
-        },
-    )
-    .await
-    {
-        BotResponse::Chat { session_id, .. } => session_id,
-        other => panic!("expected Chat, got {other:?}"),
-    };
+    let view_a = after_a
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session_a)
+        .expect("session from project A");
+    assert_eq!(view_a.workspace_kind, BotWorkspaceKind::Project);
     assert_eq!(
-        client_b
-            .snapshot(&session)
+        dunce::canonicalize(view_a.workspace.as_deref().unwrap()).unwrap(),
+        dunce::canonicalize(ws_a.path()).unwrap()
+    );
+    assert_eq!(
+        client_a
+            .snapshot(&session_a)
             .await
             .unwrap()
             .identity
@@ -258,61 +258,146 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         bot_b.id.as_str()
     );
 
-    // Moving the Bot's workspace is refused while history is bound to B.
-    let mut moved = unchanged.clone();
-    moved.config.workspace = ws_a.path().display().to_string();
-    let (code, message) = expect_error(
+    // A session in project B created on the default placement lives in B's
+    // store and is visible in the global projection.
+    let (session_b, _after_b) = expect_chat(
+        ask_bots(
+            &client_b,
+            BotRequest::OpenChat {
+                bot_ref: bot_b.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    assert_ne!(session_a, session_b);
+    let global = match ask_bots(&client_a, BotRequest::List).await {
+        BotResponse::List { bots } => bots.into_iter().find(|b| b.id == bot_b.id).unwrap(),
+        other => panic!("expected List, got {other:?}"),
+    };
+    assert!(
+        global
+            .sessions
+            .iter()
+            .any(|s| s.session_id == session_a && s.workspace_kind == BotWorkspaceKind::Project)
+    );
+    assert!(global.sessions.iter().any(|s| s.session_id == session_b
+        && s.source_id == layout_b.database_path().display().to_string()));
+
+    // Changing or clearing the default project never rewrites any session.
+    let moved = expect_bot(
         ask_bots(
             &client_b,
             BotRequest::Update {
                 bot_ref: bot_b.id.to_string(),
-                expected_version: unchanged.config_version,
+                expected_version: renamed.config_version,
+                update: BotUpdate {
+                    name: renamed.name.clone(),
+                    description: renamed.description.clone(),
+                    config: renamed.config.clone(),
+                    default_workspace_change: BotDefaultWorkspaceChange::Set {
+                        path: ws_a.path().display().to_string(),
+                    },
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        dunce::canonicalize(moved.config.default_workspace.as_deref().unwrap()).unwrap(),
+        dunce::canonicalize(ws_a.path()).unwrap()
+    );
+    let cleared = expect_bot(
+        ask_bots(
+            &client_b,
+            BotRequest::Update {
+                bot_ref: bot_b.id.to_string(),
+                expected_version: moved.config_version,
                 update: BotUpdate {
                     name: moved.name.clone(),
                     description: moved.description.clone(),
                     config: moved.config.clone(),
+                    default_workspace_change: BotDefaultWorkspaceChange::Clear,
                 },
             },
         )
         .await,
     );
-    assert_eq!(code, "blocked", "{message}");
-    assert!(message.contains("workspace"), "{message}");
-    let still_b = expect_bot(
+    assert_eq!(cleared.config.default_workspace, None);
+    // Existing sessions keep their original contexts and the client session
+    // still opens by its durable id on the owning host.
+    let (reopened, _) = expect_chat(
         ask_bots(
             &client_b,
-            BotRequest::Get {
+            BotRequest::OpenChat {
                 bot_ref: bot_b.id.to_string(),
+                session_id: Some(session_b.clone()),
+                new_session: false,
+                placement: BotSessionPlacement::Default,
+                request_id: None,
             },
         )
         .await,
     );
-    assert_eq!(still_b.config.workspace, unchanged.config.workspace);
-    assert_eq!(still_b.config_version, unchanged.config_version);
+    assert_eq!(reopened, session_b);
+    let history_b = client_b.snapshot(&session_b).await.unwrap();
+    assert_eq!(
+        history_b.repository.as_deref().map(std::path::Path::new),
+        Some(dunce::canonicalize(ws_b.path()).unwrap().as_path())
+    );
 
-    // Same-workspace update still works under CAS.
-    let updated = expect_bot(
+    // With no default project the no-project Host creates a real projectless
+    // session; a project Host refuses to guess a workspace.
+    let (code, _) = expect_error(
         ask_bots(
-            &client_b,
-            BotRequest::Update {
+            &client_a,
+            BotRequest::OpenChat {
                 bot_ref: bot_b.id.to_string(),
-                expected_version: unchanged.config_version,
-                update: BotUpdate {
-                    name: "Workspace B Bot".into(),
-                    description: "Updated responsibility".into(),
-                    config: unchanged.config.clone(),
-                },
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: None,
             },
         )
         .await,
     );
-    assert_eq!(updated.description, "Updated responsibility");
-    assert_eq!(updated.config_version, unchanged.config_version + 1);
+    assert_eq!(code, "wrong_workspace");
+    let (session_none, after_none) = expect_chat(
+        ask_bots(
+            &client_none,
+            BotRequest::OpenChat {
+                bot_ref: bot_b.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Projectless,
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    let view_none = after_none
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session_none)
+        .expect("projectless session");
+    assert_eq!(view_none.workspace_kind, BotWorkspaceKind::Projectless);
+    assert_eq!(view_none.workspace, None);
+    assert!(
+        client_none
+            .snapshot(&session_none)
+            .await
+            .unwrap()
+            .repository
+            .is_none()
+    );
 
-    // Pausing leaves existing history openable on the owning runtime only.
+    // Global pause blocks admission everywhere; existing history opens by id.
     let paused = expect_bot(
         ask_bots(
-            &client_b,
+            &client_a,
             BotRequest::Pause {
                 bot_ref: bot_b.id.to_string(),
                 cancel_active: false,
@@ -321,35 +406,34 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .await,
     );
     assert_eq!(paused.lifecycle, BotLifecycle::Paused);
-    assert!(matches!(
-        ask_bots(
-            &client_b,
-            BotRequest::OpenChat {
-                bot_ref: bot_b.id.to_string(),
-                session_id: Some(session.clone()),
-                new_session: false,
-                request_id: None,
+    for (client, placement) in [
+        (
+            &client_a,
+            BotSessionPlacement::Project {
+                path: ws_a.path().display().to_string(),
             },
-        )
-        .await,
-        BotResponse::Chat { .. }
-    ));
-    let (code, _) = expect_error(
+        ),
+        (&client_none, BotSessionPlacement::Projectless),
+    ] {
+        let (code, message) = expect_error(
+            ask_bots(
+                client,
+                BotRequest::OpenChat {
+                    bot_ref: bot_b.id.to_string(),
+                    session_id: None,
+                    new_session: true,
+                    placement,
+                    request_id: None,
+                },
+            )
+            .await,
+        );
+        assert_eq!(code, "blocked", "{message}");
+        assert!(message.contains("paused"), "{message}");
+    }
+    expect_bot(
         ask_bots(
             &client_a,
-            BotRequest::OpenChat {
-                bot_ref: bot_b.id.to_string(),
-                session_id: Some(session.clone()),
-                new_session: false,
-                request_id: None,
-            },
-        )
-        .await,
-    );
-    assert_eq!(code, "wrong_workspace");
-    let _ = expect_bot(
-        ask_bots(
-            &client_b,
             BotRequest::Resume {
                 bot_ref: bot_b.id.to_string(),
             },
@@ -357,19 +441,38 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .await,
     );
 
-    // Deleting on the owning runtime preserves session history but removes
-    // the identity association from that workspace's session store.
+    // Deleting from another Host preserves all history but clears identity
+    // references in every discovered store.
     let deleted = ask_bots(
-        &client_b,
+        &client_a,
         BotRequest::Delete {
             bot_ref: bot_b.id.to_string(),
         },
     )
     .await;
     assert!(matches!(deleted, BotResponse::Deleted { .. }));
-    let db_b = app_b.open_database().await.unwrap();
-    let repo = SessionRepository::new(&db_b);
-    assert!(repo.get(&session).await.unwrap().is_some());
-    assert!(repo.identity(&session).await.unwrap().is_none());
-    let _ = app_a;
+    for (app, session) in [
+        (&app_a, &session_a),
+        (&app_b, &session_b),
+        (&app_none, &session_none),
+    ] {
+        let db = app.open_database().await.unwrap();
+        let repo = SessionRepository::new(&db);
+        assert!(
+            repo.get(session).await.unwrap().is_some(),
+            "history preserved"
+        );
+        assert!(
+            repo.identity(session).await.unwrap().is_none(),
+            "identity cleared"
+        );
+    }
+    let gone = ask_bots(
+        &client_b,
+        BotRequest::Get {
+            bot_ref: bot_b.id.to_string(),
+        },
+    )
+    .await;
+    assert_eq!(expect_error(gone).0, "not_found");
 }

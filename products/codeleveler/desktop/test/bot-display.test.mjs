@@ -89,7 +89,8 @@ test('Inbox opens the exact task or session for automated work and hides private
     { key: 'c', kind: 'grant', summary: 'Every morning', automation_id: 'rule' },
   ] };
   const other = { ...bot, id: 'other', name: 'Other workspace', accessible_here: false,
-    attention: [{ key: 'other', kind: 'grant', summary: 'Private automation' }] };
+    config: { default_workspace: null },
+    attention: [{ key: 'other', kind: 'grant', summary: 'Other automation' }] };
   const page = createBotsPage({
     locale: () => 'en', source: () => 'fixture', sharedSubscription: true, groupName: () => 'Review team',
     api: { onEvent() {}, async bots() { return { bots: [other, bot] }; } },
@@ -100,8 +101,9 @@ test('Inbox opens the exact task or session for automated work and hides private
   assert.equal(html.match(/data-bot-act="select-bot-task"[^>]*data-id="task"[^>]*data-worker="child"[^>]*data-group="team"/g)?.length, 2);
   assert.match(html, /data-bot-act="open-session"[^>]*data-session="chat"/);
   assert.match(html, /data-bot-act="select-bot-rule"[^>]*data-id="rule"/);
-  assert.match(html, /Review team · Member · fixture · Validate changes/);
-  assert.doesNotMatch(html, /actor_id|bworker_|Private automation|Other workspace/);
+  assert.match(html, /Review team · Member · No project · Validate changes/);
+  assert.match(html, /Other automation/);
+  assert.doesNotMatch(html, /actor_id|bworker_/);
   await page.open(host, { view: 'needs', attentionOwner: 'team' });
   assert.match(host.innerHTML, /Review changes/);
   assert.doesNotMatch(host.innerHTML, /Every morning/);

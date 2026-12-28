@@ -61,7 +61,7 @@ async fn create_with_misfire(
         .store
         .create_definition(NewScheduleDefinition {
             name: "one-off".into(),
-            workspace: fixture.workspace.clone(),
+            workspace: Some(fixture.workspace.clone()),
             action: ScheduleAction::Shell {
                 command: "echo scheduled".into(),
             },

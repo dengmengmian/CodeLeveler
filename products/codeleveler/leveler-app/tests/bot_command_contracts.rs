@@ -2,6 +2,7 @@
 //! management. These tests run the real Application, Bot store and Session
 //! database; no provider call is involved in management commands.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,13 +57,13 @@ fn expect_error(response: BotResponse) -> (String, String) {
     }
 }
 
-fn create_payload(name: &str, soul: &str) -> BotCreate {
+fn create_payload(workspace: &Path, name: &str, soul: &str) -> BotCreate {
     BotCreate {
         name: name.into(),
         description: format!("tightly scoped {name}"),
         soul: Some(soul.into()),
         model: None,
-        workspace: None,
+        default_workspace: Some(workspace.display().to_string()),
         permission_mode: None,
         allowed_tools: Some(vec!["read".into()]),
         allowed_skills: Some(Vec::new()),
@@ -135,7 +136,11 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             &client,
             BotRequest::Create {
                 request_id: Some(create_id.clone()),
-                create: create_payload("Maintainer", "# Maintainer\n\nAudit only.\n"),
+                create: create_payload(
+                    workspace.path(),
+                    "Maintainer",
+                    "# Maintainer\n\nAudit only.\n",
+                ),
             },
         )
         .await,
@@ -145,7 +150,11 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             &client,
             BotRequest::Create {
                 request_id: Some(create_id.clone()),
-                create: create_payload("Maintainer", "# Maintainer\n\nAudit only.\n"),
+                create: create_payload(
+                    workspace.path(),
+                    "Maintainer",
+                    "# Maintainer\n\nAudit only.\n",
+                ),
             },
         )
         .await,
@@ -165,7 +174,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         &client,
         BotRequest::Create {
             request_id: Some(create_id.clone()),
-            create: create_payload("Different intent", "# Different\n"),
+            create: create_payload(workspace.path(), "Different intent", "# Different\n"),
         },
     )
     .await;
@@ -181,7 +190,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             &client,
             BotRequest::Create {
                 request_id: Some(CommandId::new("create-scout")),
-                create: create_payload("Scout", "# Scout\n\nRead only.\n"),
+                create: create_payload(workspace.path(), "Scout", "# Scout\n\nRead only.\n"),
             },
         )
         .await,
@@ -194,6 +203,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_id.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -215,6 +225,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_id.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -256,6 +267,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_id.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -295,7 +307,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         &client,
         BotRequest::Create {
             request_id: Some(open_id.clone()),
-            create: create_payload("Collision", "# Collision\n"),
+            create: create_payload(workspace.path(), "Collision", "# Collision\n"),
         },
     )
     .await;
@@ -337,6 +349,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_id.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -386,7 +399,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         &client,
         BotRequest::Create {
             request_id: Some(fail_id.clone()),
-            create: create_payload("Rollback", "# Rollback\n"),
+            create: create_payload(workspace.path(), "Rollback", "# Rollback\n"),
         },
     )
     .await;
@@ -413,7 +426,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             &client,
             BotRequest::Create {
                 request_id: Some(fail_id.clone()),
-                create: create_payload("Rollback", "# Rollback\n"),
+                create: create_payload(workspace.path(), "Rollback", "# Rollback\n"),
             },
         )
         .await,
@@ -445,6 +458,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_fail.clone()),
+            placement: Default::default(),
         },
     )
     .await;
@@ -474,6 +488,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: true,
             request_id: Some(open_fail),
+            placement: Default::default(),
         },
     )
     .await;
@@ -501,7 +516,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             &client,
             BotRequest::Create {
                 request_id: Some(CommandId::new("create-race")),
-                create: create_payload("Race", "# Race\n"),
+                create: create_payload(workspace.path(), "Race", "# Race\n"),
             },
         )
         .await,
@@ -522,6 +537,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     name: update_a.name,
                     description: update_a.description,
                     config: update_a.config,
+                    default_workspace_change: Default::default(),
                 },
             },
         ),
@@ -534,6 +550,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     name: update_b.name,
                     description: update_b.description,
                     config: update_b.config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )

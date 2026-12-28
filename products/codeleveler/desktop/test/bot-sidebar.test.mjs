@@ -7,12 +7,12 @@ const first = create('one', '2025-01');
 const second = create('two', '2025-02');
 const group = { ...create('team', '2025-03'), members: ['one', 'two'], sessions: { one: 's1', two: 's2' } };
 
-test('shortcuts interleave groups and accessible Bots without duplicating pinned recent items', () => {
+test('shortcuts include global Bots and groups without duplicating pinned recent items', () => {
   const bots = [first, second, { ...create('hidden', '2025-04'), accessible_here: false },
     { ...create('archived', '2025-05'), lifecycle: 'archived' }];
   const entries = orderedEntries(bots, [group], { pins: ['one', 'removed'], recent: ['team', 'one', 'hidden'] });
-  assert.deepEqual(entries.map(b => b.id), ['one', 'team', 'two']);
-  assert.deepEqual(orderedEntries(bots, [group], { pins: [], recent: [] }), [group, second, first]);
+  assert.deepEqual(entries.map(b => b.id), ['one', 'team', 'hidden', 'two']);
+  assert.deepEqual(orderedEntries(bots, [group], { pins: [], recent: [] }).map(b => b.id), ['hidden', 'team', 'two', 'one']);
 });
 
 test('matching names or overlapping memberships cannot redirect a group session', () => {
@@ -88,11 +88,11 @@ test('a mixed directory counts the complete Host projection once with exclusive 
     { ...first, id:'hidden', accessible_here:false, attention:[{key:'not-visible'}] },
   ]);
   assert.equal(index.complete, true);
-  assert.equal(index.rows.length, 3);
+  assert.equal(index.rows.length, 4);
   assert.equal(index.counts.get('team'), 2);
   assert.equal(index.counts.get('one'), 1);
   assert.equal(index.counts.has('two'), false);
-  assert.equal(index.counts.has('hidden'), false);
+  assert.equal(index.counts.get('hidden'), 1);
   assert.equal(index.rows[0].bot.id, 'one');
 });
 
@@ -102,17 +102,18 @@ test('missing projections stay unknown and cannot be guessed from unrelated hist
   assert.equal(attentionIndex([current]).complete, true);
   assert.equal(attentionIndex([current]).rows.length, 0);
   assert.equal(attentionIndex([current, second]).complete, false);
-  assert.equal(attentionIndex([current, {...second, accessible_here:false}]).complete, true);
+  assert.equal(attentionIndex([current, second]).complete, false);
+  assert.equal(attentionIndex([current, { ...second, attention: [] }]).complete, true);
   assert.equal(attentionIndex([{ ...first, attention:[{summary:'No identity'}] }]).complete, false);
 });
 
-test('transfer offers only active same-project recipients, including eligible groups', async () => {
+test('transfer offers active global recipients, including eligible groups', async () => {
   const { transferTargets } = await import('../src/bot-sidebar.mjs');
-  const entries = [first, second].map(b => ({...b, config:{workspace:'/repo'}, lifecycle:'active'}));
-  entries.push({...entries[0], id:'other', config:{workspace:'/other'}}, {...entries[0], id:'paused', lifecycle:'paused'});
-  assert.deepEqual(transferTargets(entries, [group], '/repo').map(b => b.id), ['one','two','team']);
+  const entries = [first, second].map(b => ({...b, config:{default_workspace:'/repo'}, lifecycle:'active'}));
+  entries.push({...entries[0], id:'other', config:{default_workspace:'/other'}}, {...entries[0], id:'paused', lifecycle:'paused'});
+  assert.deepEqual(transferTargets(entries, [group], '/repo').map(b => b.id), ['one','two','other','team']);
   assert.deepEqual(transferTargets(entries, [group], ''), []);
-  assert.deepEqual(transferTargets(entries, [{...group, leader:'paused'}], '/repo').map(b => b.id), ['one','two']);
+  assert.deepEqual(transferTargets(entries, [{...group, leader:'paused'}], '/repo').map(b => b.id), ['one','two','other']);
 });
 
 test('Bot navigation never picks a duplicate session in another store', async () => {

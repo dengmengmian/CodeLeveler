@@ -483,7 +483,7 @@ async fn fixture(
         .create_definition(NewScheduleDefinition {
             name: "scheduled work".into(),
             permission_contract: leveler_client_protocol::PermissionContract::V2,
-            workspace,
+            workspace: Some(workspace),
             action,
             trigger: ScheduleTrigger::Once {
                 at: leveler_core::now() - chrono::Duration::seconds(1),
@@ -1002,7 +1002,7 @@ async fn run_now_is_not_starved_by_an_unrelated_overdue_slot() {
             store
                 .create_definition(NewScheduleDefinition {
                     name: name.into(),
-                    workspace,
+                    workspace: Some(workspace),
                     action: agent_action(),
                     trigger,
                     session_policy: SessionPolicy::Continue,
@@ -1465,7 +1465,7 @@ async fn create_agent_definition(
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: format!("scheduled {goal}"),
-            workspace: workspace.to_path_buf(),
+            workspace: Some(workspace.to_path_buf()),
             action: ScheduleAction::Agent { goal: goal.into() },
             trigger: ScheduleTrigger::Once {
                 at: leveler_core::now() - chrono::Duration::seconds(1),

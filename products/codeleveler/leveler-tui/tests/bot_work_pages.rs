@@ -120,6 +120,8 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
         started_at: Some("2026-12-26T00:00:10Z".into()),
         completed_at: None,
         workspace: None,
+        workspace_kind: leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+        execution_session_source: None,
         completion: None,
         workers: Vec::new(),
         pending: Vec::new(),
@@ -134,6 +136,7 @@ fn task(id: &str, state: BotTaskState, version: u64) -> BotTaskView {
 
 fn worker(state: BotWorkerState, controlled: &str) -> BotWorkerView {
     BotWorkerView {
+        task_target: Some(leveler_client_protocol::bot::BotExecutionTarget::Projectless),
         usage: None,
         attributed_usage: None,
         id: BotWorkerId::new("bworker_1"),
@@ -519,6 +522,9 @@ fn pending_session_and_enter_destination_match_on_a_short_screen() {
                 interaction_id: name.into(),
                 bot_id: row.bot_id.clone(),
                 session_id: SessionId::new(format!("{name}-session")),
+                workspace: None,
+                workspace_kind: leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+                source_id: String::new(),
                 kind,
                 request_id: name.into(),
                 tool: None,

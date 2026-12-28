@@ -220,7 +220,7 @@ async fn create_bot_with(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(h.main_model.clone()),
-                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
                     ),
@@ -248,6 +248,7 @@ async fn open_chat(h: &Harness, bot_id: &str) -> SessionId {
             session_id: None,
             new_session: false,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -274,7 +275,7 @@ async fn create_task(
                     title: title.into(),
                     description: description.into(),
                     acceptance,
-                    workspace: None,
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     session_id: None,
                 },
             },
@@ -1863,6 +1864,9 @@ async fn worker_wakes_stay_in_the_origin_group_and_skip_retired_memberships() {
             BotRequest::GroupOpen {
                 group_id: group.id,
                 member: bot.clone(),
+                conversation_id: None,
+                placement: None,
+                new_conversation: false,
             },
         )
         .await
@@ -2269,6 +2273,9 @@ async fn directory_projects_current_group_and_delegated_worker_once_while_paused
         BotRequest::GroupOpen {
             group_id: group.id,
             member: owner.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -3486,7 +3493,7 @@ async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(h.main_model.clone()),
-                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                     allowed_tools: Some(vec![
                         "write".into(),
@@ -3589,7 +3596,7 @@ async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
                             min_bytes: 1,
                         }),
                     }],
-                    workspace: None,
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     session_id: None,
                 },
             },
@@ -3760,7 +3767,7 @@ async fn direct_workspace_evidence_refuses_a_symlink_and_does_not_complete() {
                     title: "Symlink report".into(),
                     description: "Try to pass a symlink as direct evidence".into(),
                     acceptance: Vec::new(),
-                    workspace: None,
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     session_id: None,
                 },
             },
@@ -3862,6 +3869,7 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
                     name: member.name.clone(),
                     description: member.description.clone(),
                     config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -3902,6 +3910,9 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -4860,6 +4871,9 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -5059,6 +5073,7 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
                     name: member.name.clone(),
                     description: member.description.clone(),
                     config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -5102,6 +5117,9 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -5317,6 +5335,9 @@ async fn new_groups_have_no_implicit_budget_and_explicit_limits_set_and_clear() 
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -5541,6 +5562,9 @@ async fn exhausted_group_budget_recovers_only_by_trusted_reevaluation_without_re
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -5835,6 +5859,9 @@ async fn group_duration_budget_excludes_real_human_approval_wait_without_active_
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -6833,6 +6860,7 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
                     name: member.name.clone(),
                     description: member.description.clone(),
                     config: member_config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -6875,6 +6903,9 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -7055,6 +7086,9 @@ async fn group_inspect_roster_projects_member_effective_tools_from_runtime_surfa
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: coordinator_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -7226,6 +7260,7 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
             session_id: None,
             new_session: true,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -7240,6 +7275,7 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
             session_id: None,
             new_session: true,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -7331,7 +7367,7 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
                     title: "Unbound task".into(),
                     description: "must not pick an arbitrary home".into(),
                     acceptance: Vec::new(),
-                    workspace: None,
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     session_id: None,
                 },
             },
@@ -7419,6 +7455,9 @@ async fn r7_model_visible_budget_state_is_explicit_only_and_contracts_stay_bound
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -7670,6 +7709,9 @@ async fn group_usage_counts_spawn_agent_child_requests_under_explicit_budget() {
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await

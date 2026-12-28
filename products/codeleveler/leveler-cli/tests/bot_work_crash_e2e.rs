@@ -229,6 +229,7 @@ async fn open_chat(client: &LocalSocketRuntimeClient, bot_ref: &str) -> SessionI
                 session_id: None,
                 new_session: false,
                 request_id: Some(CommandId::generate()),
+                placement: Default::default(),
             },
         )
         .await,
@@ -271,7 +272,7 @@ async fn create_bot_and_task(env: &Env, client: &LocalSocketRuntimeClient) -> (S
                     description: String::new(),
                     soul: Some("# Crash Recovery Bot SOUL\n".into()),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
-                    workspace: Some(env.repo.to_string_lossy().into_owned()),
+                    default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
                     ),
@@ -1389,7 +1390,7 @@ async fn trusted_done_task_restart_preserves_evidence_session_usage_and_no_repla
                     description: String::new(),
                     soul: Some("# P8 Trusted Done SOUL\n".into()),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
-                    workspace: Some(env.repo.to_string_lossy().into_owned()),
+                    default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                     allowed_tools: Some(vec![
                         "write".into(),
@@ -1742,7 +1743,7 @@ async fn create_p8_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
-                    workspace: Some(env.repo.to_string_lossy().into_owned()),
+                    default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                     allowed_tools: None,
                     allowed_skills: Some(Vec::new()),
@@ -1814,6 +1815,9 @@ async fn crashed_worker_unknown_usage_counts_toward_group_budget_across_restart_
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await
@@ -2090,6 +2094,9 @@ async fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_onc
         BotRequest::GroupOpen {
             group_id: group.id.clone(),
             member: leader_id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await

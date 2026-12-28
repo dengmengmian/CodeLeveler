@@ -77,7 +77,7 @@ async fn create(fixture: &Fixture, trigger: ScheduleTrigger) -> ScheduleDefiniti
         .store
         .create_definition(NewScheduleDefinition {
             name: "recurring".into(),
-            workspace: fixture.workspace.clone(),
+            workspace: Some(fixture.workspace.clone()),
             action: ScheduleAction::Shell {
                 command: "echo scheduled".into(),
             },

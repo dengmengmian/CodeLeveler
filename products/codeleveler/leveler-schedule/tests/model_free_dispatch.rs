@@ -106,7 +106,7 @@ async fn a_scheduled_shell_runs_and_calls_no_model() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "model-free".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: COMMAND.into(),
             },

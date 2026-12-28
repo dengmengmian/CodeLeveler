@@ -253,7 +253,7 @@ async fn fixture(runtime: &ScriptedRuntime, timeout: Duration) -> Fixture {
             name: "edge".into(),
             // The runtime connector ignores the workspace; the definition's
             // bound session is the one the dispatcher verifies.
-            workspace,
+            workspace: Some(workspace),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: COMMAND.into(),
             },
@@ -1127,7 +1127,7 @@ async fn two_due_actions_are_delivered_concurrently() {
         store
             .create_definition(NewScheduleDefinition {
                 name: name.into(),
-                workspace: workspace.clone(),
+                workspace: Some(workspace.clone()),
                 action: leveler_schedule::ScheduleAction::Shell {
                     command: COMMAND.into(),
                 },

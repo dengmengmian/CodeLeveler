@@ -111,6 +111,7 @@ fn notify_draft(name: &str, body: &str, workspace: &std::path::Path, at: &str) -
         misfire_grace_secs: None,
         grant_unattended: false,
         allow_external_side_effects: false,
+        projectless: false,
     }
 }
 
@@ -299,6 +300,7 @@ async fn a_shell_schedule_still_requires_an_unattended_grant() {
                 misfire_grace_secs: None,
                 grant_unattended: false,
                 allow_external_side_effects: false,
+                projectless: false,
             },
         })
         .await

@@ -124,7 +124,7 @@ async fn a_due_schedule_runs_its_action_once_without_a_model() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "deterministic action".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: "printf 'scheduled-action-ok\\n'".into(),
             },
@@ -259,7 +259,7 @@ async fn a_recurring_definition_keeps_one_future_slot_after_a_run() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "hourly action".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: "printf 'hourly-ok\\n'".into(),
             },

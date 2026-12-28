@@ -101,6 +101,7 @@ async fn remember_session(
 
 async fn create_bot(
     client: &Arc<InProcessRuntimeClient>,
+    workspace: &Path,
     name: &str,
     tools: Vec<&str>,
     read: Vec<&str>,
@@ -117,7 +118,7 @@ async fn create_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: None,
-                    workspace: None,
+                    default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
                     allowed_tools: Some(tools.into_iter().map(str::to_owned).collect()),
                     allowed_skills: Some(Vec::new()),
@@ -139,6 +140,7 @@ async fn open_chat(client: &Arc<InProcessRuntimeClient>, bot_id: &str) -> Sessio
             session_id: None,
             new_session: false,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await
@@ -324,6 +326,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     // --- Session `/remember` writes under the Bot principal and scope ------
     let writer = create_bot(
         &client,
+        workspace.path(),
         "Inbox Writer",
         vec!["read"],
         vec!["*"],
@@ -384,6 +387,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 
     let outside = create_bot(
         &client,
+        workspace.path(),
         "Other Scope Writer",
         vec!["read"],
         vec!["*"],
@@ -418,6 +422,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     // --- Model file tools cannot write the Vault, even at FullAccess -------
     let tool_bot = create_bot(
         &client,
+        workspace.path(),
         "Direct Writer",
         vec!["read", "write"],
         vec!["*"],
@@ -458,6 +463,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     // A configured directory can be replaced after the Bot is created.
     let reader = create_bot(
         &client,
+        workspace.path(),
         "Scoped Reader",
         vec!["read"],
         vec!["selected/", "replaced/", "alias/"],
@@ -503,6 +509,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     name: reader.name,
                     description: reader.description,
                     config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -527,7 +534,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         leaked.is_empty(),
         "unauthorized notes reached the next request: {leaked:?}"
     );
-    delegated_read_rechecks_recipient(&client, &server, &specialist, &vault).await;
+    delegated_read_rechecks_recipient(&client, &server, &specialist, &vault, workspace.path())
+        .await;
 }
 
 async fn delegated_read_rechecks_recipient(
@@ -535,6 +543,7 @@ async fn delegated_read_rechecks_recipient(
     server: &MockServer,
     worker: &MockServer,
     vault: &Path,
+    workspace: &Path,
 ) {
     use leveler_client_protocol::bot::{BotGroupMode, BotUpdate};
     use leveler_client_protocol::bot_work::BotTaskCreate;
@@ -542,6 +551,7 @@ async fn delegated_read_rechecks_recipient(
     client.install_bot_orchestration();
     let sender = create_bot(
         client,
+        workspace,
         "Sender",
         vec!["worker_create", "read"],
         vec!["selected/"],
@@ -551,6 +561,7 @@ async fn delegated_read_rechecks_recipient(
     .await;
     let member = create_bot(
         client,
+        workspace,
         "Member",
         vec!["read"],
         vec!["selected/"],
@@ -562,6 +573,7 @@ async fn delegated_read_rechecks_recipient(
         name: member.name,
         description: member.description,
         config: member.config,
+        default_workspace_change: Default::default(),
     };
     update.config.model = Some(ModelRef::parse("mockw/m2").unwrap());
     let set = |expected_version, update| BotRequest::Update {
@@ -603,6 +615,9 @@ async fn delegated_read_rechecks_recipient(
         BotRequest::GroupOpen {
             group_id: group.id,
             member: sender.id.clone(),
+            conversation_id: None,
+            placement: None,
+            new_conversation: false,
         },
     )
     .await

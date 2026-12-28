@@ -174,7 +174,7 @@ async fn a_run_never_adopts_another_clients_identical_command() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "identity".into(),
-            workspace: PathBuf::from("/tmp"),
+            workspace: Some(PathBuf::from("/tmp")),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: IDENTICAL.into(),
             },
@@ -453,7 +453,7 @@ async fn identical_text_from_two_clients_and_a_schedule_keeps_three_identities()
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "same text".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: leveler_schedule::ScheduleAction::Shell {
                 command: IDENTICAL.into(),
             },

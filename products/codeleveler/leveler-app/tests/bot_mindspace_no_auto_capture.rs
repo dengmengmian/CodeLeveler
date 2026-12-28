@@ -135,7 +135,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 description: String::new(),
                 soul: Some("# No Capture SOUL\n".into()),
                 model: None,
-                workspace: None,
+                default_workspace: Some(workspace.path().display().to_string()),
                 permission_mode: None,
                 allowed_tools: Some(vec!["read".into()]),
                 allowed_skills: Some(Vec::new()),
@@ -157,6 +157,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: None,
             new_session: false,
             request_id: Some(CommandId::generate()),
+            placement: Default::default(),
         },
     )
     .await

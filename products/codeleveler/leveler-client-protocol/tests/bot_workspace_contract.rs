@@ -1,0 +1,172 @@
+//! Wire-contract guards for Bot workspace decoupling (BWD-R1).
+
+use leveler_client_protocol::bot::{
+    BotConfig, BotCreate, BotDefaultWorkspaceChange, BotExecutionTarget, BotRequest,
+    BotSessionPlacement, BotUpdate, WORKSPACE_CHANNEL,
+};
+use leveler_client_protocol::bot_automation::{BotAutomationCreate, BotAutomationTrigger};
+use leveler_client_protocol::{PermissionProfile, ProtocolCapability, current_capabilities};
+
+#[test]
+fn bot_config_has_one_authoritative_default_workspace_field() {
+    let config = BotConfig {
+        model: None,
+        default_workspace: None,
+        permission_mode: PermissionProfile::RequestApproval,
+        allowed_tools: vec!["read".into()],
+        allowed_skills: vec![],
+        allowed_mcp: vec![],
+        knowledge_read: vec![],
+        knowledge_write: vec![],
+    };
+    let wire = serde_json::to_value(&config).unwrap();
+    assert!(wire.get("default_workspace").is_none());
+    assert!(wire.get("workspace").is_none());
+
+    let legacy: BotConfig = serde_json::from_value(serde_json::json!({
+        "workspace": "/tmp/project",
+        "permission_mode": "request_approval",
+        "allowed_tools": [],
+        "allowed_skills": [],
+        "allowed_mcp": [],
+        "knowledge_read": [],
+        "knowledge_write": []
+    }))
+    .unwrap();
+    assert_eq!(legacy.default_workspace.as_deref(), Some("/tmp/project"));
+}
+
+#[test]
+fn create_without_project_is_valid_and_does_not_invent_a_workspace() {
+    let create: BotCreate = serde_json::from_value(serde_json::json!({"name": "Helper"})).unwrap();
+    assert_eq!(create.default_workspace, None);
+}
+
+#[test]
+fn update_distinguishes_keep_set_and_clear() {
+    let base = serde_json::json!({
+        "name": "Helper",
+        "description": "",
+        "config": { "permission_mode": "request_approval" }
+    });
+    let keep: BotUpdate = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(
+        keep.default_workspace_change,
+        BotDefaultWorkspaceChange::Keep
+    );
+
+    let mut clear = base.clone();
+    clear["default_workspace_change"] = serde_json::json!({"kind": "clear"});
+    let clear: BotUpdate = serde_json::from_value(clear).unwrap();
+    assert_eq!(
+        clear.default_workspace_change,
+        BotDefaultWorkspaceChange::Clear
+    );
+
+    let mut set = base;
+    set["default_workspace_change"] = serde_json::json!({"kind": "set", "path": "/tmp/project"});
+    let set: BotUpdate = serde_json::from_value(set).unwrap();
+    assert_eq!(
+        set.default_workspace_change,
+        BotDefaultWorkspaceChange::Set {
+            path: "/tmp/project".into()
+        }
+    );
+    assert_ne!(
+        keep.default_workspace_change,
+        clear.default_workspace_change
+    );
+}
+
+#[test]
+fn placement_and_target_roundtrip_without_string_sentinels() {
+    for placement in [
+        BotSessionPlacement::Default,
+        BotSessionPlacement::Project {
+            path: "/tmp/p".into(),
+        },
+        BotSessionPlacement::Projectless,
+        BotSessionPlacement::SessionWorkspace {
+            base: "/tmp/base".into(),
+        },
+    ] {
+        let json = serde_json::to_value(&placement).unwrap();
+        let back: BotSessionPlacement = serde_json::from_value(json).unwrap();
+        assert_eq!(back, placement);
+    }
+
+    let open: BotRequest = serde_json::from_value(serde_json::json!({
+        "type": "open_chat",
+        "bot_ref": "bot_1",
+        "placement": {"kind": "projectless"}
+    }))
+    .unwrap();
+    let BotRequest::OpenChat {
+        bot_ref, placement, ..
+    } = open
+    else {
+        panic!("expected OpenChat");
+    };
+    assert_eq!(bot_ref, "bot_1");
+    assert_eq!(placement, BotSessionPlacement::Projectless);
+
+    // Omitted placement resolves to Default, never to a guessed project.
+    let open: BotRequest = serde_json::from_value(serde_json::json!({
+        "type": "open_chat",
+        "bot_ref": "bot_1"
+    }))
+    .unwrap();
+    assert!(matches!(
+        open,
+        BotRequest::OpenChat {
+            placement: BotSessionPlacement::Default,
+            ..
+        }
+    ));
+
+    assert_eq!(
+        BotExecutionTarget::Project {
+            path: "/tmp/p".into()
+        }
+        .workspace_key(),
+        Some("/tmp/p")
+    );
+    assert_eq!(BotExecutionTarget::Projectless.workspace_key(), None);
+}
+
+#[test]
+fn automation_creation_requires_an_explicit_target() {
+    let missing = serde_json::from_value::<BotAutomationCreate>(serde_json::json!({
+        "name": "daily",
+        "trigger": {"kind": "event", "rule": {"kinds": ["task_state_changed"]}},
+        "prompt": "summarize"
+    }));
+    assert!(missing.is_err(), "missing target must be rejected");
+
+    let explicit = serde_json::from_value::<BotAutomationCreate>(serde_json::json!({
+        "name": "daily",
+        "target": {"kind": "projectless"},
+        "trigger": {"kind": "event", "rule": {"kinds": ["task_state_changed"]}},
+        "prompt": "summarize"
+    }))
+    .unwrap();
+    assert_eq!(explicit.target, BotExecutionTarget::Projectless);
+    assert!(
+        serde_json::to_value(BotAutomationTrigger::Event {
+            rule: Default::default()
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn protocol_announces_the_decoupling_capability() {
+    assert!(current_capabilities().contains(&ProtocolCapability::BotWorkspaceDecoupling));
+    let envelope = leveler_client_protocol::ProtocolEnvelope::wrap(BotRequest::List);
+    assert!(
+        envelope
+            .capabilities
+            .contains(&ProtocolCapability::BotWorkspaceDecoupling)
+    );
+    assert_eq!(WORKSPACE_CHANNEL, "bot:workspace");
+}

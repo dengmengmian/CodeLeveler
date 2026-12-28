@@ -185,7 +185,7 @@ async fn create_bot(h: &Harness, name: &str) -> BotView {
                 description: String::new(),
                 soul: Some(format!("# {name} SOUL\n")),
                 model: Some(h.main_model.clone()),
-                workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
                 allowed_tools: None,
                 allowed_skills: Some(Vec::new()),
@@ -265,6 +265,9 @@ async fn create_automation(
                     enabled: true,
                     grant_unattended: false,
                     allow_external_side_effects: false,
+                    target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                        path: h.workspace_path.to_string_lossy().into_owned(),
+                    },
                 },
             },
         )
@@ -851,6 +854,9 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
                 enabled: true,
                 grant_unattended: false,
                 allow_external_side_effects: false,
+                target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                    path: h.workspace_path.to_string_lossy().into_owned(),
+                },
             },
         },
     )
@@ -879,6 +885,9 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
             enabled: true,
             grant_unattended: true,
             allow_external_side_effects: true,
+            target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                path: h.workspace_path.to_string_lossy().into_owned(),
+            },
         },
     };
     let automation = expect_automation(ask_bots(&h.client, original_create.clone()).await);
@@ -1009,6 +1018,7 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
                     name: bot.name,
                     description: bot.description,
                     config,
+                    default_workspace_change: Default::default(),
                 },
             },
         )
@@ -1173,6 +1183,9 @@ async fn create_automation_with_budget(
                     enabled: true,
                     grant_unattended: false,
                     allow_external_side_effects: false,
+                    target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                        path: h.workspace_path.to_string_lossy().into_owned(),
+                    },
                 },
             },
         )
@@ -1205,6 +1218,9 @@ async fn create_automation_idempotent(
                 enabled: true,
                 grant_unattended: false,
                 allow_external_side_effects: false,
+                target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                    path: h.workspace_path.to_string_lossy().into_owned(),
+                },
             },
         },
     )
@@ -2131,7 +2147,7 @@ async fn automation_run_inherits_bot_policy_and_exposes_no_automation_management
                 description: String::new(),
                 soul: Some("# Read Only SOUL\n".into()),
                 model: Some(h.main_model.clone()),
-                workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
                 allowed_tools: Some(vec!["read".into()]),
                 allowed_skills: Some(Vec::new()),
@@ -2240,7 +2256,7 @@ async fn worker_terminal_event_triggers_automation_after_real_worker_completion(
                     title: "Worker task".into(),
                     description: String::new(),
                     acceptance: Vec::new(),
-                    workspace: None,
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     session_id: None,
                 },
             },
@@ -2370,6 +2386,9 @@ async fn automation_create_is_idempotent_and_mutations_are_versioned() {
                 enabled: true,
                 grant_unattended: false,
                 allow_external_side_effects: false,
+                target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                    path: h.workspace_path.to_string_lossy().into_owned(),
+                },
             },
         },
     )
@@ -2648,7 +2667,7 @@ async fn dynamic_run_and_event_payload_stay_out_of_the_stable_provider_prefix() 
 }
 
 #[tokio::test]
-async fn automation_management_refuses_a_bot_from_another_workspace() {
+async fn automation_management_is_global_while_execution_requires_target_host() {
     let _guard = ENV_LOCK.lock().await;
     let h = harness(vec![]).await;
     let foreign_workspace = tempfile::tempdir().unwrap();
@@ -2661,7 +2680,7 @@ async fn automation_management_refuses_a_bot_from_another_workspace() {
                 description: String::new(),
                 soul: Some("# Foreign SOUL\n".into()),
                 model: Some(h.main_model.clone()),
-                workspace: Some(foreign_workspace.path().to_string_lossy().into_owned()),
+                default_workspace: Some(foreign_workspace.path().to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                 allowed_tools: Some(vec!["read".into()]),
                 allowed_skills: Some(Vec::new()),
@@ -2677,38 +2696,70 @@ async fn automation_management_refuses_a_bot_from_another_workspace() {
         other => panic!("expected Bot, got {other:?}"),
     };
     let foreign_id = foreign.id.to_string();
-    let created = ask_bots(
-        &h.client,
-        BotRequest::AutomationCreate {
-            bot_ref: foreign_id.clone(),
-            request_id: Some(CommandId::generate()),
-            create: BotAutomationCreate {
-                expected_bot_version: None,
-                name: "Cross workspace rule".into(),
-                description: String::new(),
-                trigger: event_rule(vec![BotEventKind::TaskStateChanged]),
-                prompt: "Must never be created here.".into(),
-                task_title: None,
-                create_task: false,
-                budget: BotAutomationBudget::default(),
-                enabled: true,
-                grant_unattended: false,
-                allow_external_side_effects: false,
+    let target_path = foreign_workspace.path().to_string_lossy().into_owned();
+    let created = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationCreate {
+                bot_ref: foreign_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotAutomationCreate {
+                    expected_bot_version: None,
+                    name: "Cross workspace rule".into(),
+                    description: String::new(),
+                    trigger: event_rule(vec![BotEventKind::TaskStateChanged]),
+                    prompt: "Must never execute on this host.".into(),
+                    task_title: None,
+                    create_task: false,
+                    budget: BotAutomationBudget::default(),
+                    enabled: true,
+                    grant_unattended: false,
+                    allow_external_side_effects: false,
+                    target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                        path: target_path.clone(),
+                    },
+                },
             },
-        },
-    )
-    .await;
-    let (code, message) = expect_error(created);
-    assert_eq!(code, "wrong_workspace", "{message}");
-    let listed = ask_bots(
+        )
+        .await,
+    );
+    match &created.target {
+        leveler_client_protocol::bot::BotExecutionTarget::Project { path } => {
+            assert_eq!(
+                dunce::canonicalize(path).unwrap(),
+                dunce::canonicalize(&target_path).unwrap()
+            );
+        }
+        other => panic!("expected Project target, got {other:?}"),
+    }
+    let listed = match ask_bots(
         &h.client,
         BotRequest::AutomationList {
             bot_ref: foreign_id,
         },
     )
-    .await;
-    let (code, _) = expect_error(listed);
-    assert_eq!(code, "wrong_workspace");
+    .await
+    {
+        BotResponse::Automations { automations } => automations,
+        other => panic!("expected Automations, got {other:?}"),
+    };
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, created.id);
+    // Triggering is execution authority, not management: a Host can only run
+    // a rule whose fixed target it owns.
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: created.bot_id.to_string(),
+                automation_id: created.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "wrong_workspace", "{message}");
     assert_eq!(h.main_server.request_count(), 0);
 }
 

@@ -48,6 +48,7 @@ fn draft(name: &str, workspace: &std::path::Path, trigger: ScheduleTriggerWire) 
         misfire_grace_secs: None,
         grant_unattended: false,
         allow_external_side_effects: false,
+        projectless: false,
     }
 }
 

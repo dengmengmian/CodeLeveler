@@ -274,7 +274,7 @@ async fn a_busy_session_turns_a_scheduled_delivery_into_a_definite_failure() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "busy delivery".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: ScheduleAction::Shell {
                 command: "touch scheduled-must-not-run".into(),
             },
@@ -432,7 +432,7 @@ async fn cancelling_one_overlapping_run_leaves_the_other_alone() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "cancelled concurrent shell".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: ScheduleAction::Shell {
                 command: SLEEPING_SHELL.into(),
             },
@@ -622,7 +622,7 @@ async fn three_overlapping_shell_runs_settle_independently() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "three concurrent shells".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: ScheduleAction::Shell {
                 command: SHELL.into(),
             },
@@ -812,7 +812,7 @@ async fn one_overlapping_run_failing_does_not_disturb_the_other() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "failing concurrent shell".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: ScheduleAction::Shell {
                 command: FAILABLE_SHELL.into(),
             },
@@ -959,7 +959,7 @@ async fn allow_concurrent_shell_runs_execute_in_independent_sessions() {
     let definition = store
         .create_definition(NewScheduleDefinition {
             name: "concurrent shell".into(),
-            workspace: workspace.clone(),
+            workspace: Some(workspace.clone()),
             action: ScheduleAction::Shell {
                 command: SHELL.into(),
             },
@@ -1298,7 +1298,7 @@ async fn every_shell_with(
     live.store
         .create_definition(NewScheduleDefinition {
             name: name.into(),
-            workspace: live.workspace.clone(),
+            workspace: Some(live.workspace.clone()),
             action: ScheduleAction::Shell {
                 command: command.into(),
             },
