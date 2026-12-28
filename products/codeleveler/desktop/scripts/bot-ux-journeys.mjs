@@ -63,6 +63,7 @@ await botJourney('journeys', script, async fixture => {
     const before = await all();
     const count = evidence.loopback;
     await page.locator('#bot-add').click();
+    await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
     await field('newDescription').waitFor();
     await page.waitForFunction(() => document.activeElement?.dataset.botField === 'newDescription');
     assert.equal(await act('choose-bot-folder').getAttribute('title'), folder);
@@ -149,6 +150,7 @@ await botJourney('journeys', script, async fixture => {
   assert.equal(evidence.streams, 2);
   record('J01 ordinary Chat, model switch, file and diff, project session switching, restart');
   await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await field('newDescription').waitFor();
   await page.keyboard.press('Escape');
   await field('newDescription').waitFor({ state: 'hidden' });
@@ -220,7 +222,8 @@ await botJourney('journeys', script, async fixture => {
   const privateIds = (await query({ type: 'get', bot_ref: reviewer.id })).bot.sessions.map(s => s.session_id);
   assert.equal(privateIds.length, 2);
   record('History opens two distinct Bot sessions');
-  await page.locator('#group-add').click();
+  await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: /^(?:创建群组|Create group)$/ }).click();
   const groupForm = page.locator('#bot-group-create');
   await groupForm.locator('input[type="text"]').first().fill('研发组');
   await groupForm.getByText(reviewer.name, { exact: true }).click();

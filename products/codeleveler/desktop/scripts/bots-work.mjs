@@ -152,6 +152,12 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
     await page.locator('#nav-needs').click();
     await page.locator('.bot-need-row [data-bot-act=open-session]').first().waitFor();
+    const attention = async () => {
+      const items = (await query({ type: 'list' })).bots[0].attention;
+      await page.locator('#nav-needs[data-count="' + items.length + '"]').waitFor({ state: 'attached' });
+      (evidence.attention ||= []).push(items.map(item => [item.kind, item.key]));
+      return items;
+    };
     const pending = (await query({ type: 'list' })).bots[0].pending.find(n => n.state === 'pending');
     assert.equal(pending.kind, 'approval');
     await screenshot('needs-approval');
@@ -164,7 +170,8 @@ export function createWorkProbe(evidence, scenario) {
     assert.equal(await page.locator('.bot-need-row [data-bot-act=open-session]').count(), 0);
     const stale = (await query({ type: 'list' })).bots[0].pending.find(n => n.interaction_id === pending.interaction_id);
     assert.equal(stale.state, 'denied');
-    record('D05 denied the real Worker request in the original session and verified it was no longer actionable');
+    assert.ok(!(await attention()).some(n => n.kind === 'approval'));
+    record('N12 D05 denied the real Worker request in the original session and verified it was no longer actionable');
     await screenshot('approval-denied');
     const selectApprovalTask = async () => {
       await page.locator('#bot-shortcuts').getByText(bot.name, { exact: true }).click();
@@ -195,9 +202,16 @@ export function createWorkProbe(evidence, scenario) {
       };
       throw error;
     }
+    const clarification = (await attention()).find(n => n.kind === 'clarification');
+    assert.ok(clarification);
     await page.locator('.interaction-question input[value="Alpha"]').check();
     await page.locator('.interaction-actions').getByText('提交回答', { exact: true }).click();
-    await page.locator('.approval-card').getByText('允许一次', { exact: true }).click();
+    const allow = page.locator('.approval-card').getByText('允许一次', { exact: true });
+    await allow.waitFor();
+    const requests = await attention();
+    assert.ok(!requests.some(n => n.key === clarification.key));
+    assert.equal(requests.filter(n => n.kind === 'approval').length, 1);
+    await allow.click();
     await page.locator('.approval-card').waitFor({ state: 'hidden' });
     await page.locator('.message.assistant').filter({ hasText: 'Fixture response settled.' }).first().waitFor();
     await page.locator('#bot-back').click();
@@ -205,7 +219,8 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('.bot-need-row').filter({ hasText: '已回答' }).waitFor();
     const decisions = (await query({ type: 'list' })).bots[0].pending.map(n => n.state);
     assert.ok(decisions.includes('approved') && decisions.includes('answered') && !decisions.includes('pending'));
-    record('D05 answered a real clarification and approved once in the second Worker session');
+    assert.ok(!(await attention()).some(n => ['approval', 'clarification'].includes(n.kind)));
+    record('N13 D05 answered a real clarification and approved once in the second Worker session');
     await screenshot('approval-answered');
     await selectApprovalTask();
     const choice = page.locator('[data-bot-act="open-worker"]').filter({ hasText: 'Choice' });

@@ -99,6 +99,10 @@ context_window=131072
   }
   async function launch() {
     app = await electron.launch({ args: [root, '--user-data-dir=' + path.join(dir, 'profile')], env });
+    const child = app.process();
+    child.once('exit', (code, signal) => {
+      (evidence.electronExits ||= []).push({ pid: child.pid, code, signal });
+    });
     page = await app.firstWindow();
     page.setDefaultTimeout(12000);
     page.on('pageerror', error => evidence.errors.push(error.message));
@@ -160,7 +164,12 @@ context_window=131072
   } finally {
     server.closeAllConnections();
     server.close();
-    await close();
-    await writeFile(path.join(out, name + '.json'), JSON.stringify(evidence, null, 2) + '\n');
+    // If Electron exited during observation, preserve the original assertion
+    // and the process exit instead of replacing them with a teardown error.
+    try {
+      if (app && app.process().exitCode == null && app.process().signalCode == null) await close();
+    } finally {
+      await writeFile(path.join(out, name + '.json'), JSON.stringify(evidence, null, 2) + '\n');
+    }
   }
 }

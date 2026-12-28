@@ -42,6 +42,7 @@ await botJourney('clients', (request, evidence) => {
   await fixture.git('commit', '--allow-empty', '-qm', 'Initial workspace');
   await project();
   await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await page.locator('[data-bot-field="newDescription"]').fill('Desktop reader');
   await page.locator('[data-bot-act="create-bot"]').click();
   await page.locator('.bot-welcome').filter({ hasText: 'Desktop reader' }).waitFor();
@@ -122,7 +123,10 @@ await botJourney('clients', (request, evidence) => {
   assert.equal(evidence.loopback, 1);
   record('English and Chinese PTYs opened tasks, Workers and automations using existing slash commands.');
 
+  assert.deepEqual((await cli('list')).find(b => b.id === fromCLI.id).attention, []);
   await pty('regrant');
+  await page.locator('#nav-needs[data-count="0"]').waitFor({state: 'attached'});
+  assert.equal(await page.locator('#nav-needs').isVisible(), false);
   const authorized = (await query({ type: 'automation_list', bot_ref: fromCLI.id })).automations;
   assert.equal(authorized.length, 1);
   assert.equal(authorized[0].grant_valid, true);
@@ -132,6 +136,39 @@ await botJourney('clients', (request, evidence) => {
   assert.deepEqual((await query({ type: 'automation_runs', bot_ref: fromCLI.id, limit: 1 })).runs, []);
   record('Explicit PTY grant authorized the updated revision without enabling or running the schedule.');
 
+  const bot_ref = fromCLI.id;
+  const resumed = await query({type: 'automation_set_enabled', bot_ref, automation_id: rule.id, expected_version: authorized[0].version, enabled: true});
+  assert.ok(resumed.automation?.enabled, resumed.message);
+  const changed = await query({type: 'update', bot_ref, expected_version: edited.config_version,
+    update: {name: edited.name, description: edited.description, config: {...edited.config, model: {provider:'fixture', model:'alternate'}}}});
+  assert.ok(changed.bot, changed.message);
+  await page.locator('#nav-needs[data-count="1"]').waitFor();
+  assert.equal((await cli('list')).find(b => b.id === bot_ref).attention[0].kind, 'grant');
+  const expected = ['--expected-bot-version', String(edited.config_version)];
+  const confirm = ['--grant-unattended', '--allow-external-side-effects'];
+  const [before] = (await query({type:'automation_list', bot_ref})).automations;
+  assert.ok(before.enabled && !before.grant_valid);
+  const staleCommands = [
+    [...schedule, ...confirm],
+    [...edit, ...confirm],
+    ['automation', 'grant', bot_ref, rule.id, '--allow-external-side-effects'],
+  ];
+  for (const command of staleCommands) {
+    await assert.rejects(cli(...command, ...expected), err => JSON.parse(err.stderr).code === 'conflict');
+  }
+  const unchanged = (await query({type:'automation_list', bot_ref})).automations;
+  assert.equal(unchanged.length, 1);
+  assert.deepEqual(unchanged[0], before);
+  assert.equal((await cli('list')).find(b => b.id === bot_ref).attention[0].kind, 'grant');
+  record('Host refused stale CLI create, update and grant. Rule, linked schedule and authorization stayed unchanged.');
+  await pty('regrant-inbox');
+  await page.locator('#nav-needs[data-count="0"]').waitFor({state:'attached'});
+  const [renewed] = (await query({type:'automation_list',bot_ref})).automations;
+  assert.ok(renewed.enabled && renewed.grant_valid);
+  assert.equal(renewed.schedule_id,rule.schedule_id);
+  assert.deepEqual((await query({type:'automation_runs',bot_ref,limit:1})).runs, []);
+  record('N19 Disabled rules stayed out of the count. A model change invalidated an active grant. PTY renewal cleared it in Desktop.');
+
   await pty('group');
   const { groups } = await query({ type: 'group_list' });
   assert.equal(groups.length, 1);
@@ -140,7 +177,7 @@ await botJourney('clients', (request, evidence) => {
   assert.equal(groups[0].mode, 'leader');
   assert.ok(groups[0].members.includes(groups[0].leader));
   assert.ok(!groups[0].budget);
-  await page.locator('#group-shortcuts .bot-quick').filter({ hasText: 'Readers' }).waitFor();
+  await page.locator('#bot-shortcuts [data-entry-type=group] .bot-quick').filter({ hasText: 'Readers' }).waitFor();
   assert.equal(evidence.loopback, 1);
   record('A two-member group created in the PTY appears in the Desktop sidebar without an implicit budget.');
 
@@ -152,9 +189,15 @@ await botJourney('clients', (request, evidence) => {
   const item = (await pending()).find(i => i.state === 'pending');
   assert.equal(item.kind, 'approval');
   assert.equal(item.session_id, worker.session_id);
+  await page.locator('#nav-needs').click();
+  await page.locator('.bot-need-row [data-bot-act=open-session]').click();
+  await page.locator('.approval-card').waitFor();
   await pty('worker');
-  await page.waitForFunction(() => document.querySelector('#nav-needs').dataset.count === '0');
-  assert.equal(await badge.getAttribute('data-count'), '0');
+  await page.locator('.approval-card').waitFor({state:'hidden'});
+  const remaining = (await cli('list')).flatMap(b => b.attention);
+  assert.ok(remaining.every(i => i.kind !== 'approval'));
+  await page.waitForFunction(count => document.querySelector('#nav-needs').dataset.count === String(count), remaining.length);
+  assert.equal(await badge.isVisible(), remaining.length !== 0);
   assert.ok((await pending()).some(i => i.interaction_id === item.interaction_id && i.state === 'denied'));
   record('CLI-dispatched Worker inspected from the PTY task. Original approval denied there, Desktop and CLI reconciled.');
 });

@@ -146,6 +146,10 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
     assert.notEqual(task.state, 'done');
     assert.equal(check.state, 'completed');
     assert.notEqual(check.result.verification?.status, 'verified');
+    const directory = await query({ type: 'list' });
+    assert.ok(directory.bots.every(bot => Array.isArray(bot.attention) && !bot.attention.length));
+    assert.equal(await page.locator('#nav-needs').isVisible(), false);
+    record('N23 Failed verification with an autonomous repair path requires no human action.');
     evidence.before = { task: task.state, verifier: check.state, verification: check.result.verification?.status };
     record('J09 a completed verifier observed a genuine failure. Host rejected premature completion.');
     const card = page.locator('.bot-task-card[data-id="' + taskId + '"]');

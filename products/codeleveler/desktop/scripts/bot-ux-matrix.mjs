@@ -23,7 +23,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   const sizes = [[1440, 900], [1024, 768], [1280, 800], [1920, 1080]];
   const field = key => page.locator('[data-bot-field="' + key + '"]');
   const act = key => page.locator('[data-bot-act="' + key + '"]').first();
-  const locale = async () => await page.locator('#bot-fold').getAttribute('data-label') === 'My Bots' ? 'en' : 'zh';
+  const locale = async () => await page.locator('#bot-fold').getAttribute('data-locale') === 'en' ? 'en' : 'zh';
   async function frames(id) {
     const lang = await locale();
     for (const mode of ['light', 'dark']) {
@@ -44,6 +44,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await page.locator('#workspace-list .sidebar-workspace').first().waitFor();
   await frames('home');
   await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await field('newDescription').waitFor();
   assert.ok(await act('create-bot').isDisabled());
   await frames('no-project');
@@ -64,7 +65,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   assert.equal(extra.type, 'bot');
   const group = await query({ type: 'group_create', request_id: randomUUID(), name: 'Documentation review', members: [bot.id, extra.bot.id] });
   assert.equal(group.type, 'group');
-  await page.locator('#group-shortcuts .bot-quick').click();
+  await page.locator('#bot-shortcuts [data-entry-type=group] .bot-quick').click();
   await page.locator('#group-recipient').click();
   await page.getByRole('menuitem', { name: bot.name }).click();
   await page.locator('#group-recipient').filter({ hasText: bot.name }).waitFor();
@@ -194,6 +195,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
     await frames('15-needs');
     await act('close-bots').click();
     await page.locator('#bot-add').click();
+    await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
     await field('newDescription').fill(lang === 'zh' ? '帮我审查代码，重点关注测试遗漏和可能的回归。' : 'Review code changes for missing tests and regressions.');
     await frames('07-create');
     await page.keyboard.press('Escape');
@@ -201,7 +203,8 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
     await page.locator('#bot-directory').waitFor();
     await frames('06-directory');
     await page.keyboard.press('Escape');
-    await page.locator('#group-add').click();
+    await page.locator('#bot-add').click();
+    await page.getByRole('menuitem', { name: /^(?:创建群组|Create group)$/ }).click();
     const dialog = page.locator('#bot-group-create');
     for (const check of await dialog.locator('input[type=checkbox]').all()) await check.check();
     await frames('13-create-group');
@@ -210,7 +213,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
     await dialog.locator('.bot-error[role=status]:visible').waitFor();
     await frames('budget-error');
     await page.keyboard.press('Escape');
-    await page.locator('#group-shortcuts .bot-quick').click();
+    await page.locator('#bot-shortcuts [data-entry-type=group] .bot-quick').click();
     await page.locator('#group-recipient').waitFor();
     await frames('14-group-chat');
     await quick.click();
@@ -244,14 +247,17 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await page.locator('.approval-card').waitFor();
   await frames('19-approval');
   await page.locator('.approval-card').getByText('拒绝', { exact: true }).click();
-  await page.locator('#nav-needs[data-count="0"]').waitFor();
+  await page.locator('.approval-card').waitFor({ state: 'hidden' });
+  const after = (await query({type: 'list'})).bots.flatMap(b => b.attention);
+  assert.ok(after.every(item => item.kind !== 'approval'));
+  await page.waitForFunction(n => document.querySelector('#nav-needs').dataset.count === String(n), after.length);
   const current = (await query({ type: 'get', bot_ref })).bot;
   assert.ok(current.pending.some(item => item.state === 'denied' && item.interaction_id === cliItem.interaction_id));
   assert.ok((await pending()).some(item => item.state === 'denied' && item.interaction_id === cliItem.interaction_id));
   evidence.cli = { interaction: cliItem.interaction_id, before: cliItem.state, after: 'denied' };
   await page.locator('#bot-back').click();
   await page.locator('.bot-need-row').filter({ hasText: /Denied/ }).first().waitFor();
-  record('J10 one original approval, denied in its own Session, count removed, history retained');
+  record('J10 one original approval denied in its own Session, count reconciled to Host, history retained');
   await act('language').click();
   await act('close-bots').click();
   await page.getByRole('button', { name: '在 workspace 新建会话' }).click();

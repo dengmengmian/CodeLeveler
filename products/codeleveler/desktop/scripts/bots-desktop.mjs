@@ -171,7 +171,8 @@ context_window=131072
     const quick = page.locator('.bot-sections');
     const second = (await query({ type: 'create', request_id: randomUUID(), create: { name: '测试助手', workspace } })).bot;
     await quick.getByText(second.name).waitFor();
-    await page.locator('#group-add').click();
+    await page.locator('#bot-add').click();
+    await page.getByRole('menuitem', { name: /^(?:创建群组|Create group)$/ }).click();
     const dialog = page.locator('#bot-group-create');
     await dialog.locator('input[type=text]').fill('研发组');
     await dialog.getByText(bot.name).click();
@@ -356,7 +357,7 @@ context_window=131072
     for (const name of ['Docs', 'Infra', 'Research']) {
       assert.equal((await query({ type: 'create', create: { name, workspace } })).type, 'bot');
     }
-    await quick.locator('.bot-show-all').filter({ hasText: '6' }).waitFor();
+    await page.locator('#nav-bots').filter({ hasText: '8' }).waitFor();
     await page.locator('#nav-bots').click();
     const directory = page.locator('#bot-directory');
     await directory.locator('input').fill('CHECK_RELEASE');
@@ -364,16 +365,16 @@ context_window=131072
     await page.keyboard.press('Escape');
     await directory.waitFor({ state: 'hidden' });
     assert.equal(await quick.locator('.bot-quick-row').count(), 6);
-    assert.equal(await page.locator('#group-shortcuts .bot-quick-name').first().innerText(), '研发组');
+    assert.equal(await page.locator('#bot-shortcuts .bot-quick-name').first().innerText(), '研发组');
     await page.locator('#bot-fold').click();
     await page.locator('#bot-shortcuts').waitFor({ state: 'hidden' });
-    await page.locator('#group-shortcuts').waitFor();
+    assert.equal(await page.locator('#group-shortcuts').count(), 0);
     await page.locator('#bot-fold').click();
     await page.locator('#bot-shortcuts').waitFor();
     record('Mixed shortcuts fold, pin and search eight real entries by role.');
     const sameName = (await query({ type: 'create', request_id: randomUUID(), create: { name: 'Sky', workspace } })).bot;
     assert.ok(sameName && sameName.id !== second.id);
-    await quick.locator('.bot-show-all').filter({ hasText: '7' }).waitFor();
+    await page.locator('#nav-bots').filter({ hasText: '9' }).waitFor();
     await page.locator('.bot-return').click();
     const duplicate = dialog.getByRole('checkbox', { name: new RegExp(sameName.id.slice(-6)) });
     await duplicate.check();
@@ -520,7 +521,19 @@ context_window=131072
   });
   const external = action => promisify(execFile)(binary, ['--repo', workspace, 'bot', action, bot.id, '--json'], { env, cwd: workspace, timeout: 10000 });
   if (reconnect) {
+    const taskCli = async (op, ...args) => JSON.parse((await promisify(execFile)(binary,
+      ['--repo', workspace, 'bot', 'task', op, bot.id, ...args, '--json'], { env, cwd: workspace, timeout: 10000 })).stdout);
+    const review = await taskCli('create', '--title', 'Review after reconnect');
+    await taskCli('start', review.id);
+    await taskCli('set-state', review.id, '--state', 'needs-user', '--reason', 'Review requested');
+    await action('close-bots').click();
+    await page.locator('#nav-needs[data-count="1"]').click();
+    const entry = page.locator('.bot-need-row').filter({hasText:'Review after reconnect'}).locator('button');
+    await entry.waitFor();
     await page.evaluate(() => {
+      window.linkCounts = [];
+      const badge = document.getElementById('nav-needs');
+      new MutationObserver(() => window.linkCounts.push([badge.dataset.count, badge.disabled])).observe(badge, {attributes:true, attributeFilter:['data-count','disabled']});
       window.botConnectionEvents = [];
       window.desktop.onEvent(frame => {
         if (['bots_changed', 'connection'].includes(frame.event)) window.botConnectionEvents.push([Date.now(), frame.event, frame.data?.reason, frame.state, frame.runtime?.state]);
@@ -533,6 +546,19 @@ context_window=131072
     await stopped;
     await page.waitForFunction(() => window.botEvents.some(reason => ['disconnected', 'reconnected'].includes(reason)));
     await screenshot('link-change');
+    await page.locator('#nav-needs[data-count="1"]').waitFor();
+    await page.locator('.bot-need-row button:enabled').waitFor();
+    assert.equal(await entry.count(),1);
+    assert.equal(await entry.getAttribute('data-id'),review.id);
+    const [restored] = (await query({type:'list'})).bots;
+    assert.deepEqual(restored.attention.map(item=>item.task_id),[review.id]);
+    await screenshot('restored-count');
+    evidence.linkCounts = await page.evaluate(() => window.linkCounts);
+    assert.ok(evidence.linkCounts.some(([count, disabled]) => count === 'unknown' && disabled));
+    assert.ok(!evidence.linkCounts.some(([count]) => count === '0'));
+    await taskCli('cancel', review.id);
+    await entry.waitFor({state:'hidden'});
+    await view('settings');
     evidence.pause = JSON.parse((await external('pause')).stdout).lifecycle;
     assert.equal(evidence.pause, 'paused');
     const paused = Date.now();
@@ -542,6 +568,9 @@ context_window=131072
     assert.notEqual(after.pid, before.pid);
     assert.ok(after.pid > 0);
     evidence.processReplaced = true;
+    await page.locator('#nav-needs[data-count="0"]').waitFor({state:'attached'});
+    assert.equal(await page.locator('#nav-needs').isVisible(),false);
+    record('N20 N21 Host loss produced an unavailable count with actions disabled. Reconnected directory and open inbox recovered the same task exactly once. Only cancellation cleared the badge.');
     await external('resume');
     await action('pause-bot').waitFor();
     evidence.events = await page.evaluate(() => window.botEvents);
@@ -637,7 +666,8 @@ context_window=131072
   assert.equal(regranted.enabled, false);
   assert.ok(regranted.version > rule.version + 1);
   record('D04 explicitly reissued grant at the selected rule version without enabling the schedule');
-  await page.locator('#nav-needs').click();
+  await page.locator('#nav-bots').click();
+  await page.locator('#bot-directory .bot-attention-history').click();
   await page.locator('.bot-pane').waitFor();
   await screenshot('needs');
   await action('close-bots').click();

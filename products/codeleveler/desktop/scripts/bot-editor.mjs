@@ -36,6 +36,7 @@ auto_dream=false
   const act = name => page.locator(`[data-bot-act="${name}"]`).first();
   const field = name => page.locator(`[data-bot-field="${name}"]`);
   await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await act('choose-bot-folder').waitFor();
   assert.equal(await act('create-bot').isDisabled(), true);
   await act('choose-bot-folder').click();
