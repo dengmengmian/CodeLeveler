@@ -309,6 +309,89 @@ impl TuiRouterClient {
         Ok(())
     }
 
+    /// Merge `BotRequest::List` across every Host this TUI has connected to.
+    /// Each Host projects only the sessions and pending interactions it owns,
+    /// so a single response cannot show another project's history; the merge
+    /// keeps every session bound to the Host that actually owns it.
+    async fn aggregate_list(
+        &self,
+        query_id: CommandId,
+        requester: SessionId,
+    ) -> Result<(), ClientError> {
+        let hosts: Vec<(HostKey, Arc<LocalSocketRuntimeClient>)> = {
+            let map = self.hosts.lock().await;
+            map.iter().map(|(key, host)| (key.clone(), host.clone())).collect()
+        };
+        let mut merged: Vec<leveler_client_protocol::bot::BotView> = Vec::new();
+        for (key, host) in hosts {
+            let response = match query_bots_on(
+                &host,
+                self.initial_session.clone(),
+                BotRequest::List,
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::warn!(?key, %error, "TUI router skipped an unavailable Host during Bot list");
+                    continue;
+                }
+            };
+            let BotResponse::List { bots } = response else {
+                continue;
+            };
+            for bot in bots {
+                for session in &bot.sessions {
+                    self.bind(session.session_id.clone(), key.clone());
+                }
+                if let Some(existing) = merged.iter_mut().find(|item| item.id == bot.id) {
+                    for session in bot.sessions {
+                        if !existing
+                            .sessions
+                            .iter()
+                            .any(|s| s.session_id == session.session_id)
+                        {
+                            existing.sessions.push(session);
+                        }
+                    }
+                    for pending in bot.pending {
+                        if !existing
+                            .pending
+                            .iter()
+                            .any(|p| p.interaction_id == pending.interaction_id)
+                        {
+                            existing.pending.push(pending);
+                        }
+                    }
+                    match (&mut existing.attention, bot.attention) {
+                        (Some(items), Some(more)) => {
+                            for item in more {
+                                if !items.iter().any(|i| {
+                                    i.key == item.key && i.source_id == item.source_id
+                                }) {
+                                    items.push(item);
+                                }
+                            }
+                        }
+                        (None, Some(more)) => existing.attention = Some(more),
+                        _ => {}
+                    }
+                    existing.accessible_here |= bot.accessible_here;
+                } else {
+                    merged.push(bot);
+                }
+            }
+        }
+        let response = BotResponse::List { bots: merged };
+        let tx = self.channel(&requester);
+        let _ = tx.send(RuntimeEvent::BotManaged {
+            requester_session_id: requester,
+            query_id,
+            response: Box::new(response),
+        });
+        Ok(())
+    }
+
     async fn route_manage_bots(
         &self,
         query_id: CommandId,
@@ -316,6 +399,9 @@ impl TuiRouterClient {
         request: Box<BotRequest>,
         envelope: CommandEnvelope,
     ) -> Result<(), ClientError> {
+        if matches!(request.as_ref(), BotRequest::List) {
+            return self.aggregate_list(query_id, requester).await;
+        }
         let requester_key = self
             .resolve_session_key(&requester)
             .await
