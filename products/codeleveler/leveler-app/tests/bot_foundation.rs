@@ -141,7 +141,17 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         }
     }
     assert_eq!(invalidations, 1);
-    let _ = ask_bots(&client, BotRequest::List).await;
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("expected list");
+    };
+    let wire = serde_json::to_value(&bots[0]).unwrap();
+    assert_eq!(wire["attention"], serde_json::json!([]));
+    let previous_wire = serde_json::to_value(&created_a).unwrap();
+    assert!(previous_wire.get("attention").is_none());
+    assert_eq!(
+        serde_json::from_value::<leveler_client_protocol::bot::BotView>(previous_wire).unwrap(),
+        created_a
+    );
     while let Ok(event) = changes.try_recv() {
         assert!(!matches!(event, RuntimeEvent::BotProjectionChanged { .. }));
     }
@@ -589,6 +599,13 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
         .iter()
         .find(|item| item.request_id == "appr_test_1")
         .unwrap();
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let foreign = bots.iter().find(|b| b.id == created_b.id).unwrap();
+    assert!(foreign.attention.is_none() && foreign.pending.is_empty());
+    let local = bots.iter().find(|b| b.id == created_a.id).unwrap();
+    assert!(local.attention.as_ref().unwrap().is_empty());
     // A query can race the registration or settlement of a waiter. It must
     // never consume the durable pending row on the basis of an older view.
     let stored: String = conn

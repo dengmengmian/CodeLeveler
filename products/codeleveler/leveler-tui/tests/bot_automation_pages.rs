@@ -6,7 +6,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use leveler_client_protocol::bot::{
-    BotConfig, BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState, BotView,
+    BotAttentionItem, BotAttentionKind, BotConfig, BotId, BotLifecycle, BotRequest, BotResponse,
+    BotRuntimeState, BotView,
 };
 use leveler_client_protocol::bot_automation::{
     BotAutomationBudget, BotAutomationId, BotAutomationRunId, BotAutomationRunState,
@@ -98,6 +99,21 @@ fn manage_request(effects: &[Effect]) -> Option<(CommandId, BotRequest)> {
         }) => Some((query_id.clone(), request.as_ref().clone())),
         _ => None,
     })
+}
+
+fn answer_scope(state: &mut AppState, effects: &[Effect]) -> Vec<Effect> {
+    let (q, request) = manage_request(effects).expect("read Bot scope");
+    assert!(matches!(request,BotRequest::Get{bot_ref} if bot_ref=="bot_alpha"));
+    let mut bot = listed_bot();
+    if state.bot_automations.bot_ref == "Updated guide" {
+        bot.name = "Updated guide".into();
+    }
+    apply_response(state, q, BotResponse::Bot { bot: Box::new(bot) })
+}
+
+fn confirm_review(state: &mut AppState) -> Vec<Effect> {
+    let effects = press(state, KeyCode::Char('y'));
+    answer_scope(state, &effects)
 }
 
 fn rule(id: &str, name: &str, trigger: BotAutomationTrigger, state: &str) -> BotAutomationView {
@@ -310,25 +326,27 @@ fn automation_page_lists_rules_and_runs_and_controls_them() {
     press(&mut state, KeyCode::Down);
     let effects = press(&mut state, KeyCode::Char('g'));
     assert!(
-        manage_request(&effects).is_none(),
+        manage_request(&answer_scope(&mut state, &effects)).is_none(),
         "review the scope before granting"
     );
     let review = render_text(&mut state, 80, 24);
     assert!(
         review.contains("Hourly report")
             && review.contains("external")
-            && review.contains("bot_alpha"),
+            && review.contains("Alpha")
+            && review.contains("Request approval"),
         "{review}"
     );
     assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
     assert!(manage_request(&press(&mut state, KeyCode::Esc)).is_none());
-    press(&mut state, KeyCode::Char('g'));
-    let effects = press(&mut state, KeyCode::Char('y'));
+    let review = press(&mut state, KeyCode::Char('g'));
+    answer_scope(&mut state, &review);
+    let effects = confirm_review(&mut state);
     let (action_query, request) = manage_request(&effects).expect("grant request");
     assert!(matches!(
         request,
         BotRequest::AutomationUpdate { automation_id, expected_version: 1, update, .. }
-          if automation_id == second.id && update.grant_unattended == Some(true)
+          if automation_id == second.id && update.expected_bot_version==Some(1) && update.grant_unattended == Some(true)
             && update.allow_external_side_effects == Some(true) && update.enabled.is_none()
     ));
     let mut granted = second.clone();
@@ -430,7 +448,17 @@ fn automation_create_form_validates_trigger_and_grant_then_submits_typed_request
         "the form explains the missing unattended authorization"
     );
     state.bot_automations.form.as_mut().unwrap().fields[3].value = "yes".into();
-    let effects = press(&mut state, KeyCode::Enter);
+    let review = press(&mut state, KeyCode::Enter);
+    answer_scope(&mut state, &review);
+    press(&mut state, KeyCode::Esc);
+    let form = state.bot_automations.form.as_ref().expect("keep draft");
+    assert_eq!(form.fields[0].value, name);
+    assert_eq!(form.fields[1].value, prompt);
+    assert_eq!(form.fields[3].value, "no");
+    press(&mut state, KeyCode::Right);
+    let review = press(&mut state, KeyCode::Enter);
+    answer_scope(&mut state, &review);
+    let effects = confirm_review(&mut state);
     let (query_id, request) = manage_request(&effects).expect("create request");
     match request {
         BotRequest::AutomationCreate { create, .. } => {
@@ -440,6 +468,7 @@ fn automation_create_form_validates_trigger_and_grant_then_submits_typed_request
             assert!(create.create_task);
             assert_eq!(create.budget, BotAutomationBudget::default());
             assert!(create.grant_unattended);
+            assert_eq!(create.expected_bot_version, Some(1));
             assert!(create.allow_external_side_effects);
             assert!(matches!(
                 create.trigger,
@@ -480,10 +509,8 @@ fn automation_create_form_validates_trigger_and_grant_then_submits_typed_request
     assert!(text.contains("Nightly review"), "{text}");
 }
 
-#[test]
-fn bots_page_uppercase_a_opens_automations() {
-    let mut state = fresh_state();
-    state.bots.list = vec![BotView {
+fn listed_bot() -> BotView {
+    BotView {
         id: BotId::new("bot_alpha"),
         name: "Alpha".into(),
         description: String::new(),
@@ -507,16 +534,30 @@ fn bots_page_uppercase_a_opens_automations() {
         runtime_state: BotRuntimeState::Idle,
         sessions: Vec::new(),
         pending: Vec::new(),
+        attention: None,
         created_at: "2026-12-26T00:00:00Z".into(),
         updated_at: "2026-12-26T00:00:00Z".into(),
         archived_at: None,
-    }];
-    let mut other = state.bots.list[0].clone();
+    }
+}
+
+#[test]
+fn bots_page_uppercase_a_opens_automations() {
+    let mut state = fresh_state();
+    let mut other = listed_bot();
     other.id = BotId::new("bot_beta");
     other.name = "Beta".into();
-    state.bots.list.insert(0, other);
-    state.active_screen = Screen::Bots;
-    state.bots.selected = 1;
+    other.updated_at = "2026-12-27T00:00:00Z".into();
+    let (query, _) = manage_request(&submit_slash(&mut state, "/bots")).unwrap();
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::List {
+            bots: vec![other, listed_bot()],
+        },
+    );
+    press(&mut state, KeyCode::Down);
+    assert_eq!(state.bots.selected, 1);
     let effects = press(&mut state, KeyCode::Char('A'));
     let (_, request) = manage_request(&effects).expect("list request");
     assert!(matches!(request, BotRequest::AutomationList { .. }));
@@ -696,11 +737,14 @@ fn convert_event_to_schedule_requires_explicit_grant() {
     assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Right);
-    let (_, req) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+    let review = press(&mut state, KeyCode::Enter);
+    answer_scope(&mut state, &review);
+    let (_, req) = manage_request(&confirm_review(&mut state)).unwrap();
     let BotRequest::AutomationUpdate { update, .. } = req else {
         panic!()
     };
     assert_eq!(update.grant_unattended, Some(true));
+    assert_eq!(update.expected_bot_version, Some(1));
     assert_eq!(update.allow_external_side_effects, Some(true));
     assert!(matches!(
         update.trigger,
@@ -741,7 +785,8 @@ fn narrow_rule_and_grant_put_the_owner_and_scope_before_technical_ids() {
         );
         for grant in [false, true] {
             if grant {
-                press(&mut state, KeyCode::Char('g'));
+                let review = press(&mut state, KeyCode::Char('g'));
+                answer_scope(&mut state, &review);
             }
             let frame = render_text(&mut state, 80, 24);
             assert!(
@@ -750,6 +795,9 @@ fn narrow_rule_and_grant_put_the_owner_and_scope_before_technical_ids() {
                     && frame.contains("1500000"),
                 "{frame}"
             );
+            if grant {
+                assert!(frame.contains("read"), "{frame}");
+            }
             let prompt = frame
                 .find("Check release")
                 .expect("the instruction fits on the first page");
@@ -797,7 +845,12 @@ fn late_refresh_cannot_move_a_confirmation_to_another_rule_or_run() {
             );
         }
         let (late, _) = manage_request(&press(&mut state, KeyCode::Char('r'))).unwrap();
-        assert!(manage_request(&press(&mut state, KeyCode::Char(key))).is_none());
+        let effects = press(&mut state, KeyCode::Char(key));
+        if key == 'g' {
+            answer_scope(&mut state, &effects);
+        } else {
+            assert!(manage_request(&effects).is_none());
+        }
         let refresh = if key == 'c' {
             BotResponse::AutomationRuns {
                 runs: vec![run("new", "original", BotAutomationRunState::Running, None)],
@@ -810,7 +863,12 @@ fn late_refresh_cannot_move_a_confirmation_to_another_rule_or_run() {
         apply_response(&mut state, late, refresh);
         assert!(manage_request(&reduce(&mut state, Action::Paste("y\n".into()))).is_none());
         assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
-        let (_, command) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+        let effects = if key == 'g' {
+            confirm_review(&mut state)
+        } else {
+            press(&mut state, KeyCode::Char('y'))
+        };
+        let (_, command) = manage_request(&effects).unwrap();
         match command {
             BotRequest::AutomationDelete {
                 automation_id,
@@ -1023,4 +1081,180 @@ fn long_history_keeps_selected_run_on_refresh_and_scrolls_summary() {
     }
     let text = render_text(&mut state, 80, 24);
     assert!(text.contains("LAST LINE"), "{text}");
+}
+
+#[test]
+fn inbox_rechecks_the_exact_rule_and_never_grants_on_navigation() {
+    for missing in [false, true] {
+        let mut state = fresh_state();
+        let mut bot = listed_bot();
+        bot.attention = Some(vec![BotAttentionItem {
+            key: "grant:target:r1".into(),
+            kind: BotAttentionKind::Grant,
+            summary: "Review grant".into(),
+            created_at: bot.updated_at.clone(),
+            task_id: None,
+            worker_id: None,
+            task_title: None,
+            worker_title: None,
+            group_id: None,
+            member_id: None,
+            session_id: None,
+            automation_id: Some("target".into()),
+        }]);
+        let (q, _) = manage_request(&submit_slash(&mut state, "/bots")).unwrap();
+        apply_response(&mut state, q, BotResponse::List { bots: vec![bot] });
+        press(&mut state, KeyCode::Char('I'));
+        let (q, request) = manage_request(&press(&mut state, KeyCode::Enter)).unwrap();
+        assert!(matches!(request,BotRequest::AutomationList{bot_ref} if bot_ref=="bot_alpha"));
+        let mut target = scheduled_rule("target");
+        target.grant_valid = Some(false);
+        target.version = 7;
+        let mut rules = vec![scheduled_rule("other")];
+        if !missing {
+            rules.push(target);
+        }
+        let results = apply_response(
+            &mut state,
+            q,
+            BotResponse::Automations { automations: rules },
+        );
+        assert_eq!(state.bot_automations.form.is_some(), !missing);
+        let result = if missing {
+            assert!(manage_request(&results).is_none());
+            manage_request(&press(&mut state, KeyCode::Char('y')))
+        } else {
+            assert!(manage_request(&answer_scope(&mut state, &results)).is_none());
+            manage_request(&confirm_review(&mut state))
+        };
+        if missing {
+            assert!(result.is_none())
+        } else {
+            assert!(
+                matches!(result,Some((_,BotRequest::AutomationUpdate{automation_id,expected_version:7,..})) if automation_id.as_str()=="target")
+            );
+        }
+    }
+}
+
+#[test]
+fn grant_confirmation_is_discarded_on_disconnect_and_projection_change() {
+    for disconnect in [false, true] {
+        let mut state = fresh_state();
+        let query = open_page(&mut state);
+        apply_response(
+            &mut state,
+            query,
+            BotResponse::Automations {
+                automations: vec![scheduled_rule("target")],
+            },
+        );
+        let effects = press(&mut state, KeyCode::Char('g'));
+        answer_scope(&mut state, &effects);
+        assert!(state.bot_automations.form.is_some());
+        if disconnect {
+            state.runtime_connected = false;
+        } else {
+            let session_id = state.session_id.clone();
+            reduce(
+                &mut state,
+                Action::Runtime(RuntimeEvent::BotProjectionChanged { session_id }),
+            );
+        }
+        let effects = press(&mut state, KeyCode::Char('y'));
+        assert!(!matches!(
+            manage_request(&effects),
+            Some((_, BotRequest::AutomationUpdate { .. }))
+        ));
+        assert!(state.bot_automations.form.is_none());
+    }
+}
+
+#[test]
+fn grant_review_requires_scope_and_rechecks_config_before_authorizing() {
+    let mut state = fresh_state();
+    let query = open_page(&mut state);
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Automations {
+            automations: vec![scheduled_rule("target")],
+        },
+    );
+    let (q, req) = manage_request(&press(&mut state, KeyCode::Char('g'))).expect("read scope");
+    assert!(matches!(req,BotRequest::Get{bot_ref} if bot_ref=="bot_alpha"));
+    apply_response(
+        &mut state,
+        q,
+        BotResponse::Bot {
+            bot: Box::new(listed_bot()),
+        },
+    );
+    let text = render_text(&mut state, 100, 30);
+    assert!(
+        text.contains("Request approval") && text.contains("read") && text.contains("workspace-a"),
+        "{text}"
+    );
+    let (q, req) = manage_request(&press(&mut state, KeyCode::Char('y'))).unwrap();
+    assert!(matches!(req, BotRequest::Get { .. }));
+    let mut current = listed_bot();
+    current.config_version += 1;
+    current.config.permission_mode = PermissionProfile::FullAccess;
+    let effects = apply_response(
+        &mut state,
+        q,
+        BotResponse::Bot {
+            bot: Box::new(current),
+        },
+    );
+    assert!(!matches!(
+        manage_request(&effects),
+        Some((_, BotRequest::AutomationUpdate { .. }))
+    ));
+    assert!(state.bot_automations.form.is_none());
+    assert!(!matches!(
+        manage_request(&press(&mut state, KeyCode::Char('y'))),
+        Some((_, BotRequest::AutomationUpdate { .. }))
+    ));
+}
+
+#[test]
+fn a_write_conflict_preserves_the_draft_but_requires_a_fresh_grant() {
+    let mut state = fresh_state();
+    open_page(&mut state);
+    press(&mut state, KeyCode::Char('n'));
+    type_text(&mut state, "My schedule");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "Review tests");
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Right);
+    let review = press(&mut state, KeyCode::Enter);
+    answer_scope(&mut state, &review);
+    let (query, request) = manage_request(&confirm_review(&mut state)).unwrap();
+    assert!(
+        matches!(request, BotRequest::AutomationCreate { create, .. } if create.expected_bot_version == Some(1))
+    );
+    apply_response(
+        &mut state,
+        query,
+        BotResponse::Error {
+            code: "conflict".into(),
+            message: "Bot configuration changed".into(),
+            current_version: Some(2),
+            candidates: vec![],
+        },
+    );
+    let form = state.bot_automations.form.as_ref().expect("draft remains");
+    assert!(!form.submitting);
+    assert_eq!(form.fields[0].value, "My schedule");
+    assert_eq!(form.fields[1].value, "Review tests");
+    assert_eq!(form.fields[3].value, "no");
+    let text = render_text(&mut state, 80, 24);
+    assert!(
+        text.contains("Review again") && text.contains("v2"),
+        "{text}"
+    );
+    assert!(manage_request(&press(&mut state, KeyCode::Enter)).is_none());
 }

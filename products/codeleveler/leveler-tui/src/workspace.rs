@@ -244,6 +244,13 @@ fn card_title(state: &AppState) -> String {
         };
     }
     if state.active_screen == Screen::Bots {
+        if state.bots.inbox_open() {
+            return if state.locale == crate::i18n::Locale::Zh {
+                "Bots · 待处理事项".to_owned()
+            } else {
+                "Bots · Pending items".to_owned()
+            };
+        }
         if let Some(title) = state.bots.picker_title(state) {
             return title.to_owned();
         }
@@ -512,6 +519,16 @@ fn page_status(state: &AppState) -> Option<String> {
             (count > 0).then(|| count_items(w, count))
         }
         Screen::Bots => {
+            if !state.bots.choosing()
+                && state.bots.form.is_none()
+                && !state.bots.group_dialog()
+                && let Some(label) = state.bots.attention_badge(state)
+            {
+                return Some(label);
+            }
+            if state.bots.inbox_open() {
+                return None;
+            }
             let count = state.bots.len();
             (count > 0 && state.bots.form.is_none() && !state.bots.group_dialog())
                 .then(|| count_items(w, count))
@@ -691,7 +708,9 @@ pub fn nav_free(state: &AppState) -> bool {
         Screen::Trace => !state.trace.inspect,
         Screen::Schedules => state.schedule.form.is_none() && state.schedule.detail.is_none(),
         Screen::Bots => {
-            state.bots.details.is_none()
+            !state.bots.navigating()
+                && !state.bots.inbox_open()
+                && state.bots.details.is_none()
                 && !state.bots.choosing()
                 && !state.bots.group_dialog()
                 && state.bots.form.is_none()
@@ -1174,6 +1193,14 @@ pub fn current_page_hint(state: &AppState) -> Option<String> {
         Screen::Bots => {
             if state.bots.form.is_some() {
                 state.bots.form_hint(state).to_owned()
+            } else if state.bots.inbox_open() {
+                if state.locale == crate::i18n::Locale::Zh {
+                    "↑↓ 选择 · Enter 查看 · PgUp/PgDn 滚动 · r 刷新 · Esc 返回".into()
+                } else {
+                    "↑↓ select · Enter open · PgUp/PgDn scroll · r refresh · Esc back".into()
+                }
+            } else if let Some(hint) = state.bots.navigation_hint(state) {
+                hint.into()
             } else if state.bots.details.is_some() {
                 if state.locale == crate::i18n::Locale::Zh {
                     "↑↓ 滚动 · Esc 返回".into()

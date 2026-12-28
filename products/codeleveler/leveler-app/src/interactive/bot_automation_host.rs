@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_client_protocol::bot::{
-    BotId, BotInteractionKind, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
+    BotAttentionItem, BotAttentionKind, BotId, BotInteractionKind, BotLifecycle, BotRequest,
+    BotResponse, BotRuntimeState, BotView,
 };
 use leveler_client_protocol::bot_automation::{
     BOT_AUTOMATION_DESCRIPTION_MAX_CHARS, BOT_AUTOMATION_LIST_LIMIT, BOT_AUTOMATION_LIST_MAX_LIMIT,
@@ -44,15 +45,12 @@ use super::bot_work_host::hit_worker_crash_barrier;
 use crate::bot::BotError;
 use crate::bot::automation_store::{
     AutomationUpdateFields, BotAutomationRecord, BotAutomationRunRecord, BotEventLogRecord,
-    NewAutomation, NewAutomationRun, NewRunTask,
+    NewAutomation, NewAutomationRun, NewRunTask, PENDING_TASK_REASON,
 };
 use crate::bot::store::{BotRecord, BotStore};
 use crate::bot::work_store::BotWorkerRecord;
 
 const USER_ACTOR: &str = "user:local";
-/// Task reason written by the host so the same NeedsUser projection can be
-/// recognized and reverted when the human interaction resolves.
-const PENDING_TASK_REASON: &str = "automation run waiting for a human approval or clarification";
 /// Event-inbox processing retry backoff (base and cap in seconds).
 const EVENT_RETRY_BACKOFF_BASE_SECS: u64 = 5;
 const EVENT_RETRY_BACKOFF_MAX_SECS: u64 = 300;
@@ -287,6 +285,19 @@ fn definition_hash(
             "knowledge_write": record.config.knowledge_write,
         }
     }))
+}
+
+// Validate the same immutable Bot snapshot used for definition_hash and the
+// schedule action. Never refresh its scope between confirmation and grant.
+// A later Bot edit invalidates that hash at the existing dispatch boundary.
+fn check_confirmed_bot(record: &BotRecord, expected: Option<u64>) -> Result<(), BotError> {
+    if expected.is_some_and(|version| version != record.config_version) {
+        return Err(BotError::conflict(
+            "Bot configuration changed. Review the current scope before confirming again.",
+            Some(record.config_version),
+        ));
+    }
+    Ok(())
 }
 
 fn scope_matches(record: &BotRecord, automation: &BotAutomationRecord) -> Result<bool, BotError> {
@@ -758,6 +769,8 @@ impl InProcessRuntimeClient {
                 automation: Box::new(self.automation_view(&store, &record, &existing).await?),
             });
         }
+        // Returning a committed receipt above never issues a fresh grant.
+        check_confirmed_bot(&record, create.expected_bot_version)?;
         let new = NewAutomation {
             id: automation_id,
             bot_id: record.id.clone(),
@@ -1025,6 +1038,7 @@ impl InProcessRuntimeClient {
         let store = self.bot_store()?;
         let record = resolve_bot(&store, bot_ref)?;
         self.require_accessible(&record, "update an automation")?;
+        check_confirmed_bot(&record, update.expected_bot_version)?;
         store.read_soul(&record)?;
         let existing = require_automation(&store, &record, automation_id)?;
         if existing.version != expected_version {
@@ -1851,6 +1865,79 @@ impl InProcessRuntimeClient {
             }
         }
         None
+    }
+
+    // Read the scheduler once for the directory. The grant is owned by
+    // the schedule definition, never inferred from a past run or Bot setting.
+    pub(super) async fn project_grants(
+        &self,
+        records: &[BotRecord],
+        bots: &mut [BotView],
+        mut rules: Vec<BotAutomationRecord>,
+    ) -> Result<(), BotError> {
+        use std::collections::HashMap;
+        rules.retain(|r| matches!(r.trigger, BotAutomationTrigger::Schedule { .. }));
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let schedules = self
+            .app
+            .schedule_manager()
+            .await
+            .map_err(|e| BotError::internal(e.to_string()))?
+            .store()
+            .definitions()
+            .await
+            .map_err(|e| BotError::internal(e.to_string()))?
+            .into_iter()
+            .map(|d| (d.id.to_string(), d))
+            .collect::<HashMap<_, _>>();
+        let mut owners = records
+            .iter()
+            .zip(bots)
+            .map(|(r, b)| (r.id.as_str(), (r, b)))
+            .collect::<HashMap<_, _>>();
+        for rule in rules {
+            let Some((record, bot)) = owners.get_mut(rule.bot_id.as_str()) else {
+                continue;
+            };
+            let Some(items) = &mut bot.attention else {
+                continue;
+            };
+            let schedule = rule.schedule_id.as_ref().and_then(|id| schedules.get(id));
+            let valid = schedule.is_some_and(|d| {
+                let leveler_schedule::ScheduleAction::Bot {
+                    bot_id,
+                    automation_id,
+                    automation_revision,
+                } = &d.action
+                else {
+                    return false;
+                };
+                d.enabled
+                    && bot_id == record.id.as_str()
+                    && automation_id == rule.id.as_str()
+                    && automation_revision == &rule.definition_hash
+                    && d.unattended_authorization(d.action.kind(), true).is_ok()
+            }) && scope_matches(record, &rule)?;
+            if !valid {
+                items.push(BotAttentionItem {
+                    key: format!("grant:{}:{}", rule.id, rule.version),
+                    kind: BotAttentionKind::Grant,
+                    summary: rule.name,
+                    created_at: rule.updated_at,
+                    automation_id: Some(rule.id.to_string()),
+                    group_id: None,
+                    member_id: None,
+                    task_id: None,
+                    task_title: None,
+                    worker_id: None,
+                    worker_title: None,
+                    session_id: None,
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn automation_view(

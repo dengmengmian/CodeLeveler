@@ -1683,6 +1683,7 @@ mod imp {
             }
             BotAutomationCommand::Create {
                 bot,
+                expected_bot_version,
                 name,
                 description,
                 prompt,
@@ -1710,7 +1711,7 @@ mod imp {
                 request_id,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
+                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
                 let prompt = read_prompt_arg(prompt, prompt_file, true)?.expect("required prompt");
                 let trigger = build_trigger(
                     once,
@@ -1738,13 +1739,15 @@ mod imp {
                     send_bot(
                         &client,
                         BotRequest::AutomationCreate {
-                            bot_ref: bot.clone(),
+                            bot_ref: observed.id.to_string(),
                             request_id: Some(
                                 request_id
                                     .map(CommandId::new)
                                     .unwrap_or_else(CommandId::generate),
                             ),
                             create: BotAutomationCreate {
+                                expected_bot_version: expected_bot_version
+                                    .or(grant_unattended.then_some(observed.config_version)),
                                 name,
                                 description,
                                 trigger,
@@ -1769,6 +1772,7 @@ mod imp {
             }
             BotAutomationCommand::Update {
                 bot,
+                expected_bot_version,
                 automation,
                 expected_version,
                 name,
@@ -1799,8 +1803,9 @@ mod imp {
                 revoke_grant,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
-                let current = resolve_automation(&client, &bot, &automation).await?;
+                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current =
+                    resolve_automation(&client, observed.id.as_str(), &automation).await?;
                 let expected_version = expected_version.unwrap_or(current.version);
                 if enable && disable {
                     anyhow::bail!("pass --enable or --disable, not both");
@@ -1839,6 +1844,8 @@ mod imp {
                     )
                 });
                 let update = BotAutomationUpdate {
+                    expected_bot_version: expected_bot_version
+                        .or(grant_unattended.then_some(observed.config_version)),
                     name,
                     description,
                     trigger,
@@ -1866,7 +1873,7 @@ mod imp {
                     send_bot(
                         &client,
                         BotRequest::AutomationUpdate {
-                            bot_ref: bot.clone(),
+                            bot_ref: observed.id.to_string(),
                             automation_id: current.id.clone(),
                             expected_version,
                             update,
@@ -1937,19 +1944,29 @@ mod imp {
             }
             BotAutomationCommand::Grant {
                 bot,
+                expected_bot_version,
                 automation,
                 allow_external_side_effects,
                 json,
             } => {
-                let (_layout, client, _bot) = connect_for_bot(layout, config_dir, &bot).await?;
-                let current = resolve_automation(&client, &bot, &automation).await?;
+                let (_layout, client, observed) = connect_for_bot(layout, config_dir, &bot).await?;
+                let current =
+                    resolve_automation(&client, observed.id.as_str(), &automation).await?;
                 let view = unwrap_automation(
                     send_bot(
                         &client,
-                        BotRequest::AutomationGrant {
-                            bot_ref: bot.clone(),
+                        BotRequest::AutomationUpdate {
+                            bot_ref: observed.id.to_string(),
                             automation_id: current.id.clone(),
-                            allow_external_side_effects,
+                            expected_version: current.version,
+                            update: BotAutomationUpdate {
+                                expected_bot_version: Some(
+                                    expected_bot_version.unwrap_or(observed.config_version),
+                                ),
+                                grant_unattended: Some(true),
+                                allow_external_side_effects: Some(allow_external_side_effects),
+                                ..Default::default()
+                            },
                         },
                     )
                     .await?,

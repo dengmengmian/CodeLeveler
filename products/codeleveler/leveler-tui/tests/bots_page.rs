@@ -4,8 +4,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use leveler_client_protocol::bot::{
-    BotConfig, BotId, BotInteractionKind, BotInteractionState, BotInteractionView, BotLifecycle,
-    BotRequest, BotResponse, BotRuntimeState, BotSessionView, BotView,
+    BotAttentionItem, BotAttentionKind, BotConfig, BotId, BotInteractionKind, BotInteractionState,
+    BotInteractionView, BotLifecycle, BotRequest, BotResponse, BotRuntimeState, BotSessionView,
+    BotView,
 };
 use leveler_client_protocol::{
     ClientCommand, CommandId, PermissionContract, PermissionProfile, RuntimeEvent, SessionId,
@@ -86,6 +87,22 @@ fn bot_view(
             worker_id: None,
             worker_title: None,
         }],
+        attention: accessible.then(|| {
+            vec![BotAttentionItem {
+                key: format!("request-{id}"),
+                kind: BotAttentionKind::Approval,
+                summary: "Review access".into(),
+                created_at: "2026-12-25T00:00:00Z".into(),
+                task_id: None,
+                worker_id: None,
+                task_title: None,
+                worker_title: None,
+                group_id: None,
+                member_id: None,
+                session_id: Some(SessionId::new("bot-session-1")),
+                automation_id: None,
+            }]
+        }),
         pending: vec![BotInteractionView {
             interaction_id: "int_1".into(),
             bot_id: BotId::new(id),
@@ -1269,6 +1286,7 @@ fn narrow_picker_keeps_whole_status_words_and_does_not_echo_the_name() {
     );
     bot.description = bot.name.clone();
     bot.pending.clear();
+    bot.attention = Some(vec![]);
     let mut busy = bot.clone();
     busy.name = "A much longer name with a specific responsibility".into();
     busy.description = "Other work".into();
@@ -1289,4 +1307,346 @@ fn narrow_picker_keeps_whole_status_words_and_does_not_echo_the_name() {
         "{text}"
     );
     assert_eq!(text.matches("Desktop reader").count(), 2, "{text}");
+}
+
+#[test]
+fn unified_navigation_search_type_and_create_choose_typed_objects() {
+    let mut s = fresh_state();
+    mixed_group(&mut s);
+    press(&mut s, KeyCode::Char('N'));
+    let menu = render_text(&mut s, 80, 22);
+    assert!(
+        menu.contains("新建 Bot") && menu.contains("创建群组"),
+        "{menu}"
+    );
+    press(&mut s, KeyCode::Down);
+    press(&mut s, KeyCode::Enter);
+    assert!(render_text(&mut s, 80, 22).contains("新建群组"));
+    press(&mut s, KeyCode::Esc);
+    press(&mut s, KeyCode::Char('/'));
+    reduce(&mut s, Action::Paste("Rele".into()));
+    press(&mut s, KeyCode::Enter);
+    render_text(&mut s, 80, 22);
+    assert_eq!(s.screen_rows.len(), 1);
+    assert_eq!(s.screen_rows[0].1, "g1");
+    press(&mut s, KeyCode::Esc);
+    press(&mut s, KeyCode::Char('f'));
+    render_text(&mut s, 80, 22);
+    assert_eq!(s.screen_rows.len(), 2);
+    press(&mut s, KeyCode::Char('f'));
+    render_text(&mut s, 80, 22);
+    assert_eq!(s.screen_rows.len(), 1);
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e, Effect::Send(ClientCommand::ManageBots{request,..}) if matches!(request.as_ref(), BotRequest::GroupOpen{group_id,..} if group_id=="g1"))));
+}
+
+#[test]
+fn bot_status_refresh_does_not_reorder_mixed_rows() {
+    let mut s = fresh_state();
+    mixed_group(&mut s);
+    let order = s
+        .screen_rows
+        .iter()
+        .map(|(_, id)| id.clone())
+        .collect::<Vec<_>>();
+    let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    let mut bots = s.bots.list.clone();
+    bots[1].updated_at = "2027-01-02T00:00:00Z".into();
+    bots.reverse();
+    apply_response(&mut s, query, BotResponse::List { bots });
+    render_text(&mut s, 80, 22);
+    assert_eq!(
+        s.screen_rows
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<_>>(),
+        order
+    );
+    assert_eq!(s.screen_rows[s.bots.selected].1, "g1");
+}
+
+#[test]
+fn needs_you_counts_only_host_keys_and_routes_group_member_to_owner_task() {
+    let mut s = fresh_state();
+    mixed_group(&mut s);
+    let mut bots = s.bots.list.clone();
+    let item = &mut bots[0].attention.as_mut().unwrap()[0];
+    item.kind = BotAttentionKind::Review;
+    item.group_id = Some("g1".into());
+    item.member_id = Some("beta".into());
+    item.task_id = Some("task-42".into());
+    item.task_title = Some("Final check".into());
+    item.session_id = None;
+    let duplicate = item.clone();
+    bots[0].attention.as_mut().unwrap().push(duplicate);
+    bots[1].attention = Some(vec![]);
+    let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    apply_response(&mut s, query, BotResponse::List { bots });
+    let text = render_text(&mut s, 95, 26);
+    assert!(
+        text.contains("待我处理 1")
+            && text
+                .lines()
+                .any(|l| l.contains("Release") && l.contains("[1!]"))
+            && text.matches("[1!]").count() == 1,
+        "{text}"
+    );
+    press(&mut s, KeyCode::Char('I'));
+    let text = render_text(&mut s, 85, 22);
+    assert!(
+        text.contains("Release")
+            && text.contains("Beta")
+            && text.contains("Final check")
+            && !text.contains("task-42"),
+        "{text}"
+    );
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(effects.iter().any(|e|matches!(e,Effect::Send(ClientCommand::ManageBots{request,..}) if matches!(request.as_ref(),BotRequest::TaskGet{bot_ref,task_id} if bot_ref=="alpha" && task_id.as_str()=="task-42"))));
+}
+
+#[test]
+fn resolved_or_unknown_attention_cannot_reopen_a_stale_approval() {
+    let mut s = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::NeedsUser,
+    );
+    refresh_list(&mut s, vec![bot.clone()]);
+    press(&mut s, KeyCode::Char('I'));
+    assert!(render_text(&mut s, 80, 22).contains("查看审批"));
+    s.runtime_connected = false;
+    assert!(press(&mut s, KeyCode::Enter).is_empty());
+    assert!(render_text(&mut s, 80, 22).contains("断开"));
+    s.runtime_connected = true;
+    for projection in [None, Some(vec![])] {
+        bot.attention = projection;
+        let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+        apply_response(
+            &mut s,
+            query,
+            BotResponse::List {
+                bots: vec![bot.clone()],
+            },
+        );
+        let text = render_text(&mut s, 80, 22);
+        assert!(
+            !text.contains("待我处理 0") && !text.contains("Review access"),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("暂无待处理事项"),
+            bot.attention.is_some(),
+            "{text}"
+        );
+        assert!(press(&mut s, KeyCode::Enter).is_empty());
+    }
+}
+
+#[test]
+fn search_that_hides_the_last_bot_does_not_open_it_and_total_remains_global() {
+    let mut s = fresh_state();
+    let bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    refresh_list(&mut s, vec![bot]);
+    press(&mut s, KeyCode::Char('/'));
+    reduce(&mut s, Action::Paste("No matches".into()));
+    press(&mut s, KeyCode::Enter);
+    let text = render_text(&mut s, 80, 22);
+    assert!(
+        s.screen_rows.is_empty() && text.contains("待我处理 1"),
+        "{text}"
+    );
+    assert!(press(&mut s, KeyCode::Enter).is_empty());
+    press(&mut s, KeyCode::Char('I'));
+    assert!(render_text(&mut s, 80, 22).contains("Alpha"));
+}
+
+#[test]
+fn inbox_retains_the_selected_key_and_ignores_an_unavailable_projection() {
+    let mut s = fresh_state();
+    let mut a = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    let mut b = bot_view(
+        "b",
+        "Beta",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    let mut hidden = bot_view(
+        "hidden",
+        "Other",
+        BotLifecycle::Paused,
+        false,
+        BotRuntimeState::Unknown,
+    );
+    hidden.attention = a.attention.clone();
+    hidden.attention.as_mut().unwrap()[0].key = "other".into();
+    let entry = &mut b.attention.as_mut().unwrap()[0];
+    entry.kind = BotAttentionKind::Clarification;
+    entry.session_id = Some(SessionId::new("question"));
+    refresh_list(&mut s, vec![a.clone(), b.clone(), hidden]);
+    press(&mut s, KeyCode::Char('I'));
+    let text = render_text(&mut s, 80, 22);
+    assert!(
+        text.contains("待我处理 2") && !text.contains("Other"),
+        "{text}"
+    );
+    press(&mut s, KeyCode::Down);
+    a.attention = None;
+    let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    apply_response(&mut s, query, BotResponse::List { bots: vec![b, a] });
+    assert!(render_text(&mut s, 80, 22).contains("回答问题"));
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(),[Effect::Send(ClientCommand::OpenSessionFor{session_id,..})] if session_id.as_str()=="question")
+    );
+}
+
+#[test]
+fn only_projected_items_are_actionable_in_the_bot_detail_and_empty_inbox() {
+    let mut s = fresh_state();
+    let mut b = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    b.attention = Some(vec![]);
+    refresh_list(&mut s, vec![b.clone()]);
+    let text = render_text(&mut s, 104, 30);
+    assert!(
+        !text.contains("Run a risky command") && !text.contains("待我处理 0"),
+        "{text}"
+    );
+    press(&mut s, KeyCode::Char('I'));
+    assert!(render_text(&mut s, 104, 30).contains("暂无待处理事项"));
+    let query = list_query(&press(&mut s, KeyCode::Char('r'))).unwrap();
+    b.attention = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::NeedsUser,
+    )
+    .attention;
+    apply_response(&mut s, query, BotResponse::List { bots: vec![b] });
+    let text = render_text(&mut s, 104, 30);
+    assert!(
+        text.contains("查看审批") && text.contains("Review access"),
+        "{text}"
+    );
+}
+
+#[test]
+fn inbox_disambiguates_same_named_bots_groups_and_delegates_at_eighty_columns() {
+    let mut s = fresh_state();
+    let group = mixed_group(&mut s);
+    let requests = press(&mut s, KeyCode::Char('r'));
+    let list = list_query(&requests).unwrap();
+    let groups = requests
+        .iter()
+        .find_map(|e| match e {
+            Effect::Send(ClientCommand::ManageBots {
+                query_id, request, ..
+            }) if matches!(request.as_ref(), BotRequest::GroupList) => Some(query_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let mut bots = vec![];
+    let mut teams = vec![];
+    for (i, marker) in ["101112", "212223"].into_iter().enumerate() {
+        let id = format!("bot_55110000-0000-0000-0000-000000{marker}");
+        let mut bot = bot_view(
+            &id,
+            "A very long shared display name for review teams",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::NeedsUser,
+        );
+        let mut g = group.clone();
+        g.name = "A very long shared group name for all review teams".into();
+        g.id = format!(
+            "group_55220000-0000-0000-0000-000000{}",
+            if i == 0 { "313233" } else { "414243" }
+        );
+        let mut item = bot.attention.as_ref().unwrap()[0].clone();
+        item.key = format!("group-item-{i}");
+        item.group_id = Some(g.id.clone());
+        item.member_id = Some(id.clone());
+        bot.attention.as_mut().unwrap().push(item);
+        bots.push(bot);
+        teams.push(g);
+    }
+    apply_response(&mut s, list, BotResponse::List { bots });
+    apply_response(&mut s, groups, BotResponse::Groups { groups: teams });
+    press(&mut s, KeyCode::Char('I'));
+    let text = render_text(&mut s, 80, 24);
+    assert!(
+        !text.contains("55110000") && !text.contains("55220000"),
+        "{text}"
+    );
+    for (owner, member) in [("313233", "101112"), ("414243", "212223")] {
+        assert_eq!(text.matches(member).count(), 2, "{text}");
+        assert!(
+            text.lines()
+                .any(|l| l.contains(owner) && l.contains(member)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn attention_preview_and_inbox_hide_technical_payloads_without_changing_the_route() {
+    let mut s = fresh_state();
+    let uuid = "81121917-cf18-49ad-baae-d300e4b37dd3";
+    let mut bot = bot_view(
+        "a",
+        "Member",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::NeedsUser,
+    );
+    let item = &mut bot.attention.as_mut().unwrap()[0];
+    item.summary = r#"{"actor_id":"private"}"#.into();
+    item.worker_title = Some(format!("bworker_{uuid}"));
+    item.task_title = Some("Validate changes".into());
+    item.session_id = Some(SessionId::new(uuid));
+    let mut question = item.clone();
+    question.kind = BotAttentionKind::Clarification;
+    question.key = "second".into();
+    question.summary = format!("session {uuid} please review");
+    question.task_title = Some(r#"{"event":"internal"}"#.into());
+    question.worker_title = Some("Review changes".into());
+    bot.attention.as_mut().unwrap().push(question);
+    refresh_list(&mut s, vec![bot]);
+    let preview = render_text(&mut s, 158, 32);
+    press(&mut s, KeyCode::Char('I'));
+    let first = render_text(&mut s, 158, 32);
+    press(&mut s, KeyCode::Down);
+    let second = render_text(&mut s, 158, 32);
+    for text in [&preview, &first, &second] {
+        for hidden in ["81121917", "actor_id", "private", "bworker_", "internal"] {
+            assert!(!text.contains(hidden), "leaked {hidden}");
+        }
+    }
+    assert!(first.contains("Validate changes") && second.contains("Review changes"));
+    let effects = press(&mut s, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(),[Effect::Send(ClientCommand::OpenSessionFor{session_id,..})] if session_id.as_str()==uuid)
+    );
 }

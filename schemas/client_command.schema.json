@@ -4886,6 +4886,15 @@
           "default": true,
           "type": "boolean"
         },
+        "expected_bot_version": {
+          "description": "Bot configuration the user reviewed before confirming. If supplied, reject a stale scope before making any changes to the schedule.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "grant_unattended": {
           "description": "Explicit user authorization for unattended schedule execution. A schedule trigger refuses creation without it; event rules require the rule's explicit configuration instead.",
           "default": false,
@@ -5035,6 +5044,15 @@
             "boolean",
             "null"
           ]
+        },
+        "expected_bot_version": {
+          "description": "Bot configuration the user reviewed before confirming. If supplied, reject a stale scope before making any changes to the schedule.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "grant_unattended": {
           "description": "Re-issue the unattended grant for the updated definition in the same command. Necessary when an action change invalidated the old grant.",

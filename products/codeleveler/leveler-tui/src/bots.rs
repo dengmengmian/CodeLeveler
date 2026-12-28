@@ -13,8 +13,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use leveler_client_protocol::bot::{
-    BotCreate, BotInteractionKind, BotInteractionState, BotLifecycle, BotRequest, BotResponse,
-    BotRuntimeState, BotUpdate, BotView,
+    BotCreate, BotInteractionState, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
+    BotUpdate, BotView,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, PermissionProfile, SessionId};
 
@@ -23,7 +23,9 @@ use crate::presentation::path::fit_path;
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
+mod attention;
 mod group;
+mod navigation;
 use group::{GroupState, Row};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -37,7 +39,7 @@ pub struct SoulEdit {
 
 mod form;
 pub use form::BotForm;
-pub(crate) use form::insert_text;
+pub(crate) use form::{insert_text, permission_label};
 
 #[derive(Debug, Default)]
 pub struct BotsState {
@@ -47,6 +49,9 @@ pub struct BotsState {
     pub(crate) details: Option<usize>,
     created: Option<String>,
     groups: GroupState,
+    nav: navigation::Navigation,
+    inbox: Option<attention::Inbox>,
+    stale: bool,
     pub selected: usize,
     pub session_selected: usize,
     pub form: Option<BotForm>,
@@ -70,6 +75,12 @@ impl BotsState {
         };
     }
 
+    pub(crate) fn inbox_open(&self) -> bool {
+        self.inbox.is_some()
+    }
+    pub(crate) fn attention_badge(&self, state: &AppState) -> Option<String> {
+        attention::badge(state)
+    }
     pub(crate) fn choosing(&self) -> bool {
         self.destination.is_some()
     }
@@ -147,6 +158,11 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
     }
     state.bots.form = None;
     state.bots.groups.dialog = None;
+    state.bots.inbox = None;
+    state.bots.stale = true;
+    state.bots.nav = Default::default();
+    state.bots.groups.order.clear();
+    state.bots.reorder();
     state.bots.confirm_delete = None;
     state.bots.error = None;
     state.bots.notice = None;
@@ -261,7 +277,9 @@ pub fn apply_response(
                 .and_then(|bot| bot.sessions.get(state.bots.session_selected))
                 .map(|session| session.session_id.clone());
             state.bots.list = bots;
+            state.bots.stale = false;
             state.bots.reorder();
+            attention::refreshed(&mut state.bots);
             if let Some(id) = selected_id {
                 select_by_id(state, &id);
             }
@@ -286,6 +304,9 @@ pub fn apply_response(
             let id = bot.id.to_string();
             let name = bot.name.clone();
             upsert_bot(state, *bot);
+            if was_create {
+                state.bots.nav = Default::default();
+            }
             state.bots.reorder();
             select_by_id(state, &id);
             clamp_selection(state);
@@ -366,6 +387,9 @@ pub fn apply_response(
             // (which already names candidate ids for ambiguity). The full
             // candidate table stays on the page and for CLI/JSON callers.
             let notice = message.clone();
+            if state.bots.list_query.as_ref() == Some(query_id) {
+                state.bots.stale = true;
+            }
             state.bots.clear_group_request(query_id);
             let mut text = message;
             for candidate in candidates {
@@ -430,7 +454,14 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
             session_id,
         }));
     }
+    if state.active_screen == Screen::Bots && !state.runtime_connected {
+        state.bots.stale = true;
+        state.bots.last_refresh = None;
+        state.bots.list_query = None;
+        state.bots.groups.query = None;
+    }
     if state.active_screen == Screen::Bots
+        && state.runtime_connected
         && state.bots.details.is_none()
         && state.bots.groups.dialog.is_none()
         && state.bots.groups.query.is_none()
@@ -450,12 +481,17 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
 /// Transport-level failure for a `ManageBots` command. Rejects the latch so
 /// Enter/Esc do not go dead.
 pub fn observe_command_failure(state: &mut AppState, message: Option<&str>) {
+    if state.active_screen == Screen::BotAutomations {
+        crate::bot_automation::observe_failure(state, message);
+        return;
+    }
     let text = message.map(str::to_string).unwrap_or_else(|| {
         tr(state, "Bot request outcome is unknown", "Bot 请求结果未知").to_owned()
     });
     state.bots.list_query = None;
     state.bots.groups.query = None;
     state.bots.groups.opening = None;
+    state.bots.stale = true;
     state.bots.chat_query = None;
     state.bots.action_query = None;
     if let Some(form) = state.bots.form.as_mut() {
@@ -524,6 +560,9 @@ pub fn finish_soul_edit(state: &mut AppState, result: Result<String, String>) ->
 }
 
 pub fn wheel(state: &mut AppState, notches: isize) {
+    if state.bots.navigating() || state.bots.inbox_open() {
+        return;
+    }
     if let Some(offset) = state.bots.details.as_mut() {
         *offset = offset.saturating_add_signed(notches);
         return;
@@ -557,6 +596,9 @@ pub fn back(state: &mut AppState) {
         return;
     }
     if state.bots.form.take().is_some() {
+        return;
+    }
+    if state.bots.inbox.take().is_some() || navigation::back(state) {
         return;
     }
     state.bots.destination = None;
@@ -596,6 +638,12 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         return vec![];
     }
+    if state.bots.inbox_open() {
+        return attention::key(state, key);
+    }
+    if state.bots.navigating() {
+        return navigation::key(state, key).unwrap_or_default();
+    }
     if key.code == KeyCode::Char('i') && state.bots.selected_bot().is_some() {
         state.bots.details = Some(0);
         return vec![];
@@ -631,6 +679,11 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k' | 'r') => {}
             _ => return vec![],
         }
+    }
+    if !state.bots.choosing()
+        && let Some(effects) = navigation::key(state, key)
+    {
+        return effects;
     }
     if let Some(effects) = group::handle_key(state, key) {
         return effects;
@@ -671,37 +724,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 Vec::new()
             }
         }
-        KeyCode::Char('!') => {
-            let Some(bot) = state.bots.selected_bot() else {
-                return vec![];
-            };
-            if !bot.accessible_here {
-                state.bots.notice = Some(
-                    tr(
-                        state,
-                        "Open this Bot in its workspace",
-                        "请在此 Bot 所属工作区打开",
-                    )
-                    .into(),
-                );
-                return vec![];
-            }
-            let Some(item) = bot
-                .pending
-                .iter()
-                .find(|item| item.state == BotInteractionState::Pending)
-            else {
-                state.bots.notice = Some(tr(state, "No pending requests", "暂无待处理事项").into());
-                return vec![];
-            };
-            let session_id = item.session_id.clone();
-            state.active_screen = Screen::Conversation;
-            state.screen_scroll = 0;
-            vec![Effect::Send(ClientCommand::OpenSessionFor {
-                requester_session_id: state.session_id.clone(),
-                session_id,
-            })]
-        }
+        KeyCode::Char('!' | 'I') => attention::open(state, key.code == KeyCode::Char('I')),
         KeyCode::Char('n') => open_chat_selected(state, true),
         KeyCode::Enter => open_chat_selected(state, false),
         KeyCode::Char('o') => {
@@ -916,6 +939,13 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body);
         return;
     }
+    if state.bots.inbox_open() {
+        attention::render(frame, body, state);
+        return;
+    }
+    let Some(body) = navigation::render(frame, body, state) else {
+        return;
+    };
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -936,6 +966,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         lines.push(Line::from(Span::styled(
             if state.bots.list_query.is_some() {
                 tr(state, "Loading Bots…", "正在读取 Bot…")
+            } else if state.bots.nav.filter != navigation::Filter::All
+                || !state.bots.nav.search.is_empty()
+            {
+                tr(state, "No matches · Esc clear", "无匹配 · Esc 清空")
             } else if state.bots.choosing() {
                 tr(state, "Create a Bot in /bots", "请到 /bots 新建 Bot")
             } else {
@@ -948,6 +982,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
             Style::default().fg(theme.text.muted),
         )));
     }
+    let counts = attention::counts(&state.bots);
     let mut names = std::collections::HashMap::new();
     for bot in &state.bots.list {
         *names.entry(&bot.name).or_insert(0) += 1;
@@ -964,6 +999,17 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         } else {
             Style::default().fg(theme.text.secondary)
         };
+        let pending = state
+            .bots
+            .row_id(index)
+            .and_then(|id| counts.get(id))
+            .copied()
+            .unwrap_or_default();
+        let marker = if pending > 0 {
+            format!(" [{pending}!]")
+        } else {
+            String::new()
+        };
         let bot = match state.bots.row(index) {
             Row::Bot(i) => &state.bots.list[i],
             Row::Group(i) => {
@@ -975,10 +1021,11 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                 });
                 lines.push(Line::styled(
                     format!(
-                        " {}  [{} · {}]",
-                        group.name,
-                        tr(state, "Group", "群组"),
-                        group.members.len()
+                        "◎ {}{marker}",
+                        crate::render::truncate_display(
+                            &group.name,
+                            (area.width as usize).saturating_sub(2 + marker.width())
+                        )
                     ),
                     style,
                 ));
@@ -989,23 +1036,13 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
                 continue;
             }
         };
-        let pending = bot
-            .pending
-            .iter()
-            .filter(|item| item.state == BotInteractionState::Pending)
-            .count();
-        let marker = if pending > 0 {
-            format!(" [{pending}!]")
-        } else {
-            String::new()
-        };
         let line = lines.len();
         let marker = if bot.accessible_here {
             marker
         } else {
             format!("{marker} [{}]", tr(state, "Other project", "其他项目"))
         };
-        let width = area.width.saturating_sub(1) as usize;
+        let width = area.width.saturating_sub(2) as usize;
         let lifecycle = lifecycle_label(state, bot.lifecycle);
         let runtime = runtime_state_label(state, bot.runtime_state);
         let mut status = format!("  {lifecycle}  {runtime}{marker}");
@@ -1022,11 +1059,11 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState, theme: &crat
         if status.width() + 5 > width {
             status = marker;
         }
-        if status.width() + 5 > width {
+        if status.width() + 1 > width {
             status.clear();
         }
         let name = crate::render::truncate_display(&bot.name, width.saturating_sub(status.width()));
-        lines.push(Line::styled(format!(" {name}{status}"), style));
+        lines.push(Line::styled(format!("● {name}{status}"), style));
         lines.push(Line::from(Span::styled(
             format!(
                 "    {}",
@@ -1118,6 +1155,16 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offse
             session.updated_at,
             session.title.as_deref().unwrap_or_default()
         ));
+    }
+    if bot.accessible_here {
+        for interaction in &bot.pending {
+            rows.push(format!(
+                "{} · {} · {}",
+                interaction.updated_at,
+                interaction_label(state, interaction.state),
+                attention::display_text(&interaction.summary).unwrap_or_default()
+            ));
+        }
     }
     let lines = rows
         .into_iter()
@@ -1252,27 +1299,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             ));
         }
     }
-    if !bot.pending.is_empty() {
-        lines.push(Line::styled(
-            tr(
-                state,
-                "Pending / recent · ! open",
-                "待处理 / 最近事项 · ! 打开",
-            ),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
-    }
-    for item in bot.pending.iter().take(6) {
-        let kind = match item.kind {
-            BotInteractionKind::Approval => tr(state, "approval", "审批"),
-            BotInteractionKind::Clarification => tr(state, "question", "提问"),
-        };
-        let state_label = interaction_label(state, item.state);
-        lines.push(Line::from(format!(
-            "  [{kind}] {state_label} · {}",
-            item.summary.replace(['\n', '\r'], " ")
-        )));
-    }
+    lines.extend(attention::preview(state, bot.id.as_str()));
     lines.push(Line::styled(
         tr(
             state,

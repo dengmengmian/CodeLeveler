@@ -3541,6 +3541,10 @@ pub enum BotAutomationCommand {
     /// Create an automation rule with a schedule trigger or an event trigger.
     Create {
         bot: String,
+        /// Require the config_version reviewed with 'bot show --json'.
+        /// Grants default to the version observed when this command starts.
+        #[arg(long)]
+        expected_bot_version: Option<u64>,
         #[arg(long)]
         name: String,
         #[arg(long, default_value = "")]
@@ -3617,6 +3621,10 @@ pub enum BotAutomationCommand {
     /// Update an automation rule under its observed version.
     Update {
         bot: String,
+        /// Require the config_version reviewed with 'bot show --json'.
+        /// Grants default to the version observed when this command starts.
+        #[arg(long)]
+        expected_bot_version: Option<u64>,
         automation: String,
         #[arg(long = "expected-version")]
         expected_version: Option<u64>,
@@ -3699,6 +3707,10 @@ pub enum BotAutomationCommand {
     /// Authorize unattended schedule execution for a rule.
     Grant {
         bot: String,
+        /// Require the config_version reviewed with 'bot show --json'.
+        /// Grants default to the version observed when this command starts.
+        #[arg(long)]
+        expected_bot_version: Option<u64>,
         automation: String,
         /// Explicit acknowledgment that the Bot turn can act outside the workspace.
         #[arg(long = "allow-external-side-effects")]

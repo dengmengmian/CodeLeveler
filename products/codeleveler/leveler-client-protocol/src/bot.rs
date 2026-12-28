@@ -314,6 +314,48 @@ pub struct BotInteractionView {
     pub resolved_at: Option<String>,
 }
 
+/// The destination of an actionable item, never an authorization to act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BotAttentionKind {
+    Approval,
+    Clarification,
+    Review,
+    Task,
+    TaskBudget,
+    Worker,
+    Grant,
+    AutomationBudget,
+}
+
+/// Read-only list projection. The enclosing Bot owns the task or rule.
+/// A delegated Worker may act on behalf of a different group member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotAttentionItem {
+    pub key: String,
+    pub kind: BotAttentionKind,
+    pub summary: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<String>,
+}
+
 /// Host-side projection of one persistent Bot and its related Runtime facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -340,6 +382,9 @@ pub struct BotView {
     pub sessions: Vec<BotSessionView>,
     #[serde(default)]
     pub pending: Vec<BotInteractionView>,
+    /// Only present in List for visible, known scopes. Missing is not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Vec<BotAttentionItem>>,
     pub created_at: String,
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

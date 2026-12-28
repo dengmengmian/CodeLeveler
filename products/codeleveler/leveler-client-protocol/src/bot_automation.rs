@@ -255,6 +255,10 @@ impl Default for BotAutomationBudget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotAutomationCreate {
+    /// Bot configuration the user reviewed before confirming. If supplied,
+    /// reject a stale scope before making any changes to the schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bot_version: Option<u64>,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -292,6 +296,10 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotAutomationUpdate {
+    /// Bot configuration the user reviewed before confirming. If supplied,
+    /// reject a stale scope before making any changes to the schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bot_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

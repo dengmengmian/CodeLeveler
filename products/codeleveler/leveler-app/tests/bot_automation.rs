@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
-    BotCreate, BotRequest, BotResponse, BotView, WORKSPACE_CHANNEL,
+    BotAttentionKind, BotCreate, BotRequest, BotResponse, BotView, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::bot_automation::{
     BotAutomationBudget, BotAutomationCreate, BotAutomationEventView, BotAutomationId,
@@ -254,6 +254,7 @@ async fn create_automation(
                 bot_ref: bot_id.to_owned(),
                 request_id: Some(CommandId::generate()),
                 create: BotAutomationCreate {
+                    expected_bot_version: None,
                     name: name.into(),
                     description: String::new(),
                     trigger,
@@ -834,6 +835,7 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
             bot_ref: bot_id.clone(),
             request_id: Some(CommandId::generate()),
             create: BotAutomationCreate {
+                expected_bot_version: None,
                 name: "Every minute".into(),
                 description: String::new(),
                 trigger: BotAutomationTrigger::Schedule {
@@ -857,33 +859,29 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     assert_eq!(code, "invalid");
     assert!(message.contains("grant_unattended"), "{message}");
 
-    let automation = expect_automation(
-        ask_bots(
-            &h.client,
-            BotRequest::AutomationCreate {
-                bot_ref: bot_id.clone(),
-                request_id: Some(CommandId::generate()),
-                create: BotAutomationCreate {
-                    name: "Periodic report".into(),
-                    description: "runtime health".into(),
-                    trigger: BotAutomationTrigger::Schedule {
-                        trigger: ScheduleTriggerWire::Every {
-                            every_secs: 3600,
-                            anchor: None,
-                        },
-                    },
-                    prompt: "Run the periodic report.".into(),
-                    task_title: Some("Periodic report".into()),
-                    create_task: true,
-                    budget: BotAutomationBudget::default(),
-                    enabled: true,
-                    grant_unattended: true,
-                    allow_external_side_effects: true,
+    let original_create = BotRequest::AutomationCreate {
+        bot_ref: bot_id.clone(),
+        request_id: Some(CommandId::generate()),
+        create: BotAutomationCreate {
+            expected_bot_version: Some(bot.config_version),
+            name: "Periodic report".into(),
+            description: "runtime health".into(),
+            trigger: BotAutomationTrigger::Schedule {
+                trigger: ScheduleTriggerWire::Every {
+                    every_secs: 3600,
+                    anchor: None,
                 },
             },
-        )
-        .await,
-    );
+            prompt: "Run the periodic report.".into(),
+            task_title: Some("Periodic report".into()),
+            create_task: true,
+            budget: BotAutomationBudget::default(),
+            enabled: true,
+            grant_unattended: true,
+            allow_external_side_effects: true,
+        },
+    };
+    let automation = expect_automation(ask_bots(&h.client, original_create.clone()).await);
     let schedule_id = automation.schedule_id.clone().expect("linked schedule");
     assert_eq!(automation.grant_valid, Some(true));
     assert_eq!(automation.state, "active");
@@ -982,6 +980,7 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
                 automation_id: automation.id.clone(),
                 expected_version: automation.version,
                 update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                    expected_bot_version: Some(bot.config_version),
                     prompt: Some("Run the revised periodic report.".into()),
                     grant_unattended: Some(true),
                     allow_external_side_effects: Some(true),
@@ -1027,6 +1026,73 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
     );
     assert_eq!(stale.grant_valid, Some(false));
     assert_eq!(stale.state, "needs_grant");
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let items = bots[0].attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::Grant);
+    assert_eq!(
+        items[0].automation_id.as_deref(),
+        Some(automation.id.as_str())
+    );
+    assert_ne!(bots[0].config_version, bot.config_version);
+    assert_eq!(stale.version, regranted.version);
+
+    // A committed creation remains idempotent when a later edit has
+    // invalidated its grant. Replaying it must never reissue the grant.
+    let before = store.definitions().await.unwrap();
+    let replay = expect_automation(ask_bots(&h.client, original_create.clone()).await);
+    assert_eq!(replay.id, automation.id);
+    assert_eq!(replay.grant_valid, Some(false));
+    // A new command must check both the rule and the Bot the human saw.
+    let BotRequest::AutomationCreate { create, .. } = original_create else {
+        unreachable!()
+    };
+    let refused_create = ask_bots(
+        &h.client,
+        BotRequest::AutomationCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create,
+        },
+    )
+    .await;
+    let refused_update = ask_bots(
+        &h.client,
+        BotRequest::AutomationUpdate {
+            bot_ref: bot_id.clone(),
+            automation_id: automation.id.clone(),
+            expected_version: stale.version,
+            update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                expected_bot_version: Some(bot.config_version),
+                grant_unattended: Some(true),
+                allow_external_side_effects: Some(true),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    for refused in [refused_create, refused_update] {
+        let (code, message) = expect_error(refused);
+        assert_eq!(code, "conflict", "{message}");
+    }
+    let after = store.definitions().await.unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[0].id, before[0].id);
+    assert_eq!(after[0].updated_at, before[0].updated_at);
+    let unchanged = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: automation.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(unchanged.version, stale.version);
+    assert_eq!(unchanged.grant_valid, Some(false));
     let (code, _) = expect_error(
         ask_bots(
             &h.client,
@@ -1052,6 +1118,12 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
         .await,
     );
     assert_eq!(updated.grant_valid, Some(true));
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let bot = &bots[0];
+    let items = bot.attention.as_ref().expect("local projection");
+    assert!(items.is_empty());
     assert_ne!(updated.revision, regranted.revision);
     assert_eq!(h.main_server.request_count(), 0);
 }
@@ -1090,6 +1162,7 @@ async fn create_automation_with_budget(
                 bot_ref: bot_id.to_owned(),
                 request_id: Some(CommandId::generate()),
                 create: BotAutomationCreate {
+                    expected_bot_version: None,
                     name: name.into(),
                     description: String::new(),
                     trigger,
@@ -1121,6 +1194,7 @@ async fn create_automation_idempotent(
             bot_ref: bot_id.to_owned(),
             request_id: Some(request_id),
             create: BotAutomationCreate {
+                expected_bot_version: None,
                 name: name.into(),
                 description: String::new(),
                 trigger,
@@ -1199,6 +1273,18 @@ async fn approval_and_clarification_wait_without_consuming_budget_or_model_churn
         pending.kind,
         leveler_client_protocol::bot::BotInteractionKind::Approval
     );
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list")
+    };
+    let items = bots[0].attention.as_ref().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::Approval);
+    assert_eq!(items[0].task_id.as_deref(), Some(task_id.as_str()));
+    assert_eq!(
+        items[0].automation_id.as_deref(),
+        Some(automation.id.as_str())
+    );
+    assert_eq!(items[0].session_id.as_ref(), Some(&session));
     // No model churn while waiting, and the duration budget does not expire a
     // run that is waiting on a human decision.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
@@ -1313,6 +1399,17 @@ async fn duration_budget_stops_the_turn_and_reports_budget_exhausted() {
     let done = wait_run_terminal(&h, &bot_id, &run.id).await;
     assert_eq!(done.state, BotAutomationRunState::Failed, "{done:?}");
     assert_eq!(done.outcome.as_deref(), Some("budget_exhausted"));
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let bot = &bots[0];
+    let items = bot.attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::AutomationBudget);
+    assert_eq!(
+        items[0].automation_id.as_deref(),
+        Some(automation.id.as_str())
+    );
     assert!(
         done.reason
             .as_deref()
@@ -2262,6 +2359,7 @@ async fn automation_create_is_idempotent_and_mutations_are_versioned() {
             bot_ref: bot_id.clone(),
             request_id: Some(request_id),
             create: BotAutomationCreate {
+                expected_bot_version: None,
                 name: "Different rule".into(),
                 description: String::new(),
                 trigger: event_rule(vec![BotEventKind::TaskStateChanged]),
@@ -2585,6 +2683,7 @@ async fn automation_management_refuses_a_bot_from_another_workspace() {
             bot_ref: foreign_id.clone(),
             request_id: Some(CommandId::generate()),
             create: BotAutomationCreate {
+                expected_bot_version: None,
                 name: "Cross workspace rule".into(),
                 description: String::new(),
                 trigger: event_rule(vec![BotEventKind::TaskStateChanged]),

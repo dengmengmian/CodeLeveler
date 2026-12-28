@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
-    BotCreate, BotInteractionKind, BotInteractionState, BotRequest, BotResponse, BotRuntimeState,
-    WORKSPACE_CHANNEL,
+    BotAttentionKind, BotCreate, BotInteractionKind, BotInteractionState, BotRequest, BotResponse,
+    BotRuntimeState, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::{
     ApprovalDecision, ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent,
@@ -381,6 +381,28 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         bodies[1]
     );
 
+    // A second client may still hold the old approval after settlement.
+    // Replaying the same decision cannot append a grant, turn or interaction.
+    let settled = client.snapshot(&session).await.unwrap();
+    let replay = client
+        .send(ClientCommand::ApprovalDecision {
+            request_id: leveler_core::ApprovalId::new(pending_request.clone()),
+            decision: ApprovalDecision::ApproveOnce,
+            session_id: session.clone(),
+        })
+        .await
+        .expect_err("a settled approval cannot be replayed");
+    assert!(replay.to_string().contains("already resolved"), "{replay}");
+    let after = client.snapshot(&session).await.unwrap();
+    assert_eq!(after.last_sequence, settled.last_sequence);
+    assert!(after.pending_interactions.is_empty());
+    assert_eq!(server.request_count(), 2);
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("list")
+    };
+    assert_eq!(bots[0].pending, view.pending);
+    assert!(bots[0].attention.as_ref().unwrap().is_empty());
+
     // --- Turn 2: approval requested while attached, then denied -----------
     let mut events = client.subscribe_session(&session);
     client
@@ -401,6 +423,18 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     .await;
     let pending = wait_for_pending(&client, bot.id.as_str(), request.as_str()).await;
     assert_eq!(pending.kind, BotInteractionKind::Approval);
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let listed = &bots[0];
+    let items = listed.attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::Approval);
+    assert_eq!(items[0].session_id.as_ref(), Some(&session));
+    assert_eq!(
+        items[0].key,
+        format!("interaction:{}", pending.interaction_id)
+    );
     // Archive/Delete must not orphan a live pending interaction.
     let archive = ask_bots(
         &client,
@@ -515,6 +549,18 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     .await;
     let pending = wait_for_pending(&client, bot.id.as_str(), clar_request.as_str()).await;
     assert_eq!(pending.kind, BotInteractionKind::Clarification);
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let listed = &bots[0];
+    let items = listed.attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::Clarification);
+    assert_eq!(items[0].session_id.as_ref(), Some(&session));
+    assert_eq!(
+        items[0].key,
+        format!("interaction:{}", pending.interaction_id)
+    );
     drop(events);
     let snapshot = client.snapshot(&session).await.unwrap();
     assert!(snapshot.pending_interactions.iter().any(|item| matches!(
@@ -540,6 +586,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap();
     assert_eq!(answered.kind, BotInteractionKind::Clarification);
     assert_eq!(answered.state, BotInteractionState::Answered);
+    let BotResponse::List { bots } = ask_bots(&client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let listed = &bots[0];
+    let items = listed.attention.as_ref().expect("local projection");
+    assert!(items.is_empty());
     let bodies = server.request_bodies().await;
     assert_eq!(bodies.len(), 6);
     assert!(

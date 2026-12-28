@@ -7,6 +7,7 @@
 //! Bot domain only stores references and projections.
 
 pub(crate) mod access;
+mod attention;
 pub(crate) mod automation_store;
 pub(crate) mod groups;
 pub(crate) mod policy;

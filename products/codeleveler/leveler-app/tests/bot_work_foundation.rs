@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
-    BotCreate, BotGroupMode, BotInteractionKind, BotInteractionState, BotRequest, BotResponse,
-    BotRuntimeState, WORKSPACE_CHANNEL,
+    BotAttentionKind, BotCreate, BotGroupMode, BotInteractionKind, BotInteractionState, BotRequest,
+    BotResponse, BotRuntimeState, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
@@ -2201,6 +2201,176 @@ async fn pause_blocks_dispatch_and_wake_until_resume() {
 }
 
 #[tokio::test]
+async fn directory_keeps_explicit_automation_task_decisions_but_not_stale_waiters() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let owner = create_bot(&h, "Owner").await.id;
+    let task = create_task(&h, owner.as_str(), "Decision", "Resolve it", vec![]).await;
+    let db = rusqlite::Connection::open(h._home.path().join("bots/bots.db")).unwrap();
+    for (reason, expected) in [
+        (
+            "automation run waiting for a human approval or clarification",
+            false,
+        ),
+        ("Choose which delivery to keep", true),
+    ] {
+        db.execute("UPDATE bot_tasks SET state='needs_user',origin_automation_id='rule',reason=?2 WHERE id=?1",
+            rusqlite::params![task.id.as_str(), reason]).unwrap();
+        let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+            panic!("list")
+        };
+        let items = bots[0].attention.as_ref().unwrap();
+        assert_eq!(items.len(), usize::from(expected), "{reason}");
+        if expected {
+            assert_eq!(items[0].kind, BotAttentionKind::Task);
+            assert_eq!(items[0].task_id.as_deref(), Some(task.id.as_str()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn directory_projects_current_group_and_delegated_worker_once_while_paused() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let owner = create_bot(&h, "Owner").await.id;
+    let member = create_bot(&h, "Reviewer").await.id;
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Team".into(),
+            members: vec![owner.clone(), member.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create group")
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupUpdate {
+            budget: None,
+            group_id: group.id.clone(),
+            expected_version: group.version,
+            name: group.name.clone(),
+            members: group.members.clone(),
+            roles: Default::default(),
+            mode: BotGroupMode::Leader,
+            leader: Some(owner.clone()),
+            clear_budget: false,
+        },
+    )
+    .await
+    else {
+        panic!("set group leader")
+    };
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id,
+            member: owner.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("open group")
+    };
+    let session = &group.sessions[&owner];
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: owner.to_string(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Review".into(),
+                    description: "Check delivery".into(),
+                    workspace: None,
+                    session_id: Some(session.clone()),
+                    acceptance: vec![],
+                },
+            },
+        )
+        .await,
+    );
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Pause {
+                bot_ref: owner.to_string(),
+                cancel_active: false,
+            },
+        )
+        .await,
+    );
+    let db = rusqlite::Connection::open(h._home.path().join("bots/bots.db")).unwrap();
+    // Persist a stopped attempt, with no Runtime turn or wake. Listing it must
+    // never retry the Worker or let a mirrored task double-count its owner.
+    db.execute(
+        "UPDATE bot_tasks SET state='waiting' WHERE id=?1",
+        [task.id.as_str()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO bot_workers(id,bot_id,task_id,title,brief,session_request_id,
+            workspace_kind,workspace_path,workspace_state,permission_mode,config_snapshot_json,
+            state,version,attempt,created_by,created_at,updated_at)
+            SELECT 'w',bot_id,id,'Check','Check','s','shared','','ready','assisted','{}',
+                'interrupted',1,2,created_by,created_at,updated_at FROM bot_tasks WHERE id=?1",
+        [task.id.as_str()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO bot_group_delegations(worker_id,group_id,source_session,recipient,group_version)
+        VALUES ('w',?1,?2,?3,?4)",rusqlite::params![&group.id,session.as_str(),member.as_str(),group.version]).unwrap();
+    let list = || async {
+        let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+            panic!("list")
+        };
+        assert!(
+            bots.iter()
+                .find(|b| b.id == member)
+                .unwrap()
+                .attention
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+        bots.into_iter()
+            .find(|b| b.id == owner)
+            .unwrap()
+            .attention
+            .unwrap()
+    };
+    let rows = list().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, BotAttentionKind::Worker);
+    assert_eq!(rows[0].group_id.as_ref(), Some(&group.id));
+    assert_eq!(rows[0].task_id.as_deref(), Some(task.id.as_str()));
+    assert_eq!(rows[0].worker_id.as_deref(), Some("w"));
+    assert_eq!(rows[0].member_id.as_deref(), Some(member.as_str()));
+    db.execute(
+        "UPDATE bot_group_members SET position=-1 WHERE bot_id=?1",
+        [member.as_str()],
+    )
+    .unwrap();
+    let row = &list().await[0];
+    assert!(row.member_id.is_none());
+    db.execute("UPDATE bot_workers SET state='failed' WHERE id='w'", [])
+        .unwrap();
+    assert!(list().await.is_empty());
+    db.execute("UPDATE bot_workers SET dismissed=1 WHERE id='w'", [])
+        .unwrap();
+    assert_eq!(list().await[0].kind, BotAttentionKind::Review);
+    db.execute(
+        "UPDATE bot_tasks SET state='done' WHERE id=?1",
+        [task.id.as_str()],
+    )
+    .unwrap();
+    assert!(list().await.is_empty());
+    assert_eq!(h.main_server.request_count(), 0);
+}
+
+#[tokio::test]
 async fn worker_approval_is_human_only_and_task_waits_for_the_human() {
     let _guard = ENV_LOCK.lock().await;
     let worker_server = MockServer::start(vec![
@@ -2277,6 +2447,20 @@ async fn worker_approval_is_human_only_and_task_waits_for_the_human() {
                 && item.state == leveler_client_protocol::bot::BotInteractionState::Pending
         })
         .expect("pending interaction recorded for the Worker session");
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let bot = &bots[0];
+    let items = bot.attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1, "the task mirrors one live Worker approval");
+    let item = &items[0];
+    assert_eq!(item.kind, BotAttentionKind::Approval);
+    assert_eq!(item.session_id.as_ref(), Some(&session));
+    assert_eq!(item.task_id.as_deref(), Some(task.id.as_str()));
+    assert_eq!(item.worker_id.as_deref(), Some(worker.id.as_str()));
+    assert_eq!(item.task_title.as_deref(), Some(task.title.as_str()));
+    assert_eq!(item.worker_title.as_deref(), Some(worker.title.as_str()));
+    assert!(item.group_id.is_none() && item.member_id.is_none());
     assert_eq!(
         pending.kind,
         leveler_client_protocol::bot::BotInteractionKind::Approval
@@ -4802,6 +4986,15 @@ async fn group_budget_exhaustion_is_detected_and_blocks_bot_completion() {
         .find(|usage| usage.task_id == task.id)
         .expect("task usage projection");
     assert!(charged.exhausted, "{charged:?}");
+    let BotResponse::List { bots } = ask_bots(&h.client, BotRequest::List).await else {
+        panic!("list");
+    };
+    let bot = bots.iter().find(|b| b.id == leader_id).unwrap();
+    let items = bot.attention.as_ref().expect("local projection");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, BotAttentionKind::TaskBudget);
+    assert_eq!(items[0].task_id.as_deref(), Some(task.id.as_str()));
+    assert_eq!(items[0].group_id.as_ref(), Some(&group.id));
     assert!(
         charged.usage.requests + charged.usage.unknown_requests >= 1,
         "{charged:?}"

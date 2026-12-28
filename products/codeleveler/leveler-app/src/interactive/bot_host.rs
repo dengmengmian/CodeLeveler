@@ -375,8 +375,21 @@ impl InProcessRuntimeClient {
                 let store = self.bot_store()?;
                 let records = store.list()?;
                 let mut bots = Vec::with_capacity(records.len());
-                for record in records {
-                    bots.push(self.bot_view(&store, &record).await?);
+                for record in &records {
+                    bots.push(self.bot_view(&store, record).await?);
+                }
+                if actor == "user:local"
+                    && let Some(workspace) = self.app.bot_workspace_key()
+                {
+                    let rules = store.project_attention(&mut bots, &workspace)?;
+                    self.project_grants(&records, &mut bots, rules).await?;
+                    for items in bots.iter_mut().filter_map(|b| b.attention.as_mut()) {
+                        items.sort_by(|a, b| {
+                            b.created_at
+                                .cmp(&a.created_at)
+                                .then_with(|| a.key.cmp(&b.key))
+                        });
+                    }
                 }
                 Ok(BotResponse::List { bots })
             }
@@ -1189,7 +1202,11 @@ impl InProcessRuntimeClient {
         // Read the candidates before collecting live waiters. A request
         // registered during an await belongs to the next projection. Never
         // settle an interaction from a possibly stale read-only snapshot.
-        let interactions = store.list_interactions(&record.id)?;
+        let interactions = if accessible {
+            store.list_interactions(&record.id)?
+        } else {
+            Vec::new()
+        };
         let sessions = if accessible {
             let identity = SessionIdentity {
                 kind: BOT_IDENTITY_KIND.to_owned(),
@@ -1306,6 +1323,7 @@ impl InProcessRuntimeClient {
             runtime_state: aggregate,
             sessions: session_views,
             pending,
+            attention: None,
             created_at: record.created_at.clone(),
             updated_at: record.updated_at.clone(),
             archived_at: record.archived_at.clone(),

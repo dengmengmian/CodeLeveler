@@ -4788,6 +4788,96 @@
         }
       }
     },
+    "BotAttentionItem": {
+      "description": "Read-only list projection. The enclosing Bot owns the task or rule. A delegated Worker may act on behalf of a different group member.",
+      "type": "object",
+      "required": [
+        "created_at",
+        "key",
+        "kind",
+        "summary"
+      ],
+      "properties": {
+        "automation_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/BotAttentionKind"
+        },
+        "member_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worker_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worker_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "BotAttentionKind": {
+      "description": "The destination of an actionable item, never an authorization to act.",
+      "type": "string",
+      "enum": [
+        "approval",
+        "clarification",
+        "review",
+        "task",
+        "task_budget",
+        "worker",
+        "grant",
+        "automation_budget"
+      ]
+    },
     "BotAutomationBudget": {
       "description": "Per-run execution budget. A mechanical stop, never a task budget: the host cancels the run's Runtime turn when one of these limits is reached and records `budget_exhausted` with the real Runtime terminal.",
       "type": "object",
@@ -7028,6 +7118,16 @@
             "string",
             "null"
           ]
+        },
+        "attention": {
+          "description": "Only present in List for visible, known scopes. Missing is not zero.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/BotAttentionItem"
+          }
         },
         "config": {
           "$ref": "#/definitions/BotConfig"

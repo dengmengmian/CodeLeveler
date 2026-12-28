@@ -23,6 +23,11 @@ use leveler_core::SessionId;
 use super::BotError;
 use super::store::{BotStore, now_rfc3339};
 
+/// Task reason written by the host so the same NeedsUser projection can be
+/// recognized and reverted when the human interaction resolves.
+pub(crate) const PENDING_TASK_REASON: &str =
+    "automation run waiting for a human approval or clarification";
+
 /// Upper bound of one stored event payload. Events are facts, not documents;
 /// a larger payload is clipped before persistence so the inbox stays bounded.
 const EVENT_PAYLOAD_MAX_BYTES: usize = 8 * 1024;
@@ -240,7 +245,7 @@ fn chain_json(chain: &[String]) -> String {
     serde_json::to_string(chain).unwrap_or_else(|_| "[]".into())
 }
 
-const AUTOMATION_COLUMNS: &str = "id, bot_id, name, description, trigger_json, prompt, \
+pub(super) const AUTOMATION_COLUMNS: &str = "id, bot_id, name, description, trigger_json, prompt, \
     task_title, create_task, max_duration_secs, max_model_requests, max_model_tokens, enabled, \
     schedule_id, definition_hash, failure_streak, last_failure_at, last_error, last_run_at, \
     created_by, created_at, updated_at, version";
@@ -284,7 +289,9 @@ impl BotAutomationRunRecord {
 }
 
 impl BotStore {
-    fn automation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotAutomationRecord> {
+    pub(super) fn automation_from_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<BotAutomationRecord> {
         let trigger_json: String = row.get(4)?;
         let trigger: BotAutomationTrigger =
             serde_json::from_str(&trigger_json).map_err(|error| {

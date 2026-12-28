@@ -254,7 +254,7 @@ fn label(state: &AppState, f: Field) -> &'static str {
     }
 }
 
-pub(super) fn permission_label(state: &AppState, p: PermissionProfile) -> &'static str {
+pub(crate) fn permission_label(state: &AppState, p: PermissionProfile) -> &'static str {
     match p {
         PermissionProfile::RequestApproval => tr(state, "Request approval", "请求批准"),
         PermissionProfile::Assisted => tr(state, "Auto", "自动审批"),
@@ -400,6 +400,10 @@ pub(super) fn open(state: &mut AppState, bot: Option<&BotView>) -> Vec<Effect> {
 }
 
 pub(crate) fn insert_text(state: &mut AppState, text: &str) {
+    if state.bots.nav.searching {
+        navigation::insert(state, text);
+        return;
+    }
     if let Some(form) = &mut state.bots.form {
         if form.submitting || form.confirm.is_some() {
             return;
@@ -561,7 +565,7 @@ pub(super) fn hint(state: &AppState) -> &'static str {
 }
 
 // Keep the cursor and its neighbors on screen even for a long pasted line.
-fn input_line(input: &Composer, width: usize) -> String {
+pub(super) fn input_line(input: &Composer, width: usize) -> String {
     let (before, after) = input.text().split_at(input.cursor_byte());
     let before = before.replace(['\t', '\r', '\n'], " ");
     let after = after.replace(['\t', '\r', '\n'], " ");

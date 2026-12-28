@@ -25,6 +25,8 @@ use crate::action::Effect;
 use crate::screen::Screen;
 use crate::state::{AppState, Notification};
 
+mod grant;
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -37,7 +39,7 @@ pub struct AutomationFormField {
 #[derive(Debug, Clone)]
 pub struct AutomationForm {
     editing: Option<Box<BotAutomationView>>,
-    review_grant: bool,
+    review_grant: Option<grant::Review>,
     request_id: CommandId,
     pub fields: Vec<AutomationFormField>,
     pub focus: usize,
@@ -105,7 +107,7 @@ impl AutomationForm {
         Self {
             fields,
             editing: rule.map(Box::new),
-            review_grant: false,
+            review_grant: None,
             request_id: CommandId::generate(),
             focus: 0,
             submitting: false,
@@ -118,6 +120,7 @@ impl AutomationForm {
 pub struct BotAutomationsState {
     pub bot_ref: String,
     from_bots: bool,
+    attention_target: Option<(BotAutomationId, bool)>,
     // Only a manual trigger can request navigation on its matching reply.
     reveal_trigger: Option<BotAutomationId>,
     pub automations: Vec<BotAutomationView>,
@@ -179,6 +182,17 @@ pub fn open_for_bot(state: &mut AppState, bot_ref: &str) -> Vec<Effect> {
     state.screen_scroll = 0;
     state.bot_automations.last_refresh = Some(Instant::now());
     vec![list_effect(state)]
+}
+
+pub(crate) fn open_for_attention(
+    state: &mut AppState,
+    bot_ref: &str,
+    rule: String,
+    grant: bool,
+) -> Vec<Effect> {
+    let effects = open_for_bot(state, bot_ref);
+    state.bot_automations.attention_target = Some((BotAutomationId::new(rule), grant));
+    effects
 }
 
 fn list_effect(state: &mut AppState) -> Effect {
@@ -509,36 +523,32 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
         form.submitting = true;
         form.error = None;
     }
-    if let Some(rule) = editing {
+    let request = if let Some(rule) = editing {
         let changed = rule.trigger != trigger
             || rule.name != name
             || rule.prompt != prompt
             || rule.budget != budget;
-        return Some(action_effect(
-            state,
-            BotRequest::AutomationUpdate {
-                bot_ref: rule.bot_id.to_string(),
-                automation_id: rule.id,
-                expected_version: rule.version,
-                update: BotAutomationUpdate {
-                    name: Some(name),
-                    prompt: Some(prompt),
-                    budget: Some(budget),
-                    trigger: (trigger != rule.trigger).then_some(trigger),
-                    enabled: (is_schedule && changed && !grant).then_some(false),
-                    grant_unattended: grant.then_some(true),
-                    allow_external_side_effects: grant.then_some(true),
-                    ..Default::default()
-                },
+        BotRequest::AutomationUpdate {
+            bot_ref: rule.bot_id.to_string(),
+            automation_id: rule.id,
+            expected_version: rule.version,
+            update: BotAutomationUpdate {
+                name: Some(name),
+                prompt: Some(prompt),
+                budget: Some(budget),
+                trigger: (trigger != rule.trigger).then_some(trigger),
+                enabled: (is_schedule && changed && !grant).then_some(false),
+                grant_unattended: grant.then_some(true),
+                allow_external_side_effects: grant.then_some(true),
+                ..Default::default()
             },
-        ));
-    }
-    Some(action_effect(
-        state,
+        }
+    } else {
         BotRequest::AutomationCreate {
             bot_ref: state.bot_automations.bot_ref.clone(),
             request_id: Some(request_id),
             create: BotAutomationCreate {
+                expected_bot_version: None,
                 name,
                 description: String::new(),
                 trigger,
@@ -550,15 +560,21 @@ fn submit_form(state: &mut AppState) -> Option<Effect> {
                 grant_unattended: grant,
                 allow_external_side_effects: grant,
             },
-        },
-    ))
+        }
+    };
+    if grant {
+        grant::begin(state, request, true);
+        grant::next(state)
+    } else {
+        Some(action_effect(state, request))
+    }
 }
 
 pub(crate) fn insert_text(state: &mut AppState, text: &str) {
     let Some(form) = &mut state.bot_automations.form else {
         return;
     };
-    if form.submitting || form.review_grant {
+    if form.submitting || form.review_grant.is_some() {
         return;
     }
     let field = &mut form.fields[form.focus];
@@ -577,37 +593,11 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     let Some(form) = state.bot_automations.form.as_mut() else {
         return Vec::new();
     };
-    if form.submitting {
-        return Vec::new();
+    if form.review_grant.is_some() {
+        grant::key(state, key);
+        return grant::next(state).into_iter().collect();
     }
-    if form.review_grant {
-        match key.code {
-            KeyCode::Char('y' | 'Y') => {
-                let Some(rule) = form.editing.as_ref() else {
-                    return vec![];
-                };
-                // Reissue via the versioned path. An unchanged ID alone does
-                // not prove that the user reviewed the latest instruction.
-                let request = BotRequest::AutomationUpdate {
-                    bot_ref: rule.bot_id.to_string(),
-                    automation_id: rule.id.clone(),
-                    expected_version: rule.version,
-                    update: BotAutomationUpdate {
-                        grant_unattended: Some(true),
-                        allow_external_side_effects: Some(true),
-                        ..Default::default()
-                    },
-                };
-                state.bot_automations.form = None;
-                state.screen_scroll = 0;
-                return vec![action_effect(state, request)];
-            }
-            KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                state.bot_automations.form = None;
-                state.screen_scroll = 0;
-            }
-            _ => {}
-        }
+    if form.submitting {
         return vec![];
     }
     match key.code {
@@ -675,12 +665,27 @@ fn handle_form_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
 }
 
+fn review_grant(state: &mut AppState, rule: BotAutomationView) {
+    let request = BotRequest::AutomationUpdate {
+        bot_ref: rule.bot_id.to_string(),
+        automation_id: rule.id.clone(),
+        expected_version: rule.version,
+        update: BotAutomationUpdate {
+            grant_unattended: Some(true),
+            allow_external_side_effects: Some(true),
+            ..Default::default()
+        },
+    };
+    state.bot_automations.form = Some(AutomationForm::new(state, Some(rule)));
+    grant::begin(state, request, false);
+}
+
 pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     if state
         .bot_automations
         .form
         .as_ref()
-        .is_none_or(|form| form.review_grant)
+        .is_none_or(|form| form.review_grant.is_some())
     {
         match key.code {
             KeyCode::PageDown => {
@@ -934,10 +939,8 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             }
             state.bot_automations.list_query = None;
             state.screen_scroll = 0;
-            let mut review = AutomationForm::new(state, Some(automation));
-            review.review_grant = true;
-            state.bot_automations.form = Some(review);
-            vec![]
+            review_grant(state, automation);
+            grant::next(state).into_iter().collect()
         }
         KeyCode::Char('d') => {
             if selected_automation(state).is_some() && state.bot_automations.action_query.is_none()
@@ -953,8 +956,20 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
 }
 
-fn error_text(response: &BotResponse) -> Option<String> {
+fn error_text(state: &AppState, response: &BotResponse) -> Option<String> {
     match response {
+        BotResponse::Error {
+            code,
+            current_version: Some(version),
+            ..
+        } if code == "conflict" => Some(format!(
+            "{} (v{version})",
+            tr(
+                state,
+                "Bot or rule changed. Review again before submitting.",
+                "Bot 配置或规则已变更。请重新核对权限与规则后再提交。",
+            )
+        )),
         BotResponse::Error {
             code,
             message,
@@ -996,6 +1011,18 @@ pub fn apply_response(
     if !ours {
         return false;
     }
+    if grant::active(state) && state.bot_automations.action_query.as_ref() == Some(query_id) {
+        state.bot_automations.action_query = None;
+        if let BotResponse::Bot { bot } = response
+            && requester_session_id == &state.session_id
+            && state.runtime_connected
+        {
+            grant::response(state, bot);
+        } else {
+            grant::cancel(state, true);
+        }
+        return true;
+    }
     let reveal_trigger = if state.bot_automations.action_query.as_ref() == Some(query_id) {
         state.bot_automations.reveal_trigger.take()
     } else {
@@ -1013,7 +1040,7 @@ pub fn apply_response(
         }
         return true;
     }
-    if let Some(text) = error_text(response) {
+    if let Some(text) = error_text(state, response) {
         if state.bot_automations.list_query.as_ref() == Some(query_id) {
             state.bot_automations.list_query = None;
         }
@@ -1055,6 +1082,24 @@ pub fn apply_response(
                 state.bot_automations.list_query = None;
                 state.bot_automations.last_refresh = Some(Instant::now());
                 state.bot_automations.error = None;
+                if let Some((id, grant)) = state.bot_automations.attention_target.take()
+                    && state.active_screen == Screen::BotAutomations
+                {
+                    if let Some(index) = automations.iter().position(|a| a.id == id) {
+                        state.bot_automations.selected = index;
+                        let rule = &automations[index];
+                        if grant
+                            && rule.grant_valid == Some(false)
+                            && matches!(rule.trigger, BotAutomationTrigger::Schedule { .. })
+                        {
+                            review_grant(state, rule.clone());
+                        }
+                    } else {
+                        state.bot_automations.automations.clear();
+                        state.bot_automations.notice =
+                            Some(tr(state, "Rule no longer available", "规则已不可用").into());
+                    }
+                }
             }
         }
         BotResponse::Automation { automation } => {
@@ -1143,6 +1188,12 @@ pub fn apply_response(
 }
 
 pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if grant::active(state) {
+        return grant::next(state).into_iter().collect();
+    }
+    if !state.runtime_connected {
+        return vec![];
+    }
     let mut effects = Vec::new();
     if state.active_screen != Screen::BotAutomations {
         return effects;
@@ -1178,6 +1229,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
 }
 
 pub fn observe_failure(state: &mut AppState, message: Option<&str>) {
+    grant::cancel(state, true);
     let text = message.map(str::to_string).unwrap_or_else(|| {
         tr(
             state,
@@ -1256,6 +1308,7 @@ fn rule_lines(
     state: &AppState,
     automation: &BotAutomationView,
     theme: &crate::theme::Theme,
+    grant_scope: Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     lines.push(Line::from(Span::styled(
@@ -1299,6 +1352,7 @@ fn rule_lines(
         tr(state, "Instruction", "任务指令"),
         automation.prompt
     )));
+    lines.extend(grant_scope);
     if automation.create_task {
         lines.push(Line::from(format!(
             "{} · {}",
@@ -1529,7 +1583,10 @@ pub(crate) fn page_hint(state: &AppState) -> &'static str {
     let page = &state.bot_automations;
     if page.confirm_cancel_run
         || page.confirm_delete
-        || page.form.as_ref().is_some_and(|form| form.review_grant)
+        || page
+            .form
+            .as_ref()
+            .is_some_and(|form| form.review_grant.is_some())
     {
         tr(
             state,
@@ -1603,28 +1660,8 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
     if let Some(form) = state.bot_automations.form.as_ref() {
-        if form.review_grant
-            && let Some(rule) = form.editing.as_ref()
-        {
-            let mut lines = vec![
-                Line::styled(
-                    tr(
-                        state,
-                        "Allow unattended runs and external effects?",
-                        "授权无人值守运行与外部操作？",
-                    ),
-                    Style::default()
-                        .fg(theme.status.error)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Line::from(tr(
-                    state,
-                    "Tools may change files or contact external services. Press y to grant or Esc to cancel.",
-                    "工具可能写入文件或调用外部服务。按 y 授权，Esc 取消。",
-                )),
-                Line::from(format!("Bot · {bot_ref}")),
-            ];
-            lines.extend(rule_lines(state, rule, &theme));
+        if let Some(review) = &form.review_grant {
+            let lines = grant::lines(state, form, review);
             draw_detail(frame, body, lines, &mut state.screen_scroll);
             return;
         }
@@ -1857,7 +1894,7 @@ pub fn render_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .automations
             .get(state.bot_automations.selected)
         {
-            detail_lines.extend(rule_lines(state, automation, &theme));
+            detail_lines.extend(rule_lines(state, automation, &theme, vec![]));
         }
     }
     if (state.bot_automations.show_runs && state.bot_automations.runs.is_empty())

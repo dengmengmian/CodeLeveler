@@ -13,6 +13,7 @@ pub(super) enum Row {
 pub(super) struct GroupState {
     pub list: Vec<BotGroup>,
     rows: Vec<Row>,
+    pub order: std::collections::HashMap<String, String>,
     pub query: Option<CommandId>,
     pub opening: Option<(String, BotId)>,
     pub dialog: Option<Dialog>,
@@ -47,12 +48,11 @@ pub(super) enum Dialog {
 
 impl BotsState {
     pub(crate) fn len(&self) -> usize {
-        self.list.len()
-            + if self.destination.is_some() {
-                0
-            } else {
-                self.groups.list.len()
-            }
+        if self.destination.is_some() {
+            self.list.len()
+        } else {
+            self.groups.rows.len()
+        }
     }
     pub(crate) fn handoff_recipient(&self, worker_id: &str) -> Option<&str> {
         let current = match self.groups.dialog.as_ref() {
@@ -73,7 +73,11 @@ impl BotsState {
         if self.destination.is_some() {
             return Row::Bot(i);
         }
-        self.groups.rows.get(i).copied().unwrap_or(Row::Bot(i))
+        self.groups
+            .rows
+            .get(i)
+            .copied()
+            .unwrap_or(Row::Bot(usize::MAX))
     }
     pub(super) fn row_id(&self, i: usize) -> Option<&str> {
         match self.row(i) {
@@ -104,18 +108,53 @@ impl BotsState {
             .unwrap_or(0)
     }
     pub(super) fn reorder(&mut self) {
-        let GroupState { rows, list, .. } = &mut self.groups;
+        use navigation::Filter;
+        let filter = self.nav.filter;
+        let query = self.nav.search.text().trim().to_lowercase();
+        let ids: std::collections::HashSet<String> = if filter == Filter::Attention {
+            attention::counts(self)
+                .keys()
+                .map(|id| id.to_string())
+                .collect()
+        } else {
+            Default::default()
+        };
+        let GroupState {
+            rows, list, order, ..
+        } = &mut self.groups;
         rows.clear();
-        if list.is_empty() {
-            return;
+        // Keep the first ordering timestamp for the lifetime of this open
+        // directory. A background edit or Worker must not move a row.
+        for (i, bot) in self.list.iter().enumerate() {
+            order
+                .entry(bot.id.to_string())
+                .or_insert_with(|| bot.updated_at.clone());
+            if filter != Filter::Groups
+                && (filter != Filter::Attention || ids.contains(bot.id.as_str()))
+                && (query.is_empty()
+                    || bot.name.to_lowercase().contains(&query)
+                    || bot.description.to_lowercase().contains(&query))
+            {
+                rows.push(Row::Bot(i));
+            }
         }
-        rows.extend((0..self.list.len()).map(Row::Bot));
-        rows.extend((0..list.len()).map(Row::Group));
+        for (i, group) in list.iter().enumerate() {
+            order
+                .entry(group.id.clone())
+                .or_insert_with(|| group.created_at.clone());
+            if filter != Filter::Bots
+                && (filter != Filter::Attention || ids.contains(&group.id))
+                && (query.is_empty() || group.name.to_lowercase().contains(&query))
+            {
+                rows.push(Row::Group(i));
+            }
+        }
         rows.sort_by_key(|row| {
-            std::cmp::Reverse(match row {
-                Row::Bot(i) => &self.list[*i].updated_at,
-                Row::Group(i) => &list[*i].created_at,
-            })
+            let id = match row {
+                Row::Bot(i) => self.list[*i].id.as_str(),
+                Row::Group(i) => list[*i].id.as_str(),
+            };
+            (std::cmp::Reverse(&order[id]), id)
         });
     }
     pub(super) fn clear_group_request(&mut self, id: &CommandId) {
@@ -243,6 +282,9 @@ pub(super) fn apply(state: &mut AppState, id: &CommandId, group: BotGroup) {
     state.bots.groups.query = None;
     state.bots.error = None;
     let id = group.id.clone();
+    if !state.bots.groups.list.iter().any(|g| g.id == id) {
+        state.bots.nav = Default::default();
+    }
     state.bots.groups.list.retain(|g| g.id != id);
     if !group.dissolved {
         state.bots.groups.list.push(group);
@@ -563,6 +605,11 @@ pub(super) fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, g: 
                 .map(Line::from),
         );
     }
+    lines.extend(
+        attention::preview(state, &g.id)
+            .into_iter()
+            .take((area.height as usize).saturating_sub(lines.len() + 2)),
+    );
     let visible = (area.height as usize).saturating_sub(lines.len());
     let first = (state.bots.session_selected + 1).saturating_sub(visible);
     for (i, id) in g.members.iter().enumerate().skip(first) {
