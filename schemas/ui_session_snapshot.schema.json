@@ -2760,6 +2760,16 @@
           "format": "uint32",
           "minimum": 0.0
         },
+        "completion_blockers": {
+          "description": "Host-derived completion blockers after this delivery (same authority as task completion; empty means no blocker was found at projection time).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "files": {
           "default": [],
           "type": "array",
@@ -2769,6 +2779,15 @@
         },
         "task_id": {
           "type": "string"
+        },
+        "task_version": {
+          "description": "Task version observed after this delivery, so the caller does not need a separate task_inspect round only to learn the Host projection state.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "worker_id": {
           "type": "string"

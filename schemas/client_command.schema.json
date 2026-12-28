@@ -5148,7 +5148,7 @@
       }
     },
     "BotCreate": {
-      "description": "Request to create a Bot. Omitted optional fields receive safe host defaults (RequestApproval permission, current workspace, core coding tools, no skills/MCP, shared MindSpace read-only).",
+      "description": "Request to create a Bot. Omitted optional fields receive safe host defaults (RequestApproval permission, current workspace, core coding tools, no skills, MCP servers or MindSpace grants).",
       "type": "object",
       "required": [
         "name"
