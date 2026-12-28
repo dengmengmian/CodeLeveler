@@ -15973,16 +15973,8 @@ mod scope_text_tests {
     /// acceptance entries.
     #[test]
     fn empty_scope_without_acceptance_does_not_point_to_a_missing_plan() {
-        let text = structured_scope_text(
-            "Do the task",
-            &[],
-            &[],
-            &[],
-            &HashMap::new(),
-            false,
-            0,
-            20,
-        );
+        let text =
+            structured_scope_text("Do the task", &[], &[], &[], &HashMap::new(), false, 0, 20);
         assert!(
             text.contains("No structured requirements are recorded for this goal"),
             "{text}"
