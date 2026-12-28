@@ -1196,3 +1196,156 @@ async fn cross_host_pause_blocks_admission_and_cancels_remote_active_turn_after_
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn project_a_same_named_file_cannot_satisfy_project_b_task_delivery() {
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let ws_a = tempfile::tempdir().unwrap();
+    let ws_b = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+    }
+    write_home(home.path());
+    let server = MockServer::start(vec![]).await;
+    let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
+    let layout_b = project_layout(ws_b.path(), home.path());
+    let app_b = Arc::new(Application::assemble(layout_b).unwrap());
+    let client_b = Arc::new(InProcessRuntimeClient::new(
+        app_b.clone(),
+        model,
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    let bot = expect_bot(
+        ask_bots(
+            &client_b,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    default_workspace: Some(ws_b.path().display().to_string()),
+                    ..simple_create("Delivery Scope")
+                },
+            },
+        )
+        .await,
+    );
+    let (session_b, _) = expect_chat(
+        ask_bots(
+            &client_b,
+            BotRequest::OpenChat {
+                bot_ref: bot.id.to_string(),
+                session_id: None,
+                new_session: true,
+                placement: BotSessionPlacement::Default,
+                request_id: Some(CommandId::generate()),
+            },
+        )
+        .await,
+    );
+    let task = match ask_bots(
+        &client_b,
+        BotRequest::TaskCreate {
+            bot_ref: bot.id.to_string(),
+            request_id: Some(CommandId::generate()),
+            create: BotTaskCreate {
+                title: "Deliver shared.txt".into(),
+                description: "Only project B files count".into(),
+                acceptance: vec![leveler_client_protocol::bot_work::BotTaskAcceptance {
+                    id: "file".into(),
+                    description: "shared.txt delivered".into(),
+                    check: Some(
+                        leveler_client_protocol::bot_work::BotTaskCheck::WorkspaceFile {
+                            path: "shared.txt".into(),
+                            min_bytes: 1,
+                        },
+                    ),
+                }],
+                workspace: Some(ws_b.path().display().to_string()),
+                session_id: None,
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Task { task } => *task,
+        other => panic!("task create: {other:?}"),
+    };
+    let started = match ask_bots(
+        &client_b,
+        BotRequest::TaskStart {
+            bot_ref: bot.id.to_string(),
+            task_id: task.id.clone(),
+            expected_version: task.version,
+            session_id: Some(session_b.clone()),
+        },
+    )
+    .await
+    {
+        BotResponse::Task { task } => *task,
+        other => panic!("task start: {other:?}"),
+    };
+    // The same relative path exists only in project A; it must not satisfy the
+    // task fixed to project B.
+    std::fs::write(ws_a.path().join("shared.txt"), "from project A").unwrap();
+    let evidence = vec![
+        leveler_client_protocol::bot_work::BotTaskEvidence::WorkspaceFile {
+            path: "shared.txt".into(),
+        },
+    ];
+    let (code, message) = expect_error(
+        ask_bots(
+            &client_b,
+            BotRequest::TaskComplete {
+                bot_ref: bot.id.to_string(),
+                task_id: task.id.clone(),
+                expected_version: started.version,
+                evidence: evidence.clone(),
+                user_acceptance: false,
+                session_id: Some(session_b.clone()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked", "{message}");
+    let still = match ask_bots(
+        &client_b,
+        BotRequest::TaskGet {
+            bot_ref: bot.id.to_string(),
+            task_id: task.id.clone(),
+        },
+    )
+    .await
+    {
+        BotResponse::Task { task } => *task,
+        other => panic!("task get: {other:?}"),
+    };
+    assert_ne!(
+        still.state,
+        leveler_client_protocol::bot_work::BotTaskState::Done
+    );
+    assert!(still.completion.is_none());
+    // The file in the task's own frozen project target satisfies it.
+    std::fs::write(ws_b.path().join("shared.txt"), "from project B").unwrap();
+    let done = match ask_bots(
+        &client_b,
+        BotRequest::TaskComplete {
+            bot_ref: bot.id.to_string(),
+            task_id: task.id.clone(),
+            expected_version: still.version,
+            evidence,
+            user_acceptance: false,
+            session_id: Some(session_b),
+        },
+    )
+    .await
+    {
+        BotResponse::Task { task } => *task,
+        other => panic!("task complete: {other:?}"),
+    };
+    assert_eq!(
+        done.state,
+        leveler_client_protocol::bot_work::BotTaskState::Done
+    );
+    assert!(done.completion.is_some());
+}
