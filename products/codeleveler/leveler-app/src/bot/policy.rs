@@ -512,6 +512,55 @@ pub(crate) fn effective_worker_config(
     }
 }
 
+/// Host-known facts of one structured acceptance check, rendered next to the
+/// description so the Worker can follow exact values (notably a
+/// `verification_passed` command string) without copying them from a free-text
+/// brief. Re-derived every turn from the durable BotTask record.
+fn acceptance_check_fact(
+    check: Option<&leveler_client_protocol::bot_work::BotTaskCheck>,
+) -> String {
+    use leveler_client_protocol::bot_work::BotTaskCheck as Check;
+    match check {
+        None => "manual".to_owned(),
+        Some(Check::Manual { .. }) => "manual".to_owned(),
+        Some(Check::WorkerCompleted { worker_id }) => match worker_id {
+            Some(id) => format!("worker_completed worker_id={}", id.as_str()),
+            None => "worker_completed".to_owned(),
+        },
+        Some(Check::DeliverableFile {
+            worker_id,
+            path,
+            min_bytes,
+        }) => format!(
+            "deliverable_file path={} min_bytes={}{}",
+            serde_json::to_string(path).unwrap_or_else(|_| format!("\"{path}\"")),
+            min_bytes,
+            worker_id
+                .as_ref()
+                .map(|id| format!(" worker_id={}", id.as_str()))
+                .unwrap_or_default()
+        ),
+        Some(Check::WorkspaceFile { path, min_bytes }) => format!(
+            "workspace_file path={} min_bytes={}",
+            serde_json::to_string(path).unwrap_or_else(|_| format!("\"{path}\"")),
+            min_bytes
+        ),
+        Some(Check::VerificationPassed { worker_id, command }) => {
+            let mut text = String::from("verification_passed");
+            if let Some(id) = worker_id {
+                text.push_str(&format!(" worker_id={}", id.as_str()));
+            }
+            if let Some(command) = command {
+                text.push_str(" exact_command=");
+                text.push_str(
+                    &serde_json::to_string(command).unwrap_or_else(|_| format!("\"{command}\"")),
+                );
+            }
+            text
+        }
+    }
+}
+
 /// Build the lower-authority Worker assignment brief. Re-derived from durable
 /// Worker/Task records on every turn so compaction, model switch and resume
 /// keep the assignment; it never grants capabilities or replaces the SOUL.
@@ -521,7 +570,12 @@ pub(crate) fn worker_assignment_brief(bot: &BotRecord, worker: &WorkerRuntimeCon
         acceptance.push_str("- (the BotTask declares no extra structured acceptance checks)\n");
     } else {
         for item in &worker.acceptance {
-            acceptance.push_str(&format!("- [{}] {}\n", item.id, item.description));
+            acceptance.push_str(&format!(
+                "- [{}] {} (check: {})\n",
+                item.id,
+                item.description,
+                acceptance_check_fact(item.check.as_ref())
+            ));
         }
     }
     format!(

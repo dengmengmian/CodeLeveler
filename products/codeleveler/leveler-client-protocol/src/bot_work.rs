@@ -637,6 +637,14 @@ pub struct BotWorkerDeliveryView {
     pub attempt: u32,
     #[serde(default)]
     pub files: Vec<BotDeliveredFileView>,
+    /// Task version observed after this delivery, so the caller does not need
+    /// a separate task_inspect round only to learn the Host projection state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_version: Option<u64>,
+    /// Host-derived completion blockers after this delivery (same authority as
+    /// task completion; empty means no blocker was found at projection time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_blockers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4266,6 +4266,12 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
     assert!(requires(&manage, "create", "title"), "{manage}");
     assert!(forbids(&manage, "create", "task_id"), "{manage}");
     assert!(requires(&manage, "set_state", "state"), "{manage}");
+    let acceptance_field = &manage["properties"]["acceptance"];
+    let acceptance_desc = acceptance_field["description"].as_str().unwrap_or("");
+    assert!(
+        acceptance_desc.contains("\"check\":") && acceptance_desc.contains("\"kind\""),
+        "acceptance schema description must show the nested check/kind shape: {acceptance_field}"
+    );
     let inspect = schema_of("task_inspect");
     assert!(requires(&inspect, "get", "task_id"), "{inspect}");
     assert!(forbids(&inspect, "list", "task_id"), "{inspect}");
@@ -5914,6 +5920,11 @@ async fn verification_passed_uses_runtime_verified_records_without_generated_fil
     );
     assert_eq!(code, "blocked", "{message}");
     assert!(message.contains("verified"), "{message}");
+    assert!(
+        message.contains("verified commands in its Runtime report")
+            && message.contains("sh -c 'exit 0'"),
+        "verification mismatch must name the command the Runtime actually verified: {message}"
+    );
 
     // Correct command acceptance completes with no generated file evidence.
     let correct = expect_task(
@@ -7776,4 +7787,286 @@ async fn model_worker_deliver_requires_explicit_overwrite_approval_then_complete
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
+}
+
+#[tokio::test]
+async fn worker_assignment_projects_exact_task_acceptance_verification_command() {
+    let _guard = ENV_LOCK.lock().await;
+    let exact = "python3 -m unittest discover -s tests -v";
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("did the assigned work"),
+        text_response("Done."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot_with(
+        &h,
+        "Exact Acceptance Lead",
+        Some(vec![
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Exact verification command",
+        "Host projects the exact acceptance command to the Worker",
+        vec![BotTaskAcceptance {
+            id: "verify".into(),
+            description: "Runtime verifies the exact test command".into(),
+            check: Some(BotTaskCheck::VerificationPassed {
+                worker_id: None,
+                command: Some(exact.into()),
+            }),
+        }],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Run verifier",
+            "Run the project tests and report the outcome.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let prompt_text = |body: &str| -> String {
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        value["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "system" || message["role"] == "user")
+            .map(|message| match &message["content"] {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let bodies = worker_server.request_bodies().await;
+    let first_prompt = prompt_text(&bodies[0]);
+    assert!(
+        first_prompt.contains(&format!("\"{exact}\"")),
+        "Worker assignment must carry the exact acceptance command as Host-known fact: {first_prompt}"
+    );
+    assert!(
+        first_prompt.contains("verification_passed"),
+        "Worker assignment must identify the acceptance check kind: {first_prompt}"
+    );
+
+    worker_server
+        .push(goal_complete_response("confirmed exact command"))
+        .await;
+    worker_server.push(text_response("Confirmed.")).await;
+    let _continued = expect_worker(
+        ask_bots(
+            &h.client,
+            BotRequest::WorkerContinue {
+                bot_ref: bot_id.clone(),
+                worker_id: completed.id.clone(),
+                request_id: Some(CommandId::generate()),
+                content: "Run the exact test command once more and report exit code.".into(),
+            },
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let worker = worker_get(&h, &bot_id, &completed.id).await;
+        if worker.attempt >= 2 && worker.state == BotWorkerState::Completed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "continued Worker did not settle: {worker:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let bodies = worker_server.request_bodies().await;
+    let continuation = bodies
+        .iter()
+        .map(|body| prompt_text(body))
+        .find(|prompt| prompt.contains("Worker continuation (attempt 2)"))
+        .expect("continuation request body");
+    assert!(
+        continuation.contains(&format!("\"{exact}\"")),
+        "Worker continuation must also project the exact acceptance command: {continuation}"
+    );
+}
+
+#[tokio::test]
+async fn worker_deliver_projects_post_delivery_task_version_and_blockers() {
+    let _guard = ENV_LOCK.lock().await;
+    let repo_dir = tempfile::tempdir().unwrap();
+    test_git::init_repo(repo_dir.path());
+    std::fs::write(repo_dir.path().join("README.md"), "base\n").unwrap();
+    test_git::run(repo_dir.path(), &["add", "-A"]);
+    test_git::run(repo_dir.path(), &["commit", "-qm", "init"]);
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "pd-write-a",
+            "write",
+            serde_json::json!({"path": "src/a.txt", "content": "alpha\n"}),
+        ),
+        tool_call_response(
+            "pd-write-b",
+            "write",
+            serde_json::json!({"path": "src/b.txt", "content": "beta\n"}),
+        ),
+        goal_complete_response("wrote both declared files"),
+        text_response("Wrote both declared files."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h =
+        harness_with_workspace(repo_dir, main_server, vec![("mockw", "m2", &worker_server)]).await;
+    let bot = create_bot_with(
+        &h,
+        "Delivery Projection Lead",
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "update_plan".into(),
+            "task_inspect".into(),
+            "task_manage".into(),
+            "worker_create".into(),
+            "worker_inspect".into(),
+            "worker_control".into(),
+        ]),
+    )
+    .await;
+    let bot_id = bot.id.to_string();
+    let chat = open_chat(&h, &bot_id).await;
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Deliver two files".into(),
+                    description: "Controlled delivery reports the task state the Host knows."
+                        .into(),
+                    acceptance: vec![
+                        BotTaskAcceptance {
+                            id: "a".into(),
+                            description: "src/a.txt delivered".into(),
+                            check: Some(BotTaskCheck::WorkspaceFile {
+                                path: "src/a.txt".into(),
+                                min_bytes: 1,
+                            }),
+                        },
+                        BotTaskAcceptance {
+                            id: "b".into(),
+                            description: "src/b.txt delivered".into(),
+                            check: Some(BotTaskCheck::WorkspaceFile {
+                                path: "src/b.txt".into(),
+                                min_bytes: 1,
+                            }),
+                        },
+                    ],
+                    workspace: None,
+                    session_id: Some(chat),
+                },
+            },
+        )
+        .await,
+    );
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Write two files",
+            "Create src/a.txt and src/b.txt.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let _done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let waiting = wait_task_state(&h, &bot_id, &task.id, BotTaskState::Waiting).await;
+    let delivered = match ask_bots(
+        &h.client,
+        BotRequest::WorkerDeliver {
+            bot_ref: bot_id.clone(),
+            task_id: task.id.clone(),
+            worker_id: worker.id.clone(),
+            paths: vec!["src/a.txt".into()],
+            overwrite: false,
+            request_id: Some(CommandId::generate()),
+            session_id: None,
+        },
+    )
+    .await
+    {
+        BotResponse::WorkerDelivery { delivery } => *delivery,
+        other => panic!("expected WorkerDelivery, got {other:?}"),
+    };
+    let encoded = serde_json::to_value(&delivered).unwrap();
+    assert_eq!(
+        encoded["task_version"],
+        serde_json::json!(waiting.version),
+        "delivery result must project the task version: {encoded}"
+    );
+    let blockers = encoded["completion_blockers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("delivery result must project completion blockers: {encoded}"));
+    assert!(
+        blockers
+            .iter()
+            .any(|item| item.as_str().unwrap_or("").contains("src/b.txt")),
+        "undelivered declared path must remain projected: {blockers:?}"
+    );
+    assert!(
+        !blockers
+            .iter()
+            .any(|item| item.as_str().unwrap_or("").contains("src/a.txt")),
+        "delivered declared path must no longer be a blocker: {blockers:?}"
+    );
+    let second = match ask_bots(
+        &h.client,
+        BotRequest::WorkerDeliver {
+            bot_ref: bot_id.clone(),
+            task_id: task.id.clone(),
+            worker_id: worker.id.clone(),
+            paths: vec!["src/b.txt".into()],
+            overwrite: false,
+            request_id: Some(CommandId::generate()),
+            session_id: None,
+        },
+    )
+    .await
+    {
+        BotResponse::WorkerDelivery { delivery } => *delivery,
+        other => panic!("expected WorkerDelivery, got {other:?}"),
+    };
+    let encoded = serde_json::to_value(&second).unwrap();
+    assert_eq!(encoded["completion_blockers"], serde_json::json!([]));
 }

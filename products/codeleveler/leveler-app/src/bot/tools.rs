@@ -633,7 +633,11 @@ struct TaskManageInput {
     /// `create`: task description; `update`: replacement description.
     #[serde(default)]
     description: Option<String>,
-    /// `create`/`update`: structured acceptance requirements.
+    /// `create`/`update`: structured acceptance requirements. Each item is
+    /// `{"description":"...","check":{"kind":"...", ...}}` — put `kind` and its
+    /// fields inside `check`, never on the item itself. Kinds:
+    /// `workspace_file` {path, min_bytes}, `deliverable_file` {path, min_bytes},
+    /// `worker_completed`, `verification_passed` {command}, `manual`.
     #[serde(default)]
     acceptance: Option<Vec<AcceptanceInput>>,
     /// `set_state`: target non-terminal state.
@@ -1256,7 +1260,9 @@ impl WorkTool for WorkerInspectTool {
         "Read this Bot's persistent Workers: `list` (optionally filtered by task), `get` one \
          Worker (state, workspace, session, brief, result), `result` for its latest result record \
          only, or `wait` (bounded up to 60000 ms) until any listed Worker settles. Waiting never \
-         starts a model request and returns current state on timeout. Read-only."
+         starts a model request and returns the full current state, including each settled \
+         Worker's result record and verification report (do not call get/result again for facts \
+         wait already returned); on timeout it returns current state. Read-only."
     }
 
     fn input_schema(&self) -> serde_json::Value {

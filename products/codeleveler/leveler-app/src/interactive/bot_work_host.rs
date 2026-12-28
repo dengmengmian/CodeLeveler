@@ -1877,12 +1877,34 @@ impl InProcessRuntimeClient {
             }),
         );
         self.app.bot_work_notify().notify_one();
+        // The file delivery already succeeded above; the optional projection
+        // must not turn that durable side effect into an error response.
+        let task_after = match store.task(task_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => task.clone(),
+            Err(error) => {
+                tracing::warn!(%error, task = %task_id, "Worker delivery post-state projection unavailable");
+                task.clone()
+            }
+        };
+        let completion_blockers = match self
+            .task_completion_blockers(&store, &record, &task_after)
+            .await
+        {
+            Ok(blockers) => Some(blockers),
+            Err(error) => {
+                tracing::warn!(%error, task = %task_id, "Worker delivery completion blockers unavailable");
+                None
+            }
+        };
         Ok(BotResponse::WorkerDelivery {
             delivery: Box::new(BotWorkerDeliveryView {
                 task_id: task_id.clone(),
                 worker_id: worker_id.clone(),
                 attempt: worker.attempt,
                 files: delivered,
+                task_version: Some(task_after.version),
+                completion_blockers,
             }),
         })
     }
@@ -3595,8 +3617,33 @@ impl InProcessRuntimeClient {
                     && record.get("exit_code").and_then(serde_json::Value::as_i64) == Some(0)
             });
             if !matched {
+                let observed: Vec<String> = records
+                    .iter()
+                    .filter_map(|record| {
+                        if record.get("state").and_then(serde_json::Value::as_str)
+                            != Some("verified")
+                        {
+                            return None;
+                        }
+                        let command = record.get("command").and_then(serde_json::Value::as_str)?;
+                        Some(
+                            match record.get("exit_code").and_then(serde_json::Value::as_i64) {
+                                Some(code) => format!("`{command}` (exit {code})"),
+                                None => format!("`{command}`"),
+                            },
+                        )
+                    })
+                    .collect();
+                let observed_detail = if observed.is_empty() {
+                    " (its Runtime report contains no command-bearing verified record)".to_owned()
+                } else {
+                    format!(
+                        "; verified commands in its Runtime report: {}",
+                        observed.join(", ")
+                    )
+                };
                 return Err(format!(
-                    "Worker {} has no verified record for command `{command}` with exit_code 0",
+                    "Worker {} has no verified record for command `{command}` with exit_code 0{observed_detail}",
                     worker.id
                 ));
             }
