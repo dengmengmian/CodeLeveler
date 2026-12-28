@@ -204,8 +204,20 @@ try {
   await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').click();
   await waitRows('HIDDEN_DONE', 10000);
 
-  const ansiPid = Number((await (async () => { await line("printf 'APID_%s\\n' $$"); await waitRows('APID_'); return (await terminalRows()).match(/APID_(\d+)/)?.[1]; })()));
-  assert.ok(ansiPid > 0);
+  async function liveShellPid(marker) {
+    // The echoed input contains the prefix too. Only a complete line of
+    // output identifies the shell whose exit we check after closing its tab.
+    await line(`printf '${marker}_%s_END\\n' $$`);
+    const result = await page.waitForFunction(prefix => {
+      const text = document.querySelector('.terminal-view .xterm-rows')?.textContent || '';
+      return Number(text.match(new RegExp(prefix + '_([0-9]+)_END'))?.[1]) || false;
+    }, marker, { timeout: 10000 });
+    const pid = await result.jsonValue();
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    process.kill(pid, 0);
+    return pid;
+  }
+  const ansiPid = await liveShellPid('APID');
 
   const sessionIdBeforeSwitch = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
   await page.locator('#new-session').click();
@@ -242,7 +254,7 @@ try {
   await tabs.nth(2).click();
   await page.waitForTimeout(300);
   assert.match(await terminalRows(), /TERM_C/);
-  const thirdPid = Number((await (async () => { await line("printf 'CPID_%s\\n' $$"); await waitRows('CPID_'); return (await terminalRows()).match(/CPID_(\d+)/)?.[1]; })()));
+  const thirdPid = await liveShellPid('CPID');
   await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
   await page.waitForTimeout(300);
   assert.throws(() => process.kill(thirdPid, 0), { code: 'ESRCH' });

@@ -212,6 +212,7 @@ let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
 let botReturn = null;
+let pendingReturnScroll = null;
 let botLanguage;
 const botLocale = () => botLanguage || browserSettingsState?.data?.language || 'zh';
 const botText = (zh, en) => botLocale() === 'en' ? en : zh;
@@ -2380,7 +2381,10 @@ function renderHeaderCrumbs(text) {
         await openTask(route.origin);
         if (!selectedTask(route.origin)) return;
         if (route.origin.rightbarOpen) openRightbar(); else closeRightbar();
-        $('conversation-scroll').scrollTop = route.origin.scroll;
+        // A successful history request may still be showing the loading row.
+        // Restore only after the real transcript has a scroll range.
+        if (current.historyPending) pendingReturnScroll = route.origin;
+        else $('conversation-scroll').scrollTop = route.origin.scroll;
       } else if (route.view.returnSession) {
         const view = route.view;
         const restored = await openBotSession(view.returnSession, view.returnWorkspace, {
@@ -4597,7 +4601,10 @@ function renderConversation() {
   for (const child of [...list.children]) if (!keep.has(child)) child.remove();
   for (let i = 0; i < nodes.length; i += 1) if (list.children[i] !== nodes[i]) list.insertBefore(nodes[i], list.children[i] ?? null);
   if (running) updateRunningClock(list);
-  if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
+  if (pendingReturnScroll && selectedTask(pendingReturnScroll)) {
+    scroller.scrollTop = pendingReturnScroll.scroll;
+    pendingReturnScroll = null;
+  } else if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
   if (!$('find-bar').hidden) updateFind();
   renderTurnRail();
   updateScrollBottom();
@@ -7965,6 +7972,7 @@ async function openTask(task, { restoring = false } = {}) {
   stashDraft();
   const version = ++opening;
   const priorSession = current;
+  pendingReturnScroll = null;
   openingTask = task;
   activeView = 'chat';
   renderHeader();
