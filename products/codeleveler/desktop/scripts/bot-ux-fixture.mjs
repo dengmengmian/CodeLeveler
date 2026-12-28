@@ -128,7 +128,7 @@ context_window=131072
     await page.mouse.move(0, 0);
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     const bounds = await page.evaluate(() => {
-      const overflow = [...document.querySelectorAll('body, .sidebar-panels, .sidebar-workspaces, #composer-seat, .bot-editor, .bot-task-panel, .bot-group-form, #bot-transfer-dialog, .bot-modal, .bot-page, .bot-task-card, .bot-worker-detail, .bot-task-detail, .bot-quick-row, .bot-directory')]
+      const overflow = [...document.querySelectorAll('body, .sidebar-panels, .sidebar-workspaces, #composer-seat, .bot-editor, .bot-task-panel, .bot-group-form, #bot-transfer-dialog, .bot-sheet-list, .bot-modal, .bot-page, .bot-task-card, .bot-worker-detail, .bot-task-detail, .bot-quick-row, .bot-directory')]
         .filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1)
         .map(node => [node.className || node.id || node.tagName, node.clientWidth, node.scrollWidth]);
       return { width: window.innerWidth, height: window.innerHeight, theme: document.documentElement.dataset.theme, overflow };

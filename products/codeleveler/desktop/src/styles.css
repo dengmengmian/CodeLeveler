@@ -6606,6 +6606,8 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .bot-sheet h3 { margin: 0; font-size: 16px; }
 .bot-sheet form { display: grid; gap: 10px; }
 .bot-sheet-list { max-height: 44vh; overflow: auto; }
+#bot-transfer-dialog .bot-quick { width: 100%; height: auto; min-height: 34px; padding-block: 6px; }
+#bot-transfer-dialog .bot-quick-name { white-space: normal; overflow-wrap: anywhere; }
 .bot-sheet-list .bot-nav { gap: 12px; padding: 4px 0; }
 .bot-sheet input:not([type=checkbox]), .bot-sheet select { padding: 8px; border: 1px solid var(--border-l2); border-radius: 8px; color: var(--text-primary); background: var(--input-bg); min-width: 0; font: inherit; }
 .bot-sheet input[type=search] { flex: 1; }

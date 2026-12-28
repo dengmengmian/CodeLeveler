@@ -298,7 +298,7 @@ const botNav = botSidebar({
   repaint() { renderHeader(); renderConversation(); },
 });
 const botsPage = createBotsPage({
-  sharedSubscription: true,
+  sharedSubscription: true, entryName: botNav.entryName,
   openTasks: openBotTasks, isGroupSession: botNav.isGroupSession,
   onAttention: botNav.setAttention,
   async archiveSession(id, archived) {
@@ -2404,7 +2404,7 @@ function renderHeaderCrumbs(text) {
   if (owner) {
     const manage = view => botNav.manage({ selectedBot: owner.id, view });
     const edit = () => binding ? botNav.edit(binding.group) : manage('settings');
-    const name = binding?.group.name || owner.name;
+    const name = botNav.entryName(binding?.group || owner);
     const back = el('button', 'header-crumb bot-return', name);
     back.type = 'button';
     back.title = [name, owner.config.workspace].join(' · ');
@@ -15873,7 +15873,7 @@ function renderAutomationPage(page) {
     modal: { type: 'new-rule', botId: bot.id, kind: 'daily', createTask: true } });
   if (owners.length) {
     const select = scheduleSelect([['all', botText('全部执行对象', 'All owners')], ['ordinary', botText('普通自动化', 'Ordinary')],
-      ['bots', botText('Bot 自动化', 'All Bots')], ...owners.map(b => [b.id, b.name])], scheduleBoard.owner);
+      ['bots', botText('Bot 自动化', 'All Bots')], ...owners.map(b => [b.id, botNav.entryName(b)])], scheduleBoard.owner);
     select.classList.add('automation-owner');
     select.setAttribute('aria-label', botText('执行对象', 'Owner'));
     select.onchange = () => { scheduleBoard.owner = select.value; closeScheduleDetail(); };
@@ -15883,7 +15883,7 @@ function renderAutomationPage(page) {
     if (!owners.length || scheduleBoard.owner === 'ordinary') return openScheduleEditor();
     const selected = owners.find(b => b.id === scheduleBoard.owner);
     if (selected) return startBotRule(selected);
-    const items = owners.map(bot => ({ label: bot.name, icon: 'bot', onSelect: () => startBotRule(bot) }));
+    const items = owners.map(bot => ({ label: botNav.entryName(bot), icon: 'bot', onSelect: () => startBotRule(bot) }));
     if (scheduleBoard.owner === 'all') items.unshift({ label: botText('普通自动化', 'Ordinary automation'), icon: 'clock', onSelect: () => openScheduleEditor() });
     openMenu({ anchor: create, align: 'end', items });
   });
@@ -16083,7 +16083,7 @@ function renderScheduleRow(item) {
   const main = el('span', 'schedule-row-main');
   const owner = item.action?.kind === 'bot' && botNav.bots().find(b => b.id === item.action.bot_id);
   const meta = item.rule ? (item.rule.trigger.kind === 'event' ? botText('事件触发', 'Event') : botText('定时执行', 'Scheduled')) : scheduleListMeta(item);
-  main.append(el('span', 'entry-row-title', item.name), el('span', 'entry-row-desc', owner ? owner.name + ' · ' + meta : meta));
+  main.append(el('span', 'entry-row-title', item.name), el('span', 'entry-row-desc', owner ? botNav.entryName(owner) + ' · ' + meta : meta));
   // Status chips are a trailing column centered on the row's cross axis, not
   // part of the title line. The row action is centered by the wrapper, so the
   // chips, the enabled state and the action share one horizontal centerline.

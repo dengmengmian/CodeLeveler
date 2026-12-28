@@ -687,6 +687,19 @@ context_window=131072
   await page.waitForFunction(() => document.querySelectorAll('.bot-task-row').length === 1);
   assert.ok((await rows.first().textContent()).includes('Documentation review 21'));
   record('D08 scrolled and filtered 25 real tasks with long titles in a narrow window');
+  await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+  await page.locator('.bot-welcome h2').filter({ hasText: bot.name }).waitFor();
+  const draft = page.locator('#message');
+  await draft.fill('Keep this draft');
+  const before = (await query({ type: 'get', bot_ref: bot.id })).bot;
+  const updated = await query({ type: 'update', bot_ref: bot.id, expected_version: before.config_version,
+    update: { name: 'Updated reviewer', description: 'Check release files', config: before.config } });
+  assert.equal(updated.type, 'bot', updated.message);
+  await page.locator('.bot-welcome h2').filter({ hasText: updated.bot.name }).waitFor();
+  await page.locator('.bot-welcome p').filter({ hasText: updated.bot.description }).waitFor();
+  assert.equal(await draft.inputValue(), 'Keep this draft');
+  assert.ok(await draft.evaluate(node => document.activeElement === node));
+  record('The open welcome updates its name and description without disrupting the composer');
 }
 
 try {

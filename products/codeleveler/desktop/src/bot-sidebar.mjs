@@ -22,6 +22,23 @@ export function orderedEntries(bots, groups, { pins, recent }) {
   return ordered.concat([...byId.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)));
 }
 
+// Labels never serve as routing keys. Extend a short suffix when two
+// same-named entries also share the last six characters of their IDs.
+export function directoryLabels(entries) {
+  const names = new Map();
+  for (const entry of entries) {
+    if (!names.has(entry.name)) names.set(entry.name, []);
+    names.get(entry.name).push(entry.id);
+  }
+  return entry => {
+    const ids = names.get(entry.name);
+    if (!ids || ids.length < 2) return entry.name;
+    let length = 6;
+    while (length < entry.id.length && ids.some(id => id !== entry.id && id.slice(-length) === entry.id.slice(-length))) length++;
+    return entry.name + ' · ' + entry.id.slice(-length);
+  };
+}
+
 export function shortcutSections(bots, groups, prefs) {
   const items = orderedEntries(bots, groups, prefs);
   const personal = items.filter(entry => !entry.members);
@@ -95,24 +112,16 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   let bots = [], groups = [], transcript = null, selected = null;
   let epoch = 0, navigating = 0, refreshTimer, connected = false, sessionId;
   let liveDialog, listRender, requestVersion = 0, attentionCount;
-  const membersById = new Map(), duplicateNames = new Set();
+  const membersById = new Map();
+  let label = directoryLabels([]);
   const bot = id => membersById.get(id);
-  const memberName = id => bot(id)?.name || ui('已移除', 'Removed');
-  const display = id => {
-    const name = memberName(id);
-    return duplicateNames.has(name) ? name + ' · ' + id.slice(-6) : name;
-  };
-  function setDirectory(items) {
+  const display = id => bot(id) ? label(bot(id)) : ui('已移除', 'Removed');
+  function setDirectory(items, teams) {
     bots = items;
+    groups = teams;
     membersById.clear();
-    duplicateNames.clear();
-    const seen = new Set();
-    for (const item of items) {
-      membersById.set(item.id, item);
-      if (!item.accessible_here || item.lifecycle === 'archived') continue;
-      if (seen.has(item.name)) duplicateNames.add(item.name);
-      seen.add(item.name);
-    }
+    for (const item of items) membersById.set(item.id, item);
+    label = directoryLabels([...bots.filter(b => b.accessible_here && b.lifecycle !== 'archived'), ...groups]);
   }
   const entries = () => orderedEntries(bots, groups, prefs);
   const error = e => toast(e.message, { tone: 'error', holdMs: 4000 });
@@ -250,7 +259,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     wrapper.dataset.entryId = entry.id;
     const button = wrapper.firstElementChild || el('button', 'bot-quick');
     button.type = 'button';
-    const name = entry.members ? entry.name : display(entry.id);
+    const name = label(entry);
     button.dataset.tooltip = name;
     button.setAttribute('aria-label', name);
     if (entry.id === selected) wrapper.setAttribute('aria-current', 'true');
@@ -544,8 +553,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       const [directory, membership] = await Promise.all([request({ type: 'list' }), request({ type: 'group_list' })]);
       if (token !== requestVersion) return;
       const priorSessions = new Set(bots.flatMap(b => b.sessions.map(s => s.session_id)));
-      setDirectory(directory.bots);
-      groups = membership.groups;
+      setDirectory(directory.bots, membership.groups);
       connected = true;
       onDirectory();
       const sessions = bots.flatMap(b => b.sessions.map(s => s.session_id));
@@ -578,8 +586,8 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     sourceId = undefined;
     attaching = false;
     liveDialog?.close();
-    setDirectory([]);
-    groups = []; transcript = null;
+    setDirectory([], []);
+    transcript = null;
     syncTasks({});
     $('group-shortcuts').replaceChildren();
     draw();
@@ -627,7 +635,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const { group, member } = binding;
     const choose = ui('选择回复成员', 'Choose a recipient');
     trigger.replaceChildren(el('span', 'bot-quick-name', '@' + (needsRecipient(binding) ? choose : display(member))), iconNode('chevronDown', { size: 12 }));
-    trigger.dataset.tooltip = group.name + ' · ' + choose;
+    trigger.dataset.tooltip = label(group) + ' · ' + choose;
   }
   function syncSession(force = false) {
     if (!force && sessionId === session()) return;
@@ -637,6 +645,13 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     selected = binding?.group.id || (opening?.sid === sessionId && opening?.id)
       || bots.find(b => b.sessions?.some(s => s.session_id === sessionId))?.id;
     headerChanged();
+    if (force && selected && $('entry-page').hidden && !$('conversation-viewport').hidden) {
+      const hero = $('conversation').querySelector('.bot-welcome');
+      const entry = owner();
+      if (entry && hero?.dataset.owner === selected && hero.dataset.session === sessionId) {
+        updateWelcome(hero, entry, binding?.group);
+      }
+    }
     const sync = () => syncTasks({ sessionId, bots, group: binding && (transcript?.id === binding.group.id ? transcript : binding.group), member: binding?.member });
     const readGroup = binding && (force || opening?.sid !== sessionId || transcript?.id !== binding.group.id);
     if (!readGroup) sync();
@@ -687,7 +702,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const { group } = binding;
     const mode = group.mode === 'leader' ? ui('负责人协调', 'Leader') : group.mode === 'collaborative' ? ui('自主协作', 'Collaborative') : ui('手动指定', 'Manual');
     openMenu({ anchor: $('group-recipient'), side: 'top', className: 'group-recipients', items: [
-      { heading: group.name + ' · ' + mode },
+      { heading: label(group) + ' · ' + mode },
       ...group.members.map(id => ({
         label: display(id), badge: [group.leader === id && ui('负责人', 'Leader'), group.roles?.[id]].filter(Boolean).join(' · '),
         title: [display(id), group.roles?.[id]].filter(Boolean).join(' · '),
@@ -745,7 +760,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       const recipients = entry.mode === 'manual' ? entry.members.filter(id => bot(id)?.lifecycle === 'active') : [null];
       for (const id of recipients) {
         const button = el('button', 'bot-quick');
-        button.append(avatar(entry), el('span', 'bot-quick-name', entry.name + (id ? ' · @' + display(id) : '')));
+        button.append(avatar(entry), el('span', 'bot-quick-name', label(entry) + (id ? ' · @' + display(id) : '')));
         button.onclick = () => choose(entry, id);
         list.append(button);
       }
@@ -758,15 +773,23 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     draft.focus();
   }
 
+  function updateWelcome(hero, entry, group) {
+    const description = group ? group.members.map(display).join(' · ') : entry.description || '';
+    const values = [label(group || entry), description, entry.config.workspace.split(/[\\/]/).pop()];
+    const fields = hero.querySelectorAll('h2, p');
+    fields.forEach((field, index) => {
+      if (field.textContent !== values[index]) field.textContent = values[index];
+    });
+    if (fields[1].hidden !== !description) fields[1].hidden = !description;
+  }
   function welcome() {
     const entry = owner();
     if (!entry) return null;
-    const group = active()?.group;
     const hero = el('section', 'bot-welcome');
-    hero.append(el('h2', '', group?.name || entry.name));
-    const description = group ? group.members.map(display).join(' · ') : entry.description;
-    if (description) hero.append(el('p', '', description));
-    hero.append(el('p', 'bot-muted', entry.config.workspace.split(/[\\/]/).pop()));
+    hero.dataset.owner = selected;
+    hero.dataset.session = session();
+    hero.append(el('h2'), el('p'), el('p', 'bot-muted'));
+    updateWelcome(hero, entry, active()?.group);
     const actions = el('div', 'bot-actions');
     for (const text of [ui('介绍这个项目', 'Explain this project'), ui('检查最近的改动', 'Review recent changes'), ui('运行项目测试', 'Run project tests')]) {
       const button = el('button', 'button secondary small', text);
@@ -814,11 +837,11 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
       list.append(button);
     };
     for (const item of entries().filter(x => [x.name,x.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
-      result(item.name, item.members ? ui('群组', 'Group') : 'Bot', item.members ? 'network' : 'bot', () => visit(item));
+      result(label(item), item.members ? ui('群组', 'Group') : 'Bot', item.members ? 'network' : 'bot', () => visit(item));
     }
     for (const {task, bot} of searchRows.filter(({task}) => [task.title, task.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
       const groupId = groups.find(g => task.execution_session_id && g.sessions[bot.id] === task.execution_session_id)?.id;
-      result(task.title + ' · ' + bot.name, ui('任务', 'Task'), 'list', () => manage({
+      result(task.title + ' · ' + label(bot), ui('任务', 'Task'), 'list', () => manage({
         view: 'tasks', selectedBot: bot.id, taskId: task.id, groupId,
       }));
     }
@@ -840,7 +863,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   }
   return { init, draw, invalidate, openCreated, owner, transferDraft, welcome, visit, request,
     setAttention(count) { attentionCount = count; draw(); },
-    entries, search, searchTasks, source: () => sourceId, bots: () => bots, manage, refresh,
+    entries, search, searchTasks, entryName: entry => label(entry), source: () => sourceId, bots: () => bots, manage, refresh,
     isBotSession: id => bots.some(b => b.sessions?.some(s => s.session_id === id)), syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
     isGroupSession: id => !!groupRecipient(groups, id),
     messages: () => transcript?.id === active()?.group.id ? transcript?.messages || [] : [] };

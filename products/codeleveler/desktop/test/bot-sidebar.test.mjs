@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupRecipient, groupTaskUsage, orderedEntries } from '../src/bot-sidebar.mjs';
+import { directoryLabels, groupRecipient, groupTaskUsage, orderedEntries } from '../src/bot-sidebar.mjs';
 
 const create = (id, created_at) => ({ id, created_at, name: 'QA', accessible_here: true });
 const first = create('one', '2025-01');
@@ -91,4 +91,15 @@ test('Bot navigation never picks a duplicate session in another store', async ()
   assert.equal(sessionInSource(rows, 'shared', 'here'), rows[1]);
   assert.equal(sessionInSource(rows, 'shared', 'unknown'), undefined);
   assert.equal(sessionInSource(rows, 'shared', null), undefined);
+});
+
+test('Bot and group labels disambiguate names and colliding short IDs without changing unique names', () => {
+  const bot = { id: 'bot_1000000', name: 'Review' };
+  const team = { id: 'group_2000000', name: 'Review', members: [bot.id] };
+  const other = { id: 'bot_other', name: 'Docs' };
+  const label = directoryLabels([bot, team, other]);
+  assert.equal(label(bot), 'Review · 1000000');
+  assert.equal(label(team), 'Review · 2000000');
+  assert.equal(label(other), 'Docs');
+  assert.equal(directoryLabels([bot])(bot), 'Review');
 });
