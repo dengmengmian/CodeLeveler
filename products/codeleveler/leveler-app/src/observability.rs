@@ -168,6 +168,16 @@ pub(crate) async fn record_auxiliary_call_in_registry(
     }
 }
 
+/// Conservative request-size estimate for an auxiliary call whose provider
+/// usage never arrived (cancelled in flight, timed out, transport failure).
+/// Same estimator the model round uses for pre-send accounting; the ledger
+/// marks it `estimated_tokens`, never provider-reported usage.
+pub(crate) fn estimate_request_tokens(request: &leveler_model::ModelRequest) -> u64 {
+    leveler_model::estimate_tokens(&request.messages)
+        + leveler_model::estimate_text(&request.control_context.text())
+        + leveler_model::estimate_tool_definitions(&request.tools)
+}
+
 /// A stable class for an auxiliary call failure: never the provider's raw
 /// message, which can carry request details.
 fn auxiliary_error_kind(error: &leveler_model::ModelError) -> String {

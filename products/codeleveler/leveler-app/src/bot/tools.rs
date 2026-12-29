@@ -98,6 +98,9 @@ trait WorkTool: Send + Sync {
     fn mutates_files(&self) -> bool {
         false
     }
+    fn is_external_wait(&self, _input: &serde_json::Value) -> bool {
+        false
+    }
     fn approval_reason(
         &self,
         _input: &serde_json::Value,
@@ -148,6 +151,9 @@ macro_rules! impl_work_tool {
                 }
                 fn mutates_files(&self) -> bool {
                     WorkTool::mutates_files(self)
+                }
+                fn is_external_wait(&self, input: &serde_json::Value) -> bool {
+                    WorkTool::is_external_wait(self, input)
                 }
                 fn approval_reason(
                     &self,
@@ -1375,6 +1381,10 @@ impl WorkTool for WorkerInspectTool {
 
     fn recovery_is_skippable(&self) -> bool {
         true
+    }
+
+    fn is_external_wait(&self, input: &serde_json::Value) -> bool {
+        input.get("action").and_then(serde_json::Value::as_str) == Some("wait")
     }
 
     async fn call(

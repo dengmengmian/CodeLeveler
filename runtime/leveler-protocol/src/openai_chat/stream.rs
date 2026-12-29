@@ -23,6 +23,8 @@ pub(super) fn map_finish_reason(reason: &str) -> FinishReason {
         "length" => FinishReason::Length,
         "tool_calls" | "function_call" => FinishReason::ToolCalls,
         "content_filter" => FinishReason::ContentFilter,
+        "insufficient_system_resource" => FinishReason::InsufficientSystemResource,
+        "aborted" => FinishReason::Aborted,
         _ => FinishReason::Other,
     }
 }
@@ -229,6 +231,23 @@ impl ChatStreamAssembler {
             self.tool_calls.clear();
             events.push(ModelEvent::MessageCompleted {
                 finish_reason: map_finish_reason(reason),
+            });
+            return events;
+        }
+
+        // Provider-side interruption without a completed answer. Anything
+        // partially streamed (uncommitted tool calls, preamble text) is kept
+        // as stream progress by the round, never dispatched; the round's
+        // bounded retry policy decides whether a replay is safe (no answer
+        // text reached the caller). A partial tool batch is discarded, not
+        // executed.
+        if matches!(reason, "insufficient_system_resource" | "aborted") {
+            self.tool_calls.clear();
+            events.push(ModelEvent::Error {
+                error: ModelError::new(
+                    ModelErrorKind::StreamInterrupted,
+                    format!("provider interrupted the response before completion ({reason})"),
+                ),
             });
             return events;
         }
@@ -842,5 +861,70 @@ mod tests {
         assert_eq!(usage.cache_creation_input_tokens, 20);
         assert_eq!(usage.output_tokens, 3);
         assert_eq!(usage.total(), 103);
+    }
+
+    #[test]
+    fn provider_interruption_finish_reasons_emit_a_stream_error_and_never_complete_the_round() {
+        for reason in ["insufficient_system_resource", "aborted"] {
+            let mut assembler = ChatStreamAssembler::new();
+            let mut events = assembler.on_chunk(chunk(serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "content": "partial answer",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_cut",
+                            "function": {"name": "read", "arguments": "{\"path\":\"a\"}"}
+                        }]
+                    },
+                    "finish_reason": reason
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 4}
+            })));
+            events.extend(assembler.on_chunk(chunk(serde_json::json!({
+                "choices": [{"delta": {}, "finish_reason": "stop"}]
+            }))));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, ModelEvent::MessageCompleted { .. })),
+                "{reason}: an interrupted response is never a completed round: {events:?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, ModelEvent::ToolCallCompleted { .. })),
+                "{reason}: a partial tool batch is discarded, never dispatched: {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, ModelEvent::UsageUpdated { .. })),
+                "{reason}: usage already reported stays settled: {events:?}"
+            );
+            let error = events
+                .iter()
+                .find_map(|e| match e {
+                    ModelEvent::Error { error } => Some(error),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{reason}: interruption error missing: {events:?}"));
+            assert_eq!(error.kind, ModelErrorKind::StreamInterrupted, "{reason}");
+            assert!(
+                error.message.contains(reason),
+                "{reason}: the provider reason is named: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn interruption_finish_reason_maps_to_a_typed_finish_reason_for_non_streaming() {
+        assert_eq!(
+            map_finish_reason("insufficient_system_resource"),
+            FinishReason::InsufficientSystemResource
+        );
+        assert_eq!(map_finish_reason("aborted"), FinishReason::Aborted);
+        assert_eq!(map_finish_reason("something_else"), FinishReason::Other);
     }
 }

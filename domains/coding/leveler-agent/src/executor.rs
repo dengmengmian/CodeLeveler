@@ -3306,17 +3306,20 @@ impl Executor {
         }
         // Cross-session memory: a bounded index of topic files the model may
         // read on demand. It is advisory and byte-stable for the whole turn,
-        // so every model round of the turn sends exactly the same prefix.
-        // Sub-agents inherit the same tool context and therefore the same
-        // index; a role that cannot read files never receives a memory tool
-        // surface in the first place.
+        // but it changes between turns when capture or Dream changes the
+        // store. Placing it ahead of the transcript would invalidate the
+        // provider prefix cache for the whole conversation on every change, so
+        // it travels as per-request trailing context like the query-dependent
+        // recall brief. Sub-agents inherit the same tool context and therefore
+        // the same index; a role that cannot read files never receives a
+        // memory tool surface in the first place.
         if let Some(index) = self.tool_context.memory_index() {
             segments.push(PromptSegment::control(
                 "memory_index",
                 PromptSource::MemoryIndex,
                 PromptAuthority::AdvisoryContext,
-                SegmentLifecycle::SessionPrefix,
-                true,
+                SegmentLifecycle::RequestEphemeral,
+                false,
                 format!("\n\n{index}"),
             ));
         }

@@ -566,6 +566,99 @@ impl CaptureStore {
         Ok(job)
     }
 
+    /// Coalesce adjacent still-pending capture jobs for one session.
+    ///
+    /// A short burst of settled turns enqueues one job per turn. Merging
+    /// adjacent pending jobs (same visibility, never attempted, no lease) into
+    /// one range makes that burst cost one extraction model request instead of
+    /// one per turn. Running, retried, failed and spaced jobs are left alone;
+    /// the merged job keeps the deterministic id of its combined range and the
+    /// earlier jobs' rows are replaced in one transaction.
+    pub fn merge_adjacent_pending_jobs(&self, session_id: &str) -> Result<u32> {
+        validate_session_id(session_id)?;
+        let mut connection = self.open_state()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows: Vec<(String, u32, u32)> = {
+            let mut statement = transaction.prepare(
+                "SELECT job_id, from_turn, through_turn FROM capture_jobs
+                 WHERE session_id = ?1 AND status = 'pending' AND attempt = 0
+                   AND lease_owner IS NULL
+                 ORDER BY from_turn ASC",
+            )?;
+            statement
+                .query_map(params![session_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()?
+        };
+        let mut merged = 0u32;
+        let mut iter = rows.iter().peekable();
+        while let Some((first_id, from, through)) = iter.next() {
+            let exposed: bool = transaction
+                .query_row(
+                    "SELECT is_exposed FROM capture_visibility WHERE job_id = ?1",
+                    params![first_id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or(true);
+            let mut ids = vec![first_id.clone()];
+            let mut through = *through;
+            while let Some((next_id, next_from, _)) = iter.peek() {
+                if *next_from != through.saturating_add(1) {
+                    break;
+                }
+                let next_exposed: bool = transaction
+                    .query_row(
+                        "SELECT is_exposed FROM capture_visibility WHERE job_id = ?1",
+                        params![next_id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(true);
+                if next_exposed != exposed {
+                    break;
+                }
+                let Some((next_id, _, next_through)) = iter.next() else {
+                    break;
+                };
+                through = *next_through;
+                ids.push(next_id.clone());
+            }
+            if ids.len() < 2 {
+                continue;
+            }
+            let combined = CaptureRange::try_new(*from, through)?;
+            let job_id = deterministic_job_id(session_id, combined);
+            for id in &ids {
+                transaction.execute(
+                    "DELETE FROM capture_visibility WHERE job_id = ?1",
+                    params![id],
+                )?;
+                transaction.execute("DELETE FROM capture_jobs WHERE job_id = ?1", params![id])?;
+            }
+            transaction.execute(
+                "INSERT INTO capture_jobs(
+                    job_id, session_id, from_turn, through_turn, source_prompt_index, status, attempt
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0)",
+                params![
+                    job_id,
+                    session_id,
+                    *from,
+                    through,
+                    through.saturating_sub(1)
+                ],
+            )?;
+            transaction.execute(
+                "INSERT OR IGNORE INTO capture_visibility(job_id, is_exposed) VALUES (?1, ?2)",
+                params![job_id, exposed],
+            )?;
+            merged = merged.saturating_add(1);
+        }
+        transaction.commit()?;
+        Ok(merged)
+    }
+
     /// Acknowledge a turn range that must not be captured.
     ///
     /// The requested cursor moves past the range, and the captured cursor walks

@@ -640,6 +640,34 @@ async fn active_memory_injects_a_stable_index_once_per_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_burst_of_settled_turns_is_captured_in_one_model_request() {
+    let harness = harness(vec![
+        text_response("first answer"),
+        text_response("second answer"),
+        noop_capture(),
+        noop_capture(),
+    ])
+    .await;
+    harness.submit("first question").await;
+    harness.submit("second question").await;
+    harness
+        .wait_for_capture_range(&harness.session, (1, 2))
+        .await;
+
+    let bodies = harness.capture_bodies().await;
+    assert_eq!(
+        bodies.len(),
+        1,
+        "two settled turns inside the coalescing window cost one extraction request"
+    );
+    let body = bodies[0].to_string();
+    assert!(
+        body.contains("from_turn=1") && body.contains("through_turn=2"),
+        "the single extraction covers both turns: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_seeded_topic_is_listed_and_readable_by_the_model() {
     let harness = harness(vec![]).await;
     let topic = "# Build workflow\n\nHow this repository is verified.\n\n## Commands\n- Run `cargo test -p fixture` before committing.\n";
@@ -2069,6 +2097,33 @@ async fn quitting_releases_the_capture_lease_this_process_owns() {
             .as_deref()
             .is_some_and(|error| error.contains("cancelled")),
         "the release records the cancel, not a stolen lease: {state:?}"
+    );
+    // A cancellation while the request may already be in flight must not drop
+    // the ledger row: record the cancelled attempt conservatively with the
+    // pre-send estimate instead of pretending it cost zero.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let record = loop {
+        let db = harness.app.open_database().await.unwrap();
+        let records = leveler_storage::ModelRequestRepository::new(&db)
+            .load_for_session(&harness.session)
+            .await
+            .unwrap();
+        if let Some(row) = records.into_iter().find(|row| {
+            row.kind == leveler_storage::ModelCallKind::MemoryCapture
+                && row.error_kind.as_deref() == Some("cancelled")
+        }) {
+            break row;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the cancelled capture attempt has no ledger row"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(record.input_tokens, 0, "no provider usage was fabricated");
+    assert!(
+        record.estimated_tokens.is_some_and(|tokens| tokens > 0),
+        "the cancelled row keeps a conservative estimate: {record:?}"
     );
 }
 

@@ -1184,6 +1184,30 @@ impl MindSpaceRuntime {
             if cancel.is_cancelled() {
                 break;
             }
+            // Coalesce a burst of settled turns into one extraction request:
+            // pending jobs are durable, and a quiet wait lets neighbours merge.
+            if tokio::time::timeout(
+                crate::memory::capture::CAPTURE_COALESCE_WINDOW,
+                cancel.cancelled(),
+            )
+            .await
+            .is_ok()
+            {
+                break;
+            }
+            let merge_store = store.clone();
+            let merge_scope = scope.clone();
+            match tokio::task::spawn_blocking(move || {
+                merge_store.merge_adjacent_pending_jobs(&merge_scope)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "MindSpace capture queue coalesce failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "MindSpace capture queue coalesce task failed")
+                }
+            }
             let claim_store = store.clone();
             let session_key = scope.clone();
             let owner_clone = owner.clone();

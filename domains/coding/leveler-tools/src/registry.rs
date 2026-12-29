@@ -181,6 +181,14 @@ impl ToolRegistry {
         self.tools.get(name).is_some_and(|t| t.mutates_files())
     }
 
+    /// Whether this call blocks on external asynchronous work. Unknown tools
+    /// answer `false`, so they are never exempt from progress accounting.
+    pub fn is_external_wait(&self, name: &str, input: &serde_json::Value) -> bool {
+        self.tools
+            .get(name)
+            .is_some_and(|tool| tool.is_external_wait(input))
+    }
+
     /// Whether `name` is a registered tool that executes a shell command.
     /// See [`Tool::runs_command`]. Unknown names are `false`.
     /// Whether re-running this tool after a crash is guaranteed to have no

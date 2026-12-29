@@ -1085,6 +1085,10 @@ impl Tool for WaitTaskTool {
         true
     }
 
+    fn is_external_wait(&self, _input: &serde_json::Value) -> bool {
+        true
+    }
+
     async fn admission_reason(
         &self,
         input: &serde_json::Value,

@@ -89,6 +89,20 @@ impl ProgressFact {
     }
 }
 
+/// What one model step's executed calls structurally established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepProgress {
+    /// At least one call supplied a new fact or changed the workspace.
+    Progress,
+    /// Every executed call repeated an already-seen outcome or a no-op
+    /// mutation, and the workspace did not move.
+    NoProgress,
+    /// Every executed call was an explicit external wait (for example
+    /// `wait_task`). The agent is observing work it does not control; this is
+    /// neither progress nor a stall.
+    Neutral,
+}
+
 /// The mechanical facts of one executed tool call. Never constructed from a
 /// refused call and never from model prose.
 #[derive(Debug)]
@@ -111,6 +125,10 @@ pub(crate) struct CallObservation<'a> {
     pub model_step: u32,
     /// Content digests observed after this call's own file mutations.
     pub file_digests: &'a [(String, [u8; 32])],
+    /// The tool declares this call an explicit external wait (`wait_task`, or
+    /// a Worker wait action). Its repetition observes external work and is
+    /// never counted as a no-progress loop.
+    pub neutral: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +150,10 @@ pub(crate) struct ProgressSignal {
     no_change_streak: u32,
     no_change_first_step: u32,
     last_fingerprint: Option<[u8; 32]>,
+    step: u32,
+    step_seen: bool,
+    step_progress: bool,
+    step_any_non_neutral: bool,
 }
 
 impl ProgressSignal {
@@ -272,7 +294,40 @@ impl ProgressSignal {
 
         self.observe_digests(o, &mut facts);
         self.last_fingerprint = Some(fingerprint);
+
+        // Per-step summary for containment. A no-op mutation (a mutation tool
+        // that reported no change) is not progress even when its arguments
+        // differ from the previous call.
+        if self.step != o.model_step {
+            self.step = o.model_step;
+            self.step_seen = false;
+            self.step_progress = false;
+            self.step_any_non_neutral = false;
+        }
+        self.step_seen = true;
+        if !o.neutral {
+            self.step_any_non_neutral = true;
+            let call_progress = changed || (new_fact && (!o.mutating_tool || o.mutated));
+            if call_progress {
+                self.step_progress = true;
+            }
+        }
         (facts, new_fact)
+    }
+
+    /// Structural outcome of one model step's executed calls. `None` when no
+    /// executed call was observed for that step (the normal quiet round).
+    pub(crate) fn step_progress(&self, step: u32) -> Option<StepProgress> {
+        if !self.step_seen || self.step != step {
+            return None;
+        }
+        Some(if self.step_progress {
+            StepProgress::Progress
+        } else if self.step_any_non_neutral {
+            StepProgress::NoProgress
+        } else {
+            StepProgress::Neutral
+        })
     }
 
     fn observe_digests(&mut self, o: &CallObservation<'_>, facts: &mut Vec<ProgressFact>) {
@@ -485,6 +540,7 @@ mod tests {
             version_after,
             model_step: step,
             file_digests: digests,
+            neutral: false,
         })
     }
 
@@ -1057,5 +1113,104 @@ mod tests {
             &[],
         );
         assert!(new_fact, "the workspace moved since the identical call");
+    }
+
+    #[test]
+    fn step_progress_distinguishes_new_fact_repeat_and_external_wait() {
+        let mut s = ProgressSignal::default();
+        let read = json!({"path": "a"});
+        observe(
+            &mut s,
+            "read",
+            read.clone(),
+            "same file",
+            false,
+            false,
+            false,
+            false,
+            0,
+            0,
+            1,
+            &[],
+        );
+        assert_eq!(s.step_progress(1), Some(StepProgress::Progress));
+
+        observe(
+            &mut s,
+            "read",
+            read,
+            "same file",
+            false,
+            false,
+            false,
+            false,
+            0,
+            0,
+            2,
+            &[],
+        );
+        assert_eq!(s.step_progress(2), Some(StepProgress::NoProgress));
+
+        let wait = json!({"task_id": "t", "timeout_seconds": 30});
+        s.observe(&CallObservation {
+            tool: "wait_task",
+            arguments: &wait,
+            content: "still running",
+            is_error: false,
+            failed: false,
+            mutated: false,
+            mutating_tool: false,
+            version_before: 0,
+            version_after: 0,
+            model_step: 3,
+            file_digests: &[],
+            neutral: true,
+        });
+        assert_eq!(
+            s.step_progress(3),
+            Some(StepProgress::Neutral),
+            "a repeated external wait is neither progress nor a stall"
+        );
+        assert_eq!(
+            s.step_progress(2),
+            None,
+            "only the current step is reported"
+        );
+
+        observe(
+            &mut s,
+            "read",
+            json!({"path": "b"}),
+            "other file",
+            false,
+            false,
+            false,
+            false,
+            0,
+            0,
+            4,
+            &[],
+        );
+        assert_eq!(s.step_progress(4), Some(StepProgress::Progress));
+    }
+
+    #[test]
+    fn a_noop_mutation_with_different_arguments_is_not_step_progress() {
+        let mut s = ProgressSignal::default();
+        observe(
+            &mut s,
+            "edit",
+            json!({"path": "a", "old_text": "x", "new_text": "x"}),
+            "no change",
+            false,
+            false,
+            false,
+            true,
+            0,
+            0,
+            5,
+            &[],
+        );
+        assert_eq!(s.step_progress(5), Some(StepProgress::NoProgress));
     }
 }

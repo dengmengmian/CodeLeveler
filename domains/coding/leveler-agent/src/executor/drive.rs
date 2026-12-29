@@ -29,7 +29,7 @@ use super::dispatch::{
     newly_modified_paths, note_tool_side_effects, preview,
 };
 use super::host::AdmitError;
-use super::progress_signal::{CallObservation, ProgressSignal};
+use super::progress_signal::{CallObservation, ProgressSignal, StepProgress};
 use super::web_latency::WebBatchTrace;
 use super::{
     AbortedFacts, AdvisoryKind, AgentError, AgentEvent, AgentOutcome, ChildToolEvent, DriveAborted,
@@ -403,6 +403,17 @@ fn reply_tail(
 /// A round that executes a tool resets the count.
 const MAX_VERIFICATION_RECOVERY_ROUNDS: u32 = 3;
 
+/// Model steps with zero structural progress allowed after the level-3
+/// progress guidance reached the model before the drive ends honestly.
+///
+/// The guidance itself is attached at the 8th identical/no-op call (or a
+/// streak of eight no-change calls). A model that reads it and changes
+/// strategy makes progress and resets this window; one that keeps repeating
+/// the same no-op for four more model steps is contained at step 12 instead
+/// of consuming the generic 200-step safety ceiling. No call is refused and
+/// explicit external waits (`wait_task`, Worker `wait`) are neutral.
+const NO_PROGRESS_RECOVERY_STEPS: u32 = 4;
+
 /// Tool rounds the drive may run AFTER `update_goal` resolved the goal, before
 /// it owes one delivery request that already contains those tool results.
 ///
@@ -633,6 +644,11 @@ pub(crate) struct Drive<'a> {
     /// factual notes to existing tool results (no refusal, no extra request,
     /// no authority decision depends on it).
     progress_signal: ProgressSignal,
+    /// Model step whose tool result carried the level-3 progress guidance.
+    /// A bounded recovery window starts after that guidance was delivered.
+    last_progress_level3_step: Option<u32>,
+    /// Consecutive no-progress model steps after the level-3 guidance.
+    no_progress_recovery_steps: u32,
     /// Whether the LAST commit_task declaration was refused, remembered past
     /// the closeout that answers it. A Chat turn that ends after such a refusal
     /// did not deliver a verified task: the report says so instead of letting
@@ -1742,6 +1758,8 @@ impl Executor {
             requirements_refusal_recovery_granted: false,
             requirements_refusal_recovery_pending: false,
             progress_signal: ProgressSignal::default(),
+            last_progress_level3_step: None,
+            no_progress_recovery_steps: 0,
             registration_refused: false,
             registration_nudged: false,
             completion_warnings: Vec::new(),
@@ -5020,6 +5038,10 @@ impl Drive<'_> {
                         version_after: self.ledger.total_mutation_ops,
                         model_step: self.model_steps,
                         file_digests: &digests,
+                        neutral: self.executor.registry.is_external_wait(
+                            &job.admitted.call.name,
+                            &job.admitted.call.arguments,
+                        ),
                     };
                     let (notes, _) = self.progress_notes(&observation).await;
                     for note in notes {
@@ -7548,6 +7570,23 @@ impl AgentHarness for Drive<'_> {
                     leveler_model::ModelErrorKind::ContentFiltered,
                     "provider content filtering stopped the response before a complete answer",
                 )));
+            }
+            (FinishReason::InsufficientSystemResource | FinishReason::Aborted, _) => {
+                return Err(AgentError::Model(
+                    ModelError::new(
+                        leveler_model::ModelErrorKind::StreamInterrupted,
+                        format!(
+                            "provider interrupted the response before completion ({finish_reason:?})"
+                        ),
+                    )
+                    .with_delivery_state(leveler_model::DeliveryState::StreamInterrupted {
+                        progress: leveler_model::StreamProgress {
+                            text: !text.trim().is_empty(),
+                            reasoning: false,
+                            tool_args: !calls.is_empty(),
+                        },
+                    }),
+                ));
             }
             (FinishReason::Other, _) => {
                 return Err(AgentError::Model(ModelError::new(
@@ -11360,6 +11399,10 @@ impl AgentHarness for Drive<'_> {
                     version_after,
                     model_step: model_steps,
                     file_digests: &digests,
+                    neutral: self
+                        .executor
+                        .registry
+                        .is_external_wait(&call.name, &call.arguments),
                 };
                 let (notes, new_fact) = self.progress_notes(&observation).await;
                 call_new_fact = new_fact;
@@ -12325,6 +12368,51 @@ impl AgentHarness for Drive<'_> {
             self.goal_gate_recovery_rounds = 0;
             self.requirements_refusal_recovery_granted = false;
             self.requirements_refusal_recovery_pending = false;
+            // AEO-RC1: structural no-progress recovery. Executed calls that
+            // only repeated an already-seen outcome (an identical call/result
+            // with the workspace unchanged, or a mutation tool that reported
+            // no file change) establish nothing new. Once the model has seen
+            // the level-3 guidance, it gets a bounded recovery window; staying
+            // at zero new facts for the whole window ends this drive honestly
+            // instead of consuming the generic step ceiling. External waits
+            // are neutral and never count, and no call is refused.
+            match self.progress_signal.step_progress(model_steps) {
+                Some(StepProgress::Progress) => {
+                    self.no_progress_recovery_steps = 0;
+                    self.last_progress_level3_step = None;
+                }
+                Some(StepProgress::NoProgress) => {
+                    if self.last_progress_level3_step == Some(model_steps) {
+                        // The guidance rides this step's tool result and is
+                        // first visible to the model in the next round.
+                        self.no_progress_recovery_steps = 0;
+                    } else if self.last_progress_level3_step.is_some() {
+                        self.no_progress_recovery_steps =
+                            self.no_progress_recovery_steps.saturating_add(1);
+                        if self.no_progress_recovery_steps >= NO_PROGRESS_RECOVERY_STEPS {
+                            let detail = format!(
+                                "no-progress streak; {} consecutive model steps executed only \
+                                 repeated calls that produced no new fact after level-3 \
+                                 progress guidance",
+                                self.no_progress_recovery_steps
+                            );
+                            return Ok(Flow::Stop(
+                                self.stop_now(
+                                    rt,
+                                    messages,
+                                    StopReason::Incomplete,
+                                    &detail,
+                                    "Stopped: no progress — repeated calls returned the same \
+                                     result and changed nothing after the progress guidance. \
+                                     Completed work is preserved.",
+                                )
+                                .await?,
+                            ));
+                        }
+                    }
+                }
+                Some(StepProgress::Neutral) | None => {}
+            }
         }
 
         // A gate that returns the SAME verdict while the model keeps doing
@@ -12756,6 +12844,10 @@ impl Drive<'_> {
         let (facts, new_fact) = self.progress_signal.observe(observation);
         if facts.is_empty() {
             return (Vec::new(), new_fact);
+        }
+        if facts.iter().any(|fact| fact.level() >= 3) {
+            self.last_progress_level3_step = Some(observation.model_step);
+            self.no_progress_recovery_steps = 0;
         }
         let needs_blockers = facts.iter().any(|fact| {
             fact.level() >= 2

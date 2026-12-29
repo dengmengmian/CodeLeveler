@@ -452,6 +452,12 @@ pub trait AgentHarness: Send {
                 ModelErrorKind::ContentFiltered,
                 "provider content filtering stopped the response before a complete answer",
             )),
+            FinishReason::InsufficientSystemResource | FinishReason::Aborted => {
+                Some(ModelError::new(
+                    ModelErrorKind::StreamInterrupted,
+                    "provider interrupted the response before completion",
+                ))
+            }
             FinishReason::Other => Some(ModelError::new(
                 ModelErrorKind::Other,
                 "provider returned an unknown terminal finish reason",

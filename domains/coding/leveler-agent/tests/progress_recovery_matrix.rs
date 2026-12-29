@@ -530,6 +530,150 @@ async fn p12_repeated_noop_recovery_is_noted_and_contained_by_the_model_step_win
     assert_ne!(outcome.stop_reason, StopReason::Completed);
 }
 
+/// RC1: confirmed no-progress is contained by the bounded recovery window
+/// after level-3 guidance, not by the generic 200-step safety ceiling.
+#[tokio::test]
+async fn rc1_confirmed_no_progress_stops_after_the_recovery_window_not_the_step_ceiling() {
+    let fixture = Fixture::new(&[("proof.txt", "PROOF_42\n")]);
+    let same = serde_json::json!({
+        "path": "proof.txt", "old_text": "PROOF_42", "new_text": "PROOF_42"
+    });
+    let mut script: Vec<ModelResponse> = (1..=40)
+        .map(|index| assistant_tool_call(&format!("c{index}"), "edit", same.clone()))
+        .collect();
+    script.push(assistant_text("must not be requested"));
+    let runtime = Arc::new(MockRuntime::new(script));
+    // The production safety ceiling stays 200: this failure used to consume
+    // it. Containment must end the drive long before step 200.
+    let executor = executor(runtime.clone(), fixture.context(), 200);
+    let (outcome, events) = run_executor(&executor, "make proof.txt carry PROOF_42").await;
+    let outcome = outcome.expect("containment is a normal stop");
+
+    let requests = runtime.recorded_requests();
+    assert_eq!(
+        requests.len(),
+        12,
+        "8 identical calls (guidance at #8) + 4 recovery steps, then stop"
+    );
+    assert_eq!(outcome.model_steps, 12);
+    assert_eq!(
+        outcome.stop_reason,
+        StopReason::Incomplete,
+        "an unresolved no-progress loop is not a success: {outcome:?}"
+    );
+    let detail = format!(
+        "{} {}",
+        outcome.stop_detail.as_deref().unwrap_or(""),
+        outcome.final_text
+    );
+    assert!(
+        detail.contains("no-progress") || detail.contains("no progress"),
+        "the stop names the mechanical verdict: {detail}"
+    );
+    assert!(
+        detail.contains("4 consecutive model steps"),
+        "the detail names the bounded recovery window: {detail}"
+    );
+    assert!(
+        !detail.contains("model-step") && !detail.contains("model_step"),
+        "the generic step ceiling did not decide this stop: {detail}"
+    );
+    assert!(
+        !outcome.final_text.contains("must not be requested"),
+        "the scripted final answer was never reached: {}",
+        outcome.final_text
+    );
+    assert!(
+        outcome.modified_files.is_empty(),
+        "no fabricated modification: {:?}",
+        outcome.modified_files
+    );
+    let edits = find_events(&events, |event| match event {
+        AgentEvent::ToolCall { name, .. } if name == "edit" => Some(()),
+        _ => None,
+    });
+    assert_eq!(
+        edits.len(),
+        12,
+        "every repeat reached the tool; none is refused"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("proof.txt")).unwrap(),
+        "PROOF_42\n"
+    );
+
+    // Level-1 and level-2 factual notes ride results c2 and c4; the level-3
+    // guidance rides c8 and reaches the model in request 9 (requests[8]).
+    let after_c2 = request_tool_results(&requests[2]);
+    assert!(
+        after_c2
+            .iter()
+            .any(|(id, content)| id == "c2" && content.contains("identical no-op attempt #2")),
+        "attempt 2 note: {after_c2:?}"
+    );
+    let after_c8 = request_tool_results(&requests[8]);
+    assert!(
+        after_c8.iter().any(|(id, content)| id == "c8"
+            && content.contains("[progress]")
+            && content.contains("Change the approach")),
+        "the level-3 guidance reached the model's input: {after_c8:?}"
+    );
+    // The model keeps repeating for the four recovery rounds; the guidance
+    // stays in transcript, and the stop happens at the end of step 12.
+    let last_results = request_tool_results(&requests[11]);
+    assert!(
+        last_results.last().is_some_and(|(id, _)| id == "c11"),
+        "the last admitted request carried the previous recovery result: {last_results:?}"
+    );
+}
+
+/// RC1: a strategy change after level-3 guidance is real progress and the
+/// drive continues to an ordinary answer — the containment never fires on a
+/// model that responds to feedback.
+#[tokio::test]
+async fn rc1_a_strategy_change_after_level3_guidance_continues_to_a_real_result() {
+    let fixture = Fixture::new(&[("proof.txt", "PROOF_42\n")]);
+    let same = serde_json::json!({
+        "path": "proof.txt", "old_text": "PROOF_42", "new_text": "PROOF_42"
+    });
+    let mut script: Vec<ModelResponse> = (1..=8)
+        .map(|index| assistant_tool_call(&format!("c{index}"), "edit", same.clone()))
+        .collect();
+    script.push(assistant_tool_call(
+        "c9",
+        "edit",
+        serde_json::json!({"path": "proof.txt", "old_text": "PROOF_42", "new_text": "PROOF_43"}),
+    ));
+    script.push(assistant_text("changed proof.txt to PROOF_43"));
+    let runtime = Arc::new(MockRuntime::new(script));
+    let executor = executor(runtime.clone(), fixture.context(), 200);
+    let (outcome, _events) = run_executor(&executor, "make proof.txt carry PROOF_43").await;
+    let outcome = outcome.expect("the drive finished normally");
+
+    assert_eq!(
+        outcome.stop_reason,
+        StopReason::Answered,
+        "progress after the guidance is not contained: {outcome:?}"
+    );
+    assert_eq!(
+        runtime.recorded_requests().len(),
+        10,
+        "8 repeats + fix + answer"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("proof.txt")).unwrap(),
+        "PROOF_43\n"
+    );
+    assert!(
+        outcome
+            .modified_files
+            .iter()
+            .any(|path| path.contains("proof.txt")),
+        "the real modification is reported: {:?}",
+        outcome.modified_files
+    );
+}
+
 // ---------------------------------------------------------------------------
 // P36: normal path adds no notes and no requests.
 // ---------------------------------------------------------------------------

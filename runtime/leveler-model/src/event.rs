@@ -111,6 +111,13 @@ pub enum FinishReason {
     ToolCalls,
     /// Content was filtered by the provider.
     ContentFilter,
+    /// The provider interrupted inference because system resources were
+    /// insufficient (DeepSeek official finish_reason). A provider-side
+    /// interruption, not a model answer.
+    InsufficientSystemResource,
+    /// The provider aborted the response before completion (DeepSeek official
+    /// finish_reason). A provider-side interruption, not a model answer.
+    Aborted,
     /// Provider returned a reason we do not recognize.
     Other,
 }

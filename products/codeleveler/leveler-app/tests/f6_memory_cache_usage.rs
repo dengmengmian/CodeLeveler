@@ -1,15 +1,14 @@
 //! F6 memory/cache/usage contract tests (offline, scripted provider).
 //!
-//! The memory index is part of the leading stable control message
-//! (`SessionPrefix`). With the default `compact_index_enabled = false`, the
-//! index also lists pending observations. A capture that commits an
-//! observation therefore changes the leading system bytes on the next turn,
-//! which invalidates the provider prefix cache from that point on.
+//! The memory index is trailing per-request control, not leading prefix: with
+//! the default `compact_index_enabled = false` the index lists pending
+//! observations, and a capture that commits one changes the index bytes. The
+//! leading stable system message stays byte-identical so the provider prefix
+//! cache covers the leading contract and transcript even when memory changes.
 //!
-//! These tests pin the *observed surface* (so a future fix that moves the
-//! volatile part out of the stable prefix can update it deliberately) and
-//! fail if the provider-visible request accidentally stops carrying the
-//! memory index or the capture stops recording pending observations.
+//! These tests pin the *observed surface* and fail if the provider-visible
+//! request accidentally stops carrying the memory index, the index leaks back
+//! into the leading prefix, or capture stops recording pending observations.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -236,6 +235,15 @@ fn system_message(body: &serde_json::Value) -> &str {
     body["messages"][0]["content"].as_str().unwrap_or("")
 }
 
+fn trailing_system_message(body: &serde_json::Value) -> &str {
+    let messages = body["messages"].as_array().expect("messages");
+    let last = messages.last().expect("last message");
+    if last["role"] != "system" {
+        return "";
+    }
+    last["content"].as_str().unwrap_or("")
+}
+
 fn common_prefix_len(left: &str, right: &str) -> usize {
     left.bytes()
         .zip(right.bytes())
@@ -244,7 +252,7 @@ fn common_prefix_len(left: &str, right: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_captured_observation_changes_the_leading_memory_index_bytes() {
+async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
     let harness = harness(vec![
         text_response("first answer"),
         capture_response(observation("The fixture verifies with cargo test.")),
@@ -263,61 +271,75 @@ async fn a_captured_observation_changes_the_leading_memory_index_bytes() {
     let first = serialized_request(&bodies[0]);
     let second = serialized_request(&bodies[1]);
 
+    // The leading stable control message is the cached prefix. It carries the
+    // system contract and nothing that depends on the turn's memory state, so
+    // it stays byte-identical even when capture adds a pending observation.
     let first_system = system_message(&bodies[0]);
     let second_system = system_message(&bodies[1]);
+    assert_eq!(
+        first_system, second_system,
+        "the leading stable system message must not change when memory does"
+    );
     assert!(
-        !first_system.contains("## Pending observations"),
+        !first_system.contains("## Cross-session memory"),
+        "the memory index moved out of the leading prefix: {first_system}"
+    );
+
+    // The index still reaches the model on every request, as trailing
+    // per-request control after the transcript.
+    let first_trailing = trailing_system_message(&bodies[0]);
+    let second_trailing = trailing_system_message(&bodies[1]);
+    assert!(
+        first_trailing.contains("## Cross-session memory"),
+        "the first request still carries the memory index: {first_trailing}"
+    );
+    assert!(
+        !first_trailing.contains("## Pending observations"),
         "the first turn predates the observation"
     );
     assert!(
-        second_system.contains("The fixture verifies with cargo test."),
-        "the default index exposes pending observations on the next turn: {second_system}"
-    );
-    assert!(
-        second_system.contains("## Pending observations"),
-        "the observation section is inside the leading stable system message"
+        second_trailing.contains("The fixture verifies with cargo test.")
+            && second_trailing.contains("## Pending observations"),
+        "the default index exposes pending observations on the next turn: {second_trailing}"
     );
 
-    // The first differing byte is inside the leading system message, i.e.
-    // ahead of the whole transcript; every byte after it is uncached at the
-    // provider when the provider's automatic prefix cache is used.
-    let system_prefix = common_prefix_len(first_system, second_system);
-    assert!(
-        system_prefix < first_system.len(),
-        "the leading stable control message changed, invalidating the prefix cache"
+    // The transcript itself is an unchanged prefix through the first user
+    // message; the first divergence after the unchanged system prefix is the
+    // new assistant/user history, not the memory index.
+    let first_messages = bodies[0]["messages"].as_array().expect("messages");
+    let second_messages = bodies[1]["messages"].as_array().expect("messages");
+    assert!(first_messages.len() >= 2 && second_messages.len() >= 2);
+    assert_eq!(
+        first_messages[0], second_messages[0],
+        "the leading system block is shared"
     );
-    let request_prefix = common_prefix_len(&first, &second);
-    assert!(
-        request_prefix <= first_system.len(),
-        "divergence ({} bytes) must be at or before the end of the leading system message ({} bytes), \
-         not in the transcript: first_bytes={} second_bytes={}",
-        request_prefix,
-        first_system.len(),
-        first.len(),
-        second.len(),
+    assert_eq!(
+        first_messages[1], second_messages[1],
+        "the first user message is shared"
     );
-    let first_pending = second_system.find("## Pending observations").unwrap_or(0);
-    let first_memory = first_system.find("## Cross-session memory").unwrap_or(0);
+    let first_trailing_offset = first.rfind("## Cross-session memory").unwrap_or(0);
+    let second_trailing_offset = second.rfind("## Cross-session memory").unwrap_or(0);
+    let prefix_len = common_prefix_len(&first, &second);
     assert!(
-        first_memory > 0 && first_pending > first_memory,
-        "the observation section belongs to the memory index block"
+        first_trailing_offset > first_system.len() && second_trailing_offset > second_system.len(),
+        "the memory index is trailing request context, not a leading prefix: \
+         first_at={first_trailing_offset} second_at={second_trailing_offset} \
+         leading_system={}",
+        first_system.len()
     );
     assert!(
-        system_prefix >= first_memory,
-        "bytes before the memory index must stay stable; divergence at {system_prefix} < memory index {first_memory}"
+        prefix_len > first_system.len(),
+        "the cached prefix spans past the leading system block: prefix={prefix_len} system={}",
+        first_system.len()
     );
     println!(
-        "F6_MEMORY_PREFIX first_system_bytes={} second_system_bytes={} \
-         memory_index_offset={} pending_section_offset={} system_common_prefix_bytes={} \
+        "F6_MEMORY_PREFIX leading_system_bytes={} trailing_index_offset={} \
          request_common_prefix_bytes={} first_request_bytes={} second_request_bytes={}",
         first_system.len(),
-        second_system.len(),
-        first_memory,
-        first_pending,
-        system_prefix,
-        request_prefix,
+        second_trailing_offset,
+        prefix_len,
         first.len(),
-        second.len(),
+        second.len()
     );
 }
 

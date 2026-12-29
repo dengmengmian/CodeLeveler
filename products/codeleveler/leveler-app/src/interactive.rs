@@ -8457,10 +8457,21 @@ impl InProcessRuntimeClient {
             // A recap is a small bounded wording task, not coding work.
             request.reasoning_effort = Some(leveler_model::ReasoningEffort::Low);
             let started = std::time::Instant::now();
-            let outcome = app
-                .registry()
-                .generate(request, CancellationToken::new())
-                .await;
+            let estimated_input = crate::observability::estimate_request_tokens(&request);
+            let cancel = CancellationToken::new();
+            // The inner deadline owns the provider call so a timeout cancels
+            // it through the token and still records the attempt's ledger row
+            // conservatively, instead of dropping the future mid-flight.
+            let deadline = tokio::time::sleep(RECAP_SEMANTIC_TIMEOUT);
+            tokio::pin!(deadline);
+            let registry = app.registry();
+            let outcome = tokio::select! {
+                result = registry.generate(request, cancel.clone()) => result,
+                () = &mut deadline => {
+                    cancel.cancel();
+                    Err(leveler_model::ModelError::cancelled())
+                }
+            };
             let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
             crate::observability::record_auxiliary_call(
                 app,
@@ -8473,7 +8484,7 @@ impl InProcessRuntimeClient {
                 &outcome,
                 latency_ms,
                 None,
-                None,
+                Some(estimated_input),
             )
             .await
             .ok()?;
@@ -8494,9 +8505,14 @@ impl InProcessRuntimeClient {
                 next_action: next_action.filter(|s| !s.is_empty()),
             })
         };
-        tokio::time::timeout(RECAP_SEMANTIC_TIMEOUT, work)
-            .await
-            .unwrap_or_default()
+        // The outer guard covers the DB/transcript reads; the provider call has
+        // its own deadline inside `work` so it can record its ledger row.
+        tokio::time::timeout(
+            RECAP_SEMANTIC_TIMEOUT + std::time::Duration::from_secs(5),
+            work,
+        )
+        .await
+        .unwrap_or_default()
     }
 
     /// Answer one `/btw` question on the session's side thread.

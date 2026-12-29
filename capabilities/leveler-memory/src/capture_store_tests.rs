@@ -1853,3 +1853,44 @@ fn invalid_ranges_bounds_controls_and_symlinks_fail_closed() {
         assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn merge_adjacent_pending_jobs_coalesces_untouched_neighbours_only() {
+    let (_temp, store) = setup();
+    store.ensure_session("s-merge").unwrap();
+    store.enqueue_for_prompt("s-merge", range(1, 1), 0).unwrap();
+    store.enqueue_for_prompt("s-merge", range(2, 2), 1).unwrap();
+    store.enqueue_for_prompt("s-merge", range(3, 3), 2).unwrap();
+    assert_eq!(store.merge_adjacent_pending_jobs("s-merge").unwrap(), 1);
+    let now = 1_788_000_000;
+    let lease = claim(&store, "owner", now);
+    assert_eq!(lease.job.range, range(1, 3));
+    assert!(
+        store
+            .claim(&ClaimRequest {
+                owner: "owner2".to_owned(),
+                now,
+                duration: Duration::from_secs(60),
+            })
+            .unwrap()
+            .is_none(),
+        "three pending turns became one job"
+    );
+
+    // A running job is never merged with a newer pending neighbour.
+    store.enqueue_for_prompt("s-split", range(1, 1), 0).unwrap();
+    store.enqueue_for_prompt("s-split", range(2, 2), 1).unwrap();
+    let running = store
+        .claim_for_session(
+            "s-split",
+            &ClaimRequest {
+                owner: "owner".to_owned(),
+                now,
+                duration: Duration::from_secs(60),
+            },
+        )
+        .unwrap()
+        .expect("first job claimed");
+    assert_eq!(running.job.range, range(1, 1));
+    assert_eq!(store.merge_adjacent_pending_jobs("s-split").unwrap(), 0);
+}

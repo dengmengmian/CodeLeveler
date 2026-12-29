@@ -691,21 +691,25 @@ async fn request_plan_once(
     // thinking is turned off, which the parser verifies from the reply shape.
     request.thinking_disabled = registry.thinking_off_mode(route).is_some();
 
+    let estimated_input = crate::observability::estimate_request_tokens(&request);
     let started = std::time::Instant::now();
-    let result = tokio::select! {
+    let mut cancelled = false;
+    let outcome = tokio::select! {
         biased;
-        () = cancel.cancelled() => return Err("Dream task cancelled".to_owned()),
-        result = tokio::time::timeout(DREAM_TIMEOUT, registry.generate(request, cancel.clone())) => result,
-    };
-    let outcome = match result {
-        Ok(result) => result,
-        Err(_) => Err(leveler_model::ModelError::new(
-            leveler_model::ModelErrorKind::Timeout,
-            format!(
-                "memory Dream timed out after {} seconds",
-                DREAM_TIMEOUT.as_secs()
-            ),
-        )),
+        () = cancel.cancelled() => {
+            cancelled = true;
+            Err(leveler_model::ModelError::cancelled())
+        }
+        result = tokio::time::timeout(DREAM_TIMEOUT, registry.generate(request, cancel.clone())) => match result {
+            Ok(result) => result,
+            Err(_) => Err(leveler_model::ModelError::new(
+                leveler_model::ModelErrorKind::Timeout,
+                format!(
+                    "memory Dream timed out after {} seconds",
+                    DREAM_TIMEOUT.as_secs()
+                ),
+            )),
+        },
     };
     let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     crate::observability::record_auxiliary_call_in_registry(
@@ -719,10 +723,13 @@ async fn request_plan_once(
         &outcome,
         latency_ms,
         None,
-        None,
+        Some(estimated_input),
     )
     .await
     .map_err(|error| format!("could not record the Dream call: {error}"))?;
+    if cancelled {
+        return Err("Dream task cancelled".to_owned());
+    }
     let response = outcome.map_err(|error| format!("Dream model failed: {error}"))?;
     if response.finish_reason == FinishReason::Length {
         return Err("Dream output was truncated".to_owned());

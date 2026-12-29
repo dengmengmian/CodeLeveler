@@ -188,21 +188,25 @@ async fn request_plan_once(
     crate::clamp_auxiliary_request_budget(&profile, &mut request, DREAM_MAX_OUTPUT_TOKENS)?;
     request.temperature = Some(0.0);
     request.thinking_disabled = registry.thinking_off_mode(route).is_some();
+    let estimated_input = crate::observability::estimate_request_tokens(&request);
     let started = std::time::Instant::now();
-    let result = tokio::select! {
+    let mut cancelled = false;
+    let outcome = tokio::select! {
         biased;
-        () = cancel.cancelled() => return Err("MindSpace Dream cancelled".to_owned()),
-        result = tokio::time::timeout(DREAM_TIMEOUT, registry.generate(request, cancel.clone())) => result,
-    };
-    let outcome = match result {
-        Ok(result) => result,
-        Err(_) => Err(leveler_model::ModelError::new(
-            leveler_model::ModelErrorKind::Timeout,
-            format!(
-                "MindSpace Dream timed out after {} seconds",
-                DREAM_TIMEOUT.as_secs()
-            ),
-        )),
+        () = cancel.cancelled() => {
+            cancelled = true;
+            Err(leveler_model::ModelError::cancelled())
+        }
+        result = tokio::time::timeout(DREAM_TIMEOUT, registry.generate(request, cancel.clone())) => match result {
+            Ok(result) => result,
+            Err(_) => Err(leveler_model::ModelError::new(
+                leveler_model::ModelErrorKind::Timeout,
+                format!(
+                    "MindSpace Dream timed out after {} seconds",
+                    DREAM_TIMEOUT.as_secs()
+                ),
+            )),
+        },
     };
     let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     crate::observability::record_auxiliary_call_in_registry(
@@ -216,10 +220,13 @@ async fn request_plan_once(
         &outcome,
         latency_ms,
         None,
-        None,
+        Some(estimated_input),
     )
     .await
     .map_err(|error| format!("could not record the MindSpace Dream call: {error}"))?;
+    if cancelled {
+        return Err("MindSpace Dream cancelled".to_owned());
+    }
     let response = outcome.map_err(|error| format!("MindSpace Dream model failed: {error}"))?;
     if response.finish_reason == FinishReason::Length {
         return Err("MindSpace Dream output was truncated".to_owned());

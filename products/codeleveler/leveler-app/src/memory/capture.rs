@@ -56,6 +56,11 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
 /// Matches the reference lease: long enough for a large transcript, short
 /// enough that a crashed worker's job is reclaimable in one sitting.
 pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
+/// Quiet window a background capture worker waits before claiming queued
+/// turns, so a short burst of settled turns coalesces into one extraction
+/// request. Jobs are enqueued durably before the wait, so a crash loses
+/// nothing; `/flush` skips it and drains immediately.
+pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(3);
 pub(crate) const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 pub(crate) const EXTRACTION_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
 /// Bounded retries. A terminal failure advances the captured cursor so one
@@ -383,6 +388,7 @@ impl MemoryRuntime {
                 &session_id,
                 &model,
                 cancel.clone(),
+                true,
             )
             .await;
             let produced = report.produced;
@@ -426,8 +432,16 @@ impl MemoryRuntime {
             self.finish_capture_worker(&key);
             return FlushOutcome::Failed(error);
         }
-        let report =
-            run_capture_worker(self, mindspace, db, session_id, model, cancel.clone()).await;
+        let report = run_capture_worker(
+            self,
+            mindspace,
+            db,
+            session_id,
+            model,
+            cancel.clone(),
+            false,
+        )
+        .await;
         self.finish_capture_worker(&key);
         if !cancel.is_cancelled() && self.config_for(Some(session_id.as_str())).can_capture() {
             self.run_capture_followups(&self.config, db, session_id, model, report.produced)
@@ -669,6 +683,7 @@ async fn run_capture_worker(
     session_id: &SessionId,
     model: &ModelRef,
     cancel: CancellationToken,
+    coalesce: bool,
 ) -> CaptureWorkerReport {
     let stopped = |detail: String, terminal: bool| CaptureWorkerReport {
         produced: false,
@@ -733,6 +748,29 @@ async fn run_capture_worker(
         if !runtime.config_for(Some(session_id.as_str())).can_capture() {
             interrupted = true;
             break;
+        }
+        if coalesce {
+            // Wait out the quiet window, then merge adjacent pending jobs so
+            // a burst of turns is extracted in one model request. Cancellation
+            // interrupts the wait; the durable jobs stay claimable.
+            if tokio::time::timeout(CAPTURE_COALESCE_WINDOW, cancel.cancelled())
+                .await
+                .is_ok()
+            {
+                interrupted = true;
+                break;
+            }
+            let merge_store = store.clone();
+            let merge_scope = scope.clone();
+            match tokio::task::spawn_blocking(move || {
+                merge_store.merge_adjacent_pending_jobs(&merge_scope)
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "memory capture queue coalesce failed"),
+                Err(error) => tracing::warn!(%error, "memory capture queue coalesce task failed"),
+            }
         }
         let claim_store = store.clone();
         let claim_session = scope.clone();
@@ -1082,26 +1120,31 @@ pub(crate) async fn extract_range(
     // and simply run with `auto` tool choice instead of a rejected disable.
     request.thinking_disabled = supports_thinking_off;
 
+    let estimated_input = crate::observability::estimate_request_tokens(&request);
     let started = std::time::Instant::now();
-    let result = tokio::select! {
+    let mut cancelled = false;
+    let outcome = tokio::select! {
         biased;
         () = cancel.cancelled() => {
-            return Err(ExtractionError::Cancelled);
+            cancelled = true;
+            // The request may already be in flight and billable. Record the
+            // cancelled attempt conservatively with the pre-send estimate
+            // instead of dropping the ledger row.
+            Err(leveler_model::ModelError::cancelled())
         }
         result = tokio::time::timeout(
             EXTRACTION_TIMEOUT,
             registry.generate(request, cancel.clone()),
-        ) => result,
-    };
-    let outcome = match result {
-        Ok(result) => result,
-        Err(_) => Err(leveler_model::ModelError::new(
-            leveler_model::ModelErrorKind::Timeout,
-            format!(
-                "memory extraction timed out after {} seconds",
-                EXTRACTION_TIMEOUT.as_secs()
-            ),
-        )),
+        ) => match result {
+            Ok(result) => result,
+            Err(_) => Err(leveler_model::ModelError::new(
+                leveler_model::ModelErrorKind::Timeout,
+                format!(
+                    "memory extraction timed out after {} seconds",
+                    EXTRACTION_TIMEOUT.as_secs()
+                ),
+            )),
+        },
     };
     let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     crate::observability::record_auxiliary_call_in_registry(
@@ -1115,13 +1158,16 @@ pub(crate) async fn extract_range(
         &outcome,
         latency_ms,
         None,
-        None,
+        Some(estimated_input),
     )
     .await
     .map_err(|error| ExtractionFailure {
         detail: format!("could not record the extraction call: {error}"),
         terminal: false,
     })?;
+    if cancelled {
+        return Err(ExtractionError::Cancelled);
+    }
     let response = outcome.map_err(|error| ExtractionFailure {
         detail: format!("extraction model failed: {error}"),
         terminal: false,

@@ -1684,6 +1684,16 @@ pub trait Tool: Send + Sync + std::any::Any {
         false
     }
 
+    /// Whether this call blocks on external asynchronous work (a wait).
+    ///
+    /// A repeated identical wait is a legitimate observation of work the agent
+    /// does not control, not a no-progress loop. The agent loop reads this by
+    /// the call's own structured arguments; no tool output or model prose is
+    /// inspected.
+    fn is_external_wait(&self, _input: &serde_json::Value) -> bool {
+        false
+    }
+
     /// Whether this tool executes a shell command.
     ///
     /// The agent loop reads this instead of matching on tool names, so command

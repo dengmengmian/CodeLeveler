@@ -2450,6 +2450,30 @@ mod tests {
     /// parsed usage must carry 1000 output of which 700 were reasoning — not
     /// 300, and not 1700.
     #[test]
+    fn decodes_official_interruption_finish_reasons_as_typed_not_other() {
+        let adapter = OpenAiChatAdapter::new();
+        for (raw, expected) in [
+            (
+                "insufficient_system_resource",
+                FinishReason::InsufficientSystemResource,
+            ),
+            ("aborted", FinishReason::Aborted),
+        ] {
+            let body = serde_json::to_vec(&serde_json::json!({
+                "id": "resp_int",
+                "choices": [{
+                    "message": {"content": ""},
+                    "finish_reason": raw
+                }],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 0}
+            }))
+            .unwrap();
+            let resp = adapter.decode_response(&body, &ctx()).unwrap();
+            assert_eq!(resp.finish_reason, expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn decodes_provider_reasoning_tokens() {
         let adapter = OpenAiChatAdapter::new();
         let body = serde_json::to_vec(&serde_json::json!({

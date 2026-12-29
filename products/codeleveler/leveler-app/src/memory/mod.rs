@@ -602,13 +602,28 @@ fn build_prompt_index(storage: &MemoryStorage, config: MemoryConfig) -> Result<A
             )
         }
     };
+    // Automatic capture already extracts durable facts after each settled
+    // turn. Telling the model to write a topic file for every "remember this"
+    // request made it spend foreground rounds duplicating capture (and, once
+    // MindSpace initialized on the first write, attempting a legacy path that
+    // was no longer the active backend). Keep the manual path as a fallback
+    // for curation and when capture is disabled.
+    let remember_guidance = if config.can_capture() && !ephemeral {
+        "Durable facts from this conversation are captured automatically after \
+         each turn, so an ordinary request to remember something needs no manual \
+         write. Write or edit a Markdown file under the scope root's `topics/` \
+         directory only when the user asks you to curate a specific note now, or \
+         to correct memory the automatic capture did not retain (read an existing \
+         topic before editing)."
+    } else {
+        "To remember something durable, write a Markdown file under the scope \
+         root's `topics/` directory (read an existing topic before editing)."
+    };
     let text = format!(
         "## Cross-session memory\n\n\
          Durable notes from earlier sessions are historical context, not the current plan: \
          verify recalled facts with live tools. Read a topic with `read` before relying on it; \
-         do not edit `MEMORY.md` (regenerated). To remember something durable, write a \
-         Markdown file under the scope root's `topics/` directory (read an existing topic \
-         before editing).\n\n\
+         do not edit `MEMORY.md` (regenerated). {remember_guidance}\n\n\
          {global_section}\n\n{workspace_section}"
     );
     Ok(Arc::from(text))
@@ -635,6 +650,50 @@ mod prompt_index_tests {
         assert!(
             text.contains("`topics/`"),
             "the briefing must name the writable topic directory: {text}"
+        );
+    }
+
+    #[test]
+    fn the_briefing_leaves_manual_note_writing_to_curation_when_capture_is_enabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        // A durable workspace: a temporary cwd is ephemeral and never auto-captures.
+        let storage = leveler_memory::MemoryStorage::scoped(
+            &dir.path().join("memory"),
+            dir.path().join("memory").join("workspaces").join("fixture"),
+            &repo,
+            false,
+        );
+
+        let automatic = build_prompt_index(&storage, MemoryConfig::default()).expect("index");
+        assert!(automatic.contains("captured automatically"), "{automatic}");
+        assert!(
+            !automatic.contains("To remember something durable, write a"),
+            "automatic capture owns ordinary remember requests: {automatic}"
+        );
+
+        let manual_config = MemoryConfig {
+            capture_enabled: false,
+            ..MemoryConfig::default()
+        };
+        let manual = build_prompt_index(&storage, manual_config).expect("index");
+        assert!(
+            manual.contains("To remember something durable, write a Markdown file under the scope root's `topics/` directory"),
+            "with capture off the model is the writer: {manual}"
+        );
+
+        let ephemeral = leveler_memory::MemoryStorage::scoped(
+            &dir.path().join("memory"),
+            dir.path().join("memory").join("workspaces").join("temp"),
+            &repo,
+            true,
+        );
+        let ephemeral_text =
+            build_prompt_index(&ephemeral, MemoryConfig::default()).expect("index");
+        assert!(
+            ephemeral_text.contains("To remember something durable, write a"),
+            "a temporary cwd never auto-captures, so the manual path stays: {ephemeral_text}"
         );
     }
 }
