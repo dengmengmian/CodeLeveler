@@ -29,6 +29,7 @@ use super::dispatch::{
     newly_modified_paths, note_tool_side_effects, preview,
 };
 use super::host::AdmitError;
+use super::progress_signal::{CallObservation, ProgressSignal};
 use super::web_latency::WebBatchTrace;
 use super::{
     AbortedFacts, AdvisoryKind, AgentError, AgentEvent, AgentOutcome, ChildToolEvent, DriveAborted,
@@ -626,6 +627,12 @@ pub(crate) struct Drive<'a> {
     /// bounded no-progress verdict. Cleared by any round that executes a tool,
     /// or by a verdict that changed (the model acted on the feedback).
     requirements_refusal_recovery_pending: bool,
+    /// Per-drive structural progress feedback (AEO-F2): identical calls whose
+    /// result and workspace did not change, no-op mutation streaks, repeated
+    /// failures and A→B→A oscillations. Ephemeral and bounded; it only adds
+    /// factual notes to existing tool results (no refusal, no extra request,
+    /// no authority decision depends on it).
+    progress_signal: ProgressSignal,
     /// Whether the LAST commit_task declaration was refused, remembered past
     /// the closeout that answers it. A Chat turn that ends after such a refusal
     /// did not deliver a verified task: the report says so instead of letting
@@ -1718,6 +1725,7 @@ impl Executor {
             requirements_refusal: None,
             requirements_refusal_recovery_granted: false,
             requirements_refusal_recovery_pending: false,
+            progress_signal: ProgressSignal::default(),
             registration_refused: false,
             registration_nudged: false,
             completion_warnings: Vec::new(),
@@ -4112,10 +4120,12 @@ impl Drive<'_> {
                         .any(|line| trim_ascii_whitespace(line) == literal.as_bytes());
                     if !present {
                         content_notes.push(format!(
-                            "`operations[{index}]` [content] target `{target}` exists but does \
-                             not currently contain its `text` as an exact line. `content` \
-                             compares the text to a file line; if the text is a description, \
-                             use `named`, or amend it to the exact literal."
+                            "`operations[{index}]` [content] target `{target}` exists but no \
+                             line of it currently equals its `text`. `content` compares the \
+                             text to one whole file line after trimming surrounding whitespace \
+                             — a final line without a trailing newline still counts, and a \
+                             substring inside a longer line does not. If the text is a \
+                             description, use `named`, or amend it to the exact literal."
                         ));
                     }
                 }
@@ -4860,7 +4870,8 @@ impl Drive<'_> {
             drop(futs);
 
             for job in jobs.iter() {
-                let (content, is_error, metadata) = raw
+                let version_before_call = self.ledger.total_mutation_ops;
+                let (mut content, is_error, metadata) = raw
                     .remove(&job.index)
                     .expect("every parallel job produced a result");
                 let mut job_files = Vec::new();
@@ -4965,6 +4976,39 @@ impl Drive<'_> {
                         },
                         self.model_steps,
                     );
+                }
+                // AEO-F2: the same structural progress facts as a serial call,
+                // attached before the result is projected to the model.
+                {
+                    let mutated = !job_files.is_empty() || facts.mutation_tracking_unknown;
+                    let failed = is_error || facts.exit_code.is_some_and(|code| code != 0);
+                    let digests = self.progress_digests(
+                        &job.admitted.call.name,
+                        &job.admitted.call.arguments,
+                        &job_files,
+                        mutated,
+                        is_error,
+                    );
+                    let observation = CallObservation {
+                        tool: &job.admitted.call.name,
+                        arguments: &job.admitted.call.arguments,
+                        content: &content,
+                        is_error,
+                        failed,
+                        mutated,
+                        mutating_tool: self
+                            .executor
+                            .registry
+                            .mutates_files(&job.admitted.call.name),
+                        version_before: version_before_call,
+                        version_after: self.ledger.total_mutation_ops,
+                        model_step: self.model_steps,
+                        file_digests: &digests,
+                    };
+                    let (notes, _) = self.progress_notes(&observation).await;
+                    for note in notes {
+                        content.push_str(&note);
+                    }
                 }
                 (self.observer)(AgentEvent::ToolResult {
                     exit_code: facts.exit_code,
@@ -10786,6 +10830,10 @@ impl AgentHarness for Drive<'_> {
             leveler_core::test_crash::point("before_tool_dispatch");
             mark_web("admission_begin", "pending");
             let mut refused = false;
+            // Whether this call supplied a new fact to the completion gate
+            // (default true; an exact repeat of the same call/result on an
+            // unchanged workspace is false).
+            let mut call_new_fact = true;
             let (
                 content,
                 is_error,
@@ -11237,6 +11285,44 @@ impl AgentHarness for Drive<'_> {
                     &mut *self.observer,
                 );
             }
+            // AEO-F2: attach structural progress facts to the result the model
+            // is about to read. Only mechanical facts — identical call and
+            // result, no-op mutation, repeated failure, oscillation. Refused
+            // calls keep their own bounded gate; they are not observed here.
+            if !refused {
+                let version_after = self.ledger.total_mutation_ops;
+                let version_before = execution_versions
+                    .map(|(started, _)| started)
+                    .unwrap_or(version_after);
+                let mutated = call_mutated || command_facts.mutation_tracking_unknown;
+                let failed = is_error || command_facts.exit_code.is_some_and(|code| code != 0);
+                let digests = self.progress_digests(
+                    &call.name,
+                    &call.arguments,
+                    &call_files,
+                    mutated,
+                    is_error,
+                );
+                let mutating_tool = self.executor.registry.mutates_files(&call.name);
+                let observation = CallObservation {
+                    tool: &call.name,
+                    arguments: &call.arguments,
+                    content: &content,
+                    is_error,
+                    failed,
+                    mutated,
+                    mutating_tool,
+                    version_before,
+                    version_after,
+                    model_step: model_steps,
+                    file_digests: &digests,
+                };
+                let (notes, new_fact) = self.progress_notes(&observation).await;
+                call_new_fact = new_fact;
+                for note in notes {
+                    content.push_str(&note);
+                }
+            }
             mark_web("result_ready", "pending");
             if let Some(outcome) = command_facts.task_outcome {
                 (self.observer)(AgentEvent::ToolTaskOutcome {
@@ -11309,9 +11395,13 @@ impl AgentHarness for Drive<'_> {
                     // A new execution result is a new fact for the completion
                     // gate. A refusal recorded against the previous record may
                     // no longer apply; the bound must not stop the goal for
-                    // "no facts changed" when one just did.
-                    self.repeated_gate_refusal = None;
-                    self.requirements_refusal = None;
+                    // "no facts changed" when one just did. An exact repeat
+                    // (same call, same output, unchanged workspace) supplied
+                    // no new fact: it must not clear the stuck-gate count.
+                    if call_new_fact {
+                        self.repeated_gate_refusal = None;
+                        self.requirements_refusal = None;
+                    }
                     if self.verification_runs.len()
                         > super::goal_verification::MAX_VERIFICATION_RUNS
                     {
@@ -12611,6 +12701,137 @@ impl AgentHarness for Drive<'_> {
             }
         }
     }
+}
+
+impl Drive<'_> {
+    /// Append structural progress facts (AEO-F2) to a tool result. Returns the
+    /// note texts, or nothing when no call repeated (the normal path pays zero
+    /// tokens and zero extra requests: notes ride the existing result).
+    async fn progress_notes(&mut self, observation: &CallObservation<'_>) -> (Vec<String>, bool) {
+        use super::progress_signal::{ProgressFactKind, render_note};
+        let (facts, new_fact) = self.progress_signal.observe(observation);
+        if facts.is_empty() {
+            return (Vec::new(), new_fact);
+        }
+        let needs_blockers = facts.iter().any(|fact| {
+            fact.level() >= 2
+                && !matches!(
+                    fact.kind,
+                    ProgressFactKind::Oscillation | ProgressFactKind::FailurePersisted
+                )
+        });
+        let blockers = if needs_blockers {
+            let binder = self.executor.goal_binder().cloned();
+            let workspace = self.executor.tool_context.execution.workspace.clone();
+            progress_blockers_for(binder, workspace).await
+        } else {
+            None
+        };
+        (
+            facts
+                .iter()
+                .map(|fact| render_note(fact, blockers.as_deref()))
+                .collect(),
+            new_fact,
+        )
+    }
+
+    /// Content digests for oscillation detection: the files this call wrote,
+    /// or (for a successful `read`) the file it just observed, which seeds the
+    /// path's history with the content that predates the drive.
+    fn progress_digests(
+        &self,
+        tool: &str,
+        arguments: &serde_json::Value,
+        paths: &[String],
+        mutated: bool,
+        is_error: bool,
+    ) -> Vec<(String, [u8; 32])> {
+        if is_error {
+            return Vec::new();
+        }
+        let workspace = self.executor.tool_context.execution.workspace.as_deref();
+        let mut out = Vec::new();
+        if tool == "read" {
+            if let Some(path) = arguments.get("path").and_then(serde_json::Value::as_str)
+                && let Some(digest) = super::progress_signal::digest_file(workspace, path)
+            {
+                out.push((path.to_string(), digest));
+            }
+            return out;
+        }
+        if mutated {
+            for path in paths {
+                if let Some(digest) = super::progress_signal::digest_file(workspace, path) {
+                    out.push((path.clone(), digest));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The requirements a Goal still owes, formatted for a progress note. A
+/// `content` requirement whose `text` is not a line of its target names that
+/// fact (host-known), so a repeated no-op call is read next to the real
+/// blocker. Bounded and read only when a note reaches level 2. Free of `Drive`
+/// so its future stays `Send` (the Drive holds a non-`Sync` observer).
+async fn progress_blockers_for(
+    binder: Option<std::sync::Arc<dyn leveler_engine::GoalBinder>>,
+    workspace: Option<std::sync::Arc<leveler_execution::Workspace>>,
+) -> Option<String> {
+    let binder = binder?;
+    binder.bound()?;
+    let items = binder.requirements().await.ok()?;
+    let owed: Vec<_> = items.iter().filter(|item| item.is_owed()).collect();
+    format_owed_requirements(&owed, workspace.as_deref())
+}
+
+/// The bounded text a level-2/3 progress note carries: the requirements the
+/// Goal still owes, with the host-known literal state of `content` targets.
+fn format_owed_requirements(
+    owed: &[&leveler_coding_workflow::RequirementItem],
+    workspace: Option<&leveler_execution::Workspace>,
+) -> Option<String> {
+    const MAX_ITEMS: usize = 8;
+    const MAX_CHARS: usize = 700;
+    if owed.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for item in owed.iter().take(MAX_ITEMS) {
+        let clipped: String = item.text.chars().take(140).collect();
+        let target = item.target.as_deref().unwrap_or("-");
+        let mut line = format!(
+            "- {} [{}] `{}` (target: `{target}`)",
+            item.id,
+            item.kind.label(),
+            clipped.replace('\n', " ")
+        );
+        if item.kind == RequirementKind::Content
+            && let Some(target) = item.target.as_deref()
+        {
+            match literal_state(workspace, target, &item.text) {
+                scope_gate::LiteralState::Absent => line.push_str(
+                    " — no line of the target currently equals `text` (lines are compared \
+                     whitespace-trimmed; a missing trailing newline is not the cause)",
+                ),
+                scope_gate::LiteralState::Unknown => {
+                    line.push_str(" — the target's content is not observable")
+                }
+                scope_gate::LiteralState::Present => {
+                    line.push_str(" — a line of the target currently equals `text`")
+                }
+            }
+        }
+        if text.len() + line.len() > MAX_CHARS {
+            text.push_str("…more recorded requirements not shown.\n");
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// Roll one settled child into the parent epoch: spend absorb, modified-file
@@ -16013,5 +16234,54 @@ mod scope_text_tests {
             text.contains("Acceptance (the model's candidate checks"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod progress_blocker_tests {
+    use super::format_owed_requirements;
+    use leveler_coding_workflow::{RequirementItem, RequirementKind, RequirementState};
+
+    fn content(text: &str, target: &str) -> RequirementItem {
+        RequirementItem {
+            id: "R1".into(),
+            kind: RequirementKind::Content,
+            text: text.into(),
+            target: Some(target.into()),
+            cwd: None,
+            source_quote: "proof.txt contains exactly the text PROOF_42".into(),
+            check: None,
+            verification: None,
+            state: RequirementState::Active,
+            superseded_by: None,
+        }
+    }
+
+    #[test]
+    fn an_owed_content_requirement_names_the_literal_mismatch_and_trim_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("proof.txt"), "PROOF_42").unwrap();
+        let workspace = leveler_execution::Workspace::new(dir.path()).unwrap();
+        let prose = content("proof.txt contains exactly the text PROOF_42", "proof.txt");
+        let text = format_owed_requirements(&[&prose], Some(&workspace)).unwrap();
+        assert!(text.contains("- R1 [content]"), "{text}");
+        assert!(text.contains("(target: `proof.txt`)"), "{text}");
+        assert!(
+            text.contains("no line of the target currently equals `text`"),
+            "{text}"
+        );
+        assert!(text.contains("trailing newline is not the cause"), "{text}");
+
+        let literal = content("PROOF_42", "proof.txt");
+        let text = format_owed_requirements(&[&literal], Some(&workspace)).unwrap();
+        assert!(
+            text.contains("a line of the target currently equals `text`"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn no_owed_requirements_make_no_blocker_block() {
+        assert!(format_owed_requirements(&[], None).is_none());
     }
 }

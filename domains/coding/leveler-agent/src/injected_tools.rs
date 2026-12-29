@@ -887,7 +887,9 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             },
             "text": {
                 "type": "string",
-                "description": "Required. The user's requirement. For content, the exact line the target must contain."
+                "description": "Required. The user's requirement. For content, the exact \
+                                literal line the target must contain (one whole line, not a \
+                                sentence describing it)."
             },
             "target": {
                 "type": "string",

@@ -189,6 +189,32 @@ impl Tool for WriteTool {
                         )));
                     }
                 }
+                // The file already holds exactly these bytes. Nothing is
+                // written, so no modification is reported and the drive's
+                // mutation version does not advance: a repeated identical
+                // write is a no-op, not progress.
+                if existing == &input.content {
+                    if let Err(message) = crate::workspace::ensure_materializable(
+                        &input.content,
+                        input.allow_redacted_literal,
+                    ) {
+                        return Ok(ToolOutput::error(message));
+                    }
+                    context
+                        .execution
+                        .file_state
+                        .record(&resolved, existing.as_bytes());
+                    context
+                        .execution
+                        .file_state
+                        .record_identity(&lexical, &resolved);
+                    let lines = input.content.lines().count();
+                    return Ok(ToolOutput::ok(format!(
+                        "No change to {}: the file already has exactly this content ({lines} \
+                         lines).",
+                        input.path
+                    )));
+                }
                 WorkspaceEditor::replace(
                     &context,
                     &resolved,
@@ -601,6 +627,39 @@ mod tests {
             .execute(args, ctx, CancellationToken::new())
             .await
             .unwrap()
+    }
+
+    /// Rewriting a file with the exact bytes it already holds changes nothing:
+    /// it must say so and must not report a modification, so the drive's
+    /// mutation version does not advance and a repeated identical `write` is
+    /// visible as a no-op instead of false progress.
+    #[tokio::test]
+    async fn rewriting_identical_content_reports_no_change_without_a_mutation() {
+        let (ctx, dir) = super::super::test_ctx(
+            leveler_execution::PermissionProfile::Assisted,
+            &[("a.txt", "same\n")],
+        );
+        let out = run(
+            ctx,
+            serde_json::json!({"path": "a.txt", "content": "same\n"}),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(
+            out.content.starts_with("No change to a.txt"),
+            "an identical rewrite must not claim a replacement: {}",
+            out.content
+        );
+        assert!(
+            out.metadata.get("modified_files").is_none(),
+            "an identical rewrite changed no path: {:?}",
+            out.metadata
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "same\n"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

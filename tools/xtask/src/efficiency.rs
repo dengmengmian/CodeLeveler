@@ -39,7 +39,7 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
     }
 
     let mut lines = Vec::new();
-    let gates: [(&str, &[&str]); 4] = [
+    let gates: [(&str, &[&str]); 6] = [
         (
             "fixed-input surface and prefix stability (leveler-app)",
             &[
@@ -65,6 +65,19 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
             ],
         ),
         (
+            "progress and repetition controls (leveler-agent)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-agent",
+                "--test",
+                "progress_controls",
+                "--",
+                "--test-threads=1",
+            ],
+        ),
+        (
             "bot tool schema contract (leveler-app)",
             &[
                 "test",
@@ -84,6 +97,17 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
                 "leveler-tools",
                 "--lib",
                 "schema_noise_is_compacted_without_changing_validation",
+            ],
+        ),
+        (
+            "write no-op and edit contract (leveler-tools)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-tools",
+                "--lib",
+                "tools::write::tests::rewriting_identical_content_reports_no_change_without_a_mutation",
             ],
         ),
     ];

@@ -6,6 +6,7 @@ mod dispatch;
 mod drive;
 pub(crate) mod goal_verification;
 mod handlers;
+pub(crate) mod progress_signal;
 pub use handlers::DelegatedChildResult;
 pub(crate) mod host;
 /// Mechanical completion accounting for the structured requirement set.

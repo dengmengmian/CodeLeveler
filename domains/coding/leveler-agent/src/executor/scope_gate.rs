@@ -946,9 +946,11 @@ fn check_mechanical<'a>(
             match (facts.literal)(target, &item.text) {
                 LiteralState::Present => Mechanical::Satisfied(None),
                 LiteralState::Absent => Mechanical::Failed(format!(
-                    "`{}` [content] `{}` is accounted {claim}, but it does not appear as a line \
-                     of `{target}`. `content` compares the requirement's `text` to a file \
-                     line. If the record holds a description instead of the literal, amend \
+                    "`{}` [content] `{}` is accounted {claim}, but no line of `{target}` equals \
+                     that `text`. `content` compares the requirement's `text` to one whole file \
+                     line after trimming surrounding whitespace — a final line without a \
+                     trailing newline still counts, and a substring inside a longer line does \
+                     not. If the record holds a description instead of the literal, amend \
                      `text` to the exact line; if the user's words describe an outcome rather \
                      than a literal, amend the kind to `named` with a registered `verification` \
                      command before any evidence exists, then run that check.",
@@ -2327,7 +2329,9 @@ mod tests {
         let missing = |_: &str, _: &str| LiteralState::Absent;
         let decision = accept_with(&requirements, &accounts, &[], 0, &absent, &missing);
         assert!(
-            matches!(decision, ScopeDecision::Refuse(message) if message.contains("does not appear"))
+            matches!(decision, ScopeDecision::Refuse(ref message) if message.contains("no line of")
+                && message.contains("trailing newline still counts")),
+            "{decision:?}"
         );
     }
 
@@ -3202,7 +3206,9 @@ mod tests {
             &absent_literal,
         );
         assert!(
-            matches!(decision, ScopeDecision::Refuse(message) if message.contains("does not appear"))
+            matches!(decision, ScopeDecision::Refuse(ref message) if message.contains("no line of")
+                && message.contains("trailing newline still counts")),
+            "{decision:?}"
         );
     }
 

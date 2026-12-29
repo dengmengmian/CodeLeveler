@@ -2853,3 +2853,131 @@ async fn a_plain_chat_failure_does_not_start_an_execution_turn() {
         "the failed request is surfaced, not silently re-sent as a new task"
     );
 }
+
+/// AEO-F2/F3 T07 shape, deterministic: a model declares a `content`
+/// requirement whose `text` is a prose sentence rather than a file line, then
+/// repeats identical no-op edits. The declaration note states the exact
+/// comparison rule; the second repeat carries the no-op fact; the fourth
+/// carries the still-owed requirement with its literal mismatch. The repeats
+/// still execute (never refused) and the legal amend to the literal line lets
+/// the goal settle truthfully.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_noop_edits_carry_progress_facts_and_the_owed_content_requirement() {
+    let message = "Make sure src/lib.rs carries the line pub fn old() {}.";
+    let noop_edit = serde_json::json!({
+        "path": "src/lib.rs",
+        "old_text": "pub fn old() {}",
+        "new_text": "pub fn old() {}"
+    });
+    let edit_round = |id: &str| {
+        sse(vec![
+            tool_call_frame(id, "edit", noop_edit.clone()),
+            finish_frame("tool_calls"),
+        ])
+    };
+    let f = fixture(
+        vec![
+            // Round 1: misdeclared content requirement (prose, not a line).
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "content",
+                            "text": "src/lib.rs carries the line pub fn old() {}",
+                            "target": "src/lib.rs",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Rounds 2-5: identical no-op edits (attempts 1..4).
+            edit_round("c-edit-1"),
+            edit_round("c-edit-2"),
+            edit_round("c-edit-3"),
+            edit_round("c-edit-4"),
+            // Round 6: the model corrects `text` to the exact literal line.
+            sse(vec![
+                tool_call_frame(
+                    "c-amend",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "amend",
+                            "requirement_id": "R1",
+                            "text": "pub fn old() {}",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Round 7: the corrected literal is present; the goal settles.
+            completed_turn("c-goal", "line present"),
+            plain_answer("done"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+
+    let declaration = results
+        .iter()
+        .find(|text| text.contains("Recorded 1 requirement operation"))
+        .expect("declaration result");
+    assert!(
+        declaration.contains("no line of it currently equals its `text`")
+            && declaration.contains("trailing newline still counts"),
+        "the declaration note states the exact line comparison: {declaration}"
+    );
+
+    let edits: Vec<&String> = results
+        .iter()
+        .filter(|text| text.starts_with("No change to src/lib.rs"))
+        .collect();
+    assert_eq!(
+        edits.len(),
+        4,
+        "all four identical no-op edits executed: {results:?}"
+    );
+    assert!(!edits[0].contains("[progress]"), "{}", edits[0]);
+    assert!(
+        edits[1].contains("[progress] No observable change")
+            && edits[1].contains("identical no-op attempt #2"),
+        "{}",
+        edits[1]
+    );
+    assert!(
+        edits[3].contains("Recorded requirements still owed:")
+            && edits[3].contains("- R1 [content]")
+            && edits[3].contains("no line of the target currently equals `text`"),
+        "the fourth repeat restates the owed requirement and its literal mismatch: {}",
+        edits[3]
+    );
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the corrected literal settles the goal truthfully: {results:?}"
+    );
+    assert!(
+        !results
+            .iter()
+            .any(|text| text.contains("action not permitted") || text.contains("was refused")),
+        "repetition is feedback, never a refusal: {results:?}"
+    );
+}

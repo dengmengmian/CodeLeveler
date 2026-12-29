@@ -153,6 +153,19 @@ does not prove an efficiency gain when round trips, uncached input or failures i
   tool table.
 - Host-known facts are projected or returned directly; models are not asked to rediscover
   state the runtime already owns. Tool results carry what the next decision needs.
+- Tool success is not progress by itself, and an identical call is not automatically an
+  invalid repeat. Structural progress facts (identical call and result with an unchanged
+  workspace, a mutation tool that reported no file change, the same failure repeated, an
+  A→B→A content oscillation) may be attached to the existing tool result: never a refusal,
+  never a ban on legitimate retries or waits, no extra model request and no judge call. The
+  signal is feedback, not completion authority; it is bounded and per-drive.
+- Model-derived requirements (for example a `content` requirement whose text is a prose
+  description rather than the literal line) are corrected through the existing
+  `declare_scope` amend/replace path. User-stated requirements, Host acceptance and
+  Automation grants cannot be lowered by the model; ambiguity keeps the original limit.
+- Every background model call states its business value, trigger boundary and
+  deduplication condition; default-visible features are not disabled to manufacture a cost
+  saving.
 - The stable prompt/tool prefix stays byte-stable across rounds and turns; per-request state
   trails the transcript. Capability/tool changes are legal prefix resets.
 - Bot, Group, Worker, Automation and Subagent paths reuse the ordinary Agent execution,
