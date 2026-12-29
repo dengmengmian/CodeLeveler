@@ -2502,12 +2502,16 @@ function renderHeaderCrumbs(text) {
     const name = botNav.entryName(binding?.group || owner);
     const back = el('button', 'header-crumb bot-return', name);
     back.type = 'button';
-    back.title = [name, owner.config.default_workspace || botText('无项目', 'No project')].join(' · ');
+    const project = current.session.repository;
+    const managed = current.session.execution_workspace;
+    const scope = project ? workspaceDisplayName(project)
+      : managed || currentExecutionKind === 'managed' ? botText('会话工作目录', 'Session folder') : botText('无项目', 'No project');
+    back.title = [name, project || managed || scope].join(' · ');
     back.onclick = edit;
     nav.insertBefore(back, title);
     const mode = { leader: botText('负责人协调', 'Leader'), collaborative: botText('自主协作', 'Collaborative'), manual: botText('手动指定', 'Manual') };
     title.textContent = binding ? binding.group.members.length + ' · ' + mode[binding.group.mode]
-      : [owner.config.default_workspace ? workspaceDisplayName(owner.config.default_workspace) : botText('无项目', 'No project'), owner.lifecycle === 'paused' ? botText('已暂停', 'Paused')
+      : [scope, owner.lifecycle === 'paused' ? botText('已暂停', 'Paused')
         : current.status === 'running' ? botText('正在处理', 'Working')
         : current.approvals.length || current.clarifications.length ? botText('待我处理', 'Needs you') : ''].filter(Boolean).join(' · ');
     buttons.push(add('bot-tasks', 'list', botText('任务', 'Tasks'), () => botNav.manage({

@@ -3486,14 +3486,14 @@ mod tests {
         .unwrap();
         // Nine full retained logs exceed a single frame unless inventory is metadata-only.
         let mut large_ids = Vec::new();
-        for _ in 0..9 {
+        for round in 1..=9 {
             let id = format!("host-{}", fresh_id().unwrap());
             let request = ProcessRequest::new(
                 "sh",
                 vec!["-c".into(), "head -c 280000 /dev/zero | tr '\\0' x".into()],
                 config.repo_root.clone(),
             );
-            client
+            let spawned = client
                 .spawn(
                     &id,
                     request,
@@ -3505,19 +3505,37 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            // Spawn returns a persisted snapshot. Each Get rewrites and syncs
+            // the entire archive, including earlier logs. Observe the atomic
+            // archive until the writer publishes this task's exit, then
+            // require a real Get to confirm it within the same deadline.
+            let mut last_persisted = spawned.status;
             tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    if matches!(
-                        client.get_owned(&id, "logs-session").await.unwrap().status,
-                        BackgroundTaskStatus::Exited | BackgroundTaskStatus::Killed
-                    ) {
-                        break;
-                    }
+                while !matches!(
+                    last_persisted,
+                    BackgroundTaskStatus::Exited | BackgroundTaskStatus::Killed
+                ) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
+                    last_persisted = HostRecords::read(&config.state_dir)
+                        .unwrap()
+                        .task(&id)
+                        .expect("spawned task must remain in the archive")
+                        .snapshot
+                        .status;
                 }
+                let observed = client.get_owned(&id, "logs-session").await.unwrap();
+                assert!(matches!(
+                    observed.status,
+                    BackgroundTaskStatus::Exited | BackgroundTaskStatus::Killed
+                ));
             })
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "terminal observation timed out in round {round}/9 for {id}, \
+                     last observed persisted status {last_persisted:?}"
+                )
+            });
             large_ids.push(id);
         }
         let inventory = client.list().await.unwrap();

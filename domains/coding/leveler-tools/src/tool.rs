@@ -1160,7 +1160,7 @@ impl ToolContext {
     /// Freeze this context to one admitted call's policy (PR 5). The ToolHost
     /// is the only caller; a tool never widens its own policy.
     pub fn with_resolved_policy(mut self, resolved: ResolvedExecutionPolicy) -> Self {
-        if resolved.unrestricted_execution() {
+        if resolved.unrestricted_execution() && !self.policy.has_hard_write_root() {
             self.policy.read_only = false;
             self.policy.command_write_allowlist = None;
             self.policy.command_foreign_paths = Arc::new(Vec::new());
@@ -1759,6 +1759,9 @@ pub trait Tool: Send + Sync + std::any::Any {
 /// schedule (backoff belongs to the source, and only the agent's cadence drives
 /// it).
 ///
+/// The MCP source reports the complete current `mcp__` catalog, including
+/// the opening handles. Omission retracts a proxy and a reconnect replaces
+/// its handle. Other tools are incremental and cannot shadow built-ins.
 /// Returning a tool here does not grant it: the caller applies its own
 /// capability/permission filtering and de-duplicates by name.
 #[async_trait]

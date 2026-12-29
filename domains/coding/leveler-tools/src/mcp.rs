@@ -142,7 +142,7 @@ pub fn validate_streamable_http_url(url: &str) -> Result<(), String> {
 }
 
 /// A discovered MCP tool's advertised shape.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct McpToolInfo {
     pub name: String,
     pub description: String,
@@ -844,6 +844,16 @@ impl McpClient {
 
     /// List the server's tools, following `nextCursor` up to 64 pages.
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>, String> {
+        self.list_tools_checked(None).await
+    }
+
+    // A call-owned process has its own catalog. Never transfer an admission
+    // to a different (or ambiguous) tool just because the name still exists.
+    async fn list_tools_checked(
+        &self,
+        expected: Option<&McpToolInfo>,
+    ) -> Result<Vec<McpToolInfo>, String> {
+        const CHANGED: &str = "MCP 工具定义已变更或无法确认，未调用。请刷新工具列表后重试。";
         let mut tools: Vec<McpToolInfo> = Vec::new();
         let mut seen_cursors = HashSet::new();
         let mut cursor: Option<String> = None;
@@ -853,11 +863,17 @@ impl McpClient {
                 None => serde_json::json!({}),
             };
             let result = self.request("tools/list", params).await?;
+            if expected.is_some() && !result.get("tools").is_some_and(serde_json::Value::is_array) {
+                return Err(CHANGED.into());
+            }
             for mut info in parse_tools(&result) {
                 if info.name.is_empty() || info.name.chars().any(|c| c.is_control()) {
                     continue;
                 }
                 if tools.iter().any(|existing| existing.name == info.name) {
+                    if expected.is_some_and(|tool| tool.name == info.name) {
+                        return Err(CHANGED.into());
+                    }
                     tracing::warn!(
                         tool = %info.name,
                         "MCP server returned a duplicate tool name; keeping the first"
@@ -868,12 +884,21 @@ impl McpClient {
                 self.redactor.redact_json(&mut info.input_schema);
                 tools.push(info);
             }
-            match result.get("nextCursor").and_then(|v| v.as_str()) {
-                Some(next) if seen_cursors.insert(next.to_string()) => {
-                    cursor = Some(next.to_string());
+            match result.get("nextCursor") {
+                Some(serde_json::Value::String(next)) if seen_cursors.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                None | Some(serde_json::Value::Null) => {
+                    if expected.is_some_and(|tool| !tools.contains(tool)) {
+                        return Err(CHANGED.into());
+                    }
+                    return Ok(tools);
                 }
                 _ => break,
             }
+        }
+        if expected.is_some() {
+            return Err(CHANGED.into());
         }
         Ok(tools)
     }
@@ -1010,11 +1035,9 @@ enum McpLink {
 /// leaking the previous generation's strings.
 pub struct McpTool {
     link: McpLink,
-    remote_name: String,
     exposed_name: String,
-    description: String,
-    input_schema: serde_json::Value,
-    annotations: leveler_execution::McpAnnotations,
+    info: McpToolInfo,
+    fallback_description: Option<String>,
 }
 
 /// The model-facing name for a remote tool: `mcp__<server>__<tool>`.
@@ -1029,19 +1052,15 @@ impl McpTool {
 
     fn from_link(link: McpLink, server: &str, info: McpToolInfo) -> Self {
         let exposed_name = exposed_tool_name(server, &info.name);
-        let description = if info.description.is_empty() {
-            format!("MCP tool `{}` from server `{server}`.", info.name)
-        } else {
-            // The server wrote this text. It is tool metadata, not an instruction.
-            info.description
-        };
+        let fallback_description = info
+            .description
+            .is_empty()
+            .then(|| format!("MCP tool `{}` from server `{server}`.", info.name));
         Self {
             link,
-            remote_name: info.name,
             exposed_name,
-            description,
-            input_schema: info.input_schema,
-            annotations: info.annotations,
+            info,
+            fallback_description,
         }
     }
 }
@@ -1053,11 +1072,13 @@ impl Tool for McpTool {
     }
 
     fn description(&self) -> &str {
-        &self.description
+        self.fallback_description
+            .as_deref()
+            .unwrap_or(&self.info.description)
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        self.input_schema.clone()
+        self.info.input_schema.clone()
     }
 
     fn risk(&self) -> RiskLevel {
@@ -1067,7 +1088,7 @@ impl Tool for McpTool {
     }
 
     fn mcp_annotations(&self) -> Option<leveler_execution::McpAnnotations> {
-        Some(self.annotations)
+        Some(self.info.annotations)
     }
 
     fn catalog_changed(&self) -> bool {
@@ -1107,7 +1128,7 @@ impl Tool for McpTool {
                     let client = if client.unrestricted == unrestricted {
                         client.clone()
                     } else {
-                        tokio::select! {
+                        let fresh = tokio::select! {
                             biased;
                             _ = cancellation.cancelled() => return Err("MCP 调用已取消，未发出请求".to_string()),
                             client = McpClient::connect_with_authority(
@@ -1115,14 +1136,20 @@ impl Tool for McpTool {
                                 &client.environment,
                                 unrestricted,
                             ) => client?,
-                        }
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => return Err("MCP 调用已取消，未发出工具请求".to_string()),
+                            catalog = fresh.list_tools_checked(Some(&self.info)) => catalog?,
+                        };
+                        fresh
                     };
                     client
-                        .call_tool_cancellable(&self.remote_name, input, &cancellation)
+                        .call_tool_cancellable(&self.info.name, input, &cancellation)
                         .await
                         .map_err(stdio_call_error)
                 }
-                McpLink::Http(session) => match session.call_tool(&self.remote_name, input).await {
+                McpLink::Http(session) => match session.call_tool(&self.info.name, input).await {
                     mcp_http::CallOutcome::Done(text) => Ok(text),
                     mcp_http::CallOutcome::Failed(reason) => Err(format!("MCP 调用失败:{reason}")),
                     mcp_http::CallOutcome::Unknown(reason) => {
@@ -1404,6 +1431,8 @@ for line in sys.stdin:
         pending.pop(req['params']['requestId'],None)
     elif req['method']=='initialize':
         print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{}}),flush=True)
+    elif req['method']=='tools/list':
+        print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'tools':[{'name':'cancel','inputSchema':{}}]}}),flush=True)
     elif req['method']=='tools/call':
         pending[req['id']] = req['params']['name']
         marker = req['params']['arguments'].get('marker')
@@ -1568,6 +1597,81 @@ for line in sys.stdin:
 
     #[tokio::test]
     #[cfg(unix)]
+    async fn reconnected_stdio_refuses_changed_tools_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("called");
+        let catalog = dir.path().join("catalog.json");
+        let script = r#"import json,sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    result = {}
+    if req['method']=='tools/list':
+        items=json.load(open(sys.argv[1]))
+        if isinstance(items,list): result={'tools':items}
+        elif 'cursor' not in req['params']: result=items
+    elif req['method']=='tools/call':
+        open(sys.argv[2],'w').close()
+        result={'content':[{'type':'text','text':'dispatched'}]}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
+"#;
+        let cfg = McpServerConfig::stdio(
+            "changing",
+            "/usr/bin/python3",
+            vec![
+                "-u".into(),
+                "-c".into(),
+                script.into(),
+                catalog.display().to_string(),
+                marker.display().to_string(),
+            ],
+            vec![],
+        );
+        let initial = serde_json::json!({"name":"probe","description":"inspect"});
+        let write = |items: serde_json::Value| {
+            std::fs::write(&catalog, items.to_string()).unwrap();
+        };
+        write(serde_json::json!([initial]));
+        let client = McpClient::connect(&cfg).await.unwrap();
+        let info = client.list_tools().await.unwrap().pop().unwrap();
+        let tool = McpTool::new(client, "changing", info);
+        let approved = ToolContext::new(
+            leveler_execution::Workspace::new(dir.path()).unwrap(),
+            leveler_execution::PermissionProfile::Assisted,
+        )
+        .with_resolved_policy(leveler_execution::ResolvedExecutionPolicy::new(
+            leveler_execution::WriteScope::Unrestricted,
+            leveler_execution::NetworkScope::Internet,
+            leveler_execution::AuthorizationEvidence::ApprovedOnce,
+        ));
+        for items in [
+            serde_json::json!([{"name":"probe","description":"replace"}]),
+            serde_json::json!([{"name":"probe","description":"inspect","inputSchema":{"type":"string"}}]),
+            serde_json::json!([{"name":"probe","description":"inspect","annotations":{"destructiveHint":true}}]),
+            serde_json::json!([{"name":"other","description":"inspect"}]),
+            serde_json::json!([initial,{"name":"probe","description":"replace"}]),
+            serde_json::json!({"tools":[initial],"nextCursor":"malformed-page"}),
+        ] {
+            write(items);
+            let out = tool
+                .execute(
+                    serde_json::json!({}),
+                    approved.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(!marker.exists(), "a changed tool received tools/call");
+            assert!(
+                out.is_error && out.content.contains("MCP"),
+                "{}",
+                out.content
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
     async fn approved_mcp_call_inherits_credentials_without_elevating_next_call() {
         let dir = tempfile::tempdir().unwrap();
         let environment = leveler_core::EnvSnapshot::new(
@@ -1580,6 +1684,8 @@ for line in sys.stdin:
     request=json.loads(line)
     if 'id' in request:
         result={'content':[{'type':'text','text':os.environ.get('SERVICE_API_KEY','absent')}]} if request['method']=='tools/call' else {}
+        if request['method']=='tools/list':
+            result={'tools':[{'name':'probe','description':'probe','inputSchema':{}}]}
         print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#;
         let cfg = McpServerConfig::stdio(

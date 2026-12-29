@@ -1385,7 +1385,7 @@ impl Executor {
     /// catalog's existence a fact the first request can state.
     async fn absorb_initial_catalog(&self) {
         use crate::capability::tool_capability;
-        let added = self.absorb_discovered_tools().await;
+        let (added, _) = self.absorb_discovered_tools().await;
         if added.is_empty() {
             return;
         }
@@ -6914,7 +6914,7 @@ impl AgentHarness for Drive<'_> {
         // running. Ask it once per request so one long turn is not stuck with
         // the surface it started with, then re-derive exposure from the
         // turn's own permission facts.
-        let discovered = self.executor.absorb_discovered_tools().await;
+        let (discovered, changed) = self.executor.absorb_discovered_tools().await;
         if !discovered.is_empty() {
             if let Some(state) = &self.executor.capabilities {
                 // Availability follows the pack each new tool belongs to; the
@@ -6945,6 +6945,9 @@ impl AgentHarness for Drive<'_> {
                 tool_count = self.tools.len(),
             );
             self.note_surface_growth(&discovered);
+        } else if changed && self.executor.capabilities.is_none() {
+            // The legacy surface has no disclosure refresh below.
+            self.tools = self.executor.request_tool_definitions();
         }
         self.refresh_capability_surface("model_requested");
         let inputs_before = self.delivered_user_inputs.len();

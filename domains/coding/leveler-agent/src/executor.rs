@@ -2163,73 +2163,89 @@ impl Executor {
         self
     }
 
-    /// Attach the host's source of late-appearing tools (external catalogs).
+    /// Attach the host's external catalog. The opening MCP handles belong
+    /// to that same live catalog, not to the immutable built-in registry.
     pub fn with_tool_discovery(
         mut self,
         discovery: Arc<dyn leveler_tools::tool::ToolDiscovery>,
     ) -> Self {
+        if self.depth == 0 && self.registry.names().iter().any(|n| n.starts_with("mcp__")) {
+            self.discovered = std::sync::RwLock::new(Arc::new(
+                self.registry.filtered_subset(|n| n.starts_with("mcp__")),
+            ));
+            self.registry = Arc::new(self.registry.without_mcp_tools());
+        }
         self.tool_discovery = Some(discovery);
         self
     }
 
     /// Builder form for a caller that may have no such source.
     pub fn with_tool_discovery_opt(
-        mut self,
+        self,
         discovery: Option<Arc<dyn leveler_tools::tool::ToolDiscovery>>,
     ) -> Self {
-        self.tool_discovery = discovery;
-        self
+        match discovery {
+            Some(source) => self.with_tool_discovery(source),
+            None => self,
+        }
     }
 
-    /// Ask the host for tools this turn did not have when its surface was
-    /// composed, and return the names it actually added.
-    ///
-    /// Only the top-level executor grows this way: a delegated child runs a
-    /// bounded read/write scope and never receives the external catalog.
-    pub(crate) async fn absorb_discovered_tools(&self) -> Vec<String> {
+    /// Return newly available names separately from reconnects and removals.
+    /// Only the top-level executor may receive an external catalog.
+    async fn absorb_discovered_tools(&self) -> (Vec<String>, bool) {
         let Some(source) = &self.tool_discovery else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         if self.depth > 0 {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let offered = source.discovered().await;
-        if offered.is_empty() {
-            return Vec::new();
-        }
-        let current = Arc::clone(
-            &self
-                .discovered
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let mut current = self
+            .discovered
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next: Option<ToolRegistry> = None;
         let mut added = Vec::new();
-        for tool in offered {
-            let name = tool.name().to_string();
-            if self.registry.get(&name).is_some() || current.get(&name).is_some() {
+        // The host supplies the complete current MCP catalog. A lost
+        // connection must retract its handles even when no server remains.
+        let mut retained = std::collections::BTreeSet::new();
+        for tool in &offered {
+            let name = tool.name();
+            if self.registry.get(name).is_some()
+                || self.tool_context.policy.tool_access_denied(name).is_some()
+            {
                 continue;
             }
-            // An instance-level tool/MCP allowlist is structural: a tool the
-            // bounded execution may never call is not even discovered or
-            // advertised, rather than being shown and refused at admission.
-            if self.tool_context.policy.tool_access_denied(&name).is_some() {
-                continue;
+            let mcp = name.starts_with("mcp__");
+            if mcp {
+                retained.insert(name);
             }
-            // Exposure is not authority: a pack the turn may not see yet is
-            // still recorded, so enabling it later in the same turn exposes
-            // the tool it already discovered.
-            next.get_or_insert_with(|| (*current).clone())
-                .register(tool);
-            added.push(name);
+            if let Some(existing) = current.get(name) {
+                // A new connection may expose an identical schema. Dispatch
+                // still needs the new handle even if the request is unchanged.
+                if !mcp || Arc::ptr_eq(existing, tool) {
+                    continue;
+                }
+            } else {
+                added.push(name.to_string());
+            }
+            next.get_or_insert_with(|| (**current).clone())
+                .register(tool.clone());
         }
+        let keep = |name: &str| !name.starts_with("mcp__") || retained.contains(name);
+        if current.names().iter().any(|name| !keep(name)) {
+            next = Some(next.as_ref().unwrap_or(&current).filtered_subset(keep));
+        }
+        if retained.is_empty()
+            && let Some(state) = &self.capabilities
+        {
+            state.external_catalog_lost();
+        }
+        let changed = next.is_some();
         if let Some(registry) = next {
-            *self
-                .discovered
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(registry);
+            *current = Arc::new(registry);
         }
-        added
+        (added, changed)
     }
 
     /// Names of the tools this turn discovered after its surface was composed.

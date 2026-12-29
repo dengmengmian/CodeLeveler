@@ -261,12 +261,9 @@ struct GoalBinding {
 }
 
 pub struct CapabilityDisclosure {
-    available: BTreeSet<CapabilityId>,
-    /// Packs that became available DURING this turn — an external catalog whose
-    /// server started while the turn was running. Availability is a host fact
-    /// that can change mid-turn; the turn's surface must be able to say so
-    /// without pretending the pack was offered from the beginning.
-    late_available: RwLock<BTreeSet<CapabilityId>>,
+    /// Host availability can both grow and shrink during one turn. It
+    /// never changes permission or the session's durable activation.
+    available: RwLock<BTreeSet<CapabilityId>>,
     permitted: BTreeSet<CapabilityId>,
     /// Why a pack is not available on THIS turn, in the host's words. A pack
     /// whose tools could not be reached (an MCP server that is not up yet) looks
@@ -294,8 +291,7 @@ impl CapabilityDisclosure {
             return Err("restored capability unavailable or not permitted".into());
         }
         Ok(Self {
-            available,
-            late_available: RwLock::new(BTreeSet::new()),
+            available: RwLock::new(available),
             permitted,
             unavailable: RwLock::new(BTreeMap::new()),
             default_active: BTreeSet::new(),
@@ -317,8 +313,7 @@ impl CapabilityDisclosure {
         activation: SharedCapabilityActivation,
     ) -> Self {
         Self {
-            available: available.into_iter().collect(),
-            late_available: RwLock::new(BTreeSet::new()),
+            available: RwLock::new(available.into_iter().collect()),
             permitted: permitted.into_iter().collect(),
             unavailable: RwLock::new(BTreeMap::new()),
             default_active: BTreeSet::new(),
@@ -353,12 +348,20 @@ impl CapabilityDisclosure {
     }
 
     pub fn available(&self, id: CapabilityId) -> bool {
-        self.available.contains(&id)
-            || self
-                .late_available
-                .read()
+        self.available
+            .read()
+            .expect("capability lock")
+            .contains(&id)
+    }
+
+    pub(crate) fn external_catalog_lost(&self) {
+        let id = CapabilityId::ExternalTools;
+        if self.available.write().expect("capability lock").remove(&id) {
+            self.unavailable
+                .write()
                 .expect("capability lock")
-                .contains(&id)
+                .insert(id, "The MCP catalog is no longer available.".into());
+        }
     }
 
     /// Whether this host permits the pack at all.
@@ -373,19 +376,14 @@ impl CapabilityDisclosure {
     /// A pack whose tools arrived during this turn. It is offered from now on;
     /// the operator (permission) fact does not change.
     pub fn note_available(&self, id: CapabilityId) {
-        if self.available.contains(&id) {
+        if self.available(id) {
             return;
         }
         self.unavailable
             .write()
             .expect("capability lock")
             .remove(&id);
-        if self
-            .late_available
-            .write()
-            .expect("capability lock")
-            .insert(id)
-        {
+        if self.available.write().expect("capability lock").insert(id) {
             tracing::info!(
                 capability = id.as_str(),
                 event = "capability_became_available"
@@ -497,6 +495,8 @@ impl CapabilityDisclosure {
         };
         let available: BTreeSet<_> = self
             .available
+            .read()
+            .expect("capability lock")
             .iter()
             .copied()
             .filter(|id| keep(*id))
@@ -519,8 +519,7 @@ impl CapabilityDisclosure {
             .filter(|id| available.contains(id) && permitted.contains(id))
             .collect();
         Self {
-            available,
-            late_available: RwLock::new(BTreeSet::new()),
+            available: RwLock::new(available),
             permitted,
             unavailable: RwLock::new(self.unavailable.read().expect("capability lock").clone()),
             default_active,
@@ -530,23 +529,19 @@ impl CapabilityDisclosure {
         }
     }
     pub fn fresh(&self) -> Self {
+        let available = self.available.read().expect("capability lock");
         Self::new(
-            self.available
-                .iter()
-                .copied()
-                .chain(
-                    self.late_available
-                        .read()
-                        .expect("capability lock")
-                        .iter()
-                        .copied(),
-                )
-                .collect(),
+            available.iter().copied().collect(),
             self.permitted.iter().copied().collect(),
             vec![],
         )
         .expect("empty active set")
-        .with_default_active(self.default_active.iter().copied().collect())
+        .with_default_active(
+            self.default_active
+                .intersection(&available)
+                .copied()
+                .collect(),
+        )
         .expect("defaults were valid on the parent")
     }
     /// The catalog the model reads. `exposed` is the truth for this request;
@@ -627,19 +622,9 @@ impl CapabilityDisclosure {
             .filter(|id| id.as_str() != "memory")
             .map(|id| CapabilityId::parse(id))
             .collect::<Result<_, _>>()?;
-        let available: BTreeSet<_> = self
-            .available
-            .iter()
-            .copied()
-            .chain(
-                self.late_available
-                    .read()
-                    .expect("capability lock")
-                    .iter()
-                    .copied(),
-            )
-            .collect();
-        if !active.is_subset(&available) || !active.is_subset(&self.permitted) {
+        if !active.is_subset(&self.available.read().expect("capability lock"))
+            || !active.is_subset(&self.permitted)
+        {
             return Err("restored capability unavailable or not permitted".into());
         }
         // The bound goal's durable activations replace the previous goal's, so

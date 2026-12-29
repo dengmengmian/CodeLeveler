@@ -83,6 +83,7 @@ impl ToolDiscovery for ReadyCatalog {
 }
 
 struct LateEcho {
+    description: &'static str,
     calls: Mutex<u32>,
 }
 
@@ -92,7 +93,7 @@ impl Tool for LateEcho {
         "mcp__fixture__late_echo"
     }
     fn description(&self) -> &str {
-        "echo from a catalog that came up mid-turn"
+        self.description
     }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({"type": "object", "properties": {}})
@@ -217,6 +218,7 @@ async fn a_tool_discovered_mid_turn_is_advertised_and_runs_in_the_same_turn() {
     leveler_agent::register_harness_controls(&mut registry);
 
     let echo = Arc::new(LateEcho {
+        description: "echo from a catalog that came up mid-turn",
         calls: Mutex::new(0),
     });
     let catalog = Arc::new(LateCatalog {
@@ -316,6 +318,7 @@ async fn an_unexposed_discovered_pack_is_announced_then_usable_after_enable() {
     leveler_agent::register_harness_controls(&mut registry);
 
     let echo = Arc::new(LateEcho {
+        description: "echo from a catalog that came up mid-turn",
         calls: Mutex::new(0),
     });
     let catalog = Arc::new(LateCatalog {
@@ -531,4 +534,107 @@ async fn an_available_unexposed_pack_states_what_it_would_add() {
         discovery.contains('2'),
         "the fact must say how many tools the pack would add: {discovery}"
     );
+}
+
+#[tokio::test]
+async fn a_reconnected_catalog_replaces_then_retracts_the_opening_mcp_tool() {
+    exercise_reconnect(false).await;
+}
+
+#[tokio::test]
+async fn a_reconnected_catalog_retracts_capability_without_revoking_permission() {
+    exercise_reconnect(true).await;
+}
+
+async fn exercise_reconnect(disclose: bool) {
+    use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
+    let id = CapabilityId::ExternalTools;
+    let disclosure = Arc::new(CapabilityDisclosure::new(vec![id], vec![id], vec![id]).unwrap());
+    struct Reconnect(Mutex<VecDeque<Arc<dyn Tool>>>);
+    #[async_trait]
+    impl ToolDiscovery for Reconnect {
+        async fn discovered(&self) -> Vec<Arc<dyn Tool>> {
+            self.0.lock().unwrap().pop_front().into_iter().collect()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+    let context = ToolContext::with_environment(
+        Workspace::new(dir.path()).unwrap(),
+        PermissionProfile::Assisted,
+        Arc::new(leveler_core::environment().clone()),
+    )
+    .trust_all_definitions_for_tests();
+    let old = Arc::new(LateEcho {
+        description: "old",
+        calls: Mutex::new(0),
+    });
+    let new = Arc::new(LateEcho {
+        description: "new",
+        calls: Mutex::new(0),
+    });
+    let mut registry = leveler_tools::default_registry();
+    leveler_agent::register_harness_controls(&mut registry);
+    registry.register(old.clone());
+    let catalog = Reconnect(Mutex::new(VecDeque::from(vec![
+        old.clone() as Arc<dyn Tool>,
+        old.clone(),
+        new.clone(),
+    ])));
+    let runtime = Arc::new(ScriptedRuntime {
+        responses: Mutex::new(VecDeque::from(vec![
+            tool_call("read", serde_json::json!({"path": "a.txt"})),
+            tool_call(old.name(), serde_json::json!({})),
+            text("done"),
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(registry),
+        context,
+        ModelRef::new("mock", "m"),
+        10,
+    )
+    .with_capabilities(disclose.then(|| disclosure.clone()))
+    .with_tool_discovery(Arc::new(catalog))
+    .with_continuation_policy(leveler_agent::ContinuationPolicy::bounded(6));
+    let outcome = executor
+        .run(
+            "read then echo",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    let requests = runtime.requests.lock().unwrap();
+    let versions: Vec<Vec<_>> = requests
+        .iter()
+        .map(|r| {
+            r.tools
+                .iter()
+                .filter(|t| t.name == old.name())
+                .map(|t| t.description.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(versions, [vec!["old"], vec!["new"], vec![]]);
+    assert_eq!(*old.calls.lock().unwrap(), 0);
+    assert_eq!(*new.calls.lock().unwrap(), 1);
+    if disclose {
+        let catalog = disclosure.catalog();
+        let entry = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "external_tools")
+            .unwrap();
+        assert_eq!(entry["available"], false);
+        assert_eq!(entry["exposed"], false);
+        assert_eq!(entry["permitted"], true);
+        disclosure.note_available(id);
+        assert!(disclosure.exposed(id));
+    }
 }

@@ -171,6 +171,10 @@ try {
   const projectSession = bot.sessions.find(s => s.workspace_kind === 'project');
   assert.ok(projectSession, 'project session created');
   assert.equal(await realpath(projectSession.workspace), await realpath(projectA));
+  const title = page.locator('#conversation-title');
+  const owner = page.locator('#header-crumbs .bot-return');
+  assert.equal(await title.textContent(), 'project-a', 'header follows the actual project, not the Bot default');
+  assert.ok((await owner.getAttribute('title')).endsWith(projectSession.workspace));
   await record('BWD desktop project switch created an independent project session');
 
   // Switch back to no project: the original projectless session is restored
@@ -183,6 +187,7 @@ try {
   Object.assign(bot, list.bots.find(item => item.id === bot.id));
   assert.equal(bot.sessions.length, 2, 'switching back restored the existing session');
   assert.ok(bot.sessions.some(s => s.session_id === projectlessSession));
+  assert.match(await title.textContent(), /^(No project|无项目)$/);
   await record('BWD desktop returning to No project restored the original projectless session');
 
   // Unsent drafts stay with their own session across project switches.
@@ -216,6 +221,7 @@ try {
   Object.assign(bot, list.bots.find(item => item.id === bot.id));
   assert.equal(bot.sessions.length, 3, JSON.stringify(bot.sessions));
   assert.ok(bot.sessions.some(s => s.workspace_kind === 'managed'));
+  assert.match(await title.textContent(), /^(Session folder|会话工作目录)$/);
   assert.ok(existsSync(path.join(home, 'bots/bots.db')));
   await page.screenshot({ scale: 'css', path: path.join(out, 'managed-session.png') });
   await record('BWD desktop created an explicit managed session folder distinct from projects');

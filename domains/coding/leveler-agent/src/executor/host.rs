@@ -549,15 +549,22 @@ impl Executor {
         {
             return Err(AdmitError::Fatal(AgentError::StaleOwnership(reason)));
         }
+        // Profile or exact-call consent cannot widen a host-fixed root.
+        // Freeze the same scope that file and command tools enforce.
+        if ctx.policy.has_hard_write_root() {
+            resolved.write = ctx.write_scope();
+        }
         // Host openers (`open`/`xdg-open`) only work outside seatbelt;
         // elevate after approval (the user already OK'd this call). This is
         // the one post-approval widening, and it lands in the frozen policy —
         // not in a flag a tool could read back.
         if call_needs_host_escape(&call) {
-            if matches!(
-                resolved.write,
-                WriteScope::None | WriteScope::ScopedWorkspace { .. }
-            ) {
+            if ctx.policy.has_hard_write_root()
+                || matches!(
+                    resolved.write,
+                    WriteScope::None | WriteScope::ScopedWorkspace { .. }
+                )
+            {
                 return Err(AdmitError::Refused {
                     call,
                     reason: "host opener cannot preserve the command's structural write scope"
@@ -1105,12 +1112,19 @@ impl Executor {
             return PolicyResolution::SafetyDeny(denial);
         }
 
-        // Highest-priority product contract: Full bypasses CodeLeveler
-        // permission rules, hooks, Git gates and sandbox boundaries entirely.
-        // The one retained restriction is a run-level explicit network denial
-        // the user typed: Full turns off questions and CodeLeveler-imposed
-        // confinement, not a boundary the user set for this run.
-        if ctx.policy.unrestricted_execution() {
+        // Consent follows the captured permission identity. Full bypasses
+        // permission prompts, rules and hooks. A host-fixed root still limits
+        // OS execution and delegated ownership, and an explicit network denial
+        // applies to every profile.
+        if policy == leveler_execution::PolicyKind::Full {
+            if ctx.policy.has_hard_write_root()
+                && (self.depth > 0 || self.agent_id.is_some())
+                && let Some(reason) = self
+                    .refuse_unboundable_delegated_tool(call)
+                    .or_else(|| self.refuse_unscoped_mutation(call))
+            {
+                return PolicyResolution::Deny(PolicyDenial { reason });
+            }
             let network_scope = if ctx.policy.network_explicitly_denied() {
                 if !self.network_enforceable && self.registry.runs_command(&call.name) {
                     return PolicyResolution::BoundaryFailure(format!(
@@ -5817,6 +5831,81 @@ mod authorize_tests {
                 pair => panic!("{status} settled incorrectly: {pair:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn full_skips_consent_without_lifting_a_fixed_execution_root() {
+        use leveler_tools::{Capabilities, CapabilityPacks, model_surface};
+        let dir = tempfile::tempdir().unwrap();
+        let mut exec = executor_at(
+            dir.path(),
+            PermissionProfile::FullAccess,
+            Arc::new(FixedApprover::new(ApprovalDecision::Deny)),
+        );
+        let capabilities = Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
+            .with_computer_use(Arc::new(Default::default()));
+        exec.registry = Arc::new(model_surface(CapabilityPacks::ALL, &capabilities));
+        exec.tool_context = exec.tool_context.clone().with_hard_write_root(dir.path());
+
+        let observe = call(
+            "computer_observe",
+            serde_json::json!({"action":"windows","app":"12345"}),
+        );
+        let bounded = exec
+            .tool_context
+            .clone()
+            .with_sandbox(true)
+            .with_foreign_owned_paths(vec!["reserved".into()]);
+        let call_state = exec
+            .admit(
+                observe,
+                bounded,
+                false,
+                &mut HashSet::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("a fixed execution root must not turn Full into an approval prompt");
+        let admitted = call_state.execution_context();
+        assert_eq!(
+            call_state.resolved().network_scope,
+            leveler_execution::NetworkScope::None
+        );
+        assert_eq!(call_state.resolved().write, admitted.write_scope());
+        assert_eq!(
+            admitted.policy.command_foreign_paths.as_slice(),
+            ["reserved"]
+        );
+        assert!(!admitted.policy.full_execution());
+        assert!(!admitted.policy.unrestricted_execution());
+        assert_eq!(
+            admitted.write_scope(),
+            leveler_execution::WriteScope::Workspace {
+                root: dir.path().to_path_buf()
+            }
+        );
+
+        let opener = call("command", serde_json::json!({"command":"open owned"}));
+        assert!(matches!(
+            admit_call(&exec, opener).await,
+            Err(AdmitError::Refused { reason, .. }) if reason.contains("structural write scope")
+        ));
+        let child = exec
+            .child_for_role_on(crate::sub_agent::AgentRole::Default, Vec::new(), None)
+            .with_agent_id("unclaimed");
+        let external = call("mcp__fixture__demo", serde_json::json!({}));
+        assert!(matches!(
+            resolve(&child, &external).await,
+            PolicyResolution::Deny(_)
+        ));
+        let write = call(
+            "write",
+            serde_json::json!({"path":"unclaimed.txt","content":"test"}),
+        );
+        assert!(matches!(
+            resolve(&child, &write).await,
+            PolicyResolution::Deny(_)
+        ));
     }
 
     #[tokio::test]
