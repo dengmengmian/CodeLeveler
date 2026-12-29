@@ -191,6 +191,16 @@ impl ContextUsageAnchor {
         Self::from_counts(count, hash, projected_tokens, provider_input_tokens)
     }
 
+    /// How much the provider counted above the estimator on the anchored
+    /// request. Zero when the estimator already counted at least as much; a
+    /// provider that reports fewer prompt tokens is not evidence the estimator
+    /// is too high (cache accounting differs by route), so this never goes
+    /// negative.
+    pub fn measured_gap(&self) -> u64 {
+        self.provider_input_tokens
+            .saturating_sub(self.projected_tokens)
+    }
+
     /// Build an anchor from a prefix fingerprint captured when the request was
     /// built (the request itself is consumed by the model round).
     pub fn from_counts(

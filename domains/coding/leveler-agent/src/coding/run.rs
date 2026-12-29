@@ -1152,12 +1152,36 @@ impl CodingRuntime {
             .as_ref()
             .and_then(|slot| {
                 slot.lock().ok().and_then(|guard| {
-                    guard
-                        .as_ref()
-                        .and_then(|anchor| anchor.estimate(messages, projected))
+                    guard.as_ref().map(|anchor| {
+                        // When the prefix moved (a fold, a manual compaction),
+                        // keep the measured provider/estimator gap: the
+                        // estimator priced the same fixed request overhead
+                        // below what the provider counted. The drive applies
+                        // the same correction to its own decisions.
+                        anchor
+                            .estimate(messages, projected)
+                            .unwrap_or_else(|| projected.saturating_add(anchor.measured_gap()))
+                    })
                 })
             })
             .unwrap_or(projected)
+    }
+
+    /// Provider-token size below which a soft fold on an existing snapshot is
+    /// deferred; `None` when the host shares no session gate.
+    fn soft_fold_retry_at(&self) -> Option<u64> {
+        self.factory
+            .soft_fold_retry_at
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|guard| *guard))
+    }
+
+    fn set_soft_fold_retry_at(&self, value: Option<u64>) {
+        if let Some(slot) = self.factory.soft_fold_retry_at.as_ref()
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = value;
+        }
     }
 
     /// Drop the anchor after a fold replaced the prefix it measured.
@@ -1946,6 +1970,7 @@ impl CodingRuntime {
         let (tail_budget, non_foldable) = policy
             .context_policy
             .retention_budget_from_projection(&raw.messages, measure);
+        let soft_fold_retry_at = self.soft_fold_retry_at();
         // R3 dynamic working-headroom target on the resume fold, matching the
         // drive: only enforce when the foldable budget can fund the summary
         // reserve plus the data-driven required headroom; otherwise keep the
@@ -1970,7 +1995,7 @@ impl CodingRuntime {
             tail_budget.unwrap_or(1).max(1)
         };
         let context = raw
-            .assemble_measured(
+            .assemble_measured_gated(
                 log,
                 Some(summarizer),
                 pin_objective,
@@ -1983,11 +2008,13 @@ impl CodingRuntime {
                 policy.context_policy.retention.keep_recent_messages,
                 keep_recent_tokens,
                 &measure,
+                soft_fold_retry_at,
             )
             .await?;
         let summary_metrics = summarizer.summary_metrics();
         let compacted = context.compacted;
         let folded = context.folded;
+        let mut soft_fold_retry_update: Option<Option<u64>> = None;
         let mut prior = leveler_coding_context::compact_messages(
             &context.prior,
             usize::MAX,
@@ -2045,6 +2072,31 @@ impl CodingRuntime {
             };
             let before = context.before_tokens_estimated;
             let after = measure(&prior);
+            if folded {
+                let requirement = context.fold_requirement;
+                soft_fold_retry_update =
+                    Some(if requirement == leveler_context::FoldRequirement::Soft {
+                        // Provider-space progress of this fold: the anchor and
+                        // measured-gap fallback make `before`/`after` comparable.
+                        // A fold that reclaimed nothing cannot reach low water on
+                        // the same fixed prefix; wait for the hard capacity, as
+                        // the drive does. A fold that reclaimed real tokens is due
+                        // again after that much growth.
+                        let reclaimed = before.saturating_sub(after);
+                        if reclaimed == 0 {
+                            Some(
+                                policy
+                                    .context_policy
+                                    .hard_capacity()
+                                    .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
+                            )
+                        } else {
+                            Some(before.saturating_add(reclaimed))
+                        }
+                    } else {
+                        None
+                    });
+            }
             let (summary_est, tail_est, tool_est) = folded_compaction_breakdown(&prior);
             let mut ledger = leveler_model::CompactionLedger::new(
                 leveler_model::CompactionTrigger::from_fold(requirement),
@@ -2101,9 +2153,13 @@ impl CodingRuntime {
                 .await?;
         }
         if folded {
-            // A new fold replaced the conversation prefix; an extended snapshot
-            // keeps that prefix intact, so the provider anchor survives.
+            // A new fold replaced the conversation prefix the anchor measured;
+            // an extended snapshot (compacted, not folded) keeps that prefix
+            // intact, so only a real fold invalidates the anchor.
             self.clear_context_usage_anchor();
+            if let Some(retry) = soft_fold_retry_update {
+                self.set_soft_fold_retry_at(retry);
+            }
         }
         Ok(prior)
     }

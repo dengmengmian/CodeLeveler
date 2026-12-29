@@ -23,7 +23,7 @@ pub use checkpoint::{
     create_goal_checkpoint_with_terminal, latest_goal_checkpoint_scope,
     latest_session_goal_checkpoint_scope, project_goal_checkpoint, resume_prior_from_checkpoint,
 };
-pub use factory::{ExecutorFactory, TurnProfile, profile_enables_goal_mode};
+pub use factory::{ExecutorFactory, SharedSoftFoldRetry, TurnProfile, profile_enables_goal_mode};
 pub use leveler_model::ReasoningRetention;
 pub use policy::{
     ExecutionOverrides, ExecutionRole, IndependentReviewPolicy, PostEditThroughputMode,

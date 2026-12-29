@@ -16,6 +16,12 @@ use leveler_tools::{ToolContext, ToolRegistry};
 use crate::coding::policy::{ExecutionOverrides, ExecutionRole, resolve_execution_policy};
 use leveler_engine::EngineError;
 
+/// Session-scoped provider-token point at which another **soft** context fold
+/// becomes worth trying. Shared across turns so a soft fold that could not
+/// bring the provider-measured request below the quality boundary is not
+/// re-attempted every turn. The hard capacity ignores this gate.
+pub type SharedSoftFoldRetry = Arc<std::sync::Mutex<Option<u64>>>;
+
 /// What kind of turn the executor will drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnProfile {
@@ -109,6 +115,9 @@ pub struct ExecutorFactory {
     /// Session-scoped provider usage anchor shared across turns (`None` for
     /// library/eval callers).
     pub context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
+    /// Session-scoped soft-fold retry point shared by the entry path and the
+    /// drive (`None` for library/eval callers).
+    pub soft_fold_retry_at: Option<SharedSoftFoldRetry>,
     /// Host-supplied release of one Agent's browser/profile scope when a
     /// delegated child finishes. `None` for hosts without a browser.
     pub browser_scope_cleanup: Option<crate::executor::ScopeCleanup>,
@@ -204,6 +213,9 @@ impl ExecutorFactory {
         .with_step_limits(profile_step_limits(&profile));
         if let Some(anchor) = &self.context_usage_anchor {
             executor = executor.with_context_usage_anchor(anchor.clone());
+        }
+        if let Some(retry) = &self.soft_fold_retry_at {
+            executor = executor.with_soft_fold_retry(retry.clone());
         }
 
         executor = if profile_enables_goal_mode(&profile) {

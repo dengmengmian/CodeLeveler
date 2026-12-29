@@ -368,6 +368,40 @@ impl RawTranscript {
         keep_recent_tokens: u64,
         measure: &(dyn Fn(&[leveler_model::Message]) -> u64 + Send + Sync),
     ) -> Result<SessionContext, EngineError> {
+        self.assemble_measured_gated(
+            log,
+            summarizer,
+            active_objective,
+            quality_threshold,
+            hard_capacity,
+            keep_recent,
+            keep_recent_tokens,
+            measure,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::assemble_measured`] with the session's soft-fold retry point.
+    ///
+    /// `soft_fold_retry_at` is a provider-token size: a **soft** fold on top
+    /// of an existing compacted snapshot is not attempted while the current
+    /// base is below it. That prevents re-briefing the same context every turn
+    /// when the previous fold could not bring the provider-measured request
+    /// below the quality boundary. The hard capacity ignores the retry point.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn assemble_measured_gated(
+        self,
+        log: &EventLog<'_>,
+        summarizer: Option<&dyn ContextSummarizer>,
+        active_objective: Option<&str>,
+        quality_threshold: u64,
+        hard_capacity: Option<u64>,
+        keep_recent: usize,
+        keep_recent_tokens: u64,
+        measure: &(dyn Fn(&[leveler_model::Message]) -> u64 + Send + Sync),
+        soft_fold_retry_at: Option<u64>,
+    ) -> Result<SessionContext, EngineError> {
         // The watermark is an ABSOLUTE transcript ordinal: a bounded load may
         // start at a non-zero `offset`, and the next load indexes the snapshot
         // watermark against its own rows.
@@ -385,79 +419,46 @@ impl RawTranscript {
             measure,
         ) {
             (base, PriorMerge::Fits { merged }) => (base, merged, false),
-            (base, PriorMerge::Over { base_tokens }) => {
+            (
+                base,
+                PriorMerge::Over {
+                    base_tokens,
+                    merged,
+                },
+            ) => {
                 // ONE classification, shared with the coding drive: the measured
                 // request's pressure decides what a failed briefing costs.
                 let requirement =
                     FoldRequirement::classify(base_tokens, quality_threshold, hard_capacity);
-                fold_requirement = requirement;
                 before_tokens_estimated = base_tokens;
                 messages_before = base.len();
-                let summary = match summarizer {
-                    Some(summarizer) => {
-                        summarizer
-                            .summarize(&base, keep_recent, keep_recent_tokens)
-                            .await?
-                    }
-                    None => None,
-                };
-                match requirement {
-                    FoldRequirement::HardRequired => {
-                        // The briefing may be absent (provider fault, deadline,
-                        // no budget). The request cannot legally be sent
-                        // unfolded, so fold MECHANICALLY, then prove the result
-                        // is sendable BEFORE it is committed.
-                        let mut folded = leveler_context::compaction::compact_with_references(
-                            &base,
-                            keep_recent,
-                            keep_recent_tokens,
-                            summary.as_deref(),
-                            active_objective,
-                            |span| summarizer.map_or_else(String::new, |s| s.references(span)),
-                        );
-                        leveler_context::append_preserved_typed_rows(&mut folded, &base);
-                        if let Some(note) =
-                            leveler_context::incomplete_tool_exchange_note(&base, &folded)
-                        {
-                            folded.push(note);
+                // A soft fold on top of an existing compacted snapshot is
+                // optional. When the provider already measured this context
+                // over the boundary, re-briefing it before the transcript has
+                // grown past the retry point only pays for another summary
+                // that cannot reach low water. Keep the snapshot+tail view;
+                // the hard capacity below still folds when it is mandatory.
+                let deferred = requirement == FoldRequirement::Soft
+                    && merged
+                    && soft_fold_retry_at.is_some_and(|retry_at| base_tokens < retry_at);
+                if deferred {
+                    (base, merged, false)
+                } else {
+                    fold_requirement = requirement;
+                    let summary = match summarizer {
+                        Some(summarizer) => {
+                            summarizer
+                                .summarize(&base, keep_recent, keep_recent_tokens)
+                                .await?
                         }
-                        let mut projected = measure(&folded);
-                        // A retained tool result can keep the fold over
-                        // capacity with nothing left to elide. When that
-                        // result names where its full output was saved, its
-                        // preview is replaceable: reduce the oldest previews
-                        // to their references, exactly as the drive does.
-                        if let Some(capacity) = hard_capacity
-                            && projected > capacity
-                        {
-                            let (shrunk, reduced) = leveler_context::shrink_externalized_results(
-                                &folded,
-                                capacity,
-                                |messages| measure(messages),
-                            );
-                            if reduced > 0 {
-                                projected = measure(&shrunk);
-                                folded = shrunk;
-                            }
-                        }
-                        if let Some(capacity) = hard_capacity
-                            && projected > capacity
-                        {
-                            return Err(EngineError::ContextManagementFailure(format!(
-                                "compaction could not fit the request into the model's hard context \
-                                 capacity: projected {projected} tokens, capacity {capacity}"
-                            )));
-                        }
-                        let changed = folded != base;
-                        (folded, changed, changed)
-                    }
-                    // Soft or None: sending the uncompacted history is still
-                    // legal. A briefing nobody could produce must not cost the
-                    // turn, so keep the original active history.
-                    _ => {
-                        if summarizer.is_some() && summary.is_none() {
-                            (base, false, false)
-                        } else {
+                        None => None,
+                    };
+                    match requirement {
+                        FoldRequirement::HardRequired => {
+                            // The briefing may be absent (provider fault, deadline,
+                            // no budget). The request cannot legally be sent
+                            // unfolded, so fold MECHANICALLY, then prove the result
+                            // is sendable BEFORE it is committed.
                             let mut folded = leveler_context::compaction::compact_with_references(
                                 &base,
                                 keep_recent,
@@ -472,8 +473,65 @@ impl RawTranscript {
                             {
                                 folded.push(note);
                             }
+                            let mut projected = measure(&folded);
+                            // A retained tool result can keep the fold over
+                            // capacity with nothing left to elide. When that
+                            // result names where its full output was saved, its
+                            // preview is replaceable: reduce the oldest previews
+                            // to their references, exactly as the drive does.
+                            if let Some(capacity) = hard_capacity
+                                && projected > capacity
+                            {
+                                let (shrunk, reduced) =
+                                    leveler_context::shrink_externalized_results(
+                                        &folded,
+                                        capacity,
+                                        |messages| measure(messages),
+                                    );
+                                if reduced > 0 {
+                                    projected = measure(&shrunk);
+                                    folded = shrunk;
+                                }
+                            }
+                            if let Some(capacity) = hard_capacity
+                                && projected > capacity
+                            {
+                                return Err(EngineError::ContextManagementFailure(format!(
+                                    "compaction could not fit the request into the model's hard context \
+                                 capacity: projected {projected} tokens, capacity {capacity}"
+                                )));
+                            }
                             let changed = folded != base;
                             (folded, changed, changed)
+                        }
+                        // Soft or None: sending the uncompacted history is still
+                        // legal. A briefing nobody could produce must not cost the
+                        // turn, so keep the original active history.
+                        _ => {
+                            if summarizer.is_some() && summary.is_none() {
+                                (base, false, false)
+                            } else {
+                                let mut folded =
+                                    leveler_context::compaction::compact_with_references(
+                                        &base,
+                                        keep_recent,
+                                        keep_recent_tokens,
+                                        summary.as_deref(),
+                                        active_objective,
+                                        |span| {
+                                            summarizer
+                                                .map_or_else(String::new, |s| s.references(span))
+                                        },
+                                    );
+                                leveler_context::append_preserved_typed_rows(&mut folded, &base);
+                                if let Some(note) =
+                                    leveler_context::incomplete_tool_exchange_note(&base, &folded)
+                                {
+                                    folded.push(note);
+                                }
+                                let changed = folded != base;
+                                (folded, changed, changed)
+                            }
                         }
                     }
                 }

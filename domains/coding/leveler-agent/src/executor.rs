@@ -1818,6 +1818,10 @@ pub struct Executor {
     /// Optional session-scoped provider usage anchor. The app keeps one per
     /// session across turns; library/eval callers get a fresh per-turn handle.
     context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
+    /// Optional session-scoped soft-fold retry point. The entry path and the
+    /// drive share it so a soft fold that could not reach low water is not
+    /// re-briefed every turn; library/eval callers keep a per-turn setting.
+    soft_fold_retry_at: Option<crate::coding::SharedSoftFoldRetry>,
     /// Settlements from a previous window the host proved durable but the
     /// parent may not have acted on (MA-RT-3 C10). Re-delivered once at the
     /// top of a depth-0 run; the pruned outstanding record is the
@@ -1973,6 +1977,7 @@ impl Executor {
             seeded_goal_lineage_inputs: Vec::new(),
             seeded_progress: ProgressLedger::default(),
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             restart_settled_children: Vec::new(),
             resumed_children: Vec::new(),
             seeded_objective: None,
@@ -2018,6 +2023,14 @@ impl Executor {
         anchor: leveler_model::SharedContextUsageAnchor,
     ) -> Self {
         self.context_usage_anchor = Some(anchor);
+        self
+    }
+
+    /// Share the session-scoped soft-fold retry point across turns so a soft
+    /// fold that could not bring the provider-measured request below its
+    /// quality boundary is not attempted again every turn.
+    pub fn with_soft_fold_retry(mut self, retry: crate::coding::SharedSoftFoldRetry) -> Self {
+        self.soft_fold_retry_at = Some(retry);
         self
     }
 
@@ -2662,6 +2675,7 @@ impl Executor {
             }),
             registry,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             // A child executor never grows the external catalog: its scope is
             // the subset its parent handed it.
             discovered: std::sync::RwLock::new(Arc::new(ToolRegistry::default())),

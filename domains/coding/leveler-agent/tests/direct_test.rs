@@ -377,6 +377,7 @@ async fn harness_with_overrides(
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -1859,6 +1860,7 @@ async fn interrupted_direct_task_resumes_from_the_persisted_transcript() {
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -2556,6 +2558,7 @@ async fn unlaunchable_review_leaves_a_persisted_trace() {
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -3900,6 +3903,7 @@ async fn the_step_ceiling_is_per_drive_and_resume_continues_task_spend() {
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -5898,6 +5902,7 @@ async fn a_refused_completion_survives_a_process_restart_and_completes_on_resume
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(

@@ -209,6 +209,7 @@ async fn harness_captured(
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: None,
+            soft_fold_retry_at: None,
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(

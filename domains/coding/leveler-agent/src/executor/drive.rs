@@ -1666,6 +1666,12 @@ impl Executor {
             self.context_usage_anchor
                 .clone()
                 .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
+        // A session-scoped retry point survives across turns; callers without
+        // the shared handle keep the per-drive default (no gate).
+        let soft_fold_retry_at = self
+            .soft_fold_retry_at
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|guard| *guard));
         let preserve_running_epoch = !progress.is_terminal_for_inheritance()
             && (progress.cumulative_commands > 0
                 || progress.cumulative_model_steps > 0
@@ -1793,7 +1799,7 @@ impl Executor {
             last_projected_input_tokens: None,
             last_actual_input_tokens: None,
             last_projected_reasoning_tokens: None,
-            soft_fold_retry_at: None,
+            soft_fold_retry_at,
             last_round_request_id: None,
             pending_switch_applied: None,
             measured_gap_model: None,
@@ -5206,6 +5212,17 @@ struct AdoptedModelState {
 }
 
 impl Drive<'_> {
+    /// Record the soft-fold retry point for this drive and, when the host
+    /// provided the shared handle, for the session's next turn as well.
+    fn persist_soft_fold_retry(&mut self, value: Option<u64>) {
+        self.soft_fold_retry_at = value;
+        if let Some(slot) = &self.executor.soft_fold_retry_at
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = value;
+        }
+    }
+
     fn restore_adopted_model(&mut self, previous: AdoptedModelState) {
         self.model = previous.model;
         self.policy = previous.policy;
@@ -5215,7 +5232,7 @@ impl Drive<'_> {
         if let Ok(mut anchor) = self.context_usage_anchor.lock() {
             *anchor = previous.context_usage_anchor;
         }
-        self.soft_fold_retry_at = previous.soft_fold_retry_at;
+        self.persist_soft_fold_retry(previous.soft_fold_retry_at);
         self.measured_gap_model = previous.measured_gap_model;
         self.pending_switch_applied = previous.pending_switch_applied;
     }
@@ -5335,7 +5352,7 @@ impl Drive<'_> {
             *anchor = None;
         }
         self.measured_gap_model = None;
-        self.soft_fold_retry_at = None;
+        self.persist_soft_fold_retry(None);
 
         let context = self.policy.context_policy;
         let reject_context = |drive: &mut Self, previous: AdoptedModelState, detail: String| {
@@ -5660,7 +5677,7 @@ impl Drive<'_> {
                 .hard_capacity()
                 .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
         };
-        self.soft_fold_retry_at = Some(retry_at);
+        self.persist_soft_fold_retry(Some(retry_at));
         ledger.outcome = CompactionOutcome::SummaryFailedKept;
         ledger.detail = Some(failure.to_string());
         ledger.after_tokens_estimated = context_tokens;
@@ -6233,7 +6250,7 @@ impl Drive<'_> {
                 if candidate.is_none()
                     && let Some(failure) = soft_prefix_failure
                 {
-                    self.soft_fold_retry_at = Some(context_tokens.saturating_add(1));
+                    self.persist_soft_fold_retry(Some(context_tokens.saturating_add(1)));
                     log_compaction_summary_failure(
                         requirement,
                         failure,
@@ -6538,11 +6555,11 @@ impl Drive<'_> {
                     // leaves the request over the soft target: suppressing the
                     // next natural fold would let the live context balloon
                     // and raise total tokens/cost (observed in real A/B).
-                    self.soft_fold_retry_at = Some(
+                    self.persist_soft_fold_retry(Some(
                         context_policy
                             .hard_capacity()
                             .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
-                    );
+                    ));
                 } else if requirement == FoldRequirement::Soft
                     && insufficient_headroom_outcome
                     && candidate_strategy == leveler_model::CompactionStrategy::TypedFullReplace
@@ -6555,9 +6572,11 @@ impl Drive<'_> {
                     // reclaimed amount let the live context climb from the
                     // threshold toward the window, inflating every request and
                     // shrinking the output budget (real-provider failures).
-                    self.soft_fold_retry_at = Some(context_tokens.saturating_add(reclaimed.max(1)));
+                    self.persist_soft_fold_retry(Some(
+                        context_tokens.saturating_add(reclaimed.max(1)),
+                    ));
                 } else {
-                    self.soft_fold_retry_at = None;
+                    self.persist_soft_fold_retry(None);
                 }
                 if let Ok(mut slot) = self.context_usage_anchor.lock() {
                     *slot = None;

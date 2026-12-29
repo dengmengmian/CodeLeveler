@@ -19,11 +19,14 @@ use crate::{EngineBoot, EngineError, EngineEvent, ExecutionKind, TaskOutcome};
 
 /// What the merge found: the merged base fits (and whether a
 /// snapshot was merged into it, i.e. a shorter snapshot is worth persisting),
-/// or it is still over threshold and must be folded.
+/// or it is still over threshold and must be folded. `merged` says whether the
+/// base came from a persisted snapshot (with the post-snapshot tail) rather
+/// than from the raw transcript, so a caller can tell a first fold from
+/// re-briefing a context that was already compacted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PriorMerge {
     Fits { merged: bool },
-    Over { base_tokens: u64 },
+    Over { base_tokens: u64, merged: bool },
 }
 
 /// The merge step of the ONE context-loading entry
@@ -58,6 +61,7 @@ pub(crate) fn merge_prior_messages_measured(
             base,
             PriorMerge::Over {
                 base_tokens: tokens,
+                merged: true,
             },
         );
     }
@@ -70,6 +74,7 @@ pub(crate) fn merge_prior_messages_measured(
         raw,
         PriorMerge::Over {
             base_tokens: raw_tokens,
+            merged: false,
         },
     )
 }

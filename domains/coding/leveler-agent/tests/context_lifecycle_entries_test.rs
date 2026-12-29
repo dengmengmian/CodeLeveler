@@ -279,6 +279,7 @@ async fn harness_with_usage(
             session_brief: None,
             session_reminder: None,
             context_usage_anchor: Some(std::sync::Arc::new(Mutex::new(None))),
+            soft_fold_retry_at: Some(std::sync::Arc::new(Mutex::new(None))),
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -573,6 +574,60 @@ async fn a_folded_chat_never_resurrects_full_history_when_the_anchor_moves() {
         h.runtime.summary_requests(),
         1,
         "one fold serves the rest of the chat; no fold thrash"
+    );
+}
+
+/// F02 follow-up: a fold that leaves the provider-measured request above the
+/// quality boundary must not be re-briefed every turn. The fixed prompt
+/// overhead plus the briefing cannot reach low water; the retry gate waits for
+/// real growth or the hard capacity instead of paying for a summary per turn.
+#[tokio::test]
+async fn a_folded_chat_over_the_boundary_does_not_rebrief_every_turn() {
+    let h = harness_with_usage(
+        (0..6).map(|i| text(&format!("reply {i}"))).collect(),
+        Summary::Produced,
+        // Every request is measured above the 16 000 quality boundary; the
+        // folded view (17 000) is still over it.
+        Some((60_000, 17_000)),
+        16_000,
+    )
+    .await;
+    let s = spec(&h, "chat session");
+    let session = h.engine.create_task(&s).await.unwrap();
+    seed_anchor_pressure_history(&h.db, &session).await;
+
+    for index in 0..6 {
+        h.engine
+            .chat(
+                &session,
+                &s,
+                vec![ContentPart::Text {
+                    text: format!("turn {index}"),
+                }],
+                &mut |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("chat turn {index}: {error}"));
+    }
+
+    let mains = h.runtime.main_requests();
+    assert_eq!(mains.len(), 6, "one main request per chat turn");
+    let has_marker = |request: &ModelRequest| {
+        request.messages.iter().any(|message| {
+            message
+                .text_content()
+                .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
+        })
+    };
+    assert!(has_marker(&mains[1]), "turn 2 folds");
+    for (index, main) in mains.iter().enumerate().skip(2) {
+        assert!(has_marker(main), "turn {index} keeps the compacted view");
+    }
+    assert_eq!(
+        h.runtime.summary_requests(),
+        1,
+        "a fold that cannot reach low water is not re-briefed every turn"
     );
 }
 

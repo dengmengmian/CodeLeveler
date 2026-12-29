@@ -1207,6 +1207,13 @@ pub struct Application {
     context_usage_anchors: std::sync::Mutex<
         std::collections::HashMap<String, (String, leveler_model::SharedContextUsageAnchor)>,
     >,
+    /// Per-session soft-fold retry point, keyed and model-tagged like the
+    /// provider anchor. Every turn builds its own engine, so the retry point
+    /// that keeps a soft fold from being re-briefed every turn must live here.
+    /// A model switch starts a fresh entry; a process restart starts empty.
+    soft_fold_retries: std::sync::Mutex<
+        std::collections::HashMap<String, (String, leveler_agent::coding::SharedSoftFoldRetry)>,
+    >,
     /// File observations recorded by `read`/`write`/`edit`, keyed by session
     /// scope. Every turn builds its own engine but keeps the session's
     /// observations, so a later turn may write a file an earlier turn read.
@@ -1301,6 +1308,32 @@ impl Application {
             return slot.clone();
         }
         let slot: leveler_model::SharedContextUsageAnchor =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        map.insert(scope.to_string(), (model_key, slot.clone()));
+        slot
+    }
+
+    /// The session's soft-fold retry point for `model`. A model switch starts
+    /// a fresh entry for the new route, just like the provider anchor.
+    fn soft_fold_retry_for(
+        &self,
+        scope: Option<&str>,
+        model: &leveler_model::ModelRef,
+    ) -> leveler_agent::coding::SharedSoftFoldRetry {
+        let Some(scope) = scope else {
+            return std::sync::Arc::new(std::sync::Mutex::new(None));
+        };
+        let model_key = model.to_string();
+        let mut map = self
+            .soft_fold_retries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((key, slot)) = map.get(scope)
+            && *key == model_key
+        {
+            return slot.clone();
+        }
+        let slot: leveler_agent::coding::SharedSoftFoldRetry =
             std::sync::Arc::new(std::sync::Mutex::new(None));
         map.insert(scope.to_string(), (model_key, slot.clone()));
         slot
@@ -1726,6 +1759,7 @@ impl Application {
             ),
             default_model_notice: std::sync::Mutex::new(None),
             context_usage_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            soft_fold_retries: std::sync::Mutex::new(std::collections::HashMap::new()),
             file_states: std::sync::Mutex::new(std::collections::HashMap::new()),
             file_state_clock: std::sync::atomic::AtomicU64::new(0),
             startup_recovery: std::sync::Arc::new(startup_recovery::StartupRecovery::new()),
@@ -3604,6 +3638,7 @@ impl Application {
                     self.project_config().agents.independent_review,
                 ),
                 context_usage_anchor: Some(self.context_usage_anchor_for(session_scope, model)),
+                soft_fold_retry_at: Some(self.soft_fold_retry_for(session_scope, model)),
                 browser_scope_cleanup: {
                     let browser = self.browser.clone();
                     Some(Arc::new(move |scope: String| {
