@@ -68,7 +68,10 @@ fn create_driver(host: Option<PathBuf>) -> CuaResult<Arc<CuaDriver>> {
             environment: Vec::new(),
             inherit_stderr: true,
         })
-        .map_err(|error| driver_error("start Computer Use host", error));
+        .map_err(|error| CuaError::Backend {
+            backend: NAME,
+            detail: format!("Leveler Companion is unavailable: {error}"),
+        });
     }
     #[cfg(not(target_os = "macos"))]
     let _ = host;
@@ -344,7 +347,76 @@ fn detail_of(reply: &Reply) -> String {
     }
 }
 
-fn tool_error(tool: &str, reply: &Reply, window: Option<u64>, _pid: Option<u32>) -> CuaError {
+fn accessibility_permission_state(accessibility: bool, all_apps: Option<bool>) -> PermissionState {
+    if all_apps == Some(true) {
+        PermissionState::Granted
+    } else if !accessibility {
+        PermissionState::Denied
+    } else if all_apps == Some(false) {
+        PermissionState::Partial
+    } else {
+        PermissionState::Unknown
+    }
+}
+
+fn accessibility_settings_path() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        platform_macos::permissions::status::accessibility_settings_path()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "System Settings"
+    }
+}
+
+fn ax_api_disabled_in(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("kaxerrorapidisabled")
+        || lower.contains("axerror -25211")
+        || lower.contains("-25211")
+        || lower.contains("not allowed to make accessibility requests")
+}
+
+fn ax_denied_error(pid: Option<u32>, raw: &str) -> CuaError {
+    #[cfg(target_os = "macos")]
+    let target = pid
+        .and_then(platform_macos::permissions::status::bundle_identifier_for_pid)
+        .map(|bundle_id| format!("target app {bundle_id}"))
+        .or_else(|| pid.map(|pid| format!("target app pid {pid}")));
+    #[cfg(not(target_os = "macos"))]
+    let target = pid.map(|pid| format!("target app pid {pid}"));
+    let target = target.unwrap_or_else(|| "the target application".to_owned());
+    let path = accessibility_settings_path();
+    let raw = raw.trim();
+    let suffix = if raw.is_empty() {
+        String::new()
+    } else {
+        format!(" macOS reported: {raw}")
+    };
+    CuaError::PermissionDenied {
+        kind: PermissionKind::Accessibility,
+        detail: format!(
+            "Accessibility is not authorized for {target} (macOS returned kAXErrorAPIDisabled). \
+             This usually means the app is not in the allowed list, the grant was revoked, or \
+             the app asked first and was declined. Add or allow this app in {path} (or allow \
+             Leveler Companion to control all apps).{suffix}"
+        ),
+    }
+}
+
+fn tree_failure_error(app: Option<&str>, pid: u32, detail: String) -> CuaError {
+    if ax_api_disabled_in(&detail) {
+        let labelled = match app.filter(|name| !name.is_empty()) {
+            Some(app) => format!("{app}: {detail}"),
+            None => detail,
+        };
+        return ax_denied_error(Some(pid), &labelled);
+    }
+    CuaError::ElementChanged(detail)
+}
+
+fn tool_error(tool: &str, reply: &Reply, window: Option<u64>, pid: Option<u32>) -> CuaError {
     let code = code_of(reply);
     let code_lower = code.to_ascii_lowercase();
     let message = {
@@ -388,6 +460,9 @@ fn tool_error(tool: &str, reply: &Reply, window: Option<u64>, _pid: Option<u32>)
         }
         "bring_to_front_pid_not_found" => return CuaError::AppNotFound(message),
         _ => {}
+    }
+    if ax_api_disabled_in(&message) {
+        return ax_denied_error(pid, &message);
     }
     if code_lower.contains("permission")
         || lower.contains("permission")
@@ -635,9 +710,10 @@ impl EngineBackend {
         if !self.host_permission("accessibility")? {
             return Err(CuaError::PermissionDenied {
                 kind: PermissionKind::Accessibility,
-                detail: "Accessibility is not granted to the responsible application; \
-                         System Settings → Privacy & Security → Accessibility"
-                    .into(),
+                detail: format!(
+                    "Accessibility is not granted to the responsible application; {}",
+                    accessibility_settings_path()
+                ),
             });
         }
         Ok(())
@@ -666,9 +742,11 @@ impl EngineBackend {
                 .as_bool()
                 .unwrap_or(false));
         }
+        let status = platform_macos::permissions::status::fresh_current_status()
+            .unwrap_or_else(platform_macos::permissions::status::current_status);
         Ok(match permission {
-            "accessibility" => platform_macos::permissions::status::accessibility_granted(),
-            "screen_recording" => platform_macos::permissions::status::screen_recording_granted(),
+            "accessibility" => status.accessibility,
+            "screen_recording" => status.screen_recording,
             _ => false,
         })
     }
@@ -945,6 +1023,10 @@ impl Backend for EngineBackend {
                 .get("screen_recording")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let accessibility_all_apps = reply
+                .structured
+                .get("accessibility_all_apps")
+                .and_then(Value::as_bool);
             let interactive = match self.require_interactive() {
                 Ok(()) => true,
                 Err(CuaError::NoInteractiveSession(reason)) => {
@@ -963,10 +1045,21 @@ impl Backend for EngineBackend {
             } else {
                 "the responsible application"
             };
-            if !accessibility {
-                notes.push(
-                    format!("Accessibility is not granted; grant it to {owner} in System Settings → Privacy & Security → Accessibility"),
-                );
+            let accessibility_state =
+                accessibility_permission_state(accessibility, accessibility_all_apps);
+            let path = accessibility_settings_path();
+            if accessibility_state == PermissionState::Denied {
+                notes.push(format!(
+                    "Accessibility is not granted; grant it to {owner} in {path}"
+                ));
+            } else if accessibility_state == PermissionState::Partial {
+                notes.push(format!(
+                    "Accessibility is granted only for specific apps; {owner} cannot control other apps until you add them in {path} or allow it to control all apps"
+                ));
+            } else if accessibility_state == PermissionState::Unknown {
+                notes.push(format!(
+                    "Accessibility is granted, but macOS did not report whether it covers all apps; each operation is decided by the target app ({path})"
+                ));
             }
             if !screen_recording {
                 notes.push(
@@ -977,11 +1070,7 @@ impl Backend for EngineBackend {
                 platform: "macos".into(),
                 supported: true,
                 interactive_session: interactive,
-                accessibility: if accessibility {
-                    PermissionState::Granted
-                } else {
-                    PermissionState::Denied
-                },
+                accessibility: accessibility_state,
                 screen_recording: if screen_recording {
                     PermissionState::Granted
                 } else {
@@ -1110,6 +1199,12 @@ impl Backend for EngineBackend {
                 detail: "invalid or unstable verification response".into(),
             });
         }
+        if result["status"] == "unknown" {
+            let evidence = format!("{} {}", reply.text, result);
+            if ax_api_disabled_in(&evidence) {
+                return Err(ax_denied_error(Some(pid), &reply.text));
+            }
+        }
         // Report the predicate outcomes without echoing unrelated UI content.
         if let Some(predicates) = result["predicates"].as_array_mut() {
             for predicate in predicates {
@@ -1163,7 +1258,7 @@ impl Backend for EngineBackend {
                         text.to_owned()
                     }
                 });
-            CuaError::ElementChanged(detail)
+            tree_failure_error(Some(&current.app), current.pid, detail)
         })?;
         let truncated = reply
             .structured
@@ -1483,7 +1578,8 @@ impl EngineBackend {
         {
             return Err(CuaError::PermissionDenied {
                 kind: PermissionKind::ScreenRecording,
-                detail: "screen recording approval is required for the responsible application"
+                detail: "Screen Recording is not granted to the responsible application; \
+                         System Settings → Privacy & Security → Screen & System Audio Recording"
                     .into(),
             });
         }
@@ -2422,6 +2518,98 @@ mod result_mapping_tests {
             tool_error("click", &locked, Some(7), Some(9)),
             CuaError::NoInteractiveSession(_)
         ));
+    }
+
+    #[test]
+    fn ax_api_disabled_reply_is_a_target_permission_denial() {
+        for (structured, text) in [
+            (
+                json!({"code": "ax_action_failed"}),
+                "AX action failed: kAXErrorAPIDisabled",
+            ),
+            (
+                json!({"code": "ax_action_failed"}),
+                "AXPress refused with AXError -25211 (kAXErrorAPIDisabled)",
+            ),
+        ] {
+            let refused = reply(structured, text, true);
+            let error = tool_error("click", &refused, Some(7), Some(9));
+            assert!(
+                matches!(
+                    &error,
+                    CuaError::PermissionDenied {
+                        kind: PermissionKind::Accessibility,
+                        ..
+                    }
+                ),
+                "AXErrorAPIDisabled must be a permission denial, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn partial_accessibility_is_never_reported_as_full() {
+        assert_eq!(
+            accessibility_permission_state(true, Some(true)),
+            PermissionState::Granted
+        );
+        assert_eq!(
+            accessibility_permission_state(true, Some(false)),
+            PermissionState::Partial
+        );
+        assert_eq!(
+            accessibility_permission_state(false, Some(false)),
+            PermissionState::Denied
+        );
+        assert_eq!(
+            accessibility_permission_state(true, None),
+            PermissionState::Unknown
+        );
+        // The all-apps answer is the authority when the general boolean was
+        // cached from an earlier negative probe.
+        assert_eq!(
+            accessibility_permission_state(false, Some(true)),
+            PermissionState::Granted
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_companion_host_is_named_in_the_error() {
+        let error = create_driver(Some(PathBuf::from(
+            "/definitely/missing/Leveler Companion.app",
+        )))
+        .err()
+        .expect("an absent host cannot start");
+        assert!(
+            error
+                .to_string()
+                .contains("Leveler Companion is unavailable"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn degraded_ax_tree_with_api_disabled_is_a_permission_denial() {
+        let error = tree_failure_error(
+            Some("Calculator"),
+            12345,
+            "ax_window_unresolved: window_id 7 exists, reading AXWindows failed with AXError \
+             -25211 (kAXErrorAPIDisabled)"
+                .into(),
+        );
+        match error {
+            CuaError::PermissionDenied {
+                kind: PermissionKind::Accessibility,
+                detail,
+            } => assert!(
+                detail.contains("kAXErrorAPIDisabled")
+                    && (detail.contains("System & App Protection Override")
+                        || detail.contains("Accessibility")),
+                "{detail}"
+            ),
+            other => panic!("expected permission denial, got: {other}"),
+        }
     }
 }
 

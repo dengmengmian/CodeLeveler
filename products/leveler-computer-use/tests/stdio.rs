@@ -332,6 +332,52 @@ fn bundled_desktop_host_owns_its_permission_checks() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn permission_report_exposes_scope_fields_and_target_queries() {
+    let exe = env!("CARGO_BIN_EXE_leveler-computer-use");
+    let report = |args: &[&str]| -> std::process::Output {
+        Command::new(exe)
+            .args(["call", "check_permissions"])
+            .arg(args.first().copied().unwrap_or("{}"))
+            .arg("--raw")
+            .output()
+            .unwrap()
+    };
+    let out = report(&[r#"{"prompt":false}"#]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let sc = &value["structuredContent"];
+    assert!(sc.get("accessibility_all_apps").is_some(), "{sc}");
+    assert!(
+        matches!(
+            sc["accessibility_scope"].as_str(),
+            Some("none" | "some_apps" | "all_apps" | "unknown")
+        ),
+        "{sc}"
+    );
+    assert!(sc["accessibility_fine_grained"].is_boolean(), "{sc}");
+
+    let out = report(&[r#"{"prompt":false,"target_bundle_id":"com.apple.finder"}"#]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let sc = &value["structuredContent"];
+    assert_eq!(sc["target_bundle_id"], "com.apple.finder");
+    assert!(sc["target_accessibility"].is_boolean(), "{sc}");
+
+    // Malformed target identifiers are refused at the tool boundary.
+    let out = report(&[r#"{"prompt":false,"target_bundle_id":"../bad"}"#]);
+    assert!(!out.status.success(), "malformed target must fail closed");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn permission_guide_localizes_both_steps_and_completion() {
     use platform_macos::permissions::guide::{GuideStep, for_app};
     for (step, title) in [

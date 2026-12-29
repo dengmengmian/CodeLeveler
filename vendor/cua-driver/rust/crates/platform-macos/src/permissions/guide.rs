@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::permissions::gate::MissingPermission;
-use crate::permissions::status::PermissionsStatus;
+use crate::permissions::status::{AccessibilityScope, PermissionsStatus};
 
 /// The step the guide shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl GuideStep {
                 counter: "第 2 步，共 2 步",
                 title: "允许 Cua Driver 查看屏幕",
                 why: "开启屏幕录制后，智能体就能通过截图查看操作结果。",
-                how: "在“系统设置”的“屏幕与系统音频录制”列表中，打开 Cua Driver 旁的开关。",
+                how: "在“系统设置”的“录屏与系统录音”列表中，打开 Cua Driver 旁的开关。",
                 note:
                     "如果 macOS 提示重新打开 Cua Driver，请点“退出并重新打开”。本窗口会自动恢复。",
             },
@@ -74,6 +74,70 @@ impl GuideStep {
                 counter: "",
                 title: "设置完成，Cua Driver 已可操作这台 Mac。",
                 why: "现在可以关闭“系统设置”了。",
+                how: "",
+                note: "",
+            },
+        }
+    }
+
+    pub fn localized_for_version(self, chinese: bool, product_version: Option<&str>) -> StepCopy {
+        if uses_protection_override(product_version) {
+            self.protection_override_copy(chinese)
+        } else {
+            self.localized(chinese)
+        }
+    }
+
+    pub fn copy_for_version(self, product_version: Option<&str>) -> StepCopy {
+        self.localized_for_version(false, product_version)
+    }
+
+    pub(crate) fn protection_override_copy(self, chinese: bool) -> StepCopy {
+        if chinese {
+            return match self {
+                Self::Accessibility => StepCopy {
+                    counter: "第 1 步，共 2 步",
+                    title: "让 Cua Driver 控制你的 App",
+                    why: "macOS 27.3 使用“系统与App保护覆盖”管理控制其他 App 的权限。你可以只允许需要控制的 App，或让 Cua Driver 控制所有 App。",
+                    how: "在“系统设置”的“隐私与安全”→“系统与App保护覆盖”中，点 + 选择 Cua Driver，然后选择指定 App 或“绕过系统保护”。",
+                    note: "建议选择“指定 App”，只允许 Cua Driver 控制你选中的 App；只有需要控制所有 App 时才选择“绕过系统保护”。每个 App 可选择“先询问”或“随时”。若列表已有 Cua Driver 但本窗口仍等待，请用 − 移除后再用 + 重新添加。",
+                },
+                Self::ScreenRecording => StepCopy {
+                    counter: "第 2 步，共 2 步",
+                    title: "允许 Cua Driver 查看屏幕",
+                    why: "开启屏幕录制后，智能体就能通过截图查看操作结果。",
+                    how: "在“系统设置”的“隐私与安全”→“录屏与系统录音”列表中，点 + 添加 Cua Driver，然后打开 Cua Driver 旁的开关。",
+                    note: "如果 macOS 提示重新打开 Cua Driver，请点“退出并重新打开”。本窗口会自动恢复。",
+                },
+                Self::Done => StepCopy {
+                    counter: "",
+                    title: "设置完成，Cua Driver 已可操作这台 Mac。",
+                    why: "现在可以关闭“系统设置”了。",
+                    how: "",
+                    note: "",
+                },
+            };
+        }
+        match self {
+            Self::Accessibility => StepCopy {
+                counter: "Step 1 of 2",
+                title: "Let Cua Driver control your apps",
+                why: "macOS 27.3 uses System & App Protection Override for apps that control other apps. You can allow only the apps you choose, or let Cua Driver control all apps.",
+                how: "In System Settings → Privacy & Security → System & App Protection Override, click + and choose Cua Driver, then choose specific apps or Bypass System Protections.",
+                note: "Specific apps (recommended) limits Cua Driver to the apps you select. Choose Bypass System Protections only if it must control every app. For each app, Ask First asks before control and At Any Time allows it. If Cua Driver is listed but this window keeps waiting, remove it with − and add it again with +.",
+            },
+            Self::ScreenRecording => StepCopy {
+                counter: "Step 2 of 2",
+                title: "Let Cua Driver see your screen",
+                why: "This lets Cua Driver take screenshots, so an agent can see what it is doing.",
+                how: "In System Settings → Privacy & Security → Screen & System Audio Recording, click + if needed and turn on the switch next to Cua Driver.",
+                note: "If macOS asks to quit and reopen Cua Driver, click Quit & Reopen. \
+                       This window comes back to finish.",
+            },
+            Self::Done => StepCopy {
+                counter: "",
+                title: DONE_TITLE,
+                why: "You can close System Settings.",
                 how: "",
                 note: "",
             },
@@ -136,6 +200,31 @@ pub fn for_app(text: &str, app: &str) -> String {
     text.replace(APP_NAME, app)
 }
 
+/// Finished-step wording that does not claim full-Mac control when
+/// Accessibility was granted only for specific applications (macOS 27.3+).
+pub fn done_copy_for_scope(scope: AccessibilityScope, chinese: bool) -> StepCopy {
+    if scope == AccessibilityScope::SomeApps {
+        return if chinese {
+            StepCopy {
+                counter: "",
+                title: "设置完成，Cua Driver 现在只能控制你允许的 App。",
+                why: "现在可以关闭“系统设置”了。以后可在“系统与App保护覆盖”中添加更多 App。",
+                how: "",
+                note: "",
+            }
+        } else {
+            StepCopy {
+                counter: "",
+                title: "All set. Cua Driver can now control the apps you allowed.",
+                why: "You can close System Settings. Add more apps later in System & App Protection Override.",
+                how: "",
+                note: "",
+            }
+        };
+    }
+    GuideStep::Done.localized(chinese)
+}
+
 /// Whether System Settings' privacy lists take an app dragged in. From
 /// macOS 27 they refuse a drop and only the + button adds an app, so the
 /// drag tile shows only before 27. An unknown version gets no tile.
@@ -146,6 +235,29 @@ pub fn lists_accept_drops(macos_major: Option<u32>) -> bool {
 /// The macOS major version from a product version such as "26.6.2".
 pub fn macos_major(product_version: &str) -> Option<u32> {
     product_version.split('.').next()?.parse().ok()
+}
+
+/// The macOS `(major, minor)` version from a product version such as
+/// "27.3.1". Used only to choose System Settings wording; permission state
+/// always comes from the live probes.
+pub fn macos_version(product_version: &str) -> Option<(u32, u32)> {
+    let mut parts = product_version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// macOS 27.3 split Device Control into System & App Protection Override and
+/// a separate Accessibility list for assistive technologies.
+pub fn uses_protection_override(product_version: Option<&str>) -> bool {
+    product_version
+        .and_then(macos_version)
+        .is_some_and(|(major, minor)| (major, minor) >= (27, 3))
+}
+
+/// Copy for the System Settings UI the running macOS actually shows.
+pub fn protection_override_ui() -> bool {
+    uses_protection_override(crate::permissions::status::macos_product_version().as_deref())
 }
 
 /// The line under Open System Settings: the + route with the app's exact
@@ -529,6 +641,7 @@ mod tests {
         PermissionsStatus {
             accessibility,
             screen_recording,
+            accessibility_all_apps: Some(accessibility),
         }
     }
 
@@ -827,5 +940,65 @@ mod tests {
             vec!["serve".to_owned()]
         );
         assert_eq!(replayable_serve_args(&[]), vec!["serve".to_owned()]);
+    }
+    #[test]
+    fn macos_27_3_uses_protection_override_copy() {
+        assert!(!uses_protection_override(Some("26.6.2")));
+        assert!(!uses_protection_override(Some("27.2.1")));
+        assert!(uses_protection_override(Some("27.3")));
+        assert!(uses_protection_override(Some("27.3.1")));
+        assert!(uses_protection_override(Some("28.0")));
+        assert!(!uses_protection_override(None));
+
+        let accessibility = GuideStep::Accessibility.copy_for_version(Some("27.3.1"));
+        assert!(accessibility
+            .how
+            .contains("System & App Protection Override"));
+        assert!(accessibility.how.contains("click +"));
+        assert!(accessibility.note.contains("Specific apps"));
+        assert!(accessibility.note.contains("Ask First"));
+        assert!(accessibility.note.contains("Bypass System Protections"));
+        assert!(!accessibility.how.contains("turn on the switch"));
+
+        let recording = GuideStep::ScreenRecording.copy_for_version(Some("27.3.1"));
+        assert!(recording.how.contains("Screen & System Audio Recording"));
+        assert!(recording.how.contains("turn on the switch"));
+
+        let chinese = GuideStep::Accessibility.localized_for_version(true, Some("27.3.1"));
+        assert!(chinese.how.contains("系统与App保护覆盖"));
+        assert!(chinese.how.contains("指定 App"));
+        assert!(chinese.note.contains("绕过系统保护"));
+
+        // Older macOS keeps its existing effective copy.
+        assert_eq!(
+            GuideStep::Accessibility.copy_for_version(Some("26.6.2")),
+            GuideStep::Accessibility.copy()
+        );
+    }
+
+    #[test]
+    fn partial_accessibility_done_copy_does_not_claim_full_control() {
+        let full = done_copy_for_scope(AccessibilityScope::AllApps, false);
+        assert_eq!(full.title, DONE_TITLE);
+        let partial = done_copy_for_scope(AccessibilityScope::SomeApps, false);
+        assert_ne!(partial.title, DONE_TITLE);
+        assert!(partial.title.contains("the apps you allowed"));
+        assert_eq!(
+            for_app(partial.title, "Host App"),
+            "All set. Host App can now control the apps you allowed."
+        );
+        let partial_zh = done_copy_for_scope(AccessibilityScope::SomeApps, true);
+        assert!(partial_zh.title.contains("只能控制你允许的 App"));
+    }
+
+    #[test]
+    fn every_modern_copy_names_are_replaced_by_the_host_app() {
+        for step in [GuideStep::Accessibility, GuideStep::ScreenRecording] {
+            let copy = step.copy_for_version(Some("27.3.1"));
+            for text in [copy.title, copy.why, copy.how, copy.note] {
+                let named = for_app(text, "Host App");
+                assert!(!named.contains(APP_NAME), "{named:?}");
+            }
+        }
     }
 }

@@ -187,9 +187,9 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 先用 `computer_observe` 获取窗口 ID，再用 `computer_verify` 检查窗口或控件状态。例如，若窗口 ID 为 42，传入 `{"window":42,"expect":[{"window":{"exists":true}}]}`。也可在窗口操作的 `computer_act` 参数中加入 `"verify":{"expect":[{"window":{"exists":false}}]}`，检查操作后原窗口是否已关闭。只有 `satisfied` 表示预期已确认。`unsatisfied` 表示预期未满足，`unknown` 表示证据不足。验证结果与动作执行结果分开返回，验证失败不会自动重做动作。
 
-面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe`、`computer_act` 和 `computer_verify`。桌面操作在 macOS 需要辅助功能与屏幕录制权限（Windows 使用 UI Automation），权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
+面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe`、`computer_act` 和 `computer_verify`。桌面操作在 macOS 需要 App 控制与屏幕录制权限（Windows 使用 UI Automation）；macOS 27.3 及以上的 App 控制可能仅覆盖指定 App，可用性状态会如实报告部分授权。权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
 
-macOS 的 Leveler Companion.app 集成桌面操作、通知提醒和邮件自动化。含 Companion 的安装包会自动部署它。安装脚本放在 `~/Applications`，Homebrew 放在该版本的 `libexec`，桌面版放在应用包内。会话工具和 `leveler computer-use` 优先使用随包的 Companion，也能发现用户或系统的“应用程序”目录中的安装。普通对话和 `leveler computer-use availability` 不会弹窗。首次实际操作桌面时若缺少辅助功能或屏幕录制权限，会按系统首选语言显示中文或英文引导。请在系统设置里给 Leveler Companion 开启这两项权限。使用同一份 Companion 的客户端共用授权。也可运行 `leveler computer-use setup` 主动检查。通知和邮件授权按需申请。
+macOS 的 Leveler Companion.app 集成桌面操作、通知提醒和邮件自动化。含 Companion 的安装包会自动部署它。安装脚本放在 `~/Applications`，Homebrew 放在该版本的 `libexec`，桌面版放在应用包内。会话工具和 `leveler computer-use` 优先使用随包的 Companion，也能发现用户或系统的“应用程序”目录中的安装。普通对话和 `leveler computer-use availability` 不会弹窗。首次实际操作桌面时若缺少 App 控制或屏幕录制权限，会按系统首选语言显示中文或英文引导。macOS 27.3 及以上在“系统设置”→“隐私与安全”→“系统与App保护覆盖”里点 + 选择 Leveler Companion，可按需只允许指定 App，或选择“绕过系统保护”允许控制所有 App；屏幕录制仍在“录屏与系统录音”中开启。旧版 macOS 继续使用“辅助功能”。使用同一份 Companion 的客户端共用授权。也可运行 `leveler computer-use setup` 主动检查。通知和邮件授权按需申请。
 
 macOS 普通「替我审批」聊天中，内置桌面工具按系统授权执行，CodeLeveler 不逐次弹窗。会话的显式审批规则、Plan 和只读限制仍然生效，启用 `--deny-network` 时沿用原有桌面审批规则。
 

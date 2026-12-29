@@ -51,7 +51,9 @@ impl DriverActivityObserver for DesktopGuidance {
             || {
                 !session::has_graphic_access()
                     || session::screen_locked()
-                    || status::current_status().all_granted()
+                    || status::fresh_current_status()
+                        .unwrap_or_else(status::current_status)
+                        .all_granted()
             },
             || {
                 if let Err(error) = launch_guide() {
@@ -63,9 +65,12 @@ impl DriverActivityObserver for DesktopGuidance {
 }
 
 pub(crate) fn recording_rejected() {
+    let recording = status::fresh_current_status()
+        .map(|status| status.screen_recording)
+        .unwrap_or_else(status::screen_recording_granted);
     if session::has_graphic_access()
         && !session::screen_locked()
-        && !status::screen_recording_granted()
+        && !recording
         && let Err(error) = launch_guide()
     {
         eprintln!("Could not start Leveler Companion permission setup: {error}");

@@ -133,6 +133,9 @@ pub struct Screenshot {
 #[serde(rename_all = "snake_case")]
 pub enum PermissionState {
     Granted,
+    /// Accessibility is granted for specific applications only (macOS 27.3
+    /// System & App Protection Override with per-app access). Not full control.
+    Partial,
     Denied,
     Unsupported,
     Unknown,
