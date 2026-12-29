@@ -1207,6 +1207,20 @@ async fn restart_recovery_resumes_persisted_external_plan_without_model_call() {
     harness.app.recover_memory_captures(&harness.model).await;
     harness.wait_for_proposals(1).await;
     harness.wait_for_dream(&harness.session).await;
+    // Recovery also starts the Vault watcher. Its initial full scan holds
+    // the same Space lease as commit, independently of Dream completion.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let status = harness.app.mindspace_watcher_json();
+        if status["full_scans"].as_u64().is_some_and(|count| count > 0) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "startup reconcile never finished: {status}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let bodies_after = harness.server.request_bodies().await.len();
     assert_eq!(
         bodies_before, bodies_after,

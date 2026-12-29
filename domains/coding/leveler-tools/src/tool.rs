@@ -179,6 +179,12 @@ fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
 /// MCP/skill allowlists); it can never widen one.
 #[async_trait]
 pub trait ToolAdmissionGate: Send + Sync {
+    /// Recheck a shared execution budget before a physical model attempt.
+    /// False means the owner has stopped the run. Errors fail closed.
+    async fn model_attempt_allowed(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+
     /// Revalidate asynchronous authorities after any approval wait and
     /// immediately before releasing the authorized invocation.
     async fn before_execution(&self) -> Result<(), String> {
@@ -252,6 +258,7 @@ pub struct ToolPolicy {
     /// broad-read contract; a set scope is OS-enforced and never lifted by an
     /// approval.
     read_confinement: Option<leveler_execution::ReadScope>,
+    pub(crate) command_protected_roots: Vec<std::path::PathBuf>,
     /// Explicit tool allowlist for a bounded execution. `None` = unrestricted.
     allowed_tools: Option<Arc<Vec<String>>>,
     /// Explicit MCP server allowlist. `None` = unrestricted; `Some(empty)` = no MCP.
@@ -427,6 +434,13 @@ impl ToolPolicy {
         self.admission_gate
             .as_ref()
             .and_then(|gate| gate.check(name, arguments).err())
+    }
+
+    pub async fn model_attempt_allowed(&self) -> Result<bool, String> {
+        match &self.admission_gate {
+            Some(gate) => gate.model_attempt_allowed().await,
+            None => Ok(true),
+        }
     }
 
     /// Recheck live external grants at the final admission boundary.
@@ -761,6 +775,7 @@ impl ToolContext {
                 resolved: None,
                 hard_write_root: None,
                 read_confinement: None,
+                command_protected_roots: Vec::new(),
                 allowed_tools: None,
                 allowed_mcp_servers: None,
                 allowed_skills: None,
@@ -1209,6 +1224,13 @@ impl ToolContext {
     /// Install a host-fixed command read horizon.
     pub fn with_read_confinement(mut self, scope: leveler_execution::ReadScope) -> Self {
         self.policy.read_confinement = Some(scope);
+        self
+    }
+
+    /// Restrict confined processes to paths that do not need a host-mediated
+    /// access decision. File tools continue to consult the resource policy.
+    pub fn with_command_protected_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.policy.command_protected_roots = roots;
         self
     }
 

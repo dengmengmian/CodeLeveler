@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(feature = "test-crash-barrier")]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -158,6 +159,7 @@ fn text_response(content: &str) -> MockResponse {
     MockResponse::sse(&[&frame])
 }
 
+#[cfg(feature = "test-crash-barrier")]
 fn gated_plain_response(content: &str, release: Arc<tokio::sync::Notify>) -> MockResponse {
     let opening = serde_json::json!({"choices": [{"delta": {"content": "working"}}]}).to_string();
     let closing =
@@ -190,6 +192,7 @@ fn create_bot(env: &Env, name: &str) -> String {
     view["id"].as_str().expect("bot id").to_owned()
 }
 
+#[cfg(feature = "test-crash-barrier")]
 fn automation_run(env: &Env, bot: &str, run_id: &str) -> Option<serde_json::Value> {
     let output = run_cli(env, &["bot", "automation", "run", bot, run_id, "--json"]);
     if !output.status.success() {
@@ -198,6 +201,7 @@ fn automation_run(env: &Env, bot: &str, run_id: &str) -> Option<serde_json::Valu
     serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()
 }
 
+#[cfg(feature = "test-crash-barrier")]
 fn wait_run_terminal(env: &Env, bot: &str, run_id: &str, timeout: Duration) -> serde_json::Value {
     let deadline = Instant::now() + timeout;
     loop {

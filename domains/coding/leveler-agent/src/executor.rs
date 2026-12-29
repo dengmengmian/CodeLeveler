@@ -3598,6 +3598,14 @@ impl Executor {
         .map_err(|error| AgentError::Persistence(error.to_string()))
     }
 
+    pub(crate) async fn check_host_budget(context: &ToolContext) -> Result<(), AgentError> {
+        match context.policy.model_attempt_allowed().await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(AgentError::Cancelled),
+            Err(error) => Err(AgentError::InvalidBudget(error)),
+        }
+    }
+
     /// Check settled invocation facts and take an in-flight hold immediately
     /// before each physical send, including retries.
     ///

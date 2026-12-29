@@ -1,7 +1,7 @@
 /* global document */
 // Desktop Bots page. Projection over the trusted-local `ManageBots` command;
 // no Bot business state is stored here beyond view selection and form drafts.
-import { iconNode, toast, confirmDialog, trapTab } from './ui.mjs';
+import { iconNode, toast, trapTab } from './ui.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
@@ -70,7 +70,7 @@ const uncertain = new Map();
 let fingerprint = '';
 
 const ui = (zh, en) => stateLabel(zh, en);
-const { badge, fmtTime, permLabel } = botDisplay(ui);
+const { badge, fmtTime, permLabel, confirm: confirmDialog } = botDisplay(ui);
 const runtimeLabel = value => ({
   idle: ui('空闲', 'Idle'), running: ui('执行中', 'Running'), needs_user: ui('需要你', 'Needs you'),
 }[value] || ui('状态未知', 'Unknown'));

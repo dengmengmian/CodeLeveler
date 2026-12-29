@@ -230,6 +230,16 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
     await page.locator('[data-bot-act="view"][data-view="automations"]').click();
     await act('edit-rule').waitFor();
     await frames('16-automation');
+    await act('rule-toggle').click();
+    await act('rule-grant').click();
+    await page.locator('dialog.confirm-modal').waitFor();
+    await screenshot(lang + '-grant');
+    assert.deepEqual(await page.locator('dialog.confirm-modal button').allInnerTexts(),
+      lang === 'en' ? ['Cancel', 'Grant explicitly'] : ['取消', '明确授权']);
+    await page.locator('dialog.confirm-modal .button.secondary').click();
+    assert.equal((await rules())[0].enabled, false);
+    await act('rule-toggle').click();
+    await page.locator('.bot-toggle.on').waitFor();
     if (lang === 'en') {
       await act('rule-delete').click();
       await page.locator('dialog.confirm-modal .button.danger').click();

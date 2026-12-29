@@ -1002,8 +1002,8 @@ fn public_capabilities(names: &[String]) -> Vec<String> {
 }
 
 impl BotStore {
-    /// Model tools retain the existing Bot-wide private task surface. A
-    /// group thread, in either direction, is an explicit isolation boundary.
+    /// Model tools can see only their execution target. Group work remains
+    /// isolated to its own conversation even within the same project.
     pub(crate) fn visible_work(
         &self,
         bot: &BotId,
@@ -1017,15 +1017,21 @@ impl BotStore {
                 .conn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT t.id FROM bot_tasks t
                  LEFT JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.source_id=t.execution_session_source AND cm.bot_id=t.bot_id
-                 WHERE t.bot_id=?1 AND ((?2=0 AND cm.session_id IS NULL)
-                    OR (?2=1 AND cm.session_id=?3 AND cm.bot_id=?1
-                       AND cm.source_id=?4))",
-            )?;
+                 WHERE {} AND t.bot_id=?3 AND ((?4=0 AND cm.session_id IS NULL)
+                    OR (?4=1 AND cm.session_id=?5 AND cm.bot_id=?3 AND cm.source_id=?2))",
+                Self::LOCAL_TASK_TARGET
+            ))?;
             stmt.query_map(
-                params![bot.as_str(), grouped, session.as_str(), self.source_id],
+                params![
+                    self.host_workspace,
+                    self.source_id,
+                    bot.as_str(),
+                    grouped,
+                    session.as_str()
+                ],
                 |r| r.get::<_, String>(0).map(BotTaskId::new),
             )?
             .collect::<Result<HashSet<_>, _>>()?

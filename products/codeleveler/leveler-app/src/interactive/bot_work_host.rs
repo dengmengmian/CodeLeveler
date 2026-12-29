@@ -433,6 +433,8 @@ impl InProcessRuntimeClient {
             .strip_prefix("bot:")
             .map(BotId::new)
             .ok_or_else(|| BotError::blocked("missing Bot identity"))?;
+        // A foreign task must not bind this turn or influence group budgets.
+        let visible = store.visible_work(&bot, session, &request)?;
         if let Some((id, conversation_id, _)) = store.conversation_for_session(session)? {
             if self
                 .app
@@ -494,7 +496,6 @@ impl InProcessRuntimeClient {
                 self.group_budget_exhausted(&store, &task, false).await?;
             }
         }
-        let visible = store.visible_work(&bot, session, &request)?;
         if matches!(
             request,
             BotRequest::WorkerCreate { .. }
@@ -5301,6 +5302,32 @@ impl InProcessRuntimeClient {
         self.observe_worker_attempt(store, &worker).await
     }
 
+    // A send may be stopped by the owning run's durable budget intent
+    // before the driver reaches this Worker. Only an owned terminal with
+    // stop=cancelled can turn that intent into a graceful cancellation.
+    fn worker_stop_requested(
+        store: &crate::bot::BotStore,
+        worker: &BotWorkerRecord,
+    ) -> Result<bool, BotError> {
+        if worker.cancel_requested || worker.takeover_by.is_some() {
+            return Ok(worker.cancel_requested);
+        }
+        let Some(run) = store
+            .task(&worker.task_id)?
+            .filter(|task| task.bot_id == worker.bot_id)
+            .and_then(|task| task.origin_run_id)
+        else {
+            return Ok(false);
+        };
+        Ok(store
+            .automation_run(&BotAutomationRunId::new(run))?
+            .is_some_and(|run| {
+                run.bot_id == worker.bot_id
+                    && run.task_id.as_ref() == Some(&worker.task_id)
+                    && run.cancel_requested
+            }))
+    }
+
     async fn observe_worker_attempt(
         &self,
         store: &Arc<crate::bot::BotStore>,
@@ -5402,8 +5429,8 @@ impl InProcessRuntimeClient {
             if owns_terminal {
                 let mut state = map_runtime_status(status);
                 if state == BotWorkerState::Interrupted
-                    && worker.cancel_requested
                     && terminal.stop.as_deref() == Some("cancelled")
+                    && Self::worker_stop_requested(store, worker)?
                 {
                     // A graceful turn cancel requested for this Worker is its
                     // business cancellation; other interruptions stay separate.
@@ -6479,7 +6506,7 @@ impl InProcessRuntimeClient {
             }
             Err(error) => tracing::warn!(%error, "Bot work driver: could not list active Workers"),
         }
-        match store.pending_event_bots(workspace) {
+        match store.pending_event_bots() {
             Ok(bots) => {
                 for bot_id in bots {
                     if let Err(error) = self.deliver_pending_events_for_bot(store, &bot_id).await {

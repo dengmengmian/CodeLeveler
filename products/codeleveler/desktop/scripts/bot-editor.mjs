@@ -76,6 +76,9 @@ auto_dream=false
       assert.equal(result.bots[0].sessions.length, 0);
       committedId = result.bots[0].id;
       await screenshot('open-failure');
+      const notice = await page.locator('.toast[data-tone=error]').last().innerText();
+      assert.match(notice, /访问权限/);
+      assert.doesNotMatch(notice, /os error 13/);
       record('The first project attachment failed after committing a single Bot');
     } finally {
       await chmod(projects, previous);
@@ -114,6 +117,17 @@ auto_dream=false
   await page.getByLabel('Responsibility').waitFor();
   await fixture.resize(1024, 768);
   await screenshot('english');
+  await act('bot-permission').click();
+  assert.deepEqual((await page.getByRole('menuitemradio').allInnerTexts()).sort(), ['Assisted', 'Full', 'Request approval']);
+  await page.getByRole('menuitemradio', { name: 'Full' }).click();
+  await act('save-config').click();
+  await page.locator('dialog.confirm-modal').waitFor();
+  await screenshot('english-full');
+  assert.deepEqual(await page.locator('dialog.confirm-modal button').allInnerTexts(), ['Cancel', 'Confirm Full']);
+  await page.locator('dialog.confirm-modal .button.secondary').click();
+  assert.equal((await query({ type: 'get', bot_ref: bot.id })).bot.config.permission_mode, 'request_approval');
+  await act('bot-permission').click();
+  await page.getByRole('menuitemradio', { name: 'Request approval' }).click();
   await fixture.resize(1440, 900);
   await page.getByRole('button', { name: '中文', exact: true }).click();
   await field('name').fill('Throwaway draft');

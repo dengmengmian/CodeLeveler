@@ -322,6 +322,81 @@ fn definition_hash(
     }))
 }
 
+/// Skill trust covers instructions and references. Unattended execution
+/// additionally binds the runnable assets, without granting them permission.
+/// Both budgets are shared across the active scripts trees in one check.
+fn skill_script_manifest(
+    package: &Path,
+    entries_left: &mut usize,
+    bytes_left: &mut u64,
+) -> Result<std::collections::BTreeMap<String, (u32, String)>, BotError> {
+    use std::io::Read;
+    let invalid = || BotError::blocked("cannot verify automation Skill scripts");
+    let exhausted = || BotError::blocked("automation Skill scripts exceed the inspection limit");
+    let mut files = std::collections::BTreeMap::new();
+    let scripts = package.join("scripts");
+    match std::fs::symlink_metadata(&scripts) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(invalid()),
+    }
+    let workspace = leveler_execution::Workspace::new(&scripts)
+        .map_err(|_| invalid())?
+        .with_read_confinement(true);
+    if workspace.root()
+        != package
+            .canonicalize()
+            .map_err(|_| invalid())?
+            .join("scripts")
+    {
+        return Err(invalid());
+    }
+    let mut pending = vec![workspace.root().to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|_| invalid())? {
+            *entries_left = entries_left.checked_sub(1).ok_or_else(exhausted)?;
+            let path = entry.map_err(|_| invalid())?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|_| invalid())?;
+            if meta.file_type().is_symlink()
+                || workspace.resolve_for_read(&path).map_err(|_| invalid())? != path
+            {
+                return Err(invalid());
+            }
+            if meta.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(invalid());
+            }
+            let name = path
+                .strip_prefix(workspace.root())
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(invalid)?;
+            *bytes_left = bytes_left.checked_sub(meta.len()).ok_or_else(exhausted)?;
+            let file = workspace.open_confined(&path).ok_or_else(invalid)?;
+            let mut body = Vec::new();
+            let count = file
+                .take(meta.len() + 1)
+                .read_to_end(&mut body)
+                .map_err(|_| invalid())?;
+            if count as u64 != meta.len() {
+                return Err(invalid());
+            }
+            #[cfg(unix)]
+            let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111;
+            #[cfg(not(unix))]
+            let executable = 0;
+            files.insert(
+                name.to_owned(),
+                (executable, crate::bot::store::sha256_hex(&body)),
+            );
+        }
+    }
+    Ok(files)
+}
+
 /// Bind unattended work to the definitions and policy for its fixed target.
 /// Only the digest leaves this process. User content and UI preferences are excluded.
 fn authority_digest(
@@ -362,16 +437,48 @@ fn authority_digest(
         execution_policy = json!([
             rules.rules(),
             hooks.effective_commands(),
-            preferences.disabled,
+            &preferences.disabled,
             disabled.filter(|names| !names.is_empty()),
         ]);
         let trust =
             leveler_definition_trust::DefinitionTrustView::load(&roots.leveler_home, Some(root));
+        let mut entries = leveler_definition_trust::MAX_SKILL_PACKAGE_FILES;
+        let mut bytes = leveler_definition_trust::MAX_SKILL_PACKAGE_BYTES as u64;
         for candidate in leveler_definition_trust::discover(&roots) {
-            let digest = candidate
+            let mut digest = candidate
                 .digest
                 .ok_or_else(|| BotError::blocked("cannot verify automation definitions"))?;
             let approved = trust.check(&candidate.identity, &digest).is_trusted();
+            if candidate.identity.kind == leveler_definition_trust::DefinitionKind::Skill {
+                use leveler_definition_trust::DefinitionScope;
+                use leveler_skills::SkillScope;
+                let scope = match candidate.identity.scope {
+                    DefinitionScope::Project => SkillScope::Project,
+                    DefinitionScope::User => SkillScope::User,
+                    DefinitionScope::Builtin => SkillScope::Builtin,
+                };
+                let package = candidate
+                    .primary_path
+                    .parent()
+                    .ok_or_else(|| BotError::blocked("cannot verify automation Skill path"))?;
+                let name = package
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| BotError::blocked("cannot verify automation Skill name"))?;
+                if !preferences.is_disabled(scope, name, project.as_deref()) {
+                    // Match the Skill registry's project containment check.
+                    // A repository cannot direct the manifest walk elsewhere.
+                    if scope == SkillScope::Project
+                        && !dunce::canonicalize(package).is_ok_and(|dir| dir.starts_with(root))
+                    {
+                        return Err(BotError::blocked("cannot verify project Skill location"));
+                    }
+                    let scripts = skill_script_manifest(package, &mut entries, &mut bytes)?;
+                    if !scripts.is_empty() {
+                        digest = command_fingerprint(&json!([digest, scripts]))?;
+                    }
+                }
+            }
             definitions.push((candidate.identity.id, digest, approved));
         }
         for server in &cfg.mcp_servers {
@@ -3268,8 +3375,8 @@ impl InProcessRuntimeClient {
                     worker.state.is_active() && worker.state != BotWorkerState::WaitingUser
                 });
             store.note_run_waiting(&current.id, !executing, &now_text)?;
-            if executing {
-                current = store.automation_run(&current.id)?.unwrap_or(current);
+            current = store.automation_run(&current.id)?.unwrap_or(current);
+            if executing || current.cancel_requested {
                 self.enforce_run_budget(store, &db, &session, &current)
                     .await?;
             }
@@ -4140,20 +4247,91 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
-    /// Enforce the mechanical per-run budget. A reached limit requests
-    /// cancellation exactly once; the real Runtime terminal settles the run
-    /// as `Failed { outcome: budget_exhausted }` only when the cancel actually
-    /// stopped the turn.
-    pub(super) async fn enforce_run_budget(
+    /// The watcher may still be processing a settled sibling request. Recheck
+    /// the same durable facts at send time, including retries and summaries.
+    /// Signal only this admission here. A Worker may still hold its transition
+    /// lock, so only the driver may reconcile or interrupt other executions.
+    pub(crate) async fn automation_attempt_allowed(
+        &self,
+        store: &Arc<BotStore>,
+        bot: &BotId,
+        id: &BotAutomationRunId,
+        caller: &SessionId,
+    ) -> Result<bool, BotError> {
+        let slot = self.active.steering(caller);
+        let stop = || {
+            // A bare AgentError::Cancelled leaves TaskFinished without a stop
+            // reason, which recovery must treat as a possible process loss.
+            if let Some(slot) = &slot {
+                self.active.cancel_for(caller, Some(slot));
+            }
+            Ok(false)
+        };
+        let current = || {
+            store
+                .automation_run(id)?
+                .filter(|r| &r.bot_id == bot)
+                .ok_or_else(|| BotError::blocked("automation run unavailable"))
+        };
+        let run = current()?;
+        if run.cancel_requested || run.state.is_terminal() {
+            return stop();
+        }
+        // A resumed attempt can precede the watcher's next observation.
+        // Close any outstanding human wait before measuring active time.
+        store.note_run_waiting(id, false, &leveler_core::now().to_rfc3339())?;
+        let run = current()?;
+        if run.cancel_requested || run.state.is_terminal() {
+            return stop();
+        }
+        let session = run
+            .session_id
+            .as_ref()
+            .ok_or_else(|| BotError::blocked("automation session unavailable"))?;
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        if let Some((origin, reason)) = self
+            .run_budget_exhaustion(store, &db, session, &run)
+            .await?
+        {
+            self.record_budget_intent(store, &run, origin, &reason)?;
+            return stop();
+        }
+        let latest = current()?;
+        if latest.cancel_requested || latest.state.is_terminal() {
+            return stop();
+        }
+        Ok(true)
+    }
+
+    fn record_budget_intent(
+        &self,
+        store: &BotStore,
+        run: &BotAutomationRunRecord,
+        origin: &str,
+        reason: &str,
+    ) -> Result<(), BotError> {
+        // The Store CAS preserves the first cause even when a user cancels
+        // concurrently. Never wait for the submitter from a send callback.
+        store.request_run_cancel(&run.id, reason, origin)?;
+        hit_worker_crash_barrier(
+            "LEVELER_TEST_AFTER_AUTOMATION_BUDGET_INTENT_BARRIER",
+            b"after_automation_budget_intent",
+        );
+        self.app.bot_work_notify().notify_one();
+        Ok(())
+    }
+
+    async fn run_budget_exhaustion(
         &self,
         store: &Arc<BotStore>,
         db: &leveler_storage::Database,
         session: &SessionId,
         run: &BotAutomationRunRecord,
-    ) -> Result<(), BotError> {
-        if run.cancel_requested {
-            return Ok(());
-        }
+    ) -> Result<Option<(&'static str, String)>, BotError> {
         let now = leveler_core::now();
         // Submission precedes Runtime admission. Setup time is not active
         // execution, and may itself exceed a short run's entire budget.
@@ -4171,9 +4349,7 @@ impl InProcessRuntimeClient {
                     "run budget exceeded: max_duration_secs={} (active {}s)",
                     run.budget.max_duration_secs, active_seconds
                 );
-                self.request_budget_cancel(store, session, run, "budget_duration", &reason)
-                    .await?;
-                return Ok(());
+                return Ok(Some(("budget_duration", reason)));
             }
         }
         let usage = self.run_usage(store, db, session, run).await?;
@@ -4187,8 +4363,7 @@ impl InProcessRuntimeClient {
                 "run budget exceeded: max_model_requests={} (used {requests_used}, unknown {})",
                 run.budget.max_model_requests, usage.unknown_requests
             );
-            self.request_budget_cancel(store, session, run, "budget_requests", &reason)
-                .await?;
+            return Ok(Some(("budget_requests", reason)));
         } else if tokens_used >= run.budget.max_model_tokens {
             let reason = format!(
                 "run budget exceeded: max_model_tokens={} (used {tokens_used} tokens = reported {} + admission estimate {})",
@@ -4196,28 +4371,46 @@ impl InProcessRuntimeClient {
                 usage.input_tokens.saturating_add(usage.output_tokens),
                 usage.estimated_tokens
             );
-            self.request_budget_cancel(store, session, run, "budget_tokens", &reason)
-                .await?;
+            return Ok(Some(("budget_tokens", reason)));
         }
-        Ok(())
+        Ok(None)
     }
 
-    async fn request_budget_cancel(
+    /// Enforce the mechanical per-run budget. A reached limit requests
+    /// cancellation exactly once; the real Runtime terminal settles the run
+    /// as `Failed { outcome: budget_exhausted }` only when the cancel actually
+    /// stopped the turn.
+    pub(super) async fn enforce_run_budget(
         &self,
         store: &Arc<BotStore>,
+        db: &leveler_storage::Database,
         session: &SessionId,
         run: &BotAutomationRunRecord,
-        origin: &str,
-        reason: &str,
     ) -> Result<(), BotError> {
-        {
+        if !run.cancel_requested {
+            let Some((origin, reason)) =
+                self.run_budget_exhaustion(store, db, session, run).await?
+            else {
+                return Ok(());
+            };
             let _guard = self.bot_automation_lock.lock().await;
-            store.request_run_cancel(&run.id, reason, origin)?;
+            self.record_budget_intent(store, run, origin, &reason)?;
         }
-        hit_worker_crash_barrier(
-            "LEVELER_TEST_AFTER_AUTOMATION_BUDGET_INTENT_BARRIER",
-            b"after_automation_budget_intent",
-        );
+        let Some(current) = store.automation_run(&run.id)? else {
+            return Ok(());
+        };
+        if current.state.is_terminal()
+            || !current
+                .cancel_origin
+                .as_deref()
+                .is_some_and(|cause| cause.starts_with("budget_"))
+        {
+            return Ok(());
+        }
+        let reason = current
+            .cancel_reason
+            .as_deref()
+            .unwrap_or("Automation run budget exceeded");
         self.cancel_attributed_workers(store, run, reason, "host")
             .await?;
         self.cancel_pending_inputs(session, "Automation run budget exceeded")
@@ -4670,6 +4863,70 @@ mod tests {
             next_attempt_at: None,
             created_at: "t".into(),
             updated_at: "t".into(),
+        }
+    }
+
+    #[test]
+    fn skill_script_manifest_is_bounded_stable_and_package_relative() {
+        let package = tempfile::tempdir().unwrap();
+        let root = package.path();
+        let scripts = root.join("scripts");
+        let capture = |mut count, mut bytes| skill_script_manifest(root, &mut count, &mut bytes);
+        assert!(capture(0, 0).unwrap().is_empty());
+        std::fs::create_dir_all(scripts.join("sub")).unwrap();
+        std::fs::write(scripts.join("z"), [0xff]).unwrap();
+        std::fs::write(scripts.join("sub/a"), "xy").unwrap();
+        let baseline = capture(3, 3).unwrap();
+        assert_eq!(baseline.len(), 2);
+        assert!(capture(2, 3).is_err());
+        assert!(capture(3, 2).is_err());
+        std::fs::write(root.join("notes.txt"), "unrelated").unwrap();
+        std::fs::rename(scripts.join("z"), scripts.join("b")).unwrap();
+        assert_ne!(capture(3, 3).unwrap(), baseline);
+        std::fs::rename(scripts.join("b"), scripts.join("z")).unwrap();
+        assert_eq!(capture(3, 3).unwrap(), baseline);
+        std::fs::write(scripts.join(".env"), "synthetic").unwrap();
+        assert!(capture(4, 100).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_script_manifest_binds_executable_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let package = tempfile::tempdir().unwrap();
+        let scripts = package.path().join("scripts");
+        std::fs::create_dir(&scripts).unwrap();
+        let file = scripts.join("check");
+        std::fs::write(&file, "echo checked").unwrap();
+        let capture = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            skill_script_manifest(package.path(), &mut 1, &mut 32).unwrap()
+        };
+        assert_ne!(capture(0o644), capture(0o755));
+        assert_eq!(capture(0o755), capture(0o555));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_script_manifest_rejects_links_at_each_boundary() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("example");
+        std::fs::write(&file, "fixture").unwrap();
+        for (nested, target) in [
+            (false, outside.path()),
+            (true, outside.path()),
+            (true, &file),
+        ] {
+            let package = tempfile::tempdir().unwrap();
+            let scripts = package.path().join("scripts");
+            if nested {
+                std::fs::create_dir(&scripts).unwrap();
+                symlink(target, scripts.join("link")).unwrap();
+            } else {
+                symlink(target, &scripts).unwrap();
+            }
+            assert!(skill_script_manifest(package.path(), &mut 10, &mut 100).is_err());
         }
     }
 

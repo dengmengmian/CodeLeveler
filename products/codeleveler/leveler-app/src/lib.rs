@@ -2921,6 +2921,16 @@ impl Application {
         let mindspace_enabled = self.mindspace.enabled();
         let tool_context = if mindspace_enabled {
             if let Some((resource, _)) = mindspace_access {
+                // Commands cannot enforce a per-note ACL. Access to the
+                // managed roots is available through authorized tools only.
+                if bot_context.is_some() {
+                    let [vault, state] = resource.0.scope_roots();
+                    tool_context = tool_context.with_command_protected_roots(vec![
+                        vault,
+                        state,
+                        self.memory.root().to_path_buf(),
+                    ]);
+                }
                 let memory = match bot_context {
                     Some(bot) => crate::bot::access::BotFileAccess::resource(
                         bot.execution_root.clone(),

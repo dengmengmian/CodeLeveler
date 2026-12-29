@@ -68,7 +68,7 @@ impl ViewImageTool {
         if let Some(reason) = context.read_scope_denied(path) {
             return Err(reason);
         }
-        let (_path, file) = match workspace.open_read(path) {
+        let (resolved, file) = match workspace.open_read(path) {
             Ok(opened) => opened,
             Err(leveler_execution::WorkspaceError::ReadOpen {
                 kind: std::io::ErrorKind::NotFound,
@@ -79,6 +79,7 @@ impl ViewImageTool {
             }
             Err(error) => return Err(format!("读取图片失败:{error}")),
         };
+        let managed = crate::memory_access::validate_read(context, &resolved)?;
         let file = tokio::fs::File::from_std(file);
         match file.metadata().await {
             Ok(meta) if meta.len() > MAX_BYTES as u64 => {
@@ -109,6 +110,9 @@ impl ViewImageTool {
             }
             Err(error) => return Err(format!("读取图片失败:{error}")),
         };
+        if managed {
+            crate::memory_access::record_read(context, &resolved, bytes).await?;
+        }
         Ok(LoadedImage {
             path: path.to_string(),
             png: processed.png,
@@ -245,6 +249,31 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         png
+    }
+
+    #[tokio::test]
+    async fn denied_memory_image_prevents_returning_the_batch() {
+        use leveler_memory::{MemoryAccessPolicy, MemoryAccessResource};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let global = root.join("global");
+        let project = root.join("workspaces/project");
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::create_dir_all(project.join("archive")).unwrap();
+        std::fs::write(root.join("local.png"), tiny_png()).unwrap();
+        std::fs::write(project.join("archive/private.png"), tiny_png()).unwrap();
+        let policy = MemoryAccessPolicy::new(&global, &project).unwrap();
+        let ctx = ctx_in(&root).with_memory(MemoryAccessResource(std::sync::Arc::new(policy)));
+        let out = ViewImageTool
+            .execute(
+                serde_json::json!({"paths": ["local.png", "workspaces/project/archive/private.png"]}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.metadata.get("images").is_none());
     }
 
     #[tokio::test]

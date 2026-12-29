@@ -267,7 +267,14 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   async function routeRuntime(targetWorkspace, force = false) {
     if (!force && sourceId && routedTarget?.source === sourceId && routedTarget.target === targetWorkspace) return sourceId;
     if (!force && (workspace() || null) === targetWorkspace && sourceId) return sourceId;
-    const source = await switchProject(targetWorkspace);
+    let source;
+    try { source = await switchProject(targetWorkspace); }
+    catch (e) {
+      // Electron forwards the Host's OS error as a message without an errno.
+      if (e?.message !== 'Permission denied (os error 13)') throw e;
+      throw new Error(ui('连接被拒绝，请检查本地目录的访问权限后重试。',
+        'Access denied. Check local folder permissions and try again.'), { cause: e });
+    }
     if (!source) return null;
     noteRuntimeSwitch(targetWorkspace, source);
     await refreshAttachment();
@@ -473,7 +480,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
         if (!await confirmDialog({
           title: ui('解散群组？', 'Dissolve group?'),
           body: ui('将关闭该群组，不会删除成员 Bot 和私聊。', 'The group will close. Member Bots and private chats are kept.') + cancellationNote(entry),
-          confirm: ui('解散', 'Dissolve'), danger: true,
+          confirm: ui('解散', 'Dissolve'), cancel: ui('取消', 'Cancel'), danger: true,
         })) return;
         try { await request({ type: 'group_dissolve', group_id: entry.id, expected_version: entry.version }); await refresh(); }
         catch (e) { error(e); }

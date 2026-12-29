@@ -1820,8 +1820,8 @@ impl BotStore {
                     .unwrap_or(0);
                 conn.execute(
                     "UPDATE bot_automation_runs SET waited_secs = waited_secs + ?2, \
-                     waiting_since = NULL, updated_at = ?3 WHERE id = ?1",
-                    params![id.as_str(), waited, now],
+                     waiting_since = NULL, updated_at = ?3 WHERE id = ?1 AND waiting_since = ?4",
+                    params![id.as_str(), waited, now, since],
                 )?;
             }
         }
@@ -2738,6 +2738,111 @@ mod tests {
         );
     }
 
+    fn enqueue_wake(store: &BotStore, event: &str, binding: Option<&SessionId>) -> BotTaskId {
+        let bot = BotId::new("bot_test");
+        let kind = if store.host_workspace.is_some() {
+            BotWorkspaceKind::Project
+        } else {
+            BotWorkspaceKind::Projectless
+        };
+        let (task, _) = store
+            .insert_task_with_receipt(
+                &bot,
+                event,
+                "",
+                &[],
+                store.host_workspace.as_deref(),
+                kind,
+                binding.map(|_| store.source_id.as_str()),
+                binding,
+                "user:local",
+                None,
+            )
+            .unwrap();
+        store
+            .enqueue_event(
+                event,
+                &bot,
+                &task.id,
+                None,
+                None,
+                "worker_terminal",
+                &serde_json::json!({"state": "completed"}),
+            )
+            .unwrap();
+        task.id
+    }
+
+    #[test]
+    fn model_work_visibility_is_limited_to_its_execution_target() {
+        use leveler_client_protocol::bot::BotRequest;
+        let (home, projectless) = new_store();
+        let a = BotStore::open(home.path(), "A".into(), Some("/fixture".into())).unwrap();
+        let b = BotStore::open(home.path(), "B".into(), Some("/peer".into())).unwrap();
+        let targets = [&a, &b, &projectless];
+        let tasks = targets.map(|store| enqueue_wake(store, &store.source_id, None));
+        let bot = BotId::new("bot_test");
+        for (i, store) in targets.into_iter().enumerate() {
+            let session = SessionId::generate();
+            let list = BotRequest::TaskList {
+                bot_ref: bot.to_string(),
+                include_closed: true,
+            };
+            let visible = store.visible_work(&bot, &session, &list).unwrap();
+            assert_eq!(visible.len(), 1);
+            assert!(visible.contains(&tasks[i]));
+            for (j, task_id) in tasks.iter().enumerate() {
+                let get = BotRequest::TaskGet {
+                    bot_ref: bot.to_string(),
+                    task_id: task_id.clone(),
+                };
+                assert_eq!(store.visible_work(&bot, &session, &get).is_ok(), i == j);
+            }
+        }
+    }
+
+    #[test]
+    fn pending_worker_wakes_are_scoped_before_delivery_and_recovery() {
+        let (home, projectless) = new_store();
+        let a = BotStore::open(home.path(), "A".into(), Some("/fixture".into())).unwrap();
+        let b = BotStore::open(home.path(), "B".into(), Some("/peer".into())).unwrap();
+        let bot = BotId::new("bot_test");
+        let pending = |store: &BotStore| {
+            store
+                .pending_events_for_bot(&bot)
+                .unwrap()
+                .into_iter()
+                .map(|event| event.id)
+                .collect::<Vec<_>>()
+        };
+        for (store, id) in [(&a, "A"), (&b, "B"), (&projectless, "none")] {
+            enqueue_wake(store, id, None);
+            assert_eq!(
+                store.pending_event_bots().unwrap(),
+                std::slice::from_ref(&bot)
+            );
+        }
+        assert_eq!(pending(&a), ["A"]);
+        assert_eq!(pending(&b), ["B"]);
+        assert_eq!(pending(&projectless), ["none"]);
+        assert!(!a.claim_event_delivery(&pending(&b), "foreign").unwrap());
+        // Recreate the shared request ID of a pre-fix, mixed delivery batch.
+        assert!(a.claim_event_delivery(&pending(&a), "wake-A").unwrap());
+        assert!(b.claim_event_delivery(&pending(&b), "wake-A").unwrap());
+        assert_eq!(pending(&b), ["B"]);
+        assert_eq!(pending(&a), ["A"]);
+        assert_eq!(a.mark_events_delivered("wake-A").unwrap(), 1);
+        assert!(pending(&a).is_empty());
+        assert!(a.pending_event_bots().unwrap().is_empty());
+        assert_eq!(pending(&b), ["B"]);
+        assert_eq!(pending(&projectless), ["none"]);
+        let peer = BotStore::open(home.path(), "peer".into(), Some("/fixture".into())).unwrap();
+        enqueue_wake(&a, "bound", Some(&SessionId::generate()));
+        assert!(peer.pending_event_bots().unwrap().is_empty());
+        assert!(pending(&peer).is_empty());
+        assert_eq!(pending(&a), ["bound"]);
+    }
+
     #[test]
     fn wake_delivery_retry_backoff_is_bounded() {
         assert_eq!(event_delivery_backoff_secs(1), 5);
@@ -2745,17 +2850,14 @@ mod tests {
         assert_eq!(event_delivery_backoff_secs(3), 20);
         assert_eq!(event_delivery_backoff_secs(64), 300);
         let (_tmp, store) = new_store();
-        store
-            .enqueue_event(
-                "wake-1",
-                &BotId::new("bot_test"),
-                &BotTaskId::new("btask_1"),
-                None,
-                None,
-                "worker_terminal",
-                &serde_json::json!({"state": "completed"}),
-            )
-            .unwrap();
+        enqueue_wake(&store, "wake-1", None);
+        assert_eq!(
+            store
+                .pending_events_for_bot(&BotId::new("bot_test"))
+                .unwrap()
+                .len(),
+            1
+        );
         let ids = vec!["wake-1".to_string()];
         let mut deferred_total = 0;
         let mut failed_total = 0;

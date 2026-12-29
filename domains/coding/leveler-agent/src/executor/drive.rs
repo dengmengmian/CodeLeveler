@@ -912,6 +912,7 @@ impl leveler_agent_core::ModelRoundObserver for CompactionObserver<'_, '_> {
     type Error = AgentError;
     fn on_event(&mut self, _: leveler_agent_core::AgentEvent) {}
     async fn before_attempt(&mut self) -> Result<(), AgentError> {
+        super::Executor::check_host_budget(&self.drive.executor.tool_context).await?;
         if let Some(progress) = self.drive.executor.shared_model_progress().await? {
             let limits = super::StepLimits {
                 max_duration: None,
@@ -6667,6 +6668,7 @@ impl AgentHarness for Drive<'_> {
             output,
             self.pricing.as_ref(),
         )?;
+        super::Executor::check_host_budget(&self.executor.tool_context).await?;
         self.budget_reservation = self
             .executor
             .check_shared_model_budget(input, output)

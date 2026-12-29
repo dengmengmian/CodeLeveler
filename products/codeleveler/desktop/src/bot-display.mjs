@@ -1,3 +1,5 @@
+import { confirmDialog } from './ui.mjs';
+
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export function field(name, label, value = '', type = 'text') {
@@ -17,5 +19,6 @@ export function botDisplay(ui) {
   };
   const badge = (labels, tone) => `<span class="bot-badge ${esc(tone || labels[2] || 'muted')}">${esc(ui(labels[0], labels[1]))}</span>`;
   const permLabel = p => p === 'assisted' ? ui('替我审批', 'Assisted') : p === 'full_access' ? ui('完全访问', 'Full') : ui('请求批准', 'Request approval');
-  return { badge, fmtTime, permLabel };
+  const confirm = options => confirmDialog({ cancel: ui('取消', 'Cancel'), ...options });
+  return { badge, fmtTime, permLabel, confirm };
 }

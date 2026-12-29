@@ -791,6 +791,7 @@ pub fn mode_str(mode: PermissionProfile) -> &'static str {
 /// [`leveler_engine::ContextSummarizer`] backed by the engine's own model runtime:
 /// one bounded, tool-free request over the messages about to be folded.
 pub struct ModelSummarizer<'a> {
+    context: &'a leveler_tools::ToolContext,
     runtime: &'a dyn leveler_model::ModelRuntime,
     model: &'a leveler_model::ModelRef,
     cancellation: &'a CancellationToken,
@@ -972,6 +973,7 @@ impl leveler_agent_core::ModelRoundObserver for PreTurnSummaryObserver<'_, '_> {
     fn on_event(&mut self, _: leveler_agent_core::AgentEvent) {}
     async fn before_attempt(&mut self) -> Result<(), Self::Error> {
         let host = self.summarizer;
+        crate::executor::Executor::check_host_budget(host.context).await?;
         let progress = crate::coding::turn::persisted_budget_progress(
             host.engine.stores.events.as_ref(),
             host.session_id,
@@ -5535,6 +5537,7 @@ impl CodingRuntime {
         cancellation: &'a CancellationToken,
     ) -> ModelSummarizer<'a> {
         ModelSummarizer {
+            context: &self.factory.tool_context,
             runtime: self.factory.runtime.as_ref(),
             model: &self.factory.model,
             cancellation,

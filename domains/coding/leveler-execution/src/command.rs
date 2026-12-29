@@ -93,6 +93,10 @@ pub struct ProcessRequest {
     /// model input.
     #[serde(default)]
     pub read_scope: crate::ReadScope,
+    /// Managed paths whose access requires a host API. A confined process
+    /// cannot perform that check, even for a path inside its workspace.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_protected_roots: Vec<PathBuf>,
     /// Per-stream cap on captured output. The process keeps running (its pipes
     /// are drained to EOF) but only the first and last halves of this many
     /// bytes are kept in memory; the middle is dropped and counted.
@@ -374,6 +378,7 @@ impl ProcessRequest {
             unrestricted_execution: false,
             write_scope: WriteScope::Unrestricted,
             read_scope: crate::ReadScope::Unrestricted,
+            sandbox_protected_roots: Vec::new(),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             deny_env: Vec::new(),
             allow_env: Vec::new(),
@@ -1497,6 +1502,17 @@ fn writable_roots_for_scope(
             writable_roots(root, scratch_root, cache_write_roots)
         }
     }
+}
+
+/// AppContainer write grants also authorize reading the granted tree.
+/// The caller supplies canonical roots from both launcher arguments.
+#[cfg(any(windows, test))]
+fn protected_grant_overlap(protected: &[PathBuf], reads: &[PathBuf], writes: &[PathBuf]) -> bool {
+    reads.iter().chain(writes).any(|root| {
+        protected
+            .iter()
+            .any(|path| root.starts_with(path) || path.starts_with(root))
+    })
 }
 
 mod host_cache;
@@ -2988,7 +3004,7 @@ impl CommandRunner {
         // the runtime and submit direct execution, bypassing its own admission.
         // Full (`unrestricted_execution`) never reaches this wrapper at all and
         // keeps its documented authority.
-        let runtime_control_roots: Vec<PathBuf> = if request.write_scope.confines()
+        let mut runtime_control_roots: Vec<PathBuf> = if request.write_scope.confines()
             || (request.agent_execution
                 && runtime_control_read_fence_available_in(&self.environment))
         {
@@ -3023,6 +3039,14 @@ impl CommandRunner {
         } else {
             Vec::new()
         };
+        for path in &request.sandbox_protected_roots {
+            if !path.is_absolute() || !request.read_scope.is_confined() {
+                return Err(ProcessError::SandboxPolicy(
+                    "protected command paths require absolute roots and read confinement".into(),
+                ));
+            }
+            runtime_control_roots.push(canonicalize_control_path(path));
+        }
         // A read-only role's command runs with an allowlist: the task root(s)
         // it was given, the task's own Git metadata (when it lives outside the
         // worktree), the sandbox scratch/cache it may write, the host caches
@@ -3063,6 +3087,34 @@ impl CommandRunner {
         } else {
             Vec::new()
         };
+        // AppContainer can grant a directory but cannot subtract a nested
+        // managed root from it. Never grant an overlapping directory.
+        #[cfg(windows)]
+        if !request.sandbox_protected_roots.is_empty() {
+            let writes = writable_roots_for_scope(
+                &request.write_scope,
+                sandbox_scratch_root,
+                &sandbox_write_roots,
+            );
+            let reads = read_allow_roots
+                .iter()
+                .map(|r| canonicalize_control_path(r))
+                .collect::<Vec<_>>();
+            let writes = writes
+                .iter()
+                .map(|r| canonicalize_control_path(r))
+                .collect::<Vec<_>>();
+            let protected = request
+                .sandbox_protected_roots
+                .iter()
+                .map(|r| canonicalize_control_path(r))
+                .collect::<Vec<_>>();
+            if protected_grant_overlap(&protected, &reads, &writes) {
+                return Err(ProcessError::SandboxPolicy(
+                    "protected command paths overlap a Windows filesystem grant".into(),
+                ));
+            }
+        }
         let (program, mut args) =
             if request.unrestricted_execution && !request.read_scope.is_confined() {
                 (request.program.clone(), request.args.clone())
@@ -4510,6 +4562,22 @@ fn confined_read_roots_for(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protected_grants_include_writable_overlaps() {
+        use super::protected_grant_overlap;
+        let root = std::path::PathBuf::from("project");
+        let protected = [root.join("managed")];
+        let workspace = [root.clone()];
+        let descendant = [protected[0].join("subdir")];
+        let sibling = [root.join("managed-other")];
+        assert!(protected_grant_overlap(&protected, &workspace, &[]));
+        assert!(protected_grant_overlap(&protected, &[], &workspace));
+        assert!(protected_grant_overlap(&protected, &sibling, &protected));
+        assert!(protected_grant_overlap(&protected, &[], &descendant));
+        assert!(!protected_grant_overlap(&protected, &sibling, &sibling));
+        assert!(!protected_grant_overlap(&[], &workspace, &workspace));
+    }
+
     /// Run one real program and collect its live chunks next to the final
     /// capture, so the two presentations can be compared.
     #[cfg(windows)]

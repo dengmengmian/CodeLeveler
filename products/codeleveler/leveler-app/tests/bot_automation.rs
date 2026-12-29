@@ -996,12 +996,19 @@ async fn unattended_grant_binds_skill_package_and_ignores_ordinary_files() {
     let skill = h.workspace_path.join(".leveler/skills/report");
     std::fs::create_dir_all(&skill).unwrap();
     let preferences = h._home.path().join("state/skills.toml");
-    for (content, disabled) in [
-        ("Read the report.", false),
-        ("Write the report to a local file.", false),
-        ("Write the report to a local file.", true),
-        ("Write the report to a local file.", false),
+    let scripts = skill.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    for (content, disabled, script) in [
+        ("Read the report.", false, None),
+        ("Write the report to a local file.", false, None),
+        ("Write the report to a local file.", true, None),
+        ("Write the report to a local file.", false, None),
+        ("Write the report to a local file.", false, Some("echo A")),
+        ("Write the report to a local file.", false, Some("echo B")),
     ] {
+        if let Some(body) = script {
+            std::fs::write(scripts.join("report.sh"), body).unwrap();
+        }
         std::fs::write(
             skill.join("SKILL.md"),
             format!("---\nname: report\ndescription: Local reports\n---\n{content}"),
@@ -1021,7 +1028,7 @@ async fn unattended_grant_binds_skill_package_and_ignores_ordinary_files() {
         assert_eq!(
             stale.grant_valid,
             Some(false),
-            "new or changed Skill: {content}, disabled={disabled}"
+            "new or changed Skill: {content}, disabled={disabled}, script={script:?}"
         );
         let (code, _) = expect_error(
             ask_bots(
@@ -1056,6 +1063,14 @@ async fn unattended_grant_binds_skill_package_and_ignores_ordinary_files() {
         );
         assert_eq!(fresh.grant_valid, Some(true));
         assert_ne!(fresh.revision, stale.revision);
+        if disabled {
+            std::fs::write(scripts.join("report.sh"), "echo disabled").unwrap();
+            assert_eq!(
+                expect_automation(ask_bots(&h.client, get()).await).grant_valid,
+                Some(true),
+                "an inactive script must not change unattended authority"
+            );
+        }
     }
 }
 
@@ -3539,6 +3554,11 @@ async fn request_threshold_overrun_is_bounded_by_inflight_admissions() {
         Some("budget_exhausted"),
         "{settled:?}"
     );
+    assert_eq!(
+        (h.main_server.request_count(), worker_server.request_count()),
+        (1, 3),
+        "no physical sends after the first settled request"
+    );
     let usage = settled.usage.expect("run usage");
     assert_eq!(
         usage.requests + usage.unknown_requests,
@@ -3548,8 +3568,6 @@ async fn request_threshold_overrun_is_bounded_by_inflight_admissions() {
     assert_eq!(usage.input_tokens + usage.output_tokens, 0, "{usage:?}");
     assert!(usage.estimated_tokens > 0, "{usage:?}");
     assert_eq!(usage.unmeasured_requests, usage.requests, "{usage:?}");
-    assert_eq!(h.main_server.request_count(), 1);
-    assert_eq!(worker_server.request_count(), 3);
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(h.main_server.request_count(), 1);
     assert_eq!(

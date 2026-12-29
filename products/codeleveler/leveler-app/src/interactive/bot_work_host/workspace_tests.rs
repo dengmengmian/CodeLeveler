@@ -197,12 +197,13 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
             &[bot.id.clone(), peer.id.clone()],
         )
         .unwrap();
+    let source = host.app.host_source_id();
     let conversation = store
         .create_group_conversation(
             &id,
             Some(workspace),
             leveler_client_protocol::bot::BotWorkspaceKind::Project,
-            "test",
+            &source,
         )
         .unwrap();
     let sid = SessionId::generate();
@@ -211,7 +212,7 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
         .conversation_member_creation_or_reserve(&conversation.id, &bot.id)
         .unwrap();
     store
-        .bind_group_conversation_session(&conversation.id, &bot.id, &sid, "test", &creation)
+        .bind_group_conversation_session(&conversation.id, &bot.id, &sid, &source, &creation)
         .unwrap();
     let mut group = host
         .app
@@ -239,7 +240,7 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
             &[check],
             Some(workspace),
             leveler_client_protocol::bot::BotWorkspaceKind::Project,
-            Some("test"),
+            Some(&source),
             Some(&sid),
             USER_ACTOR,
             None,

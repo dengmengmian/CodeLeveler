@@ -2132,6 +2132,26 @@ impl BotStore {
         Ok(inserted > 0)
     }
 
+    /// The task's immutable target also scopes model tools and wake delivery.
+    /// SQL callers bind this Host's workspace and source as ?1 and ?2.
+    pub(super) const LOCAL_TASK_TARGET: &str = "
+        t.workspace IS ?1
+        AND t.workspace_kind=CASE WHEN ?1 IS NULL THEN 'projectless' ELSE 'project' END
+        AND (t.execution_session_source IS NULL OR t.execution_session_source=?2)";
+
+    /// Older Hosts may have grouped events from several projects in one
+    /// delivery. Apply the same check at discovery, claim and settlement.
+    fn local_wake_target() -> String {
+        format!(
+            "EXISTS (SELECT 1 FROM bot_tasks t
+            WHERE t.id=bot_events.task_id AND t.bot_id=bot_events.bot_id AND {})",
+            Self::LOCAL_TASK_TARGET
+        )
+    }
+
+    /// A Bot can have simultaneous work on several Hosts. Filter each event
+    /// before selecting a wake session or recovering a previous delivery.
+    /// CLI tasks without a bound session still have a fixed execution target.
     pub fn pending_events_for_bot(&self, bot_id: &BotId) -> Result<Vec<BotEventRecord>, BotError> {
         let conn = self
             .inner
@@ -2139,14 +2159,18 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = now_rfc3339();
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, task_id, worker_id, attempt_id, kind, payload_json, state, \
-             delivery_request_id, created_at, updated_at, delivered_at \
-             FROM bot_events WHERE bot_id = ?1 AND state IN ('pending', 'delivering') \
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?2) \
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, bot_id, task_id, worker_id, attempt_id, kind, payload_json, state,
+             delivery_request_id, created_at, updated_at, delivered_at
+             FROM bot_events WHERE {} AND bot_id = ?3 AND state IN ('pending', 'delivering')
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?4)
              ORDER BY created_at ASC, id",
+            Self::local_wake_target()
+        ))?;
+        let rows = stmt.query_map(
+            params![self.host_workspace, self.source_id, bot_id.as_str(), now],
+            Self::event_from_row,
         )?;
-        let rows = stmt.query_map(params![bot_id.as_str(), now], Self::event_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(BotError::from)
     }
 
@@ -2174,20 +2198,22 @@ impl BotStore {
         Ok(tasks)
     }
 
-    pub fn pending_event_bots(&self, workspace: &str) -> Result<Vec<BotId>, BotError> {
+    pub fn pending_event_bots(&self) -> Result<Vec<BotId>, BotError> {
         let conn = self
             .inner
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = now_rfc3339();
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT bot_id FROM bot_events WHERE state IN ('pending', 'delivering') \
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) \
-             AND EXISTS (SELECT 1 FROM bot_tasks t WHERE t.id=bot_events.task_id \
-                         AND t.workspace=?2 AND t.workspace_kind='project')",
-        )?;
-        let rows = stmt.query_map(params![now, workspace], |row| row.get::<_, String>(0))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT bot_id FROM bot_events WHERE {}
+             AND state IN ('pending', 'delivering')
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?3)",
+            Self::local_wake_target()
+        ))?;
+        let rows = stmt.query_map(params![self.host_workspace, self.source_id, now], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut out = Vec::new();
         for row in rows {
             out.push(BotId::new(row?));
@@ -2229,17 +2255,21 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changed = 0usize;
-        for id in ids {
-            changed += tx.execute(
-                "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?2, \
-                 updated_at = ?3 WHERE id = ?1 AND state = 'pending' AND NOT EXISTS (
+        let sql = format!(
+                "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?4,
+                 updated_at = ?5 WHERE {} AND id = ?3 AND state = 'pending' AND NOT EXISTS (
                   SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id=w.task_id
                   JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.source_id=t.execution_session_source AND cm.bot_id=t.bot_id
                   JOIN bot_group_conversations c ON c.id=cm.conversation_id
                   JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
                   WHERE w.id=bot_events.worker_id AND (w.takeover_by IS NOT NULL
                   OR t.cancel_requested=1 OR t.group_exhausted_at IS NOT NULL OR m.position<0))",
-                params![id, request_id, now],
+                Self::local_wake_target()
+        );
+        for id in ids {
+            changed += tx.execute(
+                &sql,
+                params![self.host_workspace, self.source_id, id, request_id, now],
             )?;
         }
         if changed != ids.len() {
@@ -2258,9 +2288,12 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
-            "UPDATE bot_events SET state = 'delivered', delivered_at = ?2, updated_at = ?2 \
-             WHERE delivery_request_id = ?1 AND state = 'delivering'",
-            params![request_id, now],
+            &format!(
+                "UPDATE bot_events SET state = 'delivered', delivered_at = ?4, updated_at = ?4
+                 WHERE {} AND delivery_request_id = ?3 AND state = 'delivering'",
+                Self::local_wake_target()
+            ),
+            params![self.host_workspace, self.source_id, request_id, now],
         )?;
         Ok(changed)
     }

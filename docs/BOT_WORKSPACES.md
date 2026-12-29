@@ -31,6 +31,7 @@ An existing session always reopens in its durable context. Opening a different p
 
 - Projectless chats see only workspace-independent ordinary Agent tools. File, Shell, Git, project Skills and project MCP stay unavailable, including under Full access; Full access removes approval and sandbox restrictions but does not invent an execution root.
 - Tasks fix their target at creation (explicit project, verified bound session's context, or explicit projectless). Workers derive their workspace from the task target; a projectless task refuses workers before any session or model request.
+- The model can list, inspect and manage tasks and Workers only within the current execution target. Group tasks also require the matching conversation. Worker results wake only sessions matching the task target and source. Users can still browse tasks across projects in the global directory.
 - Automation rules fix an execution target at creation — a project or `projectless` — using the existing Scheduler. Changing a Bot's default project does not retarget a rule or invalidate its grant. Retargeting requires a new rule and grant.
 
 ## Reopening work and reviewing automation
@@ -38,6 +39,8 @@ An existing session always reopens in its durable context. Opening a different p
 History and pending decisions belong to a specific runtime store and session. Reopen the original project or managed folder when two entries share an ID. A decision must reach the current waiter in the owning runtime. If access narrows, review the new request before approving.
 
 Review the fixed target and the effective permissions, trusted definitions, Skills, MCP tools and knowledge policy before renewing an unattended grant. If the authorized scope changes, the existing grant cannot silently adopt the change. Scheduled work requires an explicit grant. For event rules, review the updated rule and explicitly enable it.
+
+An unattended rule also records the relative names, contents and Unix execute bits of files under each enabled Skill's `scripts/` directory. Review script changes even when `leveler trust show` reports unchanged instructions. [Skill trust](../SECURITY.md#skill-packages-are-content-bound) covers the instructions and references. Running a script still requires the usual tool authorization. The host checks up to 512 entries (including nested directories) and 32 MiB in total across the script trees. Links, unreadable files and over-limit trees block unattended work. Disable unused Skills or fix the package before renewing the rule. These limits apply only to unattended authorization.
 
 An automation can delegate again after a Worker returns. The host groups new results by Worker and attempt. A new attempt can produce new feedback. A repeated notification cannot complete a task. For delegated work, inspect the root task's verified completion evidence and the run's budget and outcome. An unresolved result may need human review after a restart.
 

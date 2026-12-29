@@ -644,6 +644,31 @@ impl CommandExecution {
         leveler_execution::git_isolation::local_push_write_roots(program, args, cwd)
     }
 
+    // Direct background launches and foreground commands (including handoff)
+    // must carry the same host-fixed read boundary to the OS.
+    fn apply_read_scope(request: &mut ProcessRequest, context: &ToolContext) {
+        if let Some(scope) = context.policy.read_confinement() {
+            let protected = &context.policy.command_protected_roots;
+            request.read_scope = if protected.is_empty() || !scope.is_confined() {
+                scope.clone()
+            } else {
+                leveler_execution::ReadScope::confined(
+                    scope
+                        .roots()
+                        .iter()
+                        .filter(|root| !protected.contains(root))
+                        .cloned(),
+                )
+            };
+            request.sandbox_protected_roots.clone_from(protected);
+        } else if context.policy.role_read_only {
+            let workspace = context
+                .require_workspace()
+                .map(|ws| ws.root().to_path_buf());
+            request.read_scope = leveler_execution::ReadScope::confined(workspace);
+        }
+    }
+
     /// Build a [`ProcessRequest`] for background spawn with the same sandbox fields
     /// as [`Self::run_foreground`] (PR-3a). Non-FullAccess / non-turn-unrestricted
     /// → write confinement; network follows `context.policy.network_denied()`.
@@ -671,6 +696,7 @@ impl CommandExecution {
         req.sandbox_write_roots = isolation_write_roots;
         req.sandbox_write_roots.extend(local_push);
         req.write_scope = context.write_scope();
+        Self::apply_read_scope(&mut req, context);
         req
     }
 
@@ -829,11 +855,7 @@ impl CommandExecution {
         // may not read other workspaces or the user's credential stores. The
         // OS backend enforces the allowlist; `Unrestricted` keeps the ordinary
         // agent's broad-read contract.
-        if let Some(scope) = context.policy.read_confinement() {
-            request.read_scope = scope.clone();
-        } else if context.policy.role_read_only {
-            request.read_scope = leveler_execution::ReadScope::confined([root.clone()]);
-        }
+        Self::apply_read_scope(&mut request, &context);
         // A role-capped command cannot write: no snapshot is owed, and taking
         // one would persist runtime bookkeeping into a workspace the seat is
         // supposed to observe only.
@@ -1543,6 +1565,51 @@ mod exit_taxonomy_tests {
     fn status_of(out: &ToolOutput) -> ToolExecutionStatus {
         serde_json::from_value(out.metadata["execution_status"].clone())
             .unwrap_or_else(|e| panic!("execution_status missing/invalid: {e}; {out:?}"))
+    }
+
+    #[test]
+    fn confined_background_reads_preserve_host_boundaries() {
+        let (root, ordinary) = ws_with(PermissionProfile::FullAccess);
+        let protected = vec![root.join("managed"), root.with_extension("private")];
+        let context = ordinary
+            .clone()
+            .with_hard_write_root(root.clone())
+            .with_read_confinement(leveler_execution::ReadScope::confined([
+                root.clone(),
+                protected[1].clone(),
+            ]))
+            .with_command_protected_roots(protected.clone());
+        let request = |ctx: &ToolContext| {
+            CommandExecution::background_process_request(
+                "true",
+                vec![],
+                root.clone(),
+                ctx,
+                vec![],
+                vec![],
+                vec![],
+            )
+        };
+        let bounded = request(&context);
+        assert_eq!(bounded.read_scope.roots(), std::slice::from_ref(&root));
+        assert_eq!(bounded.sandbox_protected_roots, protected);
+        assert!(!bounded.unrestricted_execution);
+        let full = request(&ordinary);
+        assert!(full.unrestricted_execution);
+        assert!(!full.read_scope.is_confined());
+        assert!(full.sandbox_protected_roots.is_empty());
+        let wire = serde_json::to_value(&full).unwrap();
+        assert!(wire.get("sandbox_protected_roots").is_none());
+        let legacy: ProcessRequest = serde_json::from_value(wire).unwrap();
+        assert!(legacy.sandbox_protected_roots.is_empty());
+
+        let role = ordinary.with_role_read_only(true);
+        let read_only = request(&role);
+        assert_eq!(
+            read_only.read_scope.roots(),
+            &[role.require_workspace().unwrap().root().to_path_buf()]
+        );
+        assert!(!read_only.unrestricted_execution);
     }
 
     /// The process request is the last structured fact before the OS backend.

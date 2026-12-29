@@ -1,6 +1,6 @@
 /* global document */
 // Task views belong to a chat's rightbar. Only route IDs are persisted.
-import { el, iconNode, toast, confirmDialog } from './ui.mjs';
+import { el, iconNode, toast } from './ui.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
 import { workspaceLabel } from './presentation.mjs';
 
@@ -59,7 +59,7 @@ export function projectFiles(task) {
 
 export function createBotTasks(ctx) {
   const ui = (zh, en) => ctx.locale() === 'en' ? en : zh;
-  const { badge, fmtTime, permLabel } = botDisplay(ui);
+  const { badge, fmtTime, permLabel, confirm: confirmDialog } = botDisplay(ui);
   const cards = el('div', 'bot-task-cards');
   const uncertain = new Map();
   let scope = {};

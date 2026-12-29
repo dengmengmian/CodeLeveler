@@ -77,6 +77,17 @@ impl BotAdmissionGate {
 
 #[async_trait::async_trait]
 impl leveler_tools::ToolAdmissionGate for BotAdmissionGate {
+    async fn model_attempt_allowed(&self) -> Result<bool, String> {
+        let Some((host, run)) = &self.automation else {
+            return Ok(true);
+        };
+        host.upgrade()
+            .ok_or("automation host unavailable")?
+            .automation_attempt_allowed(&self.store, &self.bot_id, run, &self.session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     fn sync_authority(&self) {
         let Ok((_name, authority)) = self.current() else {
             // An unreadable or vanished Bot is refused by `check`; a failed

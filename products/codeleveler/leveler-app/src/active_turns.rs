@@ -502,7 +502,17 @@ impl ActiveTurns {
     }
 
     pub(crate) fn cancel(&self, session_id: &SessionId) -> bool {
-        if let Some(turn) = self.active.lock().unwrap().get(session_id) {
+        self.cancel_for(session_id, None)
+    }
+
+    pub(crate) fn cancel_for(
+        &self,
+        session_id: &SessionId,
+        expected: Option<&Arc<ActiveSteering>>,
+    ) -> bool {
+        if let Some(turn) = self.active.lock().unwrap().get(session_id)
+            && expected.is_none_or(|slot| Arc::ptr_eq(slot, &turn.steering))
+        {
             turn.turn_cancel.store(true, Ordering::SeqCst);
             turn.cancellation.cancel();
             true
@@ -844,8 +854,13 @@ mod tests {
         assert!(turns.finish(&old));
         let new = turns.admit(&session).unwrap();
         assert!(!turns.cancel_task_for(&session, Some(&old.steering())));
+        assert!(!turns.cancel_for(&session, Some(&old.steering())));
+        assert!(!new.turn_cancel().load(Ordering::SeqCst));
         assert!(!new.task_cancel().load(Ordering::SeqCst));
         assert!(!new.cancellation().is_cancelled());
+        assert!(turns.cancel_for(&session, Some(&new.steering())));
+        assert!(new.turn_cancel().load(Ordering::SeqCst));
+        assert!(!new.task_cancel().load(Ordering::SeqCst));
     }
 
     #[test]
