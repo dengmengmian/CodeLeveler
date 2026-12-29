@@ -381,6 +381,26 @@ async fn submit_main_turn(client: &Arc<InProcessRuntimeClient>, session: &Sessio
     }
 }
 
+/// Wait for the in-memory admission lease of the session's turn to be released.
+///
+/// `request_count()` only proves the provider received a request; the turn that
+/// owns it may still be finalizing. `SubmitMessage` admission is guarded by the
+/// same live-turn lease, so issuing the next user turn before a background
+/// wake turn releases it is refused with "already has an active turn" — a
+/// harness race, not a product fact. `ActiveTurns::finish_with` releases the
+/// lease under the admission lock, so observing it false here guarantees the
+/// next submission is admitted.
+async fn wait_turn_admission_released(client: &Arc<InProcessRuntimeClient>, session: &SessionId) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while client.has_live_turn(session) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "turn never released its admission lease"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn task_lifecycle_cas_idempotency_and_completion_guards() {
     let _guard = ENV_LOCK.lock().await;
@@ -4188,6 +4208,10 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
         );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
+    // Request 5 is only the provider receiving the wake turn's closing
+    // response. The leader's wake turn still holds its admission lease until
+    // it settles; wait for that release before issuing the next user turn.
+    wait_turn_admission_released(&h.client, &session).await;
     // Turn 3 is the last wake-turn request: it carries the completion tool
     // result back to the leader model.
     let bodies = h.main_server.request_bodies().await;

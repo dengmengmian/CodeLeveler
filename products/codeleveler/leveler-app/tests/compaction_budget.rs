@@ -368,3 +368,128 @@ async fn manual_compaction_keeps_a_low_main_session_thinking_override() {
         "the summary request still has its own resolved budget: {summary}"
     );
 }
+
+/// A session running with thinking disabled must not have its manual fold
+/// silently switch thinking on. The wire carries no effort; the durable row
+/// must not claim one either.
+#[tokio::test]
+async fn manual_compaction_honors_session_thinking_off() {
+    use leveler_model::ThinkingLevel;
+    let harness = harness(vec![summary_response("briefing off", "stop")]).await;
+    seed_history(&harness).await;
+    harness
+        .client
+        .send_observed(ClientCommand::SetThinkingLevel {
+            session_id: harness.session.clone(),
+            level: Some(ThinkingLevel::Off),
+        })
+        .await
+        .unwrap();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::CompactContext {
+            session_id: harness.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_compacted(&mut rx).await;
+
+    let bodies = harness.server.request_bodies().await;
+    let summary: serde_json::Value = bodies
+        .iter()
+        .map(|body| serde_json::from_str(body).unwrap())
+        .find(|body: &serde_json::Value| {
+            body["messages"]
+                .to_string()
+                .contains("Summarize the conversation so far")
+        })
+        .expect("the summary request is recorded");
+    assert_eq!(
+        summary["thinking"],
+        serde_json::json!({"type": "disabled"}),
+        "an off session must not have its fold enable thinking: {summary}"
+    );
+    assert!(
+        summary.get("reasoning_effort").is_none(),
+        "no reasoning effort is sent when thinking is disabled: {summary}"
+    );
+
+    let db = harness.app.open_database().await.unwrap();
+    let record = ModelRequestRepository::new(&db)
+        .load_for_session(&harness.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == leveler_storage::ModelCallKind::Compaction)
+        .expect("the summary call is recorded");
+    assert_eq!(
+        record.reasoning_effort, None,
+        "the ledger must not claim an effort the wire did not send"
+    );
+    assert_eq!(
+        SessionRepository::new(&db)
+            .thinking(&harness.session)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("off"),
+        "the fold must leave the session's thinking choice untouched"
+    );
+}
+
+/// A low-thinking session asks the fold for low effort; the compaction
+/// policy's middle default is an upper bound, never an upgrade above the
+/// user's own level.
+#[tokio::test]
+async fn manual_compaction_caps_effort_at_a_low_session_level() {
+    use leveler_model::ThinkingLevel;
+    let harness = harness(vec![summary_response("briefing low", "stop")]).await;
+    seed_history(&harness).await;
+    harness
+        .client
+        .send_observed(ClientCommand::SetThinkingLevel {
+            session_id: harness.session.clone(),
+            level: Some(ThinkingLevel::Low),
+        })
+        .await
+        .unwrap();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::CompactContext {
+            session_id: harness.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_compacted(&mut rx).await;
+
+    let bodies = harness.server.request_bodies().await;
+    let summary: serde_json::Value = bodies
+        .iter()
+        .map(|body| serde_json::from_str(body).unwrap())
+        .find(|body: &serde_json::Value| {
+            body["messages"]
+                .to_string()
+                .contains("Summarize the conversation so far")
+        })
+        .expect("the summary request is recorded");
+    assert_eq!(
+        summary["reasoning_effort"], "low",
+        "a low session must not be upgraded to high for a fold: {summary}"
+    );
+    assert_eq!(
+        summary["thinking"],
+        serde_json::json!({"type": "enabled"}),
+        "a low session still thinks at its own level: {summary}"
+    );
+    let db = harness.app.open_database().await.unwrap();
+    let record = ModelRequestRepository::new(&db)
+        .load_for_session(&harness.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == leveler_storage::ModelCallKind::Compaction)
+        .expect("the summary call is recorded");
+    assert_eq!(record.reasoning_effort.as_deref(), Some("low"));
+}

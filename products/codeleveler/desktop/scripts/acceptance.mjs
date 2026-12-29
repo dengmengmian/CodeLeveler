@@ -38,7 +38,9 @@ try{
   // Switch through a second real session, so history buttons and state reset are exercised.
   await page.locator('#new-session').click();await page.waitForFunction(id=>document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId!==id&&document.querySelector('#conversation-status').textContent!=='连接 Runtime…',sessionId);
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
-  await page.waitForFunction(id=>document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId===id&&document.querySelector('#conversation-status').textContent!=='连接 Runtime…',sessionId);
+  // Selecting the row starts an asynchronous history open: wait until the
+  // restored transcript is actually on screen before asserting its shape.
+  await page.waitForFunction(({id,marker})=>document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId===id&&document.querySelector('#conversation-status').textContent!=='连接 Runtime…'&&document.querySelectorAll('.message.user').length===1&&Array.from(document.querySelectorAll('.message.assistant .markdown')).some(n=>n.textContent.includes(marker)),{id:sessionId,marker});
   assert.equal(await page.locator('.message.user').count(),1);
   await closeWindow();
   process.kill(before.pid,0); // Actual OS liveness after Desktop and bridge exit.
@@ -50,12 +52,17 @@ try{
   assert.deepEqual(ownerEpoch(task.source_id,sessionId),epochsBefore);
   assert.equal(await page.locator('.message.user').count(),1);
   assert.deepEqual(await page.locator('.message.assistant .markdown').allTextContents(),answerBefore);
-  assert.match(await page.locator('#workspace-picker').innerText(),/选择工作区/);
+  // The first admitted turn provisions the session's managed execution
+  // directory, so after the turn and reopen the picker names that scope
+  // instead of the pre-turn "选择工作区" placeholder.
+  assert.match(await page.locator('#workspace-picker').innerText(),/会话工作目录/);
+  assert.equal(typeof snapshotAfter.execution_workspace,'string');
+  assert.equal(snapshotAfter.execution_workspace,snapshotBefore.execution_workspace);
   await page.screenshot({path:path.join(output,'after-reopen.png')});
   await page.setViewportSize({width:700,height:520});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
   await page.screenshot({path:path.join(output,'narrow.png')});
-  const evidence={provider:'real configured provider',session_id:sessionId,marker,runtime_before:before,runtime_after:after,owner_epochs:epochsBefore,snapshot_status:snapshotAfter.task_status,task_terminal:snapshotAfter.task_terminal,no_workspace_repository:snapshotAfter.repository,desktop_closed:true,runtime_alive_after_close:true,same_runtime_adopted:true,restored_user_messages:1,restored_assistant_messages:answerBefore.length,history_switch:true,sandbox:true,horizontal_overflow:false};
+  const evidence={provider:process.env.LEVELER_ACCEPTANCE_PROVIDER_LABEL||'real configured provider',session_id:sessionId,marker,runtime_before:before,runtime_after:after,owner_epochs:epochsBefore,snapshot_status:snapshotAfter.task_status,task_terminal:snapshotAfter.task_terminal,no_workspace_repository:snapshotAfter.repository,managed_execution_workspace:snapshotAfter.execution_workspace,workspace_picker_label:'会话工作目录',desktop_closed:true,runtime_alive_after_close:true,same_runtime_adopted:true,restored_user_messages:1,restored_assistant_messages:answerBefore.length,history_switch:true,sandbox:true,horizontal_overflow:false};
   await writeFile(path.join(output,'evidence.json'),JSON.stringify(evidence,null,2)+'\n');
   console.log(JSON.stringify(evidence,null,2));
 } catch(error){if(page&&!page.isClosed())await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});throw error;}

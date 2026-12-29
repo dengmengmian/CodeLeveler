@@ -39,7 +39,7 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
     }
 
     let mut lines = Vec::new();
-    let gates: [(&str, &[&str]); 6] = [
+    let gates: [(&str, &[&str]); 7] = [
         (
             "fixed-input surface and prefix stability (leveler-app)",
             &[
@@ -108,6 +108,17 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
                 "leveler-tools",
                 "--lib",
                 "tools::write::tests::rewriting_identical_content_reports_no_change_without_a_mutation",
+            ],
+        ),
+        (
+            "DeepSeek official protocol contract (leveler-provider, offline)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-provider",
+                "--test",
+                "deepseek_official_contract",
             ],
         ),
     ];

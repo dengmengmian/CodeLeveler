@@ -166,6 +166,13 @@ does not prove an efficiency gain when round trips, uncached input or failures i
 - Every background model call states its business value, trigger boundary and
   deduplication condition; default-visible features are not disabled to manufacture a cost
   saving.
+- Compaction/summary calls never raise the session's reasoning choice: `thinking=off` stays
+  non-thinking, an explicit `low` is not upgraded to `high`, and an unspecified level uses
+  the compaction policy's middle cap.
+- A model-visible tool schema and its typed parser express the same admission set: optional
+  fields accept `null` wherever the parser's `Option` accepts it, cross-kind fields are
+  rejected, and validation failures name the failing branch/field instead of only a generic
+  `oneOf` message.
 - The stable prompt/tool prefix stays byte-stable across rounds and turns; per-request state
   trails the transcript. Capability/tool changes are legal prefix resets.
 - Bot, Group, Worker, Automation and Subagent paths reuse the ordinary Agent execution,

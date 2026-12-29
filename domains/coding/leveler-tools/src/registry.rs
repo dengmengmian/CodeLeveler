@@ -562,21 +562,11 @@ fn validate_schema(
         message: format!("tool schema is itself invalid: {e}"),
     })?;
 
-    let errors: Vec<String> = validator
-        .iter_errors(instance)
-        // A violation of the instance itself has an empty JSON pointer. Printing
-        // the location unconditionally produced `(at )`, which reads as a
-        // truncated message: the model that hit it spent a turn guessing instead
-        // of fixing the argument. Name the path only when there is one.
-        .map(|e| {
-            let path = e.instance_path.to_string();
-            if path.is_empty() {
-                e.to_string()
-            } else {
-                format!("{} (at {})", e, path)
-            }
-        })
-        .collect();
+    let mut errors = Vec::new();
+    for error in validator.iter_errors(instance) {
+        render_validation_error(schema, instance, &error, "", 0, &mut errors);
+    }
+    dedupe_errors(&mut errors);
 
     if errors.is_empty() {
         Ok(())
@@ -586,6 +576,179 @@ fn validate_schema(
             message: errors.join("; "),
         })
     }
+}
+
+/// Render one schema violation, expanding `oneOf`/`anyOf` failures into the
+/// concrete branch constraint that failed.
+///
+/// `jsonschema` reports only "is not valid under any of the schemas listed in
+/// the 'oneOf' keyword" for a branch failure. That is true but not actionable:
+/// a model reading it cannot tell whether a field is missing, forbidden, or
+/// the wrong type, and a real session spent a round guessing. When the instance
+/// carries a discriminator (`action`, `kind`, `op`) we pick the matching
+/// branch(es); otherwise we report the deduplicated branch requirements (for
+/// example `call_id` / `command` for an empty citation). The wire schema is
+/// unchanged; only the error text gets more precise.
+fn render_validation_error(
+    schema: &serde_json::Value,
+    instance: &serde_json::Value,
+    error: &jsonschema::ValidationError<'_>,
+    base_path: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    use jsonschema::error::ValidationErrorKind;
+
+    let path = join_instance_path(base_path, error.instance_path.as_str());
+    let keyword = match &error.kind {
+        ValidationErrorKind::OneOfNotValid => Some("oneOf"),
+        ValidationErrorKind::AnyOf => Some("anyOf"),
+        _ => None,
+    };
+    if depth < 3
+        && let Some(keyword) = keyword
+        && let Some(branches) = keyword_branches(schema, error.schema_path.as_str(), keyword)
+    {
+        let sub_instance = if error.instance_path.as_str().is_empty() {
+            instance
+        } else {
+            instance
+                .pointer(error.instance_path.as_str())
+                .unwrap_or(instance)
+        };
+        let matching: Vec<&serde_json::Value> = branches
+            .iter()
+            .filter(|branch| branch_matches(branch, sub_instance))
+            .collect();
+        let candidates: Vec<&serde_json::Value> = if matching.is_empty() {
+            branches.iter().collect()
+        } else {
+            matching
+        };
+        let mut branch_errors = Vec::new();
+        'branches: for branch in candidates {
+            let Ok(branch_validator) = jsonschema::validator_for(branch) else {
+                continue;
+            };
+            for branch_error in branch_validator.iter_errors(sub_instance) {
+                render_validation_error(
+                    branch,
+                    sub_instance,
+                    &branch_error,
+                    &path,
+                    depth + 1,
+                    &mut branch_errors,
+                );
+                if branch_errors.len() >= 6 {
+                    break 'branches;
+                }
+            }
+        }
+        dedupe_errors(&mut branch_errors);
+        branch_errors.truncate(6);
+        if !branch_errors.is_empty() {
+            out.extend(branch_errors);
+            return;
+        }
+    }
+    // A violation of the instance itself has an empty JSON pointer. Printing
+    // the location unconditionally produced `(at )`, which reads as a
+    // truncated message: the model that hit it spent a turn guessing instead
+    // of fixing the argument. Name the path only when there is one.
+    let text = match &error.kind {
+        // A `false` property schema rejects a field the selected variant does
+        // not own. The generic message ("False schema does not allow ...") is
+        // accurate but reads oddly; name the field and say it is not allowed.
+        ValidationErrorKind::FalseSchema => "value is not allowed".to_owned(),
+        _ => error.to_string(),
+    };
+    out.push(if path.is_empty() {
+        text
+    } else {
+        format!("{text} (at {path})")
+    });
+}
+
+/// The branch list of a `oneOf`/`anyOf` at `pointer`. `jsonschema` puts the
+/// keyword location (or the enclosing schema location) in `schema_path`, so
+/// accept both shapes: schema object containing the keyword, or the keyword
+/// array itself.
+fn keyword_branches<'a>(
+    schema: &'a serde_json::Value,
+    pointer: &str,
+    keyword: &str,
+) -> Option<&'a Vec<serde_json::Value>> {
+    let fragment = if pointer.is_empty() {
+        Some(schema)
+    } else {
+        schema.pointer(pointer)
+    }?;
+    if let Some(branches) = fragment.get(keyword).and_then(serde_json::Value::as_array) {
+        return Some(branches);
+    }
+    if fragment.is_array()
+        && pointer
+            .rsplit('/')
+            .next()
+            .is_some_and(|segment| segment == keyword)
+    {
+        return fragment.as_array();
+    }
+    None
+}
+
+/// Whether an instance selects `branch` through a single-value discriminator
+/// (`properties.<key>.const`, or a one-value `enum`) carried by the instance.
+fn branch_matches(branch: &serde_json::Value, instance: &serde_json::Value) -> bool {
+    let (Some(instance), Some(properties)) = (
+        instance.as_object(),
+        branch
+            .get("properties")
+            .and_then(serde_json::Value::as_object),
+    ) else {
+        return false;
+    };
+    let mut discriminated = false;
+    for (key, property) in properties {
+        let Some(property) = property.as_object() else {
+            continue;
+        };
+        let expected = property.get("const").or_else(|| {
+            property
+                .get("enum")
+                .and_then(serde_json::Value::as_array)
+                .filter(|values| values.len() == 1)
+                .map(|values| &values[0])
+        });
+        let Some(expected) = expected else {
+            continue;
+        };
+        discriminated = true;
+        if instance.get(key) != Some(expected) {
+            return false;
+        }
+    }
+    discriminated
+}
+
+fn join_instance_path(base: &str, relative: &str) -> String {
+    if relative.is_empty() {
+        base.to_owned()
+    } else if base.is_empty() {
+        relative.to_owned()
+    } else {
+        format!("{base}{relative}")
+    }
+}
+
+fn dedupe_errors(errors: &mut Vec<String>) {
+    let mut unique = Vec::with_capacity(errors.len());
+    for error in errors.drain(..) {
+        if !unique.contains(&error) {
+            unique.push(error);
+        }
+    }
+    *errors = unique;
 }
 
 /// Optional capability implementation packs for mechanical registry composition.
@@ -1694,6 +1857,149 @@ mod tests {
         assert!(
             message.contains("/args/1"),
             "the offending element must be addressed: {message}"
+        );
+    }
+
+    fn one_of_action_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string"},
+                "title": {"type": "string"},
+                "task_id": {"type": "string"},
+                "state": {"type": ["string", "null"]}
+            },
+            "required": ["action"],
+            "additionalProperties": false,
+            "oneOf": [
+                {"properties": {"action": {"const": "create"}, "task_id": false,
+                                "state": {"type": "null"}},
+                 "required": ["title"]},
+                {"properties": {"action": {"const": "start"},
+                                "state": {"type": "null"}},
+                 "required": ["task_id"]}
+            ]
+        })
+    }
+
+    fn schema_error_message(
+        tool: &str,
+        schema: &serde_json::Value,
+        instance: &serde_json::Value,
+    ) -> String {
+        let err = validate_schema(tool, schema, instance).unwrap_err();
+        let ToolError::InvalidArguments { message, .. } = err else {
+            panic!("expected InvalidArguments, got {err:?}");
+        };
+        message
+    }
+
+    /// A `oneOf` failure must name the discriminant-selected branch's concrete
+    /// constraint, not only "not valid under any of the schemas". A model that
+    /// sends a forbidden field (or a non-null value for a null-only field)
+    /// should be able to fix the call in one round.
+    #[test]
+    fn a_one_of_failure_names_the_matching_action_constraint() {
+        let schema = one_of_action_schema();
+        let message = schema_error_message(
+            "task_manage",
+            &schema,
+            &serde_json::json!({"action": "create", "title": "T", "state": "working"}),
+        );
+        assert!(
+            message.contains("/state"),
+            "the failing field must be named: {message}"
+        );
+        assert!(
+            !message.contains("oneOf"),
+            "the generic oneOf message is not actionable: {message}"
+        );
+        let message = schema_error_message(
+            "task_manage",
+            &schema,
+            &serde_json::json!({"action": "create", "title": "T", "task_id": "t"}),
+        );
+        assert!(
+            message.contains("value is not allowed (at /task_id)"),
+            "a cross-action field must say it is not allowed: {message}"
+        );
+        // An explicit null for the action's forbidden optional field matches
+        // the branch, so only a wrong non-null value is refused.
+        assert!(
+            validate_schema(
+                "task_manage",
+                &schema,
+                &serde_json::json!({"action": "create", "title": "T", "state": null})
+            )
+            .is_ok()
+        );
+    }
+
+    /// Nested oneOf branches must keep the full instance path so a model can
+    /// locate `/acceptance/0/check/...`, not just `/state`.
+    #[test]
+    fn a_nested_one_of_failure_keeps_the_full_instance_path() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"items": {"type": "array", "items": one_of_action_schema()}}
+        });
+        let message = schema_error_message(
+            "task_manage",
+            &schema,
+            &serde_json::json!({"items": [{"action": "create", "title": "T", "state": "working"}]}),
+        );
+        assert!(
+            message.contains("/items/0/state"),
+            "the nested path must be preserved: {message}"
+        );
+    }
+
+    /// Without a discriminator (for example `update_goal.verification.citations`,
+    /// whose branches only declare `required`), report each branch's
+    /// requirement so the model learns which one is missing.
+    #[test]
+    fn a_one_of_without_a_discriminator_lists_branch_requirements() {
+        let schema = serde_json::json!({
+            "oneOf": [
+                {"type": "object", "required": ["call_id"],
+                 "properties": {"call_id": {"type": "string"}},
+                 "additionalProperties": false},
+                {"type": "object", "required": ["command"],
+                 "properties": {"command": {"type": "string"}},
+                 "additionalProperties": false}
+            ]
+        });
+        let message = schema_error_message("update_goal", &schema, &serde_json::json!({}));
+        assert!(
+            message.contains("call_id") && message.contains("command"),
+            "both branch requirements must be reported: {message}"
+        );
+        assert!(
+            !message.contains("oneOf"),
+            "the generic oneOf message is not actionable: {message}"
+        );
+    }
+
+    /// An `anyOf` failure (for example `declare_scope` needing requirements or
+    /// operations) gets the same expansion.
+    #[test]
+    fn an_any_of_failure_lists_its_required_branches() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "requirements": {"type": "array"},
+                "operations": {"type": "array"}
+            },
+            "anyOf": [{"required": ["requirements"]}, {"required": ["operations"]}]
+        });
+        let message = schema_error_message("declare_scope", &schema, &serde_json::json!({}));
+        assert!(
+            message.contains("requirements") && message.contains("operations"),
+            "both anyOf branches must be reported: {message}"
+        );
+        assert!(
+            !message.contains("anyOf"),
+            "the generic anyOf message is not actionable: {message}"
         );
     }
 

@@ -836,10 +836,15 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
             .context_usage_anchor
             .as_ref()
             .and_then(|slot| slot.lock().ok().and_then(|guard| *guard));
-        let Some(request) = leveler_coding_context::summary_request(
+        let (summary_effort, summary_thinking_disabled) =
+            crate::coding::policy::compaction_reasoning(
+                policy.reasoning_effort,
+                policy.thinking_disabled,
+            );
+        let Some(mut request) = leveler_coding_context::summary_request(
             self.runtime,
             self.model,
-            crate::ModelCallKind::Compaction.default_reasoning_effort(),
+            summary_effort,
             // The CALLER's retention, not a policy re-derived here: the
             // briefing must replace exactly the rounds the fold removes.
             messages,
@@ -852,6 +857,10 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
         else {
             return Ok(None);
         };
+        if summary_thinking_disabled {
+            request.thinking_disabled = true;
+            request.reasoning_effort = None;
+        }
         *self
             .last_summary_call
             .lock()

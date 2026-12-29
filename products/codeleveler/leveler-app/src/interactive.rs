@@ -8770,10 +8770,15 @@ impl InProcessRuntimeClient {
                         && projection.estimated_tokens() > threshold
                     {
                         let retention = policy.context_policy.retention;
-                        let summary_request = leveler_coding_context::summary_request(
+                        let (summary_effort, summary_thinking_disabled) =
+                            leveler_agent::coding::policy::compaction_reasoning(
+                                policy.reasoning_effort,
+                                policy.thinking_disabled,
+                            );
+                        let mut summary_request = leveler_coding_context::summary_request(
                             app.registry().as_ref(),
                             &model,
-                            leveler_engine::ModelCallKind::Compaction.default_reasoning_effort(),
+                            summary_effort,
                             &messages,
                             retention.keep_recent_messages,
                             retention.keep_recent_tokens,
@@ -8782,6 +8787,10 @@ impl InProcessRuntimeClient {
                         )
                         .await
                         .ok_or("旁问上下文超过预算，无法生成有效摘要；原历史已保留")?;
+                        if summary_thinking_disabled {
+                            summary_request.thinking_disabled = true;
+                            summary_request.reasoning_effort = None;
+                        }
                         let summary_input = summary_request
                             .projection
                             .as_ref()
@@ -16622,6 +16631,35 @@ async fn compact_conversation(
             return false;
         }
     };
+    // The manual fold is still a background-quality call, but it must respect
+    // the session's own thinking choice: `off` stays non-thinking and `low`
+    // must not become a high-reasoning request.
+    let overrides = match app
+        .execution_overrides_for_session(Some(session_id.as_str()), Some(model))
+        .await
+    {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            fail(format!(
+                "压缩失败：无法读取会话配置: {error}（原历史未改动）"
+            ));
+            return false;
+        }
+    };
+    let execution_policy = leveler_agent::coding::resolve_execution_policy(
+        &profile,
+        leveler_agent::coding::ExecutionRole::Main,
+        &leveler_agent::coding::TurnProfile::Chat {
+            continuation: leveler_agent::ContinuationPolicy::UntilTerminal,
+            limits: leveler_agent::StepLimits::default(),
+        },
+        overrides.as_ref(),
+    );
+    let (summary_effort, summary_thinking_disabled) =
+        leveler_agent::coding::policy::compaction_reasoning(
+            execution_policy.reasoning_effort,
+            execution_policy.thinking_disabled,
+        );
     let soft_percent = app
         .effective_config()
         .soft_percent_for(model)
@@ -16653,10 +16691,10 @@ async fn compact_conversation(
     // would make `/compact` itself the largest image request in the session.
     // The shared builder carries the model's resolved completion allowance and
     // window fit, so manual /compact has no separate fixed output ceiling.
-    let Some(request) = leveler_context::summary_request_for_scope(
+    let Some(mut request) = leveler_context::summary_request_for_scope(
         app.registry().as_ref(),
         model,
-        leveler_engine::ModelCallKind::Compaction.default_reasoning_effort(),
+        summary_effort,
         &request_messages,
         COMPACT_PROMPT,
         profile.limits.max_output_tokens,
@@ -16670,6 +16708,10 @@ async fn compact_conversation(
         fail("压缩失败：模型配置无法为压缩摘要提供有效的输出预算（原历史未改动）".to_string());
         return false;
     };
+    if summary_thinking_disabled {
+        request.thinking_disabled = true;
+        request.reasoning_effort = None;
+    }
     let estimated_tokens = request
         .projection
         .as_ref()

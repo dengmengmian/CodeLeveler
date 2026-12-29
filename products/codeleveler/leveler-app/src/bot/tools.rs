@@ -268,17 +268,21 @@ fn action_conditions(
 ) {
     // One branch per action: the branch matches only when `action` is its
     // constant, requires the action's fields, and forbids the others with a
-    // `false` property schema (`properties: {"field": false}` rejects any
-    // instance carrying `field`). The parent keeps the allowed property set
-    // and `additionalProperties:false`. This is the same constraint as an
-    // if/then clause without repeating the wrapper text seven times.
+    // null-only property schema (`{"type": "null"}` rejects every non-null
+    // value). A `false` schema would also reject an explicit `null`, while
+    // the typed parser's `Option` fields treat `null` exactly like omission;
+    // the wire schema must agree with that, because real models emit null
+    // for optional fields they do not use. The parent keeps the allowed
+    // property set and `additionalProperties:false`. This is the same
+    // constraint as an if/then clause without repeating the wrapper text
+    // seven times.
     let branches = cases
         .iter()
         .map(|(action, required, forbidden, any_of)| {
             let mut properties = serde_json::Map::new();
             properties.insert("action".into(), serde_json::json!({"const": action}));
             for field in *forbidden {
-                properties.insert((*field).to_owned(), serde_json::Value::Bool(false));
+                properties.insert((*field).to_owned(), serde_json::json!({"type": "null"}));
             }
             let mut branch = serde_json::Map::new();
             branch.insert("properties".into(), serde_json::Value::Object(properties));
@@ -752,15 +756,29 @@ fn task_check_schema() -> serde_json::Value {
         "description": "worker_completed; deliverable_file/workspace_file need path; verification_passed (Worker test exit 0); manual.",
         "properties": {
             "kind": {"type": "string", "enum": ["worker_completed", "deliverable_file", "workspace_file", "verification_passed", "manual"]},
-            "worker_id": {"type": "string", "description": "Omit to resolve via the task's Worker."},
+            "worker_id": {"type": ["string", "null"], "description": "Omit to resolve via the task's Worker."},
             "path": {"type": "string"},
-            "min_bytes": {"type": "integer", "minimum": 0},
-            "command": {"type": "string", "description": "Exact command; verified exit 0."}
+            "min_bytes": {"type": ["integer", "null"], "minimum": 0},
+            "command": {"type": ["string", "null"], "description": "Exact command; verified exit 0."}
         },
         "required": ["kind"],
         "additionalProperties": false,
         "allOf": [
-            {"if": {"properties": {"kind": {"enum": ["deliverable_file", "workspace_file"]}}}, "then": {"required": ["path"]}}
+            // Each kind forbids the fields its typed parser rejects. Optional
+            // fields of that kind accept null like serde's `Option`; a field
+            // that does not belong to the selected enum variant is rejected
+            // whenever present, because `deny_unknown_fields` rejects it even
+            // when its value is null.
+            {"if": {"properties": {"kind": {"const": "worker_completed"}}},
+             "then": {"properties": {"path": false, "min_bytes": false, "command": false}}},
+            {"if": {"properties": {"kind": {"const": "deliverable_file"}}},
+             "then": {"required": ["path"], "properties": {"path": {"type": "string"}, "command": false}}},
+            {"if": {"properties": {"kind": {"const": "workspace_file"}}},
+             "then": {"required": ["path"], "properties": {"path": {"type": "string"}, "worker_id": false, "command": false}}},
+            {"if": {"properties": {"kind": {"const": "verification_passed"}}},
+             "then": {"properties": {"path": false, "min_bytes": false}}},
+            {"if": {"properties": {"kind": {"const": "manual"}}},
+             "then": {"properties": {"worker_id": false, "path": false, "min_bytes": false, "command": false}}}
         ]
     })
 }
@@ -777,9 +795,12 @@ fn task_evidence_schema() -> serde_json::Value {
         "required": ["kind"],
         "additionalProperties": false,
         "allOf": [
-            {"if": {"properties": {"kind": {"const": "worker"}}}, "then": {"required": ["worker_id"]}},
-            {"if": {"properties": {"kind": {"const": "file"}}}, "then": {"required": ["worker_id", "path"]}},
-            {"if": {"properties": {"kind": {"const": "workspace_file"}}}, "then": {"required": ["path"]}}
+            {"if": {"properties": {"kind": {"const": "worker"}}},
+             "then": {"required": ["worker_id"], "properties": {"worker_id": {"type": "string"}, "path": false}}},
+            {"if": {"properties": {"kind": {"const": "file"}}},
+             "then": {"required": ["worker_id", "path"], "properties": {"worker_id": {"type": "string"}, "path": {"type": "string"}}}},
+            {"if": {"properties": {"kind": {"const": "workspace_file"}}},
+             "then": {"required": ["path"], "properties": {"path": {"type": "string"}, "worker_id": false}}}
         ]
     })
 }
@@ -1697,9 +1718,11 @@ mod schema_tests {
         jsonschema::validator_for(schema).expect("valid schema")
     }
 
-    /// The compact flat check/evidence schemas express the same required
-    /// fields per kind as the typed parser; unknown fields and missing
-    /// required fields are still refused before dispatch.
+    /// The flat check/evidence schemas express the same required and
+    /// forbidden fields per kind as the typed parser; unknown fields, missing
+    /// required fields and cross-kind fields are refused before dispatch. An
+    /// optional field that belongs to the selected kind accepts an explicit
+    /// `null` exactly as serde's `Option` does.
     #[test]
     fn compact_check_and_evidence_schemas_keep_the_required_contract() {
         let check = task_check_schema();
@@ -1707,10 +1730,14 @@ mod schema_tests {
         for ok in [
             json!({"kind": "worker_completed"}),
             json!({"kind": "worker_completed", "worker_id": "w"}),
+            json!({"kind": "worker_completed", "worker_id": null}),
             json!({"kind": "deliverable_file", "path": "a.txt"}),
             json!({"kind": "deliverable_file", "worker_id": "w", "path": "a.txt", "min_bytes": 2}),
+            json!({"kind": "deliverable_file", "worker_id": null, "path": "a.txt", "min_bytes": null}),
             json!({"kind": "workspace_file", "path": "a.txt"}),
+            json!({"kind": "workspace_file", "path": "a.txt", "min_bytes": null}),
             json!({"kind": "verification_passed", "command": "cargo test"}),
+            json!({"kind": "verification_passed", "worker_id": null, "command": null}),
             json!({"kind": "manual"}),
         ] {
             assert!(valid.is_valid(&ok), "{ok} rejected by {check}");
@@ -1721,11 +1748,24 @@ mod schema_tests {
             json!({"kind": "manual", "unknown": 1}),
             json!({"path": "a.txt"}),
             json!({"kind": "bogus"}),
+            // Cross-kind fields: the typed parser's `deny_unknown_fields`
+            // rejects them even when the value is null.
+            json!({"kind": "workspace_file", "path": "a.txt", "worker_id": "w"}),
+            json!({"kind": "workspace_file", "path": "a.txt", "worker_id": null}),
+            json!({"kind": "manual", "worker_id": "w"}),
+            json!({"kind": "manual", "worker_id": null}),
+            json!({"kind": "manual", "path": "a.txt"}),
+            json!({"kind": "worker_completed", "path": "a.txt"}),
+            json!({"kind": "worker_completed", "path": null}),
+            json!({"kind": "worker_completed", "min_bytes": 1}),
+            json!({"kind": "deliverable_file", "path": "a.txt", "command": "cargo test"}),
+            json!({"kind": "verification_passed", "path": "a.txt"}),
+            json!({"kind": "verification_passed", "min_bytes": 1}),
+            json!({"kind": "deliverable_file", "path": null}),
+            json!({"kind": "workspace_file", "path": null}),
         ] {
             assert!(!valid.is_valid(&bad), "{bad} accepted by {check}");
         }
-        // Cross-kind field mixes are refused by the typed parser, not the
-        // schema: the schema states requirements, the parser rejects extras.
         let evidence = task_evidence_schema();
         let valid = validator(&evidence);
         for ok in [
@@ -1740,6 +1780,10 @@ mod schema_tests {
             json!({"kind": "file", "worker_id": "w"}),
             json!({"kind": "workspace_file"}),
             json!({"kind": "other"}),
+            json!({"kind": "worker", "worker_id": "w", "path": "a"}),
+            json!({"kind": "workspace_file", "path": "a", "worker_id": "w"}),
+            json!({"kind": "file", "worker_id": null, "path": "a"}),
+            json!({"kind": "workspace_file", "path": "a", "worker_id": null}),
         ] {
             assert!(!valid.is_valid(&bad), "{bad} accepted by {evidence}");
         }
@@ -1752,7 +1796,7 @@ mod schema_tests {
         assert!(schema["oneOf"].as_array().is_some_and(|branches| {
             branches.iter().any(|branch| {
                 branch["properties"]["action"]["const"] == "complete"
-                    && branch["properties"]["reason"] == false
+                    && branch["properties"]["reason"] == json!({"type": "null"})
                     && branch["required"]
                         .as_array()
                         .is_some_and(|required| required.iter().any(|field| field == "task_id"))
@@ -1773,6 +1817,9 @@ mod schema_tests {
         let valid = jsonschema::validator_for(&schema).expect("valid schema");
         for ok in [
             json!({"action": "create", "title": "T"}),
+            // Explicit null on an optional struct field is omission for the
+            // typed parser; the action branch must accept it too.
+            json!({"action": "create", "title": "T", "task_id": null, "state": null}),
             json!({"action": "update", "task_id": "t", "expected_version": 1, "title": "T"}),
             json!({"action": "start", "task_id": "t", "expected_version": 1}),
             json!({"action": "set_state", "task_id": "t", "expected_version": 1, "state": "waiting"}),
@@ -1780,6 +1827,8 @@ mod schema_tests {
                    "evidence": [{"kind": "workspace_file", "path": "out.txt"}]}),
             json!({"action": "create", "title": "T", "acceptance": [
                 {"description": "file", "check": {"kind": "deliverable_file", "path": "a.txt"}}]}),
+            json!({"action": "create", "title": "T", "acceptance": [
+                {"description": "file", "check": {"kind": "deliverable_file", "path": "a.txt", "worker_id": null}}]}),
         ] {
             let errors: Vec<String> = valid.iter_errors(&ok).map(|e| e.to_string()).collect();
             assert!(valid.is_valid(&ok), "{ok} rejected: {errors:?}");
@@ -1787,18 +1836,27 @@ mod schema_tests {
         for bad in [
             json!({"action": "create"}),
             json!({"action": "create", "title": "T", "task_id": "t"}),
+            json!({"action": "create", "title": "T", "state": "working"}),
+            json!({"action": "start", "task_id": "t", "expected_version": 1, "title": "T"}),
+            json!({"action": "wait"}), // unknown action
             json!({"action": "complete", "task_id": "t"}),
             json!({"action": "complete", "task_id": "t", "expected_version": 1, "reason": "x"}),
             json!({"action": "update", "task_id": "t", "expected_version": 1}),
             json!({"action": "create", "title": "T", "acceptance": [
                 {"description": "file", "check": {"kind": "deliverable_file"}}]}),
+            json!({"action": "create", "title": "T", "acceptance": [
+                {"description": "file", "check": {"kind": "workspace_file", "path": "a", "worker_id": "w"}}]}),
             json!({"action": "complete", "task_id": "t", "expected_version": 1,
                    "evidence": [{"kind": "worker"}]}),
         ] {
             assert!(!valid.is_valid(&bad), "{bad} accepted by {text}");
         }
+        // 4300 -> 5000: the per-kind check/evidence schemas now express the
+        // typed parser's forbidden fields too (+1,130 bytes, 3,718 -> 4,848),
+        // so the schema and the parser cannot disagree on cross-kind fields.
+        // Still well below the pre-compaction 6,005-byte task_manage definition.
         assert!(
-            text.len() < 4300,
+            text.len() < 5000,
             "task_manage schema grew: {} bytes\n{text}",
             text.len()
         );

@@ -988,6 +988,22 @@ fn fold_requirement(
     )
 }
 
+/// A compaction summary inherits the session's reasoning choice as an upper
+/// bound. When the session runs with thinking disabled, clear the resolved
+/// effort too: the wire sends no effort, and the ledger row must not claim one.
+fn apply_compaction_reasoning(
+    request: &mut leveler_model::ModelRequest,
+    session_effort: Option<leveler_model::ReasoningEffort>,
+    session_thinking_disabled: bool,
+) {
+    let (_, thinking_disabled) =
+        crate::coding::policy::compaction_reasoning(session_effort, session_thinking_disabled);
+    if thinking_disabled {
+        request.thinking_disabled = true;
+        request.reasoning_effort = None;
+    }
+}
+
 /// Estimator-space breakdown of a folded active context: summary breadcrumb,
 /// retained tail after the host control rows, and all tool results anywhere in
 /// the folded window. Values are estimates by construction (same estimator as
@@ -5901,17 +5917,26 @@ impl Drive<'_> {
                     .lock()
                     .ok()
                     .and_then(|guard| *guard);
+                let (summary_effort, _) = crate::coding::policy::compaction_reasoning(
+                    self.policy.reasoning_effort,
+                    self.policy.thinking_disabled,
+                );
                 let request = leveler_coding_context::summary_request_for_scope(
                     runtime.as_ref(),
                     &self.model,
-                    crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                    summary_effort,
                     &scrubbed_elided,
                     leveler_coding_context::SummaryScope::History,
                     self.max_output_tokens,
                     usage_anchor.as_ref(),
                 )
                 .await;
-                if let Some(request) = request {
+                if let Some(mut request) = request {
+                    apply_compaction_reasoning(
+                        &mut request,
+                        self.policy.reasoning_effort,
+                        self.policy.thinking_disabled,
+                    );
                     match self
                         .run_compaction_summary(
                             rt,
@@ -6082,19 +6107,29 @@ impl Drive<'_> {
                                 .lock()
                                 .ok()
                                 .and_then(|guard| *guard);
-                            let Some(request) = leveler_coding_context::summary_request_for_scope(
-                                runtime.as_ref(),
-                                &self.model,
-                                crate::ModelCallKind::Compaction.default_reasoning_effort(),
-                                &dropped,
-                                leveler_coding_context::SummaryScope::TurnPrefix,
-                                self.max_output_tokens,
-                                usage_anchor.as_ref(),
-                            )
-                            .await
+                            let (summary_effort, _) = crate::coding::policy::compaction_reasoning(
+                                self.policy.reasoning_effort,
+                                self.policy.thinking_disabled,
+                            );
+                            let Some(mut request) =
+                                leveler_coding_context::summary_request_for_scope(
+                                    runtime.as_ref(),
+                                    &self.model,
+                                    summary_effort,
+                                    &dropped,
+                                    leveler_coding_context::SummaryScope::TurnPrefix,
+                                    self.max_output_tokens,
+                                    usage_anchor.as_ref(),
+                                )
+                                .await
                             else {
                                 continue 'l2;
                             };
+                            apply_compaction_reasoning(
+                                &mut request,
+                                self.policy.reasoning_effort,
+                                self.policy.thinking_disabled,
+                            );
                             match self
                                 .run_compaction_summary(
                                     rt,
@@ -6224,10 +6259,14 @@ impl Drive<'_> {
                             .lock()
                             .ok()
                             .and_then(|guard| *guard);
+                        let (summary_effort, _) = crate::coding::policy::compaction_reasoning(
+                            self.policy.reasoning_effort,
+                            self.policy.thinking_disabled,
+                        );
                         let request = leveler_coding_context::summary_request_for_scope(
                             runtime.as_ref(),
                             &self.model,
-                            crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                            summary_effort,
                             &fitted,
                             leveler_coding_context::SummaryScope::FullReplace,
                             self.max_output_tokens,
@@ -6235,7 +6274,12 @@ impl Drive<'_> {
                         )
                         .await;
                         match request {
-                            Some(request) => {
+                            Some(mut request) => {
+                                apply_compaction_reasoning(
+                                    &mut request,
+                                    self.policy.reasoning_effort,
+                                    self.policy.thinking_disabled,
+                                );
                                 match self
                                     .run_compaction_summary(
                                         rt,

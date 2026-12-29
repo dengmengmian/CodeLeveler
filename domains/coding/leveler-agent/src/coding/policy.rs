@@ -708,6 +708,38 @@ pub fn resolve_execution_policy_for_role(
     }
 }
 
+/// Reasoning mode for a compaction fold.
+///
+/// A fold keeps its quality-critical middle default ([`crate::ModelCallKind::Compaction`])
+/// but never exceeds the session's own resolved choice: an `off` session stays
+/// non-thinking, a `low` session asks for `low`, and `high`/`max`/unset are
+/// capped at the compaction policy rather than inheriting the coding maximum.
+/// Returns `(requested_effort, thinking_disabled)`; callers clear
+/// `request.reasoning_effort` when thinking is disabled so the persisted row
+/// cannot claim an effort the wire never sent.
+pub fn compaction_reasoning(
+    session_effort: Option<ReasoningEffort>,
+    session_thinking_disabled: bool,
+) -> (Option<ReasoningEffort>, bool) {
+    if session_thinking_disabled {
+        return (None, true);
+    }
+    let policy = crate::ModelCallKind::Compaction
+        .default_reasoning_effort()
+        .unwrap_or(ReasoningEffort::Medium);
+    let rank = |effort: ReasoningEffort| {
+        ReasoningEffort::ALL
+            .iter()
+            .position(|candidate| *candidate == effort)
+            .unwrap_or(usize::MAX)
+    };
+    let chosen = match session_effort {
+        Some(session) if rank(session) < rank(policy) => session,
+        _ => policy,
+    };
+    (Some(chosen), false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1657,5 +1689,45 @@ mod tests {
             policy.tool_result_budget_bytes(20_000, 3, static_budget),
             20 * 1024
         );
+    }
+
+    /// The user's reasoning choice is an upper bound for background folds.
+    /// `off` must not become thinking-on, and `low` must not become `high`.
+    #[test]
+    fn compaction_reasoning_never_exceeds_the_sessions_choice() {
+        assert_eq!(
+            super::compaction_reasoning(Some(ReasoningEffort::Low), true),
+            (None, true),
+            "an off session stays non-thinking"
+        );
+        assert_eq!(
+            super::compaction_reasoning(None, true),
+            (None, true),
+            "off without a level still disables thinking"
+        );
+        assert_eq!(
+            super::compaction_reasoning(Some(ReasoningEffort::Low), false),
+            (Some(ReasoningEffort::Low), false),
+            "a low session must not be upgraded to high for a fold"
+        );
+        assert_eq!(
+            super::compaction_reasoning(Some(ReasoningEffort::Minimal), false),
+            (Some(ReasoningEffort::Minimal), false),
+            "a weaker explicit level is preserved for normalization"
+        );
+        // The fold's own middle policy still applies as a cap.
+        for session in [
+            Some(ReasoningEffort::Medium),
+            Some(ReasoningEffort::High),
+            Some(ReasoningEffort::XHigh),
+            Some(ReasoningEffort::Max),
+            None,
+        ] {
+            assert_eq!(
+                super::compaction_reasoning(session, false),
+                (Some(ReasoningEffort::Medium), false),
+                "session {session:?} is capped at the fold policy"
+            );
+        }
     }
 }

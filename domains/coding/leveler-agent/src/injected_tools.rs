@@ -401,42 +401,40 @@ pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> 
 /// a terminal Plan refresh.
 pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "Resolve the current objective. Call this ONLY to end the task or this work window. \
-            `complete` when every requirement is done against the current workspace state; \
-            `blocked` when you are genuinely and repeatedly stuck (if only the user can decide \
-            or inform, use `request_user_input` when advertised and wait instead); `yield` \
-            when the objective is not done and nothing obstructs it, but this window must end — \
-            the runtime opens the next window with the same objective, plan and history. Never \
-            yield to abandon work you could finish now. Going silent does NOT end the task. \
-            Do not mark complete on unproven or indirect evidence, and do not redefine success \
-            down to what already exists: `complete` means the objective AS THE USER STATED IT. \
-            If it conflicts with something you must not change (a test pinning the opposite \
-            behavior, a frozen interface, an explicit prohibition), do NOT narrow it into a \
-            weaker task. Report `blocked`, name the exact conflict, and first revert edits that \
-            served only the abandoned attempt. Partial conflicts follow the same rule: when \
-            only PART is satisfiable, delivering that part while exempting the rest is the same \
-            false completion; block naming what cannot be satisfied and why. \
-            With NO recorded requirement set, cite `verification.citations` — one entry per \
-            executed check, each `{\"call_id\":\"<raw tool-call id>\"}` or \
+        "Resolve the current objective. Call this ONLY to end the task or work window. \
+            `complete`: every requirement is done against the current workspace state. `blocked`: \
+            genuinely and repeatedly stuck (if only the user can decide or inform, use \
+            `request_user_input` when advertised and wait). `yield`: objective not done and \
+            nothing obstructs it, but this window must end; the runtime opens the next window \
+            with the same objective, plan and history. Never yield to abandon work you could \
+            finish now. Going silent does NOT end the task. Do not mark complete on unproven or \
+            indirect evidence; do not redefine success down to what exists: `complete` means \
+            the objective AS THE USER STATED IT. If it conflicts with something you must not \
+            change (a test pinning the opposite behavior, a frozen interface, an explicit \
+            prohibition), do NOT narrow it into a weaker task: report `blocked`, name the exact \
+            conflict, and first revert edits that served only the abandoned attempt. Partial \
+            conflicts follow the same rule: delivering only the satisfiable part while \
+            exempting the rest is the same false completion; block naming what cannot be \
+            satisfied and why. With NO recorded requirement set, cite `verification.citations` \
+            — one entry per executed check, `{\"call_id\":\"<raw tool-call id>\"}` or \
             `{\"command\":\"<exact command that ran>\"}` — or declare `not_applicable` with the \
             reason. A command's name is never classified. A completion that changed the \
-            workspace MUST make one of those two declarations; an undeclared completion is \
+            workspace MUST make one of those declarations; an undeclared completion is \
             refused, not accepted as unverified. Cite a still-valid passing run; do not rerun \
-            only to mint a citation. `verification.detail` remains the legacy free-text form \
-            (`call_id:<id>` or the exact command per line). \
-            With a recorded requirement set, the runtime checks each active deliverable against \
-            its own execution and workspace record. `requirements` is optional and needed only \
-            for a `named` requirement without a registered check, or to report `not_done` or \
-            `unverifiable`. It names only ids this goal recorded; supplying it without a \
-            recorded set is refused. `verification` is not used then. \
-            A requirement with a path, literal or declared command is checked against the \
-            workspace or the execution record (`tests` checks exit 0; `tests_executed` also needs a trusted positive test count). An \
-            `effect` is one-time: its recorded successful execution is the evidence even after \
-            later edits, so never rerun it; a stale execution you cannot re-establish is an \
-            `unverifiable` boundary. A resident service is proven by a finite probe, never by \
-            the service process. A `named` requirement is model judgement; a registered check \
-            must pass and is cited in `check_call_id`. `unverifiable` is an explicit boundary, \
-            not an exemption from an observed fact.",
+            only to mint a citation. `verification.detail` is the legacy free-text form \
+            (`call_id:<id>` or the exact command per line). With a recorded requirement set, \
+            the runtime checks each active deliverable against its own execution and workspace \
+            record. `requirements` is optional, needed only for a `named` requirement without a \
+            registered check or to report `not_done`/`unverifiable`; it names only ids this goal \
+            recorded, and supplying it without a recorded set is refused. `verification` is \
+            unused then. A path, literal or declared command is checked against the workspace \
+            or execution record (`tests`: exit 0; `tests_executed`: also a trusted positive test \
+            count). An `effect` is one-time: its recorded successful execution is evidence even \
+            after later edits, so never rerun it; a stale execution you cannot re-establish is \
+            `unverifiable`. A resident service is proven by a finite probe, never the service \
+            process. A `named` requirement is model judgement; a registered check must pass and \
+            is cited in `check_call_id`. `unverifiable` is an explicit boundary, not an \
+            exemption from an observed fact.",
     );
     ToolDefinition {
         name: UPDATE_GOAL_TOOL.to_string(),
@@ -447,38 +445,36 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                 "status": {
                     "type": "string",
                     "enum": ["complete", "blocked", "yield"],
-                    "description": "Required. `complete`, `blocked`, or `yield`; the meaning of each is defined by the tool description above."
+                    "description": "Required. `complete`, `blocked`, or `yield`, as defined in the tool description."
                 },
                 "blocked_kind": {
                     "type": "string",
                     "enum": ["external", "user_decision"],
-                    "description": "Only meaningful with status=blocked. `user_decision` when progress needs a decision or information only the user can provide; `external` (default) otherwise. A user_decision block without a request in this turn is repaired once; a second identical declaration is accepted as an explicit degradation."
+                    "description": "Only for status=blocked. `user_decision` when only the user can decide or inform; `external` (default) otherwise. A user_decision block without a request this turn is repaired once; a second identical declaration is accepted as explicit degradation."
                 },
                 "summary": {
                     "type": "string",
-                    "description": "Required. Non-empty terminal account shown to the user. Concise goal summary shown by the TUI as a recap, not the user's answer. Keep ≤12 words for complete; longer only when blocked. For yield: what this window accomplished and what remains. Do not restate the user question or list files you read."
+                    "description": "Required. Non-empty terminal recap for the user; not the answer. ≤12 words for complete; longer only when blocked. For yield: what this window did and what remains. Do not restate the question or list files you read."
                 },
                 "deliver_answer": {
                     "type": "boolean",
-                    "description": "Set true when the visible text you wrote in this SAME response is your complete final answer to the user, ready to be delivered verbatim. No later round only to repeat it. It may also be the last text you wrote before a bookkeeping-only round (`update_plan`) with no work tool in between. Omit it when the text only announces a next step or reports progress, or before a needed citation is recorded. Once you have offered an answer, setting this again does not replace it. A citation repair does not replace an answer already written: cite `call_id:<id>` or the exact command, and leave the answer text as it stands."
+                    "description": "Set true when the visible text in this SAME response is the complete final answer, ready to deliver verbatim. It may be the last text before a bookkeeping-only round (`update_plan`) with no work tool in between. Omit when the text only announces a next step or reports progress, or before a needed citation is recorded. Once an answer is offered, setting this again does not replace it; a citation repair does not replace the answer — cite it and leave the answer text."
                 },
                 "revise_answer": {
                     "type": "boolean",
-                    "description": "Set true only when the visible text of this response REPLACES the answer you already offered because new evidence changed your conclusion. It implies `deliver_answer`. Omit it when you are only repairing verification citations or reporting progress for an answer that is still correct; the answer already written remains the delivery."
+                    "description": "Set true only when this response's visible text REPLACES the answer already offered because new evidence changed your conclusion. Implies `deliver_answer`. Omit when only repairing citations or reporting progress on a still-correct answer; the existing answer remains the delivery."
                 },
                 "next_step": {
                     "type": "string",
-                    "description": "Optional concrete follow-up for the user. Omit this field when no genuine next step remains; never copy or paraphrase the conversation merely to fill it."
+                    "description": "Optional concrete follow-up for the user. Omit when none genuinely remains; never restate the conversation to fill it."
                 },
                 "verification": {
                     "type": "object",
-                    "description": "Only for a goal with no recorded requirement set: the \
-                                    executions you cite as evidence. Required when the goal \
+                    "description": "Only for a goal with no recorded requirement set: \
+                                    executions cited as evidence. Required when the goal \
                                     changed the workspace; a changed completion that neither \
                                     cites an execution nor declares `not_applicable` is \
-                                    refused. With a requirement set, the runtime checks each \
-                                    requirement against its own record and this field is not \
-                                    used.",
+                                    refused. With a requirement set this field is unused.",
                     "properties": {
                         "status": {
                             "type": "string",
@@ -487,24 +483,22 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                         "citations": {
                             "type": "array",
                             "description": "Preferred for status=passed: one entry per executed \
-                                            check, with exactly one identity. The runtime \
-                                            resolves it against its own execution record; an \
-                                            unknown id or a command that did not run is \
-                                            refused. When present, this array is the evidence \
-                                            and `detail` is not read.",
+                                            check, with exactly one identity. Resolved against \
+                                            the runtime's execution record; an unknown id or a \
+                                            command that did not run is refused. When present, \
+                                            this array is the evidence and `detail` is unread.",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "call_id": {
                                         "type": "string",
-                                        "description": "The raw tool-call id of the execution \
-                                                        (for example `call_abc`), not the \
-                                                        `call_id:` citation form."
+                                        "description": "Raw tool-call id of the execution \
+                                                        (e.g. `call_abc`), not `call_id:`."
                                     },
                                     "command": {
                                         "type": "string",
-                                        "description": "The exact command line as it ran, \
-                                                        copied from the execution record."
+                                        "description": "Exact command line as it ran, copied \
+                                                        from the execution record."
                                     }
                                 },
                                 "oneOf": [
@@ -517,10 +511,9 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                         "detail": {
                             "type": "string",
                             "description": "For not_applicable: why no executable check exists. \
-                                            For status=passed this is the legacy free-text \
-                                            citation form, one per line: `call_id:<id>` or the \
-                                            exact command (a trailing result note is ignored). \
-                                            Prefer `citations`."
+                                            For status=passed, legacy free-text citations, one \
+                                            per line: `call_id:<id>` or the exact command (a \
+                                            trailing result note is ignored). Prefer `citations`."
                         }
                     },
                     "required": ["status"]
@@ -531,13 +524,12 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                     // deliverables in THIS goal, which the schema cannot know
                     // when the tool is defined. `parse_accounting` enforces the
                     // real cap and names it in the refusal.
-                    "description": "Optional, and only for a recorded requirement set. Omit \
-                                    when every active deliverable is mechanically checkable: \
-                                    the runtime accounts those from its own execution and \
-                                    workspace record. Add an entry only for a model-judgement \
-                                    `named` requirement, or to report `not_done` / \
-                                    `unverifiable`. Keyed by the requirement id this goal \
-                                    recorded; an account for any other id is refused.",
+                    "description": "Optional, only for a recorded requirement set. Omit when \
+                                    every active deliverable is mechanically checkable: the \
+                                    runtime accounts those from its own execution and \
+                                    workspace record. Add only for a model-judgement `named` \
+                                    requirement, or to report `not_done` / `unverifiable`. \
+                                    Keyed by a recorded requirement id; any other is refused.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -558,10 +550,10 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                                 "description": "Optional. Only meaningful for a `named` \
                                                 requirement or one with a registered \
                                                 `verification`: the raw tool-call id of that \
-                                                execution in this goal (for example `call_abc`), \
-                                                not the `call_id:` citation form. A mechanical \
-                                                kind (artifact, content, command, tests, tests_executed, effect) \
-                                                is checked from its own target and the runtime's \
+                                                execution in this goal (e.g. `call_abc`), not \
+                                                `call_id:`. A mechanical kind (artifact, content, \
+                                                command, tests, tests_executed, effect) is \
+                                                checked from its target and the runtime's \
                                                 record; a redundant id there is ignored. An \
                                                 unknown id is refused where it is evidence."
                             }
@@ -842,20 +834,19 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             constraints the runtime must enforce. Do not record ordinary deliverables, files or \
             plan steps: those are the model's work and are not a requirement. Add new \
             requirements with `requirements`; change already recorded ones with `operations`. \
-            Changes use requirement ids from get_goal_scope. Do not waive a check because it failed, or an \
-            obligation the user still owes. Every declaration is anchored to a user message in \
-            this turn, an earlier message of this same goal, or their answer to your question: \
-            each requirement and operation needs `source_quote` or `source_span`, and the runtime \
-            checks the quote really occurs there (a span is extracted from the message itself), \
-            so never paraphrase or invent one. `amend` changes fields of an active requirement \
-            but cannot change a mechanical `target`; `replace` retires an active requirement and mints a new \
-            id carrying the \
-            replacement, and a replacement that does not strictly strengthen an owed \
-            requirement must quote user words other than the ones that declared it; `waive` \
-            marks an active requirement no longer owed without deleting its history and also \
-            needs different user words than the declaration; `restore` revives a waived \
-            requirement. Constraints use the same kinds as deliverables. Do not waive or replace \
-            an unrelated requirement the user did not mention: every operation must quote the \
+            Changes use requirement ids from get_goal_scope. Never waive a check because it \
+            failed or an obligation the user still owes. Every requirement and operation must \
+            be anchored to a user message in this turn, an earlier message of this goal, or \
+            their answer: give `source_quote` or `source_span`; the runtime checks the quote \
+            really occurs there (a span is extracted from the message itself), so never \
+            paraphrase or invent one. `amend` changes active fields but cannot change a \
+            mechanical `target`; `replace` retires an active requirement and mints a new id \
+            for the replacement; a replacement that does not strictly strengthen an owed \
+            requirement must quote user words other than those that declared it; `waive` marks \
+            an active requirement no longer owed without deleting its history and also needs \
+            different user words than the declaration; `restore` revives a waived requirement. \
+            Constraints use the same kinds as deliverables. Do not waive or replace an \
+            unrelated requirement the user did not mention: every operation must quote the \
             user's own words for that change.",
     );
     let kind_enum = requirement_kind_enum();
@@ -969,11 +960,11 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             "op": {
                 "type": "string",
                 "enum": ["amend", "replace", "waive", "restore"],
-                "description": "Required. `op` is the change to an existing requirement; `kind` is the requirement kind, not the operation. Add new requirements with `requirements`."
+                "description": "Required. `op` is the change to an existing requirement; `kind` is the requirement kind. Add new requirements with `requirements`."
             },
             "requirement_id": {
                 "type": "string",
-                "description": "The existing requirement this operation targets. Required for amend, replace, waive and restore."
+                "description": "Existing requirement id this operation targets. Required for every operation."
             },
             "kind": {
                 "type": "string",
@@ -982,15 +973,15 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             },
             "text": {
                 "type": "string",
-                "description": "The requirement text, as in `requirements[].text`. Required for replace; optional for amend."
+                "description": "As in `requirements[].text`. Required for replace; optional for amend."
             },
             "target": {
                 "type": "string",
-                "description": "The target named by `kind`, as in `requirements[].target`. For `amend`, omit it to keep the existing target; when the operation changes `kind`, repeat the existing target unchanged if the new kind requires one. A different target still needs `replace`."
+                "description": "The target named by `kind`, as in `requirements[].target`. For `amend`, omit to keep the existing target; when `kind` changes, repeat the existing target unchanged if the new kind requires one. A different target needs `replace`."
             },
             "cwd": {
                 "type": "string",
-                "description": "As in `requirements[].cwd`; fixed in place once evidence exists."
+                "description": "As in `requirements[].cwd`; fixed once evidence exists."
             },
             "source_quote": operation_source_quote,
             "source_span": operation_source_span,
@@ -1045,7 +1036,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 40,
-                    "description": "Add the acceptance conditions this user message explicitly states. Ordinary deliverables and plan steps do not belong here. `requirements` and `operations` count together toward one 40-item declaration per call.",
+                    "description": "Add the acceptance conditions this user message states. Ordinary deliverables and plan steps do not belong here. `requirements` and `operations` count together toward one 40-item declaration per call.",
                     "examples": [[{
                         "kind": "artifact",
                         "text": "the file the user asked for",

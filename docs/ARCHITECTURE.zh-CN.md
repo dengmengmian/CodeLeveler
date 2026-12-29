@@ -156,6 +156,11 @@ macOS 安装了独立的 Leveler Companion.app 时，CodeLeveler 宿主通过继
   降低；存在歧义时保持原限制。
 - 每个后台模型调用都要说明业务价值、触发边界与去重条件；不得以关闭用户可见的默认功能
   制造成本收益。
+- 压缩/摘要调用不得抬高会话的推理选择：`thinking=off` 保持非推理，显式 `low` 不得被提升为
+  `high`，未指定时沿用压缩策略的中档上限。
+- 模型可见工具 Schema 与类型化 parser 必须表达同一准入集合：parser 的 `Option` 接受
+  `null` 时 Schema 也必须接受，跨 kind 字段必须被拒绝；校验失败应指出具体分支/字段，而非
+  只给出笼统的 `oneOf` 文本。
 - 稳定提示/工具前缀在轮次与回合间保持字节稳定；每请求变化的状态放在对话之后。能力/工具
   变化是合法的前缀重置。
 - Bot、Group、Worker、Automation、Subagent 复用普通 Agent 的执行、上下文、工具与 Provider
