@@ -3475,6 +3475,18 @@ impl InProcessRuntimeClient {
             .await?;
             return Ok(());
         }
+        // Every attributed Worker settled successfully. Give the model one
+        // bounded wake continuation to consume the real Worker results and
+        // finish the run's BotTask inside the same run and budget before the
+        // run closes.
+        if let Some(bot) = store.get(&current.bot_id)?
+            && self
+                .continue_run_after_workers(store, &db, &bot, &current, &workers)
+                .await?
+        {
+            self.app.bot_work_notify().notify_one();
+            return Ok(());
+        }
         self.finalize_run(
             store,
             &current,
@@ -3487,6 +3499,141 @@ impl InProcessRuntimeClient {
         )
         .await?;
         Ok(())
+    }
+
+    /// Admit at most one system wake continuation into the run session after
+    /// every attributed Worker settled successfully. The message carries a
+    /// durable run marker so a crash between submission and claim never
+    /// resubmits a second turn. Returns `true` only when the run transitioned
+    /// back to Running under the continuation's owned turn ordinal.
+    async fn continue_run_after_workers(
+        &self,
+        store: &Arc<BotStore>,
+        db: &leveler_storage::Database,
+        bot: &BotRecord,
+        run: &BotAutomationRunRecord,
+        workers: &[BotWorkerRecord],
+    ) -> Result<bool, BotError> {
+        if run.worker_wake_turn.is_some() || run.cancel_requested {
+            return Ok(false);
+        }
+        if let Some(task_id) = run.task_id.as_ref()
+            && let Some(task) = store.task(task_id)?
+            && task.state.is_terminal()
+        {
+            // The task already closed (for example the model delivered and
+            // completed it inside its own turn); a wake now would only burn
+            // another model turn without business value.
+            return Ok(false);
+        }
+        if bot.lifecycle != BotLifecycle::Active {
+            return Ok(false);
+        }
+        let Some(session) = run.session_id.clone() else {
+            return Ok(false);
+        };
+        if self.app.bot_submission_blocker(&session).await.is_some() {
+            return Ok(false);
+        }
+        let marker = format!("[automation-wake:{}]", run.id.as_str());
+        let facts = db
+            .session_facts_for(&session)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let Some(latest_ordinal) = facts
+            .as_ref()
+            .and_then(|facts| facts.turns.last().map(|turn| turn.ordinal))
+        else {
+            return Ok(false);
+        };
+        let owned = run.turn_ordinal.unwrap_or(0);
+        let expected = owned.saturating_add(1);
+        let from = run.baseline_message_count.unwrap_or(0).max(0) as u64;
+        let payloads = MessageRepository::new(db)
+            .load_from(&session, from)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let marker_seen = payloads.iter().any(|payload| payload.contains(&marker));
+        if marker_seen {
+            if latest_ordinal >= expected {
+                let now = leveler_core::now().to_rfc3339();
+                if store.mark_run_woken(&run.id, expected, &now)?
+                    && let Some(current) = store.automation_run(&run.id)?
+                {
+                    self.project_task_for_active_run(store, &current).await?;
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if self.active.is_running(&session) || self.session_live_pending_count(&session).await? > 0
+        {
+            return Ok(false);
+        }
+        let mut message = String::from(
+            "[BOT INTERNAL EVENT] System-generated Bot coordination notice. This is not a user \
+             message and is not business completion evidence by itself.\n",
+        );
+        message.push_str(&format!("{marker}\n"));
+        for worker in workers {
+            let result = worker
+                .result
+                .as_ref()
+                .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".into()))
+                .unwrap_or_else(|| "null".into());
+            let bounded: String = result.chars().take(2_000).collect();
+            message.push_str(&format!(
+                "[worker-result:{}] task={} attempt={} state={} result={}\n",
+                worker.id,
+                worker.task_id,
+                worker.attempt,
+                worker.state.as_str(),
+                bounded
+            ));
+        }
+        message.push_str(
+            "The Worker(s) attributed to this automation run settled. Review these structured \
+             execution facts with task_inspect / worker_inspect, verify deliverables and \
+             acceptance requirements, and complete or continue the automation's BotTask. Do not \
+             ask the user questions and do not treat a Worker terminal state as completion \
+             evidence by itself.",
+        );
+        if let Err(error) = self
+            .handle_submit_message(
+                session.clone(),
+                message,
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
+                false,
+            )
+            .await
+        {
+            tracing::warn!(
+                %error,
+                run = %run.id,
+                "automation Worker wake was not admitted; the run stays waiting_workers and retries"
+            );
+            return Ok(false);
+        }
+        let facts_after = db
+            .session_facts_for(&session)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let latest_after = facts_after
+            .as_ref()
+            .and_then(|facts| facts.turns.last().map(|turn| turn.ordinal));
+        if latest_after.is_some_and(|latest| latest >= expected) {
+            let now = leveler_core::now().to_rfc3339();
+            if store.mark_run_woken(&run.id, expected, &now)?
+                && let Some(current) = store.automation_run(&run.id)?
+            {
+                self.project_task_for_active_run(store, &current).await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Enforce the mechanical per-run budget. A reached limit requests

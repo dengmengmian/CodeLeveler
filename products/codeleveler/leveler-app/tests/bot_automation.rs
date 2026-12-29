@@ -2987,7 +2987,10 @@ async fn cumulative_worker_cap_survives_settlement_concurrent_creation_and_repla
     )
     .await;
     let h = harness_with_extra_models(
-        vec![gated_plain_response("Done", release.clone())],
+        vec![
+            gated_plain_response("Done", release.clone()),
+            text_response("Worker results consumed"),
+        ],
         vec![("mockw", "m2", &workers)],
     )
     .await;
@@ -3080,7 +3083,10 @@ async fn cumulative_worker_cap_survives_settlement_concurrent_creation_and_repla
         .iter()
         .map(|w| w.attributed_usage.as_ref().unwrap().requests)
         .sum::<u64>();
-    assert_eq!(done.usage.unwrap().requests, 1 + attributed);
+    // One bounded wake continuation consumes the settled Worker results
+    // inside the same run budget; usage is main turn + wake turn + Workers.
+    assert_eq!(done.usage.unwrap().requests, 2 + attributed);
+    assert_eq!(h.main_server.request_count(), 2, "one wake continuation");
     assert_eq!(workers.request_count() as u64, attributed);
     let BotResponse::Worker { worker } = ask_bots(&h.client, request(1)).await else {
         panic!("settled receipt replay failed")
@@ -3387,4 +3393,158 @@ async fn cancel_during_human_wait_is_graceful_and_counts_no_unknown_request() {
     assert_eq!(h.main_server.request_count(), 1);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(h.main_server.request_count(), 1);
+}
+
+#[tokio::test]
+async fn waiting_workers_completion_wakes_main_once_and_completes_run_with_aggregate_usage() {
+    let _guard = ENV_LOCK.lock().await;
+    let release_main = Arc::new(tokio::sync::Notify::new());
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("WORKER_DONE"),
+        text_response("Worker finished"),
+    ])
+    .await;
+    let h = harness_with_extra_models(
+        vec![
+            gated_plain_response("MAIN_TURN_DONE", release_main.clone()),
+            text_response("WAKE_CONSUMED"),
+        ],
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let bot = create_bot(&h, "Waiting Workers Wake").await;
+    let bot_id = bot.id.to_string();
+    let automation = create_automation_with_budget(
+        &h,
+        &bot_id,
+        "Waiting workers continue",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Delegate to a Worker and continue when it settles.",
+        true,
+        BotAutomationBudget::default(),
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &automation.id, CommandId::generate()).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let task_id = loop {
+        let current = run_get(&h, &bot_id, &run.id).await;
+        if let Some(task_id) = current.task_id.clone() {
+            break task_id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "run task never created: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while h.main_server.request_count() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "main run request never started"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let worker = match ask_bots(
+        &h.client,
+        BotRequest::WorkerCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: leveler_client_protocol::bot_work::BotWorkerCreate {
+                task_id: task_id.clone(),
+                title: "Finishing Worker".into(),
+                brief: "Finish successfully and report the result.".into(),
+                workspace: leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Default,
+                model: Some(ModelRef::parse("mockw/m2").unwrap()),
+                read_only: true,
+                timeout_secs: None,
+                required_tools: Vec::new(),
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Worker { worker } => *worker,
+        other => panic!("expected Worker, got {other:?}"),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while worker_server.request_count() < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker never started"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let current = match ask_bots(
+            &h.client,
+            BotRequest::WorkerGet {
+                bot_ref: bot_id.clone(),
+                worker_id: worker.id.clone(),
+            },
+        )
+        .await
+        {
+            BotResponse::Worker { worker } => *worker,
+            other => panic!("expected Worker, got {other:?}"),
+        };
+        if current.state == leveler_client_protocol::bot_work::BotWorkerState::Completed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker never completed: {current:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    // The first main turn is still active while the Worker is already
+    // complete; releasing it enters WaitingWorkers (all Workers settled).
+    release_main.notify_waiters();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    while h.main_server.request_count() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting_workers completion never woke the main session: {:?}",
+            run_get(&h, &bot_id, &run.id).await
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    let usage = done.usage.expect("aggregate usage");
+    assert_eq!(
+        usage.requests, 4,
+        "main first turn + Worker (2) + wake turn: {usage:?}"
+    );
+    assert_eq!(
+        h.main_server.request_count(),
+        2,
+        "exactly one wake continuation"
+    );
+    assert_eq!(worker_server.request_count(), 2, "worker ran once");
+    // The wake continuation request carried the durable system notice with
+    // the run marker and the real Worker result, never a human message claim.
+    let bodies = h.main_server.request_bodies().await;
+    assert!(
+        bodies.len() >= 2,
+        "wake request body missing: {}",
+        bodies.len()
+    );
+    let wake_request = &bodies[1];
+    assert!(
+        wake_request.contains(&format!("[automation-wake:{}]", run.id)),
+        "durable wake marker missing from the continuation request"
+    );
+    assert!(
+        wake_request.contains("[worker-result:") && wake_request.contains("state=completed"),
+        "real Worker result missing from the continuation request: {wake_request}"
+    );
+    // No further wake/resume after the terminal state.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.main_server.request_count(), 2);
+    assert_eq!(
+        run_get(&h, &bot_id, &run.id).await.state,
+        BotAutomationRunState::Completed
+    );
 }

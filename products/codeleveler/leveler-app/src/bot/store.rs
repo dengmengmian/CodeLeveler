@@ -310,7 +310,8 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             waiting_since TEXT,
-            waited_secs INTEGER NOT NULL DEFAULT 0
+            waited_secs INTEGER NOT NULL DEFAULT 0,
+            worker_wake_turn INTEGER
          );
          CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_bot
             ON bot_automation_runs(bot_id, created_at DESC);
@@ -381,6 +382,7 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
         ("session_source", "session_source TEXT"),
         ("target_workspace", "target_workspace TEXT"),
         ("target_kind", "target_kind TEXT NOT NULL DEFAULT 'project'"),
+        ("worker_wake_turn", "worker_wake_turn INTEGER"),
     ] {
         ensure_store_column(conn, "bot_automation_runs", column, ddl)?;
     }

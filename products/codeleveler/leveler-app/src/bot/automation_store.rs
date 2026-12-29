@@ -138,6 +138,9 @@ pub struct BotAutomationRunRecord {
     pub baseline_requests: u64,
     pub baseline_input_tokens: u64,
     pub baseline_output_tokens: u64,
+    /// Turn ordinal of the single worker-result wake continuation admitted
+    /// after WaitingWorkers settled; `None` until that wake is claimed.
+    pub worker_wake_turn: Option<i64>,
     pub attempt: u32,
     pub retry_at: Option<String>,
     pub submitted_at: Option<String>,
@@ -296,7 +299,7 @@ const RUN_COLUMNS: &str = "id, bot_id, automation_id, automation_name, task_id, 
     baseline_turn_ordinal, turn_ordinal, baseline_message_count, baseline_requests, \
     baseline_input_tokens, baseline_output_tokens, attempt, retry_at, submitted_at, \
     started_at, finished_at, created_at, updated_at, waited_secs, target_workspace, target_kind, \
-    session_source";
+    session_source, worker_wake_turn";
 
 const EVENT_COLUMNS: &str = "id, bot_id, task_id, worker_id, run_id, kind, source, payload_json, \
     origin_run_id, origin_automation_id, chain_json, chain_depth, state, reason, matched_runs, \
@@ -444,6 +447,7 @@ impl BotStore {
             created_at: row.get(37)?,
             updated_at: row.get(38)?,
             waited_secs: row.get::<_, i64>(39)?.max(0) as u64,
+            worker_wake_turn: row.get(43)?,
         })
     }
 
@@ -1423,6 +1427,35 @@ impl BotStore {
         }
         tx.commit()?;
         Ok(changed > 0)
+    }
+
+    /// Claim the single worker-result wake continuation for a WaitingWorkers
+    /// run and make its turn ordinal the run-owned turn. Only a run still in
+    /// WaitingWorkers reaches this transition.
+    pub fn mark_run_woken(
+        &self,
+        id: &BotAutomationRunId,
+        turn_ordinal: i64,
+        now: &str,
+    ) -> Result<bool, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = conn.execute(
+            "UPDATE bot_automation_runs SET state = 'running', outcome = NULL, stop = NULL, \
+             reason = NULL, error = NULL, turn_ordinal = ?2, worker_wake_turn = ?2, \
+             started_at = COALESCE(started_at, ?3), updated_at = ?3 \
+             WHERE id = ?1 AND state = 'waiting_workers' AND worker_wake_turn IS NULL",
+            params![id.as_str(), turn_ordinal, now],
+        )?;
+        drop(conn);
+        if changed == 0 {
+            return Ok(false);
+        }
+        self.signal_change();
+        Ok(true)
     }
 
     pub fn mark_run_waiting(
