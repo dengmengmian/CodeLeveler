@@ -1035,6 +1035,9 @@ async fn resumed_session_revalidates_persisted_working_set_after_restart() {
         MockResponse::Sse {
             body: tool_call_tail("c-g", "read", serde_json::json!({"path": "g.txt"})),
         },
+        // The three reads cross the 31K window's soft boundary (reliable
+        // context = 15.5K), so the fold summary follows the third read while
+        // a, b and g are still in the working set.
         sse_text("SUMMARY: read a, b and g"),
         sse_text("phase one done"),
     ])
@@ -1046,7 +1049,7 @@ async fn resumed_session_revalidates_persisted_working_set_after_restart() {
         &server.base_url(),
         "model-x",
         DiscoveredCapabilities {
-            context_window: Some(28_000),
+            context_window: Some(31_000),
             max_output_tokens: Some(1_024),
             ..Default::default()
         },

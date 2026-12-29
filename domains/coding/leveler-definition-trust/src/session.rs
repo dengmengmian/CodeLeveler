@@ -441,7 +441,10 @@ mod tests {
         let rule_id = rule("AGENTS.md");
         assert!(baseline.digest_for(&rule_id).is_some());
         assert!(
-            baseline.entries.keys().all(|key| !key.starts_with("agent:")),
+            baseline
+                .entries
+                .keys()
+                .all(|key| !key.starts_with("agent:")),
             "retired agent files are not trust-mirrored: {:?}",
             baseline.entries
         );

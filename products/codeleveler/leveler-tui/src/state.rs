@@ -960,6 +960,12 @@ pub struct AppState {
 
     /// Header/welcome metadata, filled from the session snapshot.
     pub repository: Option<String>,
+    /// The execution workspace this TUI process launched on, captured once
+    /// from the first snapshot. Session switches change `repository`, but the
+    /// project picker must still offer the launch project (it may not be a
+    /// Bot default or an existing Bot session yet).
+    pub launch_repository: Option<String>,
+    pub launch_repository_resolved: bool,
     pub branch: Option<String>,
     /// The session's goal, verbatim from the runtime snapshot. This is the
     /// authoritative task objective and the fallback title for the Active Goal
@@ -1313,6 +1319,8 @@ impl AppState {
             skill_commands: Vec::new(),
             skill_catalog_root: None,
             repository: None,
+            launch_repository: None,
+            launch_repository_resolved: false,
             branch: None,
             goal: String::new(),
             staged_goal: None,
@@ -1638,6 +1646,11 @@ impl AppState {
 
     pub fn draft_path(&self) -> Option<&std::path::Path> {
         self.boot.draft_path.as_deref()
+    }
+
+    /// The session this TUI process launched with (the launch-layout root).
+    pub(crate) fn boot_session_id(&self) -> &SessionId {
+        &self.boot.session_id
     }
 
     pub fn history_path(&self) -> Option<&std::path::Path> {

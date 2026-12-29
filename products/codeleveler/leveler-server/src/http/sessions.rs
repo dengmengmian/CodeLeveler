@@ -663,8 +663,7 @@ pub async fn approval_decision(
                 session_id: session_id.clone(),
             };
             authorize_command_or_error(&state.policy, &command, auth.scope)?;
-            verify_approval_decision(&state, &session_id, &path.approval_id, body.decision)
-                .await?;
+            verify_approval_decision(&state, &session_id, &path.approval_id, body.decision).await?;
             deliver_command(&state, &auth, &session_id, key.clone(), None, command).await?;
             Ok(accepted_response(StatusCode::ACCEPTED, &key, &session_id))
         }

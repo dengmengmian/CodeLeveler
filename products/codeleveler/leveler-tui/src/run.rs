@@ -197,17 +197,12 @@ pub async fn run_with_bot_tools(
     state.size = (cols, rows);
     state.clock_label = crate::status_line::fmt_clock(chrono::Local::now().time());
 
-    // Restore a persisted composer draft (spec §24) and the input history.
-    // Neither path may revive a value the person never decided to send: a
-    // draft or history entry that the detector still calls a candidate —
-    // high-confidence or ambiguous — is removed or masked before it reaches
-    // the composer. The raw text remains only in the live composer while the
-    // person is editing it.
-    if let Some(path) = state.draft_path()
-        && let Some(text) = load_persisted_draft(path)
-    {
-        state.composer.replace(text);
-    }
+    // Restore the input history. It may not revive a value the person never
+    // decided to send: a history entry that the detector still calls a
+    // candidate — high-confidence or ambiguous — is removed or masked before
+    // it reaches the composer. The raw text remains only in the live composer
+    // while the person is editing it. (The draft is restored per Session below
+    // once the snapshot names the session's execution workspace.)
     if let Some(path) = state.history_path()
         && let Some(history) = load_persisted_history(path)
     {
@@ -216,8 +211,11 @@ pub async fn run_with_bot_tools(
 
     let mut events = client.subscribe_session(&state.session_id);
     let mut session_drafts: std::collections::HashMap<
-        SessionId,
-        (crate::composer::Composer, Vec<leveler_client_protocol::AttachmentRef>),
+        DraftKey,
+        (
+            crate::composer::Composer,
+            Vec<leveler_client_protocol::AttachmentRef>,
+        ),
     > = std::collections::HashMap::new();
     // Subscribe first so events that arrive during the snapshot can still be
     // applied. A failed read cannot establish an empty session or crash window.
@@ -225,6 +223,28 @@ pub async fn run_with_bot_tools(
         tracing::warn!(%error, "could not read the initial session snapshot");
         TuiError::InitialSessionUnavailable
     })?;
+    // Restore the draft that belongs to THIS session identity (execution
+    // workspace scope + SessionId), never to "whatever Session launches next".
+    // A store pair that happens to reuse a SessionId therefore cannot share a
+    // draft. The legacy single draft file is handed only to a fresh ordinary
+    // launch session, once, and immediately re-homed under that session's
+    // scope so switching to a Bot or another project can never pick it up.
+    if let Some(base) = state.draft_path().map(std::path::Path::to_path_buf) {
+        let initial_key = draft_key(snapshot.repository.as_deref(), &snapshot.id);
+        if let Some(text) = load_persisted_draft(&session_draft_path(&base, &initial_key)) {
+            state.composer.replace(text);
+        } else if snapshot.identity.is_none()
+            && snapshot
+                .history
+                .as_ref()
+                .is_none_or(|history| history.entries.is_empty())
+            && let Some(text) = load_persisted_draft(&base)
+        {
+            persist_draft(&session_draft_path(&base, &initial_key), &text);
+            let _ = std::fs::remove_file(&base);
+            state.composer.replace(text);
+        }
+    }
     // When the broadcast channel closes, stop selecting on it so we don't
     // busy-spin on RecvError::Closed.
     let mut events_open = true;
@@ -448,12 +468,16 @@ pub async fn run_with_bot_tools(
                             // context never copies a draft or attachment into
                             // another project's composer.
                             let previous = state.session_id.clone();
+                            let previous_key =
+                                draft_key(state.repository.as_deref(), &previous);
+                            let incoming_key =
+                                draft_key(session.repository.as_deref(), &session.id);
                             let previous_text = state.composer.canonical_text();
                             if !previous_text.trim().is_empty()
                                 || !state.pending_attachments.is_empty()
                             {
                                 session_drafts.insert(
-                                    previous.clone(),
+                                    previous_key.clone(),
                                     (
                                         state.composer.clone(),
                                         state.pending_attachments.clone(),
@@ -461,26 +485,27 @@ pub async fn run_with_bot_tools(
                                 );
                                 if let Some(base) = state.draft_path() {
                                     persist_draft(
-                                        &session_draft_path(base, &previous),
+                                        &session_draft_path(base, &previous_key),
                                         &previous_text,
                                     );
                                 }
                             } else {
-                                session_drafts.remove(&previous);
+                                session_drafts.remove(&previous_key);
                                 if let Some(base) = state.draft_path() {
                                     let _ = std::fs::remove_file(session_draft_path(
-                                        base, &previous,
+                                        base,
+                                        &previous_key,
                                     ));
                                 }
                             }
                             if let Some((composer, attachments)) =
-                                session_drafts.remove(&session.id)
+                                session_drafts.remove(&incoming_key)
                             {
                                 state.composer = composer;
                                 state.pending_attachments = attachments;
                             } else {
                                 let restored = state.draft_path().and_then(|base| {
-                                    load_persisted_draft(&session_draft_path(base, &session.id))
+                                    load_persisted_draft(&session_draft_path(base, &incoming_key))
                                 });
                                 state.composer.replace(restored.unwrap_or_default());
                                 state.pending_attachments.clear();
@@ -746,14 +771,19 @@ pub async fn run_with_bot_tools(
     }
 
     crate::pending_steer::restore_draft(&mut state);
-    // Persist (or clear) the composer draft for next launch (spec §24), and
-    // keep the owning Session's per-session copy in step with the live draft.
+    // Persist (or clear) the owning Session's scope-qualified draft. The
+    // launch-layout single draft file belongs to the launch session only:
+    // leaving the TUI on a Bot or another project's session must never
+    // overwrite what a fresh ordinary launch would restore.
     if let Some(path) = state.draft_path() {
-        persist_draft(path, &state.composer.canonical_text());
+        let key = draft_key(state.repository.as_deref(), &state.session_id);
         persist_draft(
-            &session_draft_path(path, &state.session_id),
+            &session_draft_path(path, &key),
             &state.composer.canonical_text(),
         );
+        if state.session_id == *state.boot_session_id() && state.session_identity.is_none() {
+            persist_draft(path, &state.composer.canonical_text());
+        }
     }
     // Persist the input history (last HISTORY_CAP entries) for ↑ recall. The
     // same rule applies: every detected candidate is masked, so recall cannot
@@ -2209,11 +2239,32 @@ fn mask_sensitive_values(text: &str) -> String {
     out
 }
 
+/// A draft belongs to one store scope (the session's execution workspace, or
+/// the projectless scope when absent) plus its SessionId. Two stores that
+/// reuse a SessionId never share one draft file or in-memory stash.
+type DraftKey = (Option<String>, SessionId);
+
+fn draft_key(repository: Option<&str>, session_id: &SessionId) -> DraftKey {
+    (repository.map(str::to_owned), session_id.clone())
+}
+
+/// Stable FNV-1a digest of the execution-workspace scope. The path segment
+/// stays filename-safe and deterministic across runs and processes.
+fn draft_scope_digest(repository: Option<&str>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in repository.unwrap_or("").as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Per-Session draft file beside the legacy single draft file. Session IDs are
 /// UUID-like; any path separator or other non-identifier character is folded
 /// to `_` so the path can never escape the state directory.
-fn session_draft_path(base: &std::path::Path, session_id: &SessionId) -> std::path::PathBuf {
-    let safe: String = session_id
+fn session_draft_path(base: &std::path::Path, key: &DraftKey) -> std::path::PathBuf {
+    let safe: String = key
+        .1
         .as_str()
         .chars()
         .map(|ch| {
@@ -2224,7 +2275,10 @@ fn session_draft_path(base: &std::path::Path, session_id: &SessionId) -> std::pa
             }
         })
         .collect();
-    base.with_file_name(format!("draft-{safe}.txt"))
+    base.with_file_name(format!(
+        "draft-{}-{safe}.txt",
+        draft_scope_digest(key.0.as_deref())
+    ))
 }
 
 /// Read a draft only when it holds no undecided candidate. An unsafe file is
@@ -3216,5 +3270,53 @@ mod secret_persistence_tests {
         let parsed: Vec<String> = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.len(), super::HISTORY_CAP);
         assert!(!text.contains("abc123"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod session_draft_identity_tests {
+    use super::{draft_key, load_persisted_draft, persist_draft, session_draft_path};
+    use leveler_client_protocol::SessionId;
+
+    #[test]
+    fn per_session_draft_paths_never_collide_across_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("state").join("draft.txt");
+        let id = SessionId::new("same-session-id");
+        let a = session_draft_path(&base, &draft_key(Some("/projects/a"), &id));
+        let b = session_draft_path(&base, &draft_key(Some("/projects/b"), &id));
+        let none = session_draft_path(&base, &draft_key(None, &id));
+        assert_ne!(a, b);
+        assert_ne!(a, none);
+        assert_ne!(b, none);
+        assert_ne!(a, base);
+        assert_eq!(a.parent(), base.parent());
+        persist_draft(&a, "draft A");
+        persist_draft(&b, "draft B");
+        assert_eq!(load_persisted_draft(&a).as_deref(), Some("draft A"));
+        assert_eq!(load_persisted_draft(&b).as_deref(), Some("draft B"));
+        assert_eq!(load_persisted_draft(&none), None);
+    }
+
+    #[test]
+    fn draft_paths_are_stable_and_escape_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("draft.txt");
+        let id = SessionId::new("../../evil/id");
+        let key = draft_key(Some("/projects/../a"), &id);
+        let first = session_draft_path(&base, &key);
+        let second = session_draft_path(&base, &key);
+        assert_eq!(first, second);
+        assert_eq!(first.parent(), base.parent());
+        assert_eq!(
+            first
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .matches('/')
+                .count(),
+            0
+        );
     }
 }

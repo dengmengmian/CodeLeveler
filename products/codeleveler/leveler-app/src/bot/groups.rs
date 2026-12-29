@@ -329,6 +329,7 @@ impl BotStore {
             }
         }
         tx.commit()?;
+        self.signal_change();
         Ok(id)
     }
 
@@ -532,6 +533,7 @@ impl BotStore {
             }
         }
         tx.commit()?;
+        self.signal_change();
         Ok(())
     }
 
@@ -566,6 +568,8 @@ impl BotStore {
              VALUES(?1,?2,?3,?4,?5,?6)",
             params![id, group_id, workspace, workspace_kind.as_str(), source_id, now],
         )?;
+        drop(conn);
+        self.signal_change();
         Ok(leveler_client_protocol::bot::BotGroupConversationView {
             id,
             group_id: group_id.to_owned(),
@@ -777,6 +781,8 @@ impl BotStore {
             }
             other => BotError::from(other),
         })?;
+        drop(conn);
+        self.signal_change();
         Ok(())
     }
 
@@ -805,6 +811,7 @@ impl BotStore {
             params![conversation_id, bot.as_str(), creation.as_str(), now_rfc3339()],
         )?;
         drop(conn);
+        self.signal_change();
         self.conversation_member_creation(conversation_id, bot)
     }
 }

@@ -1701,9 +1701,13 @@ mod tests {
             "env FOO=1 leveler schedule grant sched-1",
             "sh -c 'leveler schedule grant sched-1'",
         ] {
-            let fact = analyze_shell(&f, script)
-                .unwrap_or_else(|| panic!("{script} must be recognized"));
-            assert_eq!(fact.kind, IrreversibleKind::UnattendedAuthorization, "{script}");
+            let fact =
+                analyze_shell(&f, script).unwrap_or_else(|| panic!("{script} must be recognized"));
+            assert_eq!(
+                fact.kind,
+                IrreversibleKind::UnattendedAuthorization,
+                "{script}"
+            );
             assert_eq!(fact.code(), "boundary.unattended_authorization");
             assert!(fact.requires_human_consent(), "{script}");
         }

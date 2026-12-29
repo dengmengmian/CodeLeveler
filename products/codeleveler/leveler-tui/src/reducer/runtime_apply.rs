@@ -3150,6 +3150,10 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     state.snapshot_version = Some(session.last_sequence.unwrap_or(0));
     state.session_id = session.id.clone();
     state.session_identity = session.identity.clone();
+    if !state.launch_repository_resolved {
+        state.launch_repository = session.repository.clone();
+        state.launch_repository_resolved = true;
+    }
     state.repository = session.repository.clone();
     state.branch = session.branch.clone();
     state.goal = session.goal.clone();

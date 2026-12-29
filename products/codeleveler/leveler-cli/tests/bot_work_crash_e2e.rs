@@ -388,6 +388,27 @@ async fn wait_worker_settled(
     }
 }
 
+async fn wait_worker_state(
+    client: &LocalSocketRuntimeClient,
+    setup: &Setup,
+    worker_id: &BotWorkerId,
+    expected: BotWorkerState,
+    timeout: Duration,
+) -> BotWorkerView {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let worker = worker_get(client, setup, worker_id).await;
+        if worker.state == expected {
+            return worker;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker never reached {expected:?}: {worker:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
 async fn wait_first_worker(
     client: &LocalSocketRuntimeClient,
     setup: &Setup,
@@ -1236,6 +1257,207 @@ async fn worker_waiting_for_approval_sigkill_settles_interrupted_and_can_be_cont
     wait_wake_marker_count(&client, &setup.chat, 2, Duration::from_secs(20)).await;
     let task = task_get(&client, &setup).await;
     assert_eq!(task.state, BotTaskState::Waiting);
+    drop(daemon);
+}
+
+#[test]
+fn worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_never_fabricates_completion()
+{
+    leveler_test_support::bounded_test(
+        "worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_never_fabricates_completion",
+        Duration::from_secs(150),
+        worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_never_fabricates_completion_body,
+    );
+}
+
+async fn worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_never_fabricates_completion_body()
+ {
+    let question_call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": "crash-question",
+        "type": "function",
+        "function": {
+            "name": "request_user_input",
+            "arguments": serde_json::json!({"question": "Pick a branch", "options": ["Alpha", "Beta"]}).to_string()
+        }
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    let server = MockServer::start(vec![
+        MockResponse::sse(&[&question_call, &finish]),
+        text_response("Main observed the interrupted Worker after the approval crash."),
+        goal_complete_response("continued after the approval crash"),
+        text_response("Worker completed the continuation after the approval crash."),
+        text_response("Main observed the continued Worker."),
+    ])
+    .await;
+    let env = test_env(&server.base_url());
+    let ready1 = env.home.join("ready-1.json");
+    let mut daemon = spawn_daemon(&env, &ready1, None);
+    wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    let mut setup = setup_bot_and_task_deferred_chat(&env, &client).await;
+    let created = expect_worker(bot_manage(&client, worker_create_request(&setup)).await);
+    let worker_id = created.id.clone();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let waiting = loop {
+        let worker = worker_get(&client, &setup, &worker_id).await;
+        if worker.state == BotWorkerState::WaitingUser && worker.pending_count == 1 {
+            break worker;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Worker never waited for clarification: {worker:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let session = waiting.session_id.clone().expect("Worker session");
+    assert_eq!(
+        server.request_count(),
+        1,
+        "the provider stopped at the clarification request"
+    );
+    kill_daemon(&mut daemon);
+    drop(client);
+
+    let ready2 = env.home.join("ready-2.json");
+    let mut daemon = spawn_daemon(&env, &ready2, None);
+    wait_ready(&ready2, &mut daemon, Duration::from_secs(30));
+    let client = connect(&env).await;
+    // The main conversation is opened only after recovery, so pre-crash
+    // waiting-user notifications remain pending instead of racing the kill.
+    setup.chat = open_chat(&client, &setup.bot_ref).await;
+    // A durable clarification is not a process-local waiter: the same pending
+    // question survives the SIGKILL, the Worker stays WaitingUser (never a
+    // fabricated terminal), and answering that exact request resumes a
+    // continuation turn without creating a duplicate attempt. That continuation
+    // turn is newer than the lost attempt turn, so the Host settles the attempt
+    // Unknown with its usage accounted instead of fabricating Completed/Done.
+    let waiting_after = wait_worker_state(
+        &client,
+        &setup,
+        &worker_id,
+        BotWorkerState::WaitingUser,
+        Duration::from_secs(20),
+    )
+    .await;
+    assert_eq!(waiting_after.pending_count, 1, "{waiting_after:?}");
+    assert_eq!(waiting_after.attempt, 1);
+    assert_eq!(waiting_after.session_id, Some(session.clone()));
+    let request_id = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshot = client.snapshot(&session).await.unwrap();
+            let found = snapshot
+                .pending_interactions
+                .iter()
+                .find_map(|item| match item {
+                    leveler_client_protocol::UiPendingInteraction::Clarification(question) => {
+                        Some(question.id.clone())
+                    }
+                    _ => None,
+                });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the durable clarification was not projected after restart"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let bot = expect_bot(
+        bot_manage(
+            &client,
+            BotRequest::Get {
+                bot_ref: setup.bot_ref.clone(),
+            },
+        )
+        .await,
+    );
+    assert!(
+        bot.pending.iter().any(|item| {
+            item.session_id == session
+                && item.request_id == request_id.as_str()
+                && item.kind == leveler_client_protocol::bot::BotInteractionKind::Clarification
+                && item.state == leveler_client_protocol::bot::BotInteractionState::Pending
+        }),
+        "the Bot projects the same durable Worker clarification as pending: {:?}",
+        bot.pending
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while server.request_count() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the waiting Worker never woke the main Bot"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        server.request_count(),
+        2,
+        "restart must not replay the Worker turn; only one wake runs"
+    );
+    wait_wake_marker_count(&client, &setup.chat, 1, Duration::from_secs(20)).await;
+
+    client
+        .send(ClientCommand::AnswerClarification {
+            request_id: request_id.clone(),
+            answer: "Alpha".into(),
+            attachments: Vec::new(),
+            session_id: Some(session.clone()),
+        })
+        .await
+        .expect("answer durable clarification");
+    let settled = wait_worker_settled(&client, &setup, &worker_id, Duration::from_secs(40)).await;
+    assert_eq!(
+        settled.state,
+        BotWorkerState::Unknown,
+        "post-restart clarification continuation must not fabricate completion: {settled:?}"
+    );
+    assert_eq!(settled.attempt, 1, "no duplicate attempt is created");
+    assert_eq!(settled.pending_count, 0);
+    assert_eq!(settled.session_id, Some(session.clone()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while server.request_count() < 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the clarification continuation never reached the provider"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        server.request_count() <= 4,
+        "no extra replay beyond the continuation and its wake: {}",
+        server.request_count()
+    );
+    wait_wake_marker_count(&client, &setup.chat, 2, Duration::from_secs(20)).await;
+    let task = task_get(&client, &setup).await;
+    assert_ne!(
+        task.state,
+        BotTaskState::Done,
+        "an unknown attempt must not complete the root task"
+    );
+    let bot = expect_bot(
+        bot_manage(
+            &client,
+            BotRequest::Get {
+                bot_ref: setup.bot_ref.clone(),
+            },
+        )
+        .await,
+    );
+    assert!(
+        bot.pending.iter().all(|item| {
+            item.session_id != session
+                || item.state != leveler_client_protocol::bot::BotInteractionState::Pending
+        }),
+        "the answered clarification must not remain pending: {:?}",
+        bot.pending
+    );
     drop(daemon);
 }
 

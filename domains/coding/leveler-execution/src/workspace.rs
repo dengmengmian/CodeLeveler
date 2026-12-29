@@ -868,9 +868,7 @@ impl Workspace {
         // The broker's dotenv exception does not make skill definitions
         // readable either: a `.env` inside them is still control-plane
         // material, not a project configuration file.
-        if matches!(access, PathAccess::SecretRead)
-            && self.is_in_project_skills_dir(normalized)
-        {
+        if matches!(access, PathAccess::SecretRead) && self.is_in_project_skills_dir(normalized) {
             return Err(denied(original));
         }
 
@@ -1099,11 +1097,7 @@ mod tests {
                 .unwrap(),
             credential.canonicalize().unwrap()
         );
-        for name in [
-            ".env",
-            ".git/config",
-            ".leveler/hooks.yaml",
-        ] {
+        for name in [".env", ".git/config", ".leveler/hooks.yaml"] {
             assert!(
                 full.resolve_for_write(name, &WriteScope::None).is_ok(),
                 "{name}"

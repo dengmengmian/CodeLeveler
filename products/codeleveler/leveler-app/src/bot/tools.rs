@@ -1325,15 +1325,12 @@ impl WorkTool for WorkerInspectTool {
                 {
                     return Err(invalid(tool, "`list` accepts only task_id/include_closed"));
                 }
-                let task_id = match input
+                let task_id = input
                     .task_id
                     .as_deref()
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
-                {
-                    Some(raw) => Some(BotTaskId::new(raw)),
-                    None => None,
-                };
+                    .map(BotTaskId::new);
                 BotRequest::WorkerList {
                     bot_ref: self.bot_ref.clone(),
                     task_id,

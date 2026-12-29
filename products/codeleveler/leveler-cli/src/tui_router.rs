@@ -320,7 +320,9 @@ impl TuiRouterClient {
     ) -> Result<(), ClientError> {
         let hosts: Vec<(HostKey, Arc<LocalSocketRuntimeClient>)> = {
             let map = self.hosts.lock().await;
-            map.iter().map(|(key, host)| (key.clone(), host.clone())).collect()
+            map.iter()
+                .map(|(key, host)| (key.clone(), host.clone()))
+                .collect()
         };
         let mut merged: Vec<leveler_client_protocol::bot::BotView> = Vec::new();
         for (key, host) in hosts {
@@ -366,9 +368,10 @@ impl TuiRouterClient {
                     match (&mut existing.attention, bot.attention) {
                         (Some(items), Some(more)) => {
                             for item in more {
-                                if !items.iter().any(|i| {
-                                    i.key == item.key && i.source_id == item.source_id
-                                }) {
+                                if !items
+                                    .iter()
+                                    .any(|i| i.key == item.key && i.source_id == item.source_id)
+                                {
                                     items.push(item);
                                 }
                             }

@@ -1185,9 +1185,7 @@ pub fn git_write_protected_paths(write_root: &Path) -> Vec<PathBuf> {
 /// loads without the human consent the `save_skill` path requires. The OS
 /// boundary is the same one `.git` uses.
 pub fn definition_write_protected_paths(write_root: &Path) -> Vec<PathBuf> {
-    [write_root.join(".leveler/skills")]
-        .into_iter()
-        .collect()
+    [write_root.join(".leveler/skills")].into_iter().collect()
 }
 
 /// Project instruction files under the workspace that stay write-denied while

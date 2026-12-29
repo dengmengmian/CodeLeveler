@@ -51,7 +51,7 @@ await botJourney('pending',response,async f=>{
   };
   const create=async name=>(await query({type:'create',request_id:randomUUID(),create:{name,workspace}})).bot;
   const task=async(bot_ref,title,session_id)=>{
-    const result=await query({type:'task_create',request_id:randomUUID(),bot_ref,create:{title,session_id,acceptance:review}});
+    const result=await query({type:'task_create',request_id:randomUUID(),bot_ref,create:{title,session_id,workspace,acceptance:review}});
     assert.equal(result.type,'task',result.message);
     return result.task;
   };
@@ -64,13 +64,12 @@ await botJourney('pending',response,async f=>{
   evidence.observations=[];
   await git('commit','--allow-empty','-qm','Isolated workspace');
   await project();
-  await page.locator('#bot-add').click();
-  await page.getByRole('menuitem',{name:'新建 Bot',exact:true}).click();
-  await page.locator('[data-bot-field=newDescription]').fill('Guide');
-  await page.locator('[data-bot-act=create-bot]').click();
-  await page.locator('.bot-welcome').waitFor();
-  const [a]=await cli('list');
+  // Create the owning Bot with an explicit fixed project so its tasks can
+  // dispatch Workers; open it through the global directory row.
+  const a = await create('Guide');
   await row(a.id).waitFor();
+  await row(a.id).locator('.bot-quick').click();
+  await page.locator('.bot-welcome').waitFor();
   await waitCount(0);
   const t=await task(a.id,'Read the guide');
   const first=await dispatch(a.id,t,'Read one');
@@ -159,6 +158,7 @@ await botJourney('pending',response,async f=>{
   await page.locator('#group-recipient').click();
   await page.getByRole('menuitem',{name:a.name,exact:true}).click();
   await page.locator('#group-recipient').filter({hasText:a.name}).waitFor();
+  await page.locator('.bot-welcome').waitFor();
   const opened=(await query({type:'group_get',group_id})).group;
   assert.ok(opened.sessions[a.id]);
   const tg=await task(a.id,'Shared review',opened.sessions[a.id]);
@@ -211,11 +211,17 @@ await botJourney('pending',response,async f=>{
   await page.evaluate(async()=>window.desktop.connectBotProject((await window.desktop.chooseFolder()).id));
   const inaccessible=(await query({type:'list'})).bots.find(x=>x.id===offscreen.id);
   assert.equal(inaccessible.accessible_here,false);
-  assert.equal(inaccessible.attention,undefined);
+  // Cross-host attention stays visible with its source project; only the
+  // owning Host may answer the approval itself.
+  assert.ok(
+    Array.isArray(inaccessible.attention)
+      && inaccessible.attention.some(item => item.task_id === hiddenTask.id && item.workspace === workspace),
+    JSON.stringify(inaccessible.attention),
+  );
   assert.equal((await cli('list')).find(x=>x.id===offscreen.id).attention.length,1);
   await f.choose(workspace);
   await page.evaluate(async()=>window.desktop.connectBotProject((await window.desktop.chooseFolder()).id));
   await cancel(offscreen.id,hiddenTask);
   await waitCount(0);
-  record('N22 Another project did not receive attention for an inaccessible Bot.');
+  record('N22 Cross-project attention kept its source project for a Bot not accessible on this Host.');
 });

@@ -511,12 +511,11 @@ async fn permission_narrowing_on_peer_host_applies_to_running_turn_before_next_t
     let mut approval_id = None;
     let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < wait_deadline {
-        match tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
-            Ok(Ok(RuntimeEvent::ApprovalRequested { request })) => {
-                approval_id = Some(request.id);
-                break;
-            }
-            _ => {}
+        if let Ok(Ok(RuntimeEvent::ApprovalRequested { request })) =
+            tokio::time::timeout(Duration::from_millis(500), events.recv()).await
+        {
+            approval_id = Some(request.id);
+            break;
         }
     }
     let approval_id = approval_id.expect("narrowed dangerous command must request approval");
@@ -1055,5 +1054,170 @@ async fn managed_full_access_stays_inside_the_session_owned_directory() {
             .iter()
             .any(|body| body.contains("outside this") || body.contains("workspace")),
         "the model sees a structured refusal for the outside write: {bodies:?}"
+    );
+}
+
+#[tokio::test]
+async fn requester_scoped_management_command_from_another_host_skips_local_receipt() {
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+    }
+    write_home(home.path());
+    let project = home.path().join("project-a");
+    std::fs::create_dir_all(&project).unwrap();
+    let layout = project_layout(&project, home.path());
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        ModelRef::new("mock", "m"),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    // This host has no session row for the requester: it lives on a different
+    // Host and the multi-host TUI router relays its management command here.
+    let requester = SessionId::new("foreign-requester-host-a");
+    let mut events = client.subscribe_session(&requester);
+    let query_id = CommandId::generate();
+    let envelope = leveler_client_protocol::CommandEnvelope {
+        command_id: CommandId::generate(),
+        session_id: requester.clone(),
+        expected_version: None,
+        issued_at: chrono::Utc::now().to_rfc3339(),
+        command: ClientCommand::ManageBots {
+            requester_session_id: requester.clone(),
+            query_id: query_id.clone(),
+            request: Box::new(BotRequest::List),
+        },
+    };
+    client
+        .deliver_protocol(leveler_client_protocol::ProtocolEnvelope::wrap(envelope))
+        .await
+        .expect("cross-host ManageBots must not fail on the local receipt foreign key");
+    let response = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::BotManaged {
+                    query_id: answered,
+                    response,
+                    ..
+                } if answered == query_id => return *response,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("BotManaged reply reaches the requester channel");
+    assert!(matches!(response, BotResponse::List { .. }), "{response:?}");
+}
+
+#[tokio::test]
+async fn group_mutations_publish_the_peer_host_change_signal() {
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+    }
+    write_home(home.path());
+    let project = home.path().join("project-a");
+    std::fs::create_dir_all(&project).unwrap();
+    let layout = project_layout(&project, home.path());
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        ModelRef::new("mock", "m"),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    let mut bots = Vec::new();
+    for name in ["Alpha", "Beta"] {
+        let BotResponse::Bot { bot } = ask_bots(
+            &client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: name.into(),
+                    description: String::new(),
+                    soul: None,
+                    model: None,
+                    default_workspace: None,
+                    permission_mode: None,
+                },
+            },
+        )
+        .await
+        else {
+            panic!("create failed");
+        };
+        bots.push(bot.id.to_string());
+    }
+    // Drop any signal from Bot creation so the next file write is specifically
+    // the group mutation's peer-Host wakeup.
+    let signal = home.path().join("bots").join(".change-signal");
+    eprintln!(
+        "DEBUG signal={} home={}",
+        signal.display(),
+        home.path().display()
+    );
+    let _ = std::fs::remove_file(&signal);
+    let member_ids: Vec<leveler_client_protocol::bot::BotId> = bots
+        .iter()
+        .map(leveler_client_protocol::bot::BotId::new)
+        .collect();
+    let BotResponse::Group { group } = ask_bots(
+        &client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Team".into(),
+            members: member_ids,
+        },
+    )
+    .await
+    else {
+        panic!("group create failed");
+    };
+    eprintln!(
+        "DEBUG after create: signal exists={} entries={:?}",
+        signal.is_file(),
+        std::fs::read_dir(home.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>()
+    );
+    let bots_entries: Vec<_> = std::fs::read_dir(home.path().join("bots"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    eprintln!("DEBUG bots dir entries={bots_entries:?}");
+    assert!(
+        signal.is_file(),
+        "group creation must publish .change-signal for peer Hosts (group {})",
+        group.id
+    );
+    let _ = std::fs::remove_file(&signal);
+    let BotResponse::Group { group: updated } = ask_bots(
+        &client,
+        BotRequest::GroupUpdate {
+            group_id: group.id.clone(),
+            budget: None,
+            clear_budget: false,
+            expected_version: group.version,
+            name: "Renamed team".into(),
+            members: group.members.clone(),
+            roles: std::collections::BTreeMap::new(),
+            mode: leveler_client_protocol::bot::BotGroupMode::Manual,
+            leader: None,
+        },
+    )
+    .await
+    else {
+        panic!("group update failed");
+    };
+    assert_eq!(updated.name, "Renamed team");
+    assert!(
+        signal.is_file(),
+        "group update must publish .change-signal for peer Hosts"
     );
 }

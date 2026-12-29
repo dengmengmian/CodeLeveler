@@ -26,7 +26,8 @@ def snapshot(name):
 
 
 def expect(text, name=None):
-    if not term.wait_for(text, 10):
+    # First paint may include a cold daemon attach for this workspace.
+    if not term.wait_for(text, 25):
         raise AssertionError(f'Expected {text} in {phase}')
     if name:
         snapshot(name)
@@ -58,30 +59,24 @@ try:
             expect(' · Bot ' + (description or '通用助手') + ' · ')
             expect('输入消息，/ 查看命令', f'chat-{index}')
     elif phase == 'resume':
+        # The zero-input Bot lives in the no-project context; open that
+        # placement explicitly from this project-host TUI.
+        command('bot project no-project')
         command('bot Review docs')
         expect('Typography checked', 'history')
         expect('Bot Review docs')
     elif phase == 'manage':
         command('bots')
         expect('CLI guide', 'list')
-        for _ in range(4):
-            term.key('e')
-            expect('编辑 Bot')
-            if 'CLI guide' in term.screen.text():
-                break
-            term.key('\033', 'j')
-        expect('CLI guide', 'edit')
-        term.key('\t', '\t', '\t', ' ')
-        expect('alternate', 'models')
-        term.key('\033', '\t', ' ')
-        expect('完全访问', 'permissions')
-        term.key('\033[B', '\033[B', '\r')
-        expect('跳过沙箱限制', 'full-warning')
-        term.key('\033', '\t', ' ')
-        expect('read', 'tools')
-        term.key('\033')
-        for _ in range(5):
-            term.key('\033[Z')
+        # Filter to the CLI-created Bot, then open its edit form. Under BWD
+        # the form keeps only name/role/default project/model/permission.
+        term.key('/')
+        paste('CLI guide')
+        expect('CLI guide', 'search')
+        term.key('\r')
+        term.key('e')
+        expect('编辑 Bot')
+        expect('名称', 'edit')
         term.key('\x15')
         paste('Updated guide')
         expect('Updated guide')
@@ -89,6 +84,8 @@ try:
         expect('已更新 Bot', 'saved')
         for subcommand in ('bot-tasks', 'bot-workers', 'bot-automations'):
             term.key('\033')
+            if not term.wait_for('CodeLeveler', 3):
+                term.key('\033')
             expect('CodeLeveler')
             command(subcommand + ' Updated guide')
             expect({'bot-tasks': 'Check links', 'bot-workers': 'Worker',

@@ -60,7 +60,7 @@ pub fn install(title: &str, icon: Option<&[u8]>, actions: Actions) {
         let image: *mut AnyObject = if let Some(icon) = icon {
             let data: *mut AnyObject = msg_send![
                 class!(NSData),
-                dataWithBytes: icon.as_ptr(),
+                dataWithBytes: icon.as_ptr().cast::<std::ffi::c_void>(),
                 length: icon.len()
             ];
             let image: *mut AnyObject = msg_send![class!(NSImage), alloc];

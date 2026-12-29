@@ -112,26 +112,44 @@ impl BotCollection {
 
     // Keep this allowlist independent of local views. In particular do not
     // include SOUL, prompts, tool data, evidence, errors, paths or session IDs.
+    //
+    // Authorization follows durable execution targets, never the Bot's
+    // optional default project or a Worker's creation snapshot: the default is
+    // only a preselection for the next session and can change or be cleared at
+    // any time. A Bot is discoverable from its default project (identity
+    // metadata only) or from any task/automation/run whose fixed target is the
+    // bound project. Tasks, Workers, automations and runs are visible only when
+    // their own fixed target is that project; projectless records are hidden
+    // from every workspace-bound grant (fail closed).
     fn select(self) -> &'static str {
         match self {
             Self::Bots => "SELECT r.id, r.name, r.lifecycle, r.config_version, r.soul_version, r.updated_at
-                FROM bots r WHERE json_extract(r.config_json,'$.default_workspace') = ?1",
+                FROM bots r WHERE (
+                    json_extract(r.config_json,'$.default_workspace') = ?1
+                    OR EXISTS (SELECT 1 FROM bot_tasks t WHERE t.bot_id = r.id
+                        AND t.workspace_kind = 'project' AND t.workspace = ?1)
+                    OR EXISTS (SELECT 1 FROM bot_automations a WHERE a.bot_id = r.id
+                        AND a.target_kind = 'project' AND a.target_workspace = ?1)
+                    OR EXISTS (SELECT 1 FROM bot_automation_runs ar WHERE ar.bot_id = r.id
+                        AND ar.target_kind = 'project' AND ar.target_workspace = ?1)
+                )",
             Self::Tasks => "SELECT r.id, r.bot_id, r.title, r.state, r.version, r.cancel_requested, r.updated_at
-                FROM bot_tasks r WHERE r.bot_id = ?2 AND (r.workspace IS NULL OR r.workspace = ?1)",
+                FROM bot_tasks r WHERE r.bot_id = ?2
+                    AND r.workspace_kind = 'project' AND r.workspace = ?1",
             Self::Workers => "SELECT r.id, r.bot_id, r.task_id, r.title, r.state, r.version, r.attempt,
                     r.cancel_requested, r.takeover_by IS NOT NULL AS taken_over, r.updated_at
                 FROM bot_workers r JOIN bot_tasks t ON t.id = r.task_id AND t.bot_id = r.bot_id
-                WHERE r.bot_id = ?2 AND (t.workspace IS NULL OR t.workspace = ?1)
-                    AND json_extract(r.config_snapshot_json,'$.default_workspace') = ?1
-                    AND (r.workspace_managed = 1 OR r.workspace_path = ?1)",
+                WHERE r.bot_id = ?2
+                    AND t.workspace_kind = 'project' AND t.workspace = ?1",
             Self::Automations => "SELECT r.id, r.bot_id, r.name, r.trigger_kind, r.enabled, r.version,
                     r.failure_streak, r.max_duration_secs, r.max_model_requests, r.max_model_tokens, r.updated_at
-                FROM bot_automations r WHERE r.bot_id = ?2",
+                FROM bot_automations r WHERE r.bot_id = ?2
+                    AND r.target_kind = 'project' AND r.target_workspace = ?1",
             Self::Runs => "SELECT r.id, r.bot_id, r.automation_id, r.task_id, r.state, r.outcome, r.stop,
                     r.cancel_requested, r.attempt, r.updated_at
-                FROM bot_automation_runs r LEFT JOIN bot_tasks t ON t.id = r.task_id AND t.bot_id = r.bot_id
-                WHERE r.bot_id = ?2 AND (r.task_id IS NULL OR (t.id IS NOT NULL
-                    AND (t.workspace IS NULL OR t.workspace = ?1)))",
+                FROM bot_automation_runs r
+                WHERE r.bot_id = ?2
+                    AND r.target_kind = 'project' AND r.target_workspace = ?1",
         }
     }
 }

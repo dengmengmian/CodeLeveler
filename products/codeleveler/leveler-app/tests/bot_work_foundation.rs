@@ -748,7 +748,7 @@ async fn model_delegates_worker_and_host_verifies_delivery_before_done() {
             .collect::<Vec<_>>()
             .join("\n");
         if joined.contains("[BOT INTERNAL EVENT]") && joined.contains("Reviewed worker result.") {
-            assert!(joined.contains(&format!("[bot-event:")));
+            assert!(joined.contains("[bot-event:"));
             assert!(joined.contains(worker_id.as_str()));
             break;
         }
@@ -3596,7 +3596,7 @@ async fn direct_bot_workspace_file_evidence_completes_without_a_worker() {
     );
     assert_eq!(done.execution_session_id, Some(chat.clone()));
     let completion = done.completion.expect("completion record");
-    assert!(completion.user_acceptance == false);
+    assert!(!completion.user_acceptance);
     assert_eq!(completion.evidence.len(), 1);
     let evidence = &completion.evidence[0];
     assert_eq!(evidence.kind, "workspace_file");
@@ -6859,7 +6859,7 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
             .iter()
             .all(|check| check.passed)
     );
-    assert_eq!(member.accessible_here, true);
+    assert!(member.accessible_here);
 }
 
 #[tokio::test]
@@ -7080,8 +7080,8 @@ async fn required_tools_precheck_blocks_impossible_workers_and_reasoning_only_wo
             &h,
             &bot_id,
             &task.id,
-            "Reason only".into(),
-            "Think and report without tools.".into(),
+            "Reason only",
+            "Think and report without tools.",
             Some(CommandId::generate()),
             None,
             BotWorkerWorkspaceRequest::Default,
@@ -7167,8 +7167,8 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
             &h,
             &bot_id,
             &bound_task.id,
-            "Bound Worker".into(),
-            "Finish.".into(),
+            "Bound Worker",
+            "Finish.",
             Some(CommandId::generate()),
             Some(ModelRef::parse("mockw/m2").unwrap()),
             BotWorkerWorkspaceRequest::Default,
@@ -7240,8 +7240,8 @@ async fn non_group_task_wakes_route_to_bound_session_and_never_to_arbitrary_home
             &h,
             &bot_id,
             &unbound_task.id,
-            "Unbound Worker".into(),
-            "Finish.".into(),
+            "Unbound Worker",
+            "Finish.",
             Some(CommandId::generate()),
             Some(ModelRef::parse("mockw/m2").unwrap()),
             BotWorkerWorkspaceRequest::Default,

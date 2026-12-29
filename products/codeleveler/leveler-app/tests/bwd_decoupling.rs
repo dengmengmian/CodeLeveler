@@ -113,6 +113,13 @@ async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> 
     }
 }
 
+fn expect_task(response: BotResponse) -> leveler_client_protocol::bot_work::BotTaskView {
+    match response {
+        BotResponse::Task { task } => *task,
+        other => panic!("expected Task, got {other:?}"),
+    }
+}
+
 fn expect_bot(response: BotResponse) -> leveler_client_protocol::bot::BotView {
     match response {
         BotResponse::Bot { bot } => *bot,
@@ -313,8 +320,8 @@ async fn zero_input_projectless_chat_hides_file_tools_and_full_access_cannot_wri
     );
     // Capability parity: Bots carry no separate tool allowlist; capabilities
     // come from the shared Agent surface.
-    assert_eq!(
-        bot.accessible_here, true,
+    assert!(
+        bot.accessible_here,
         "the no-project Host serves no-default Bots"
     );
 
@@ -1335,4 +1342,180 @@ async fn project_a_same_named_file_cannot_satisfy_project_b_task_delivery() {
         leveler_client_protocol::bot_work::BotTaskState::Done
     );
     assert!(done.completion.is_some());
+}
+
+#[tokio::test]
+async fn projectless_event_only_automation_triggers_real_event_and_stays_idempotent() {
+    use leveler_client_protocol::bot_automation::{
+        BotAutomationEventView, BotAutomationRunState, BotAutomationSource, BotEventKind,
+        BotEventRule,
+    };
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+    }
+    write_home(home.path());
+    let server = MockServer::start(vec![plain("PROJECTLESS_EVENT_HANDLED")]).await;
+    let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
+    let layout = no_workspace_layout(home.path());
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    let bot = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: simple_create("Projectless Watcher"),
+            },
+        )
+        .await,
+    );
+    let bot_id = bot.id.to_string();
+    let rule = BotEventRule {
+        kinds: vec![BotEventKind::TaskStateChanged],
+        task_states: vec![leveler_client_protocol::bot_work::BotTaskState::Waiting],
+        ..BotEventRule::default()
+    };
+    let created = ask_bots(
+        &client,
+        BotRequest::AutomationCreate {
+            bot_ref: bot_id.clone(),
+            request_id: Some(CommandId::generate()),
+            create: BotAutomationCreate {
+                expected_bot_version: None,
+                name: "Projectless event watcher".into(),
+                description: String::new(),
+                trigger: BotAutomationTrigger::Event { rule },
+                prompt: "Summarize why the projectless task is waiting.".into(),
+                task_title: None,
+                create_task: false,
+                budget: BotAutomationBudget::default(),
+                enabled: true,
+                grant_unattended: false,
+                allow_external_side_effects: false,
+                target: BotExecutionTarget::Projectless,
+            },
+        },
+    )
+    .await;
+    let BotResponse::Automation { automation } = created else {
+        panic!("automation create: {created:?}")
+    };
+    assert_eq!(automation.target, BotExecutionTarget::Projectless);
+    let task = expect_task(
+        ask_bots(
+            &client,
+            BotRequest::TaskCreate {
+                bot_ref: bot_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Projectless waiting work".into(),
+                    description: "needs review".into(),
+                    acceptance: Vec::new(),
+                    workspace: None,
+                    session_id: None,
+                },
+            },
+        )
+        .await,
+    );
+    let started = expect_task(
+        ask_bots(
+            &client,
+            BotRequest::TaskStart {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: task.version,
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    let _waiting = expect_task(
+        ask_bots(
+            &client,
+            BotRequest::TaskSetState {
+                bot_ref: bot_id.clone(),
+                task_id: task.id.clone(),
+                expected_version: started.version,
+                state: leveler_client_protocol::bot_work::BotTaskState::Waiting,
+                reason: Some("waiting for review".into()),
+                session_id: None,
+            },
+        )
+        .await,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let run = loop {
+        let BotResponse::AutomationRuns { runs } = ask_bots(
+            &client,
+            BotRequest::AutomationRuns {
+                bot_ref: bot_id.clone(),
+                automation_id: Some(automation.id.clone()),
+                limit: Some(20),
+            },
+        )
+        .await
+        else {
+            panic!("runs")
+        };
+        if let Some(found) = runs.into_iter().next()
+            && found.state.is_terminal()
+        {
+            break found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "projectless event run never appeared/settled"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        matches!(run.source, BotAutomationSource::Event { .. }),
+        "{run:?}"
+    );
+    assert_eq!(run.state, BotAutomationRunState::Completed, "{run:?}");
+    assert_eq!(run.target, BotExecutionTarget::Projectless);
+    assert!(run.task_id.is_none());
+    assert_eq!(server.request_count(), 1);
+    // One event, one run; idle driver ticks do not duplicate it.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let BotResponse::AutomationEvents { events, .. } = ask_bots(
+        &client,
+        BotRequest::AutomationEvents {
+            bot_ref: bot_id.clone(),
+            limit: Some(50),
+        },
+    )
+    .await
+    else {
+        panic!("events")
+    };
+    let events: Vec<BotAutomationEventView> = events;
+    let matched: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == BotEventKind::TaskStateChanged && event.matched_runs >= 1)
+        .collect();
+    assert_eq!(matched.len(), 1, "one matching event only: {events:?}");
+    assert_eq!(server.request_count(), 1, "no duplicate model request");
+    let BotResponse::AutomationRuns { runs } = ask_bots(
+        &client,
+        BotRequest::AutomationRuns {
+            bot_ref: bot_id.clone(),
+            automation_id: None,
+            limit: Some(20),
+        },
+    )
+    .await
+    else {
+        panic!("runs")
+    };
+    assert_eq!(runs.len(), 1);
 }

@@ -34,7 +34,10 @@ async function script(request, evidence) {
   const content = result?.content ?? '';
   if (evidence.streams === 1) return 'Opened project.';
   if (!tools.includes('task_manage')) {
-    if (!tools.includes('write')) {
+    // Under Agent Capability Parity both Workers share the ordinary tool
+    // surface; the Worker brief identifies the diagnostic role.
+    const isVerifier = JSON.stringify(request.messages ?? []).includes('Do not repair');
+    if (isVerifier) {
       switch (checkStep++) {
         case 0: return test();
         case 1:
@@ -134,6 +137,7 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
   await page.locator('#group-recipient').click();
   await page.getByRole('menuitem', { name: owner.name }).click();
   await page.locator('#group-recipient').filter({ hasText: owner.name }).waitFor();
+  await page.locator('.bot-welcome').waitFor();
   await page.locator('#message').fill('Ask Verifier to diagnose double, then ask Repairer to fix it and verify in an isolated workspace.');
   await page.locator('#send').click();
   let timer;

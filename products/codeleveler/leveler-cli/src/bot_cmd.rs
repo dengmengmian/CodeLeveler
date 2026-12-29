@@ -1016,7 +1016,7 @@ mod imp {
                                 ),
                             };
                         let (target_layout, target_client) =
-                            connect_for_placement(&layout, config_dir, &target_placement).await?;
+                            connect_for_placement(layout, config_dir, &target_placement).await?;
                         (
                             target_layout,
                             target_client,
@@ -1037,7 +1037,7 @@ mod imp {
                             },
                         };
                         let (target_layout, target_client) =
-                            connect_for_placement(&layout, config_dir, &chosen).await?;
+                            connect_for_placement(layout, config_dir, &chosen).await?;
                         (target_layout, target_client, None, Some(chosen))
                     };
                 let resolved = group_request(

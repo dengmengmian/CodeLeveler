@@ -937,9 +937,7 @@ impl BotStore {
         if streak == 0 {
             return None;
         }
-        let Some(raw) = automation.last_failure_at.as_deref() else {
-            return None;
-        };
+        let raw = automation.last_failure_at.as_deref()?;
         let failed_at = chrono::DateTime::parse_from_rfc3339(raw)
             .ok()?
             .with_timezone(&chrono::Utc);
@@ -1675,7 +1673,7 @@ impl BotStore {
                             .ok()
                             .map(|now| now.signed_duration_since(started))
                     })
-                    .map(|duration| duration.num_seconds().max(0) as i64)
+                    .map(|duration| duration.num_seconds().max(0))
                     .unwrap_or(0);
                 conn.execute(
                     "UPDATE bot_automation_runs SET waited_secs = waited_secs + ?2, \
@@ -2440,12 +2438,11 @@ mod tests {
         assert_eq!(overflow.run.outcome.as_deref(), Some("rejected"));
         assert!(overflow.run.reason.unwrap().contains("queue_full"));
         assert!(overflow.run.task_id.is_none(), "overflow creates no task");
-        assert_eq!(
+        assert!(
             store
                 .task(&BotTaskId::new("btask_run_3"))
                 .unwrap()
-                .is_none(),
-            true
+                .is_none()
         );
         let counts = store
             .automation_run_counts(&BotId::new("bot_test"))

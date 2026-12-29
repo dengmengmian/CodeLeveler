@@ -2223,7 +2223,6 @@ async fn automation_run_inherits_shared_tools_and_exposes_no_automation_manageme
     assert_eq!(after.config, bot.config);
 }
 
-
 #[tokio::test]
 async fn automation_run_model_dispatches_authorized_task_inspection_on_its_own_task() {
     let _guard = ENV_LOCK.lock().await;

@@ -189,11 +189,12 @@ fn validate_acceptance(acceptance: &[BotTaskAcceptance]) -> Result<(), BotError>
             true,
         )?;
         match &item.check {
-            Some(BotTaskCheck::WorkerCompleted { worker_id }) => {
-                if let Some(worker_id) = worker_id {
-                    validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
-                }
+            Some(BotTaskCheck::WorkerCompleted {
+                worker_id: Some(worker_id),
+            }) => {
+                validate_identifier(worker_id.as_str(), "acceptance worker id", 128)?;
             }
+            Some(BotTaskCheck::WorkerCompleted { worker_id: None }) => {}
             Some(BotTaskCheck::DeliverableFile {
                 worker_id,
                 path,
@@ -858,14 +859,10 @@ impl InProcessRuntimeClient {
                 Some(path.to_string_lossy().into_owned()),
                 leveler_client_protocol::bot::BotWorkspaceKind::Project,
             ),
-            (None, Some((workspace, kind)))
-                if kind == leveler_client_protocol::bot::BotWorkspaceKind::Project =>
-            {
-                (
-                    workspace,
-                    leveler_client_protocol::bot::BotWorkspaceKind::Project,
-                )
-            }
+            (None, Some((workspace, leveler_client_protocol::bot::BotWorkspaceKind::Project))) => (
+                workspace,
+                leveler_client_protocol::bot::BotWorkspaceKind::Project,
+            ),
             (None, _) => (
                 None,
                 leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
@@ -1491,10 +1488,10 @@ impl InProcessRuntimeClient {
         // task, completion needs a host-verified deliverable file or a
         // structured Runtime verification check. This blocks "Worker said it
         // finished but nothing exists / verified on disk".
-        if !(is_human(actor) && user_acceptance)
-            && !structured_file
-            && !structured_verification
-            && !has_file_evidence
+        if !(structured_file
+            || structured_verification
+            || has_file_evidence
+            || (is_human(actor) && user_acceptance))
         {
             return Err(BotError::blocked(format!(
                 "task {task_id} cannot be completed without a host-verified deliverable file or a passing structured verification check; a Worker terminal or model summary alone is not proof of delivery (a trusted user may pass explicit user acceptance)"
@@ -1603,9 +1600,7 @@ impl InProcessRuntimeClient {
             store.ignore_events_for_task(task_id)?;
             updated
         } else {
-            let updated = if task.state == BotTaskState::Cancelling && !task.cancel_requested {
-                task.clone()
-            } else if task.state == BotTaskState::Cancelling {
+            let updated = if task.state == BotTaskState::Cancelling {
                 task.clone()
             } else {
                 store.transition_task(
@@ -2722,19 +2717,17 @@ impl InProcessRuntimeClient {
             None
         };
         if let (Some(request_id), Some(fingerprint)) = (request_id.as_ref(), fingerprint.as_deref())
-        {
-            if let crate::bot::store::BotCommandClaim::Completed(_) =
+            && let crate::bot::store::BotCommandClaim::Completed(_) =
                 store.begin_command(request_id.as_str(), actor, "worker_cancel", fingerprint)?
-            {
-                let worker = require_worker(&store, &record.id, worker_id)?;
-                let fresh = self
-                    .maybe_reconcile_worker(&store, worker_id)
-                    .await?
-                    .unwrap_or(worker);
-                return Ok(BotResponse::Worker {
-                    worker: Box::new(self.build_worker_view(&store, &fresh).await?),
-                });
-            }
+        {
+            let worker = require_worker(&store, &record.id, worker_id)?;
+            let fresh = self
+                .maybe_reconcile_worker(&store, worker_id)
+                .await?
+                .unwrap_or(worker);
+            return Ok(BotResponse::Worker {
+                worker: Box::new(self.build_worker_view(&store, &fresh).await?),
+            });
         }
         let worker = require_worker(&store, &record.id, worker_id)?;
         if !is_human(actor) && worker.takeover_by.is_some() {
@@ -5579,9 +5572,9 @@ impl InProcessRuntimeClient {
                         .await;
                     return Ok(Some(current));
                 }
-                return Ok(None);
+                Ok(None)
             }
-            UiTaskStatus::WaitingUser if owns_turn || live => return Ok(None),
+            UiTaskStatus::WaitingUser if owns_turn || live => Ok(None),
             UiTaskStatus::Interrupted if owns_turn => {
                 // A graceful Runtime turn cancel settles as `interrupted` with
                 // stop `cancelled`; when this Worker's cancellation was
@@ -5621,7 +5614,7 @@ impl InProcessRuntimeClient {
                         None,
                     )
                     .await?;
-                return Ok(Some(settled));
+                Ok(Some(settled))
             }
             UiTaskStatus::Cancelled if owns_turn => {
                 let settled = self
@@ -5645,7 +5638,7 @@ impl InProcessRuntimeClient {
                         None,
                     )
                     .await?;
-                return Ok(Some(settled));
+                Ok(Some(settled))
             }
             UiTaskStatus::Failed | UiTaskStatus::Blocked | UiTaskStatus::Incomplete
                 if owns_turn =>
@@ -5666,7 +5659,7 @@ impl InProcessRuntimeClient {
                         None,
                     )
                     .await?;
-                return Ok(Some(settled));
+                Ok(Some(settled))
             }
             UiTaskStatus::Unknown if owns_turn && !live && pending == 0 => {
                 // Wait a short grace for the terminal to land before declaring
@@ -5685,9 +5678,9 @@ impl InProcessRuntimeClient {
                         .await
                         .map(Some);
                 }
-                return Ok(None);
+                Ok(None)
             }
-            _ => return Ok(None),
+            _ => Ok(None),
         }
     }
 
@@ -6459,19 +6452,19 @@ impl InProcessRuntimeClient {
                         if observed.insert(worker.task_id.clone())
                             && let Ok(Some(task)) = store.task(&worker.task_id)
                             && let Err(error) =
-                                self.group_budget_exhausted(&store, &task, false).await
+                                self.group_budget_exhausted(store, &task, false).await
                         {
                             tracing::warn!(%error,"could not reconcile group budget");
                         }
                         if let Err(BotError::Blocked(reason)) = store.delegated_worker(&worker.id)
                             && let Err(error) = self
-                                .request_worker_cancel(&store, &worker, &reason, "host")
+                                .request_worker_cancel(store, &worker, &reason, "host")
                                 .await
                         {
                             tracing::warn!(%error,"could not cancel expired group assignment");
                         }
                     }
-                    match self.reconcile_worker(&store, &worker.id).await {
+                    match self.reconcile_worker(store, &worker.id).await {
                         Ok(Some(updated)) => {
                             if updated.state.is_active()
                                 && let Some(session) = updated.session_id.clone()
@@ -6505,7 +6498,7 @@ impl InProcessRuntimeClient {
         match store.pending_event_bots(workspace) {
             Ok(bots) => {
                 for bot_id in bots {
-                    if let Err(error) = self.deliver_pending_events_for_bot(&store, &bot_id).await {
+                    if let Err(error) = self.deliver_pending_events_for_bot(store, &bot_id).await {
                         tracing::warn!(
                             %error,
                             bot = %bot_id,
@@ -6749,13 +6742,13 @@ impl InProcessRuntimeClient {
         // retry because the wake turn was never admitted/recorded.
         let mut delivering: HashMap<String, Vec<String>> = HashMap::new();
         for event in &events {
-            if event.state == "delivering" {
-                if let Some(request_id) = &event.delivery_request_id {
-                    delivering
-                        .entry(request_id.clone())
-                        .or_default()
-                        .push(event.id.clone());
-                }
+            if event.state == "delivering"
+                && let Some(request_id) = &event.delivery_request_id
+            {
+                delivering
+                    .entry(request_id.clone())
+                    .or_default()
+                    .push(event.id.clone());
             }
         }
         let mut retry = HashSet::new();
@@ -7095,9 +7088,9 @@ fn write_delivered_file(
                     target.display()
                 ));
             }
-            let mut file = std::fs::File::open(&target)
+            let file = std::fs::File::open(&target)
                 .map_err(|error| format!("cannot inspect existing target: {error}"))?;
-            let (_, current_sha) = sha256_file(&mut file)?;
+            let (_, current_sha) = sha256_file(&file)?;
             if current_sha == expected_sha256 {
                 return Ok("already_current");
             }
@@ -7149,9 +7142,9 @@ fn write_delivered_file(
             target.display()
         ));
     }
-    let mut file = std::fs::File::open(&target)
+    let file = std::fs::File::open(&target)
         .map_err(|error| format!("cannot verify delivered target: {error}"))?;
-    let (_, sha) = sha256_file(&mut file)?;
+    let (_, sha) = sha256_file(&file)?;
     if sha != expected_sha256 {
         return Err(format!(
             "delivered target {} digest mismatch after write",

@@ -3341,6 +3341,9 @@ mod browser_profile_command_tests {
     }
 }
 
+// The nested clap subcommand payloads make this enum large; it exists only as
+// a parsed CLI tree value and is never stored or moved in hot paths.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum BotCommand {
     /// Manage global groups. Members are persistent Bot IDs; open a conversation per project or projectless context.

@@ -1401,14 +1401,13 @@ impl InProcessRuntimeClient {
                 Some(existing.version),
             ));
         }
-        if let Some(schedule_id) = existing.schedule_id.clone() {
-            if let Ok(manager) = self.app.schedule_manager().await
-                && let ScheduleResponse::Error { message } = manager
-                    .handle(ScheduleRequest::Remove { id: schedule_id })
-                    .await
-            {
-                tracing::warn!(%message, automation = %automation_id, "linked schedule could not be removed while deleting an automation");
-            }
+        if let Some(schedule_id) = existing.schedule_id.clone()
+            && let Ok(manager) = self.app.schedule_manager().await
+            && let ScheduleResponse::Error { message } = manager
+                .handle(ScheduleRequest::Remove { id: schedule_id })
+                .await
+        {
+            tracing::warn!(%message, automation = %automation_id, "linked schedule could not be removed while deleting an automation");
         }
         let deleted = store.delete_automation(automation_id, expected_version, actor)?;
         self.app.bot_work_notify().notify_one();
@@ -1818,10 +1817,7 @@ impl InProcessRuntimeClient {
         };
         let mut pending_count = pending_kinds.len() as u32;
         let state = if run.state.is_active() && pending_count > 0 {
-            if pending_kinds
-                .iter()
-                .any(|kind| *kind == BotInteractionKind::Approval)
-            {
+            if pending_kinds.contains(&BotInteractionKind::Approval) {
                 BotAutomationRunState::WaitingApproval
             } else {
                 BotAutomationRunState::WaitingClarification
@@ -2991,10 +2987,7 @@ impl InProcessRuntimeClient {
             }
         }
         if !pending_kinds.is_empty() {
-            let waiting = if pending_kinds
-                .iter()
-                .any(|kind| *kind == BotInteractionKind::Approval)
-            {
+            let waiting = if pending_kinds.contains(&BotInteractionKind::Approval) {
                 BotAutomationRunState::WaitingApproval
             } else {
                 BotAutomationRunState::WaitingClarification

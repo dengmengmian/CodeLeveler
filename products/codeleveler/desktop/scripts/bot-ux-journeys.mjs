@@ -80,7 +80,7 @@ await botJourney('journeys', script, async fixture => {
     assert.equal(bots.length, before.length + 1);
     assert.equal(bot.name, name);
     assert.equal(bot.sessions.length, 1);
-    assert.equal(bot.config.workspace, folder);
+    assert.equal(bot.config.default_workspace, folder);
     assert.equal(bot.config.permission_mode, 'request_approval');
     assert.ok(!('allowed_tools' in bot.config) && !('knowledge_read' in bot.config));
     const session = await snapshot(bot.sessions[0].session_id);

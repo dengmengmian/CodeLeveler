@@ -48,9 +48,9 @@ await botJourney('clients', (request, evidence) => {
   await page.locator('.bot-welcome').filter({ hasText: 'Desktop reader' }).waitFor();
   const [desktop] = await cli('list');
   assert.equal(desktop.name, 'Desktop reader');
-  const createArgs = ['create', 'CLI reader', '--description', role, '--request-id', randomUUID()];
+  const createArgs = ['create', 'CLI reader', '--description', role, '--project', workspace, '--request-id', randomUUID()];
   const fromCLI = await cli(...createArgs);
-  assert.equal((await cli(...createArgs, '--no-knowledge')).id, fromCLI.id);
+  assert.equal((await cli(...createArgs)).id, fromCLI.id);
   assert.deepEqual(fromCLI.config, desktop.config);
   await page.locator('#bot-shortcuts').getByText('CLI reader', { exact: true }).waitFor();
   record('Desktop and CLI create with the same effective Host defaults. CLI creation appears live.');
@@ -60,9 +60,13 @@ await botJourney('clients', (request, evidence) => {
   const byName = name => bots.find(b => b.name === name);
   const fromTUI = byName(role);
   assert.equal(bots.length, 4);
+  // Zero-input creation is global: no default project and the same safe
+  // permission ceiling, independent of the invoking client.
   for (const bot of [fromTUI, byName('通用助手')]) {
     assert.ok(bot);
-    assert.deepEqual(bot.config, desktop.config);
+    assert.equal(bot.config.default_workspace ?? null, null);
+    assert.equal(bot.config.permission_mode, desktop.config.permission_mode);
+    assert.deepEqual(bot.config.model ?? null, desktop.config.model ?? null);
     assert.equal(bot.sessions.length, 1);
     assert.equal(bot.pending.length, 0);
   }
@@ -82,9 +86,14 @@ await botJourney('clients', (request, evidence) => {
   await page.locator('#stop').waitFor({ state: 'hidden' });
   await screenshot('tui-session');
   await pty('resume');
-  assert.deepEqual((await cli('show', fromTUI.id)).sessions.map(s => s.session_id), [fromTUI.sessions[0].session_id]);
+  // Under BWD the same Bot keeps one session per execution context: the TUI
+  // created its chat in the launch project and Desktop opened the projectless
+  // default. The PTY resumed the projectless session with the Desktop message.
+  const tuiSessions = (await cli('show', fromTUI.id)).sessions.map(s => s.session_id);
+  assert.equal(tuiSessions.length, 2, JSON.stringify(tuiSessions));
+  assert.ok(tuiSessions.includes(fromTUI.sessions[0].session_id));
   assert.equal(evidence.streams, 1);
-  record('Desktop sent exactly once in the TUI-created chat. A fresh PTY restored the same history and identity.');
+  record('Desktop sent exactly once in the TUI Bot projectless chat. A fresh PTY resumed that same session and identity.');
 
   await cli('update', fromCLI.id, '--name', 'CLI guide');
   await page.locator('#bot-shortcuts').getByText('CLI guide', { exact: true }).waitFor();

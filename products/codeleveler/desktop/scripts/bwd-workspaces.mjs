@@ -149,6 +149,28 @@ try {
   assert.ok(bot.sessions.some(s => s.session_id === projectlessSession));
   await record('BWD desktop returning to No project restored the original projectless session');
 
+  // Unsent drafts stay with their own session across project switches.
+  await page.locator('#message').fill('DRAFT_NONE');
+  await page.locator('#workspace-picker').click();
+  await menu.locator('.menu-item').filter({ hasText: 'project-a' }).click();
+  await page.locator('#workspace-picker').filter({ hasText: 'project-a' }).waitFor();
+  await page.locator('.bot-welcome').waitFor();
+  assert.equal(await page.locator('#message').inputValue(), '', 'projectless draft must not leak into project A');
+  await page.locator('.message.assistant').filter({ hasText: 'Projectless reply' }).waitFor({ state: 'hidden' });
+  await page.locator('#message').fill('DRAFT_A');
+  await page.locator('#workspace-picker').click();
+  await page.locator('.menu .menu-item').filter({ hasText: /^(?:No project|无项目)$/ }).click();
+  await page.locator('#workspace-picker').filter({ hasText: /No project|无项目/ }).waitFor();
+  await page.locator('.message.assistant').filter({ hasText: 'Projectless reply' }).first().waitFor();
+  assert.equal(await page.locator('#message').inputValue(), 'DRAFT_NONE', 'projectless draft must restore');
+  await page.locator('#workspace-picker').click();
+  await page.locator('.menu .menu-item').filter({ hasText: 'project-a' }).click();
+  await page.locator('#workspace-picker').filter({ hasText: 'project-a' }).waitFor();
+  await page.locator('.bot-welcome').waitFor();
+  assert.equal(await page.locator('#message').inputValue(), 'DRAFT_A', 'project A draft must restore');
+  assert.equal(evidence.modelRequests, 1, 'draft switching sends nothing');
+  await record('BWD desktop kept each session draft across project switches without sending');
+
   // Explicit human-chosen managed session folder on the no-project runtime.
   await mockFolder(sessionBase);
   await page.locator('#workspace-picker').click();

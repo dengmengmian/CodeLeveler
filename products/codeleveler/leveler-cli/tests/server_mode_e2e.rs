@@ -95,6 +95,16 @@ fn spawn_server(
     grace_secs: u64,
     extra_env: &[(&str, &str)],
 ) -> ManagedChild {
+    spawn_server_at(env, &env.repo, listen, grace_secs, extra_env)
+}
+
+fn spawn_server_at(
+    env: &TestEnv,
+    repo: &std::path::Path,
+    listen: &str,
+    grace_secs: u64,
+    extra_env: &[(&str, &str)],
+) -> ManagedChild {
     let stderr = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -104,7 +114,7 @@ fn spawn_server(
     command
         .arg("server")
         .arg("--repo")
-        .arg(&env.repo)
+        .arg(repo)
         .arg("--listen")
         .arg(listen)
         .arg("--token-file")
@@ -128,6 +138,29 @@ fn spawn_server(
 
 fn read_stderr(env: &TestEnv) -> String {
     std::fs::read_to_string(&env.stderr).unwrap_or_default()
+}
+
+async fn wait_ready_with_stderr(
+    client: &reqwest::Client,
+    base: &str,
+    deadline: Duration,
+    env: &TestEnv,
+) -> Value {
+    let end = Instant::now() + deadline;
+    loop {
+        if let Ok(response) = client.get(format!("{base}/readyz")).send().await
+            && response.status() == StatusCode::OK
+        {
+            return response.json().await.unwrap();
+        }
+        if Instant::now() >= end {
+            panic!(
+                "server did not become ready: {base}\nstderr: {}",
+                read_stderr(env)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn wait_ready(client: &reqwest::Client, base: &str, deadline: Duration) -> Value {
@@ -1241,6 +1274,517 @@ async fn bot_read_grants_isolate_workspaces_and_resnapshot_on_reconnect() {
     signal(child.pid(), "TERM");
     assert!(
         wait_exit(&mut child, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+}
+
+fn stop_spawned_serve_for(repo: &std::path::Path) {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .unwrap();
+    let needle = repo.to_string_lossy().into_owned();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let line = line.trim();
+        let Some((pid, command)) = line.split_once(' ') else {
+            continue;
+        };
+        if command.contains(&needle) && command.contains(" serve") {
+            let _ = Command::new("kill").arg("-TERM").arg(pid).status();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bot_read_authority_follows_execution_targets_not_default_workspace() {
+    const TOKEN_A: &str = "reader-a-eeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    const TOKEN_B: &str = "reader-b-ffffffffffffffffffffffffffffff";
+    const TOKEN_C: &str = "reader-c-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhh";
+    const TOKEN_NONE: &str = "reader-none-gggggggggggggggggggggggggggg";
+    let provider = MockServer::start(vec![
+        sse_text("done"),
+        sse_text("done"),
+        sse_text("done"),
+        sse_text("done"),
+    ])
+    .await;
+    let env = setup(&provider.base_url());
+    let repo_a = std::fs::canonicalize(&env.repo).unwrap();
+    let repo_b = env._tmp.path().join("project-b");
+    let repo_c = env._tmp.path().join("project-c");
+    std::fs::create_dir_all(&repo_b).unwrap();
+    std::fs::create_dir_all(&repo_c).unwrap();
+    let repo_b = std::fs::canonicalize(&repo_b).unwrap();
+    let repo_c = std::fs::canonicalize(&repo_c).unwrap();
+    let path_arg = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let tokens = json!({"tokens": [
+        {"name": "reader-a", "scopes": ["read"], "token": TOKEN_A, "bot_workspace": repo_a},
+        {"name": "reader-b", "scopes": ["read"], "token": TOKEN_B, "bot_workspace": repo_b},
+        {"name": "reader-c", "scopes": ["read"], "token": TOKEN_C, "bot_workspace": repo_c},
+        {"name": "reader-none", "scopes": ["read"], "token": TOKEN_NONE},
+    ]});
+    std::fs::write(env.home.join("secrets/tokens.json"), tokens.to_string()).unwrap();
+
+    // 1. Bot without a default project runs a task in A and a projectless task.
+    let p_bot = local_bot(&env, &["create", "No Default", "--no-project"]);
+    let p_bot_id = p_bot["id"].as_str().unwrap();
+    let p_task_a = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            p_bot_id,
+            "--title",
+            "Project A work",
+            "--workspace",
+            &path_arg(&repo_a),
+        ],
+    );
+    let p_task_a_id = p_task_a["id"].as_str().unwrap();
+    let p_task_none = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            p_bot_id,
+            "--title",
+            "Projectless work",
+            "--no-project",
+        ],
+    );
+    let p_task_none_id = p_task_none["id"].as_str().unwrap();
+
+    // 2. Bot with default A runs same-named tasks in A and B and one distinct B task.
+    let q_bot = local_bot(
+        &env,
+        &["create", "Default A", "--workspace", &path_arg(&repo_a)],
+    );
+    let q_bot_id = q_bot["id"].as_str().unwrap();
+    let q_task_a = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            q_bot_id,
+            "--title",
+            "Same",
+            "--workspace",
+            &path_arg(&repo_a),
+        ],
+    );
+    let q_task_b = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            q_bot_id,
+            "--title",
+            "B only",
+            "--workspace",
+            &path_arg(&repo_b),
+        ],
+    );
+    let q_task_b_same = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            q_bot_id,
+            "--title",
+            "Same",
+            "--workspace",
+            &path_arg(&repo_b),
+        ],
+    );
+
+    // 3. Bot default A creates a B Worker, then its default moves A -> C.
+    let r_bot = local_bot(
+        &env,
+        &["create", "Moved Default", "--workspace", &path_arg(&repo_a)],
+    );
+    let r_bot_id = r_bot["id"].as_str().unwrap();
+    let r_task_b = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            r_bot_id,
+            "--title",
+            "B worker task",
+            "--workspace",
+            &path_arg(&repo_b),
+        ],
+    );
+    let r_task_b_id = r_task_b["id"].as_str().unwrap();
+    let r_worker_b = local_bot(
+        &env,
+        &[
+            "worker",
+            "create",
+            r_bot_id,
+            "--task",
+            r_task_b_id,
+            "--title",
+            "B Worker",
+            "--brief",
+            "only reports",
+            "--read-only",
+        ],
+    );
+    let r_worker_b_id = r_worker_b["id"].as_str().unwrap();
+    local_bot(
+        &env,
+        &["update", r_bot_id, "--workspace", &path_arg(&repo_c)],
+    );
+
+    // 4. Bot default A, task in A, then clears its default project.
+    let s_bot = local_bot(
+        &env,
+        &[
+            "create",
+            "Cleared Default",
+            "--workspace",
+            &path_arg(&repo_a),
+        ],
+    );
+    let s_bot_id = s_bot["id"].as_str().unwrap();
+    let s_task_a = local_bot(
+        &env,
+        &[
+            "task",
+            "create",
+            s_bot_id,
+            "--title",
+            "Kept history",
+            "--workspace",
+            &path_arg(&repo_a),
+        ],
+    );
+    let s_task_a_id = s_task_a["id"].as_str().unwrap();
+    local_bot(&env, &["update", s_bot_id, "--clear-default-workspace"]);
+
+    // 5. Bot default A with automations targeting A, B and projectless.
+    let t_bot = local_bot(
+        &env,
+        &[
+            "create",
+            "Automation Owner",
+            "--workspace",
+            &path_arg(&repo_a),
+        ],
+    );
+    let t_bot_id = t_bot["id"].as_str().unwrap();
+    let auto_a = local_bot(
+        &env,
+        &[
+            "automation",
+            "create",
+            t_bot_id,
+            "--name",
+            "Auto A",
+            "--prompt",
+            "watch A",
+            "--on",
+            "task_state_changed",
+            "--task-state",
+            "blocked",
+            "--project",
+            &path_arg(&repo_a),
+        ],
+    );
+    let auto_a_id = auto_a["id"].as_str().unwrap();
+    let auto_b = local_bot(
+        &env,
+        &[
+            "automation",
+            "create",
+            t_bot_id,
+            "--name",
+            "Auto B",
+            "--prompt",
+            "watch B",
+            "--on",
+            "task_state_changed",
+            "--task-state",
+            "blocked",
+            "--project",
+            &path_arg(&repo_b),
+        ],
+    );
+    let auto_b_id = auto_b["id"].as_str().unwrap();
+    let auto_none = local_bot(
+        &env,
+        &[
+            "automation",
+            "create",
+            t_bot_id,
+            "--name",
+            "Auto Projectless",
+            "--prompt",
+            "watch nothing",
+            "--on",
+            "task_state_changed",
+            "--task-state",
+            "blocked",
+            "--no-project",
+        ],
+    );
+    let auto_none_id = auto_none["id"].as_str().unwrap();
+
+    // The CLI spawns a detached local runtime for the B host while creating
+    // the Worker; stop it so the workspace-bound server can own each socket.
+    stop_spawned_serve_for(&repo_b);
+    stop_spawned_serve_for(&repo_a);
+    let client = reqwest::Client::new();
+    let start = |repo: &std::path::Path| {
+        let addr = free_addr();
+        let child = spawn_server_at(&env, repo, &addr, 4, &[]);
+        let base = format!("http://{addr}");
+        (addr, child, base)
+    };
+    let get_json = |base: &str, token: &str, path: &str| {
+        let client = client.clone();
+        let url = format!("{base}/v1/{path}");
+        let token = token.to_owned();
+        async move { client.get(url).bearer_auth(token).send().await.unwrap() }
+    };
+    let ids = |value: &Value, key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // --- Server bound to A ---
+    let (_addr_a, mut server_a, base_a) = start(&repo_a);
+    wait_ready_with_stderr(&client, &base_a, Duration::from_secs(15), &env).await;
+    assert_eq!(
+        get_json(&base_a, TOKEN_NONE, "bots").await.status(),
+        StatusCode::FORBIDDEN,
+        "a read token without a workspace grant cannot read Bot data"
+    );
+    assert_eq!(
+        get_json(&base_a, TOKEN_B, "bots").await.status(),
+        StatusCode::FORBIDDEN,
+        "a token granted only B cannot read A"
+    );
+    let list_a = get_json(&base_a, TOKEN_A, "bots")
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let bots_a = ids(&list_a, "bots");
+    assert!(
+        bots_a.contains(&p_bot_id.to_owned()),
+        "history in A exposes a no-default Bot: {list_a}"
+    );
+    assert!(bots_a.contains(&q_bot_id.to_owned()), "{list_a}");
+    assert!(
+        bots_a.contains(&s_bot_id.to_owned()),
+        "clearing the default keeps A history: {list_a}"
+    );
+    assert!(bots_a.contains(&t_bot_id.to_owned()), "{list_a}");
+    assert!(
+        !bots_a.contains(&r_bot_id.to_owned()),
+        "a Bot whose default moved to C and has no A execution must not be listed on A: {list_a}"
+    );
+
+    let p_tasks = get_json(&base_a, TOKEN_A, &format!("bots/{p_bot_id}/tasks"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&p_tasks, "tasks"),
+        vec![p_task_a_id.to_owned()],
+        "{p_tasks}"
+    );
+    assert!(!p_tasks.to_string().contains(p_task_none_id), "{p_tasks}");
+
+    let q_tasks = get_json(&base_a, TOKEN_A, &format!("bots/{q_bot_id}/tasks"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let q_task_ids = ids(&q_tasks, "tasks");
+    assert!(q_task_ids.contains(&q_task_a["id"].as_str().unwrap().to_owned()));
+    assert!(
+        !q_task_ids.contains(&q_task_b["id"].as_str().unwrap().to_owned())
+            && !q_task_ids.contains(&q_task_b_same["id"].as_str().unwrap().to_owned()),
+        "same-named B tasks stay hidden on A: {q_tasks}"
+    );
+    assert!(!q_tasks.to_string().contains("B only"), "{q_tasks}");
+
+    let s_tasks = get_json(&base_a, TOKEN_A, &format!("bots/{s_bot_id}/tasks"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&s_tasks, "tasks"),
+        vec![s_task_a_id.to_owned()],
+        "{s_tasks}"
+    );
+
+    let t_autos = get_json(&base_a, TOKEN_A, &format!("bots/{t_bot_id}/automations"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&t_autos, "automations"),
+        vec![auto_a_id.to_owned()],
+        "{t_autos}"
+    );
+    assert!(
+        !t_autos.to_string().contains("Auto B") && !t_autos.to_string().contains(auto_none_id),
+        "other-project and projectless automations stay hidden: {t_autos}"
+    );
+    assert_eq!(
+        get_json(&base_a, TOKEN_A, &format!("bots/{r_bot_id}/workers"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a B Worker snapshot with default_workspace=A must never authorize A reads"
+    );
+    signal(server_a.pid(), "TERM");
+    assert!(
+        wait_exit(&mut server_a, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+
+    // --- Server bound to B ---
+    let (_addr_b, mut server_b, base_b) = start(&repo_b);
+    wait_ready_with_stderr(&client, &base_b, Duration::from_secs(15), &env).await;
+    let list_b = get_json(&base_b, TOKEN_B, "bots")
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let bots_b = ids(&list_b, "bots");
+    assert!(bots_b.contains(&q_bot_id.to_owned()), "{list_b}");
+    assert!(
+        bots_b.contains(&r_bot_id.to_owned()),
+        "B history exposes the Bot after its default moved to C: {list_b}"
+    );
+    assert!(bots_b.contains(&t_bot_id.to_owned()), "{list_b}");
+    assert!(
+        !bots_b.contains(&p_bot_id.to_owned()) && !bots_b.contains(&s_bot_id.to_owned()),
+        "A-only Bots stay hidden on B: {list_b}"
+    );
+
+    let q_tasks_b = get_json(&base_b, TOKEN_B, &format!("bots/{q_bot_id}/tasks"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let q_task_ids_b = ids(&q_tasks_b, "tasks");
+    assert!(q_task_ids_b.contains(&q_task_b["id"].as_str().unwrap().to_owned()));
+    assert!(q_task_ids_b.contains(&q_task_b_same["id"].as_str().unwrap().to_owned()));
+    assert!(
+        !q_task_ids_b.contains(&q_task_a["id"].as_str().unwrap().to_owned()),
+        "the same-named A task stays hidden on B: {q_tasks_b}"
+    );
+
+    let r_workers_b = get_json(&base_b, TOKEN_B, &format!("bots/{r_bot_id}/workers"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&r_workers_b, "workers"),
+        vec![r_worker_b_id.to_owned()],
+        "{r_workers_b}"
+    );
+    let r_tasks_b = get_json(&base_b, TOKEN_B, &format!("bots/{r_bot_id}/tasks"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&r_tasks_b, "tasks"),
+        vec![r_task_b_id.to_owned()],
+        "{r_tasks_b}"
+    );
+
+    let t_autos_b = get_json(&base_b, TOKEN_B, &format!("bots/{t_bot_id}/automations"))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&t_autos_b, "automations"),
+        vec![auto_b_id.to_owned()],
+        "{t_autos_b}"
+    );
+    signal(server_b.pid(), "TERM");
+    assert!(
+        wait_exit(&mut server_b, Duration::from_secs(10))
+            .await
+            .is_some()
+    );
+
+    // --- Server bound to C ---
+    let (_addr_c, mut server_c, base_c) = start(&repo_c);
+    wait_ready_with_stderr(&client, &base_c, Duration::from_secs(15), &env).await;
+    assert_eq!(
+        get_json(&base_c, TOKEN_A, "bots").await.status(),
+        StatusCode::FORBIDDEN,
+        "an A-granted token cannot read a C-bound server"
+    );
+    let list_c = get_json(&base_c, TOKEN_C, "bots")
+        .await
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&list_c, "bots"),
+        vec![r_bot_id.to_owned()],
+        "C only sees the Bot that names C as its default (identity metadata): {list_c}"
+    );
+    for collection in ["tasks", "workers", "automations", "runs"] {
+        let empty = get_json(&base_c, TOKEN_C, &format!("bots/{r_bot_id}/{collection}"))
+            .await
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(
+            empty[collection],
+            json!([]),
+            "C keeps execution data fail-closed: {empty}"
+        );
+    }
+    signal(server_c.pid(), "TERM");
+    assert!(
+        wait_exit(&mut server_c, Duration::from_secs(10))
             .await
             .is_some()
     );

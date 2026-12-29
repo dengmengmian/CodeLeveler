@@ -222,15 +222,20 @@ fn tool_call_plain(id: &str, name: &str, arguments: serde_json::Value) -> MockRe
 }
 
 fn python_binary() -> Option<String> {
-    ["/usr/bin/python3", "/opt/homebrew/bin/python3", "python3", "python"]
-        .into_iter()
-        .find(|candidate| {
-            std::process::Command::new(candidate)
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
-        })
-        .map(str::to_string)
+    [
+        "/usr/bin/python3",
+        "/opt/homebrew/bin/python3",
+        "python3",
+        "python",
+    ]
+    .into_iter()
+    .find(|candidate| {
+        std::process::Command::new(candidate)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    })
+    .map(str::to_string)
 }
 
 #[tokio::test]
@@ -464,7 +469,6 @@ fn bot_config_schema_contains_only_model_default_workspace_and_permission() {
     );
 }
 
-
 #[tokio::test]
 async fn a_new_mcp_capability_is_discovered_and_executed_by_chat_and_bot_without_bot_config() {
     let _guard = ENV_LOCK.lock().await;
@@ -524,16 +528,18 @@ args = ["-u", "{}"]
     ])
     .await;
     let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
-    let app = Arc::new(
-        Application::assemble(project_layout(workspace.path(), home.path())).unwrap(),
-    );
+    let app =
+        Arc::new(Application::assemble(project_layout(workspace.path(), home.path())).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
         model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
     ));
-    let ordinary = app.create_session(&model, "ordinary mcp parity").await.unwrap();
+    let ordinary = app
+        .create_session(&model, "ordinary mcp parity")
+        .await
+        .unwrap();
     let bot = expect_bot(
         ask_bots(
             &client,
@@ -603,9 +609,8 @@ async fn bot_keeps_domain_orchestration_tools_while_ordinary_chat_never_receives
     write_home(home.path());
     let server = MockServer::start(vec![plain("ordinary-answer"), plain("bot-answer")]).await;
     let model = write_provider_model(home.path(), "mock", "m", &server.base_url());
-    let app = Arc::new(
-        Application::assemble(project_layout(workspace.path(), home.path())).unwrap(),
-    );
+    let app =
+        Arc::new(Application::assemble(project_layout(workspace.path(), home.path())).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
         model.clone(),
@@ -613,7 +618,10 @@ async fn bot_keeps_domain_orchestration_tools_while_ordinary_chat_never_receives
         false,
     ));
     client.install_bot_orchestration();
-    let ordinary = app.create_session(&model, "ordinary no orchestration").await.unwrap();
+    let ordinary = app
+        .create_session(&model, "ordinary no orchestration")
+        .await
+        .unwrap();
     let bot = expect_bot(
         ask_bots(
             &client,
@@ -685,5 +693,8 @@ async fn bot_keeps_domain_orchestration_tools_while_ordinary_chat_never_receives
     else {
         panic!("task list failed");
     };
-    assert!(tasks.is_empty(), "ordinary Bot chat must not force a BotTask");
+    assert!(
+        tasks.is_empty(),
+        "ordinary Bot chat must not force a BotTask"
+    );
 }

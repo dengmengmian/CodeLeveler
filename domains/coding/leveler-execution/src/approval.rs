@@ -1330,10 +1330,7 @@ mod tests {
             reason_code: None,
             exact_call_only: false,
         };
-        assert_eq!(
-            AutoApprove.decide(&request).await,
-            ApprovalDecision::Deny
-        );
+        assert_eq!(AutoApprove.decide(&request).await, ApprovalDecision::Deny);
         let ordinary = ApprovalRequest {
             tool: "edit".into(),
             risk: RiskLevel::WorkspaceWrite,
@@ -2187,9 +2184,7 @@ mod credential_store_tests {
         };
 
         assert_eq!(
-            AutoApprove
-                .decide(&base("request_permissions", None))
-                .await,
+            AutoApprove.decide(&base("request_permissions", None)).await,
             ApprovalDecision::Deny,
             "auto-approval must not grant a permission-profile expansion"
         );

@@ -230,9 +230,9 @@ function appendBotDraft(text) {
   input.focus();
 }
 async function switchBotProject(path) {
-  if (!connectionUsable(connectionState) || connectionState?.runtime?.state !== 'ready') {
-    throw new Error(botText('Runtime 尚未连接', 'Runtime is not connected'));
-  }
+  // Connecting the target Runtime is the job of `connectBotProject`: a fresh
+  // Desktop with only a sidebar project (no session yet) has no ready Runtime
+  // to switch away from, and opening a Bot must still connect its placement.
   const target = path || null;
   let folder = null;
   if (target) {
@@ -751,7 +751,29 @@ function sessionFileRoot(session = current?.session) {
   return session?.execution_workspace ?? session?.repository ?? '';
 }
 function attachments() { return attachmentDrafts.get(draftKey()) ?? []; }
-function draftKey() { return current?.session.id ?? 'new-session'; }
+// A draft belongs to one stored session identity: the source store that owns
+// the session plus its SessionId. Two Hosts that happen to reuse a SessionId
+// (copied fixtures, restored backups) can never share a composer draft or its
+// pending attachments.
+function draftKeyFor(source, sessionId) {
+  return sessionId ? `${source || ''}:${sessionId}` : 'new-session';
+}
+function draftKey() { return current ? draftKeyFor(currentSource, current.session.id) : 'new-session'; }
+// Legacy drafts were keyed by the bare SessionId. Move one into the scoped key
+// the first time that exact session is opened; a draft written under another
+// source's scoped key is never consulted.
+function sessionDraft(key, sessionId) {
+  if (drafts.has(key)) return drafts.get(key);
+  if (sessionId && drafts.has(sessionId)) {
+    const legacy = drafts.get(sessionId);
+    drafts.delete(sessionId);
+    cleanDrafts.delete(sessionId);
+    drafts.set(key, legacy);
+    saveDrafts();
+    return legacy;
+  }
+  return undefined;
+}
 function uploadPending() {
   return attachments().some(item => ['uploading', 'queued', 'unknown'].includes(item.status));
 }
@@ -8161,8 +8183,9 @@ async function openTask(task, { restoring = false } = {}) {
     trajectoryNodeLimit = 50;
     trajectoryRange = null;
     trajectoryViewport = null;
-    $('message').value = drafts.get(current.session.id) ?? '';
-    queueDraftScan(current.session.id, $('message').value);
+    const openedKey = draftKey();
+    $('message').value = sessionDraft(openedKey, current.session.id) ?? '';
+    queueDraftScan(openedKey, $('message').value);
     openingTask = null;
     $('conversation').replaceChildren();
     loadRightbar(current.session.id);
@@ -17778,8 +17801,9 @@ api.onEvent(frame => {
     trajectoryNodeLimit = 50;
     trajectoryRange = null;
     trajectoryViewport = null;
-    $('message').value = drafts.get(session.id) ?? $('message').value;
-    queueDraftScan(session.id, $('message').value);
+    const restoredKey = draftKeyFor(currentSource, session.id);
+    $('message').value = sessionDraft(restoredKey, session.id) ?? $('message').value;
+    queueDraftScan(restoredKey, $('message').value);
     reconcileUserShellTabs();
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });

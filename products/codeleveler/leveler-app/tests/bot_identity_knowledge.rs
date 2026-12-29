@@ -505,7 +505,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "Bot inherits the shared read tool"
     );
     assert_eq!(
-        tool_names(&bot_b_body),
+        tool_names(bot_b_body),
         tool_names(ordinary_body),
         "equal execution conditions yield the same tool surface for Chat and Bot"
     );

@@ -742,11 +742,16 @@ fn project_picker_lists_known_contexts_and_sets_placement_without_internal_ids()
     refresh_list(&mut state, vec![bot]);
     press(&mut state, KeyCode::Char('P'));
     let picker = state.bots.project_picker.as_ref().expect("project picker");
-    assert!(matches!(picker.choices[0], leveler_tui::bots::PlacementChoice::FollowContext));
-    assert!(picker.choices.iter().any(|choice| matches!(
-        choice,
-        leveler_tui::bots::PlacementChoice::NoProject
-    )));
+    assert!(matches!(
+        picker.choices[0],
+        leveler_tui::bots::PlacementChoice::FollowContext
+    ));
+    assert!(
+        picker
+            .choices
+            .iter()
+            .any(|choice| matches!(choice, leveler_tui::bots::PlacementChoice::NoProject))
+    );
     let mut found_bot_project: Option<usize> = None;
     let mut found_current = false;
     let mut enter_path = None;
@@ -801,6 +806,47 @@ fn project_picker_lists_known_contexts_and_sets_placement_without_internal_ids()
 }
 
 #[test]
+fn project_picker_keeps_the_launch_project_after_switching_to_another_project() {
+    let mut state = fresh_state();
+    state.launch_repository = Some("/tmp/launch-project".into());
+    state.repository = Some("/tmp/other-project".into());
+    refresh_list(
+        &mut state,
+        vec![bot_view(
+            "alpha",
+            "Alpha",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::Idle,
+        )],
+    );
+    press(&mut state, KeyCode::Char('P'));
+    let picker = state.bots.project_picker.as_ref().expect("project picker");
+    let projects: Vec<&str> = picker
+        .choices
+        .iter()
+        .filter_map(|choice| match choice {
+            leveler_tui::bots::PlacementChoice::Project(path) => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(projects.contains(&"/tmp/launch-project"), "{projects:?}");
+    assert!(projects.contains(&"/tmp/other-project"), "{projects:?}");
+}
+
+#[test]
+fn ctrl_p_opens_bots_without_consuming_the_composer_draft() {
+    let mut state = fresh_state();
+    state.composer.insert_str("unsent draft");
+    reduce(
+        &mut state,
+        Action::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+    );
+    assert_eq!(state.active_screen, Screen::Bots);
+    assert_eq!(state.composer.canonical_text(), "unsent draft");
+}
+
+#[test]
 fn conversation_picker_opens_selected_group_conversation_explicitly() {
     let mut state = fresh_state();
     mixed_group(&mut state);
@@ -817,13 +863,16 @@ fn conversation_picker_opens_selected_group_conversation_explicitly() {
     let effects = press(&mut state, KeyCode::Enter);
     assert!(state.bots.conversation_picker.is_none());
     assert_eq!(state.bots.conversation.as_deref(), Some("conv-project-a"));
-    assert!(effects.iter().any(|effect| matches!(
-        effect,
-        Effect::Send(ClientCommand::ManageBots { request, .. })
-            if matches!(request.as_ref(), BotRequest::GroupOpen {
-                conversation_id: Some(id), placement: None, ..
-            } if id == "conv-project-a")
-    )), "{effects:?}");
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(ClientCommand::ManageBots { request, .. })
+                if matches!(request.as_ref(), BotRequest::GroupOpen {
+                    conversation_id: Some(id), placement: None, ..
+                } if id == "conv-project-a")
+        )),
+        "{effects:?}"
+    );
 }
 
 #[test]

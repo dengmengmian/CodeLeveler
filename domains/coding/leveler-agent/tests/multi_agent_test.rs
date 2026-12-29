@@ -6818,24 +6818,6 @@ async fn a_run_ending_in_error_stops_and_settles_its_background_children() {
     );
 }
 
-fn priced_profile(model: &ModelRef, usd_per_mtok: f64) -> ModelProfile {
-    serde_json::from_value(serde_json::json!({
-        "id": model.model, "provider": model.provider, "model_id": model.model,
-        "protocol": "openai_chat",
-        "capabilities": {
-            "streaming": true, "tool_calling": true, "parallel_tool_calls": true,
-            "structured_output": false, "reasoning": false, "vision": false
-        },
-        "limits": {
-            "context_window": 128000, "reliable_context": 64000,
-            "max_output_tokens": 4096, "max_tool_schema_bytes": 65536,
-            "max_parallel_tool_calls": 4
-        },
-        "pricing": {"input_usd_per_mtok": usd_per_mtok, "output_usd_per_mtok": 0.0}
-    }))
-    .unwrap()
-}
-
 /// A host that records every child's cancellation handle as it starts, the
 /// way the app does for `CancelChild`.
 #[derive(Default)]

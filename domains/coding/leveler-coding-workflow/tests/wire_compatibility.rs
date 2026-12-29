@@ -6,8 +6,7 @@
 use std::str::FromStr;
 
 use leveler_coding_workflow::{
-    AgentState, ChildSpawnSpec, PlanOrigin, PlanState, PlanStep,
-    VerificationStatus,
+    AgentState, ChildSpawnSpec, PlanOrigin, PlanState, PlanStep, VerificationStatus,
 };
 use leveler_lifecycle::{
     ChildLimit, ChildStop, SessionStatus, StopReason, TaskOutcome, TurnOutcome,

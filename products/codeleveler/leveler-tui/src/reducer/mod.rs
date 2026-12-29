@@ -2876,6 +2876,17 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         return cycle_permission_profile(state);
     }
 
+    // Ctrl+P opens the global Bots directory without consuming the composer
+    // draft, so the P (project) and C (Group conversation) pickers can switch
+    // execution context while the unsent draft stays with its owning session.
+    if !btw
+        && ctrl
+        && matches!(key.code, KeyCode::Char('p'))
+        && state.active_screen == Screen::Conversation
+    {
+        return crate::bots::open(state);
+    }
+
     // Non-conversation screens handle their own navigation.
     if state.active_screen != Screen::Conversation {
         return handle_screen_key(state, key);

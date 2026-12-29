@@ -724,6 +724,7 @@ fn open_project_picker(state: &mut AppState) {
             choices.push(PlacementChoice::Project(path.to_owned()));
         }
     };
+    add(state.launch_repository.as_deref(), &mut choices);
     add(state.repository.as_deref(), &mut choices);
     for bot in &state.bots.list {
         add(bot.config.default_workspace.as_deref(), &mut choices);
@@ -734,7 +735,11 @@ fn open_project_picker(state: &mut AppState) {
         }
     }
     choices.push(PlacementChoice::EnterPath);
-    state.bots.project_picker = Some(ProjectPicker { choices, selected: 0, input: None });
+    state.bots.project_picker = Some(ProjectPicker {
+        choices,
+        selected: 0,
+        input: None,
+    });
 }
 
 fn handle_project_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
@@ -755,8 +760,7 @@ fn handle_project_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect
                         });
                         state.bots.conversation = None;
                         state.bots.notice = Some(
-                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ")
-                                .to_owned()
+                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ").to_owned()
                                 + &path.to_string_lossy(),
                         );
                         return Vec::new();
@@ -764,8 +768,12 @@ fn handle_project_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect
                     _ => {
                         state.notification = Some(Notification {
                             level: leveler_client_protocol::NotificationLevel::Warning,
-                            message: tr(state, "Project directory is unavailable", "项目目录不可用")
-                                .to_owned(),
+                            message: tr(
+                                state,
+                                "Project directory is unavailable",
+                                "项目目录不可用",
+                            )
+                            .to_owned(),
                         });
                         picker.input = None;
                     }
@@ -811,14 +819,17 @@ fn handle_project_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect
                         state.bots.placement = Some(BotSessionPlacement::Projectless);
                         state.bots.conversation = None;
                         state.bots.notice = Some(
-                            tr(state, "Bot placement: No project", "Bot 执行位置：无项目").to_owned(),
+                            tr(state, "Bot placement: No project", "Bot 执行位置：无项目")
+                                .to_owned(),
                         );
                     }
                     PlacementChoice::Project(path) => {
-                        state.bots.placement = Some(BotSessionPlacement::Project { path: path.clone() });
+                        state.bots.placement =
+                            Some(BotSessionPlacement::Project { path: path.clone() });
                         state.bots.conversation = None;
                         state.bots.notice = Some(
-                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ").to_owned() + &path,
+                            tr(state, "Bot placement: project ", "Bot 执行位置：项目 ").to_owned()
+                                + &path,
                         );
                     }
                     PlacementChoice::EnterPath => {
@@ -851,7 +862,10 @@ fn open_conversation_picker(state: &mut AppState) -> Vec<Effect> {
             label: format!("{} · {scope}", conversation.id),
         });
     }
-    state.bots.conversation_picker = Some(ConversationPicker { choices, selected: 0 });
+    state.bots.conversation_picker = Some(ConversationPicker {
+        choices,
+        selected: 0,
+    });
     Vec::new()
 }
 
@@ -881,11 +895,8 @@ fn handle_conversation_picker_key(state: &mut AppState, key: &KeyEvent) -> Vec<E
                 }
                 None => {}
             }
-            group::handle_key(
-                state,
-                &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            )
-            .unwrap_or_default()
+            group::handle_key(state, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .unwrap_or_default()
         }
         _ => {
             state.bots.conversation_picker = Some(picker);
@@ -1254,29 +1265,44 @@ fn render_project_picker(frame: &mut Frame, area: Rect, state: &mut AppState) {
     };
     let mut lines = vec![Line::from(Span::styled(
         tr(state, "Choose Bot execution context", "选择 Bot 执行位置"),
-        Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.accent.primary)
+            .add_modifier(Modifier::BOLD),
     ))];
     if let Some(input) = &picker.input {
         lines.push(Line::from(format!(
             "{} {input}_",
             tr(state, "Project directory:", "项目目录：")
         )));
-        lines.push(Line::from(tr(state, "Enter confirm · Esc cancel", "Enter 确认 · Esc 取消")));
+        lines.push(Line::from(tr(
+            state,
+            "Enter confirm · Esc cancel",
+            "Enter 确认 · Esc 取消",
+        )));
     } else {
         for (index, choice) in picker.choices.iter().enumerate() {
             let label = match choice {
-                PlacementChoice::FollowContext => {
-                    tr(state, "Follow current session context", "跟随当前会话上下文").to_owned()
-                }
+                PlacementChoice::FollowContext => tr(
+                    state,
+                    "Follow current session context",
+                    "跟随当前会话上下文",
+                )
+                .to_owned(),
                 PlacementChoice::NoProject => tr(state, "No project", "无项目").to_owned(),
                 PlacementChoice::Project(path) => path.clone(),
                 PlacementChoice::EnterPath => {
                     tr(state, "Enter another project path…", "输入其他项目路径…").to_owned()
                 }
             };
-            let marker = if index == picker.selected { "› " } else { "  " };
+            let marker = if index == picker.selected {
+                "› "
+            } else {
+                "  "
+            };
             let style = if index == picker.selected {
-                Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(theme.accent.primary)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -1298,7 +1324,9 @@ fn render_conversation_picker(frame: &mut Frame, area: Rect, state: &mut AppStat
     };
     let mut lines = vec![Line::from(Span::styled(
         tr(state, "Choose Group conversation", "选择群聊会话"),
-        Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.accent.primary)
+            .add_modifier(Modifier::BOLD),
     ))];
     for (index, choice) in picker.choices.iter().enumerate() {
         let label = match choice {
@@ -1310,9 +1338,15 @@ fn render_conversation_picker(frame: &mut Frame, area: Rect, state: &mut AppStat
             .to_owned(),
             ConversationChoice::Existing { label, .. } => label.clone(),
         };
-        let marker = if index == picker.selected { "› " } else { "  " };
+        let marker = if index == picker.selected {
+            "› "
+        } else {
+            "  "
+        };
         let style = if index == picker.selected {
-            Style::default().fg(theme.accent.primary).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.accent.primary)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };

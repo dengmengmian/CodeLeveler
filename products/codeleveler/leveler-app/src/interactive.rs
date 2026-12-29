@@ -273,6 +273,27 @@ fn hit_after_turn_started_test_barrier() {}
 #[cfg(not(feature = "test-crash-barrier"))]
 fn hit_before_receipt_settled_test_barrier() {}
 
+/// Global management/query commands that carry `requester_session_id` only as
+/// a reply-routing address. See the cross-host admission path in
+/// `admit_and_dispatch`.
+fn is_requester_global_command(command: &ClientCommand) -> bool {
+    matches!(
+        command,
+        ClientCommand::ManageBots { .. }
+            | ClientCommand::ManageSchedule { .. }
+            | ClientCommand::ManageMcp { .. }
+            | ClientCommand::QuerySettings { .. }
+            | ClientCommand::QueryGlobalTasks { .. }
+            | ClientCommand::QueryDiagnostics { .. }
+            | ClientCommand::RequestSessionListFor { .. }
+            | ClientCommand::ListForeignSessionsFor { .. }
+            | ClientCommand::ImportForeignSession { .. }
+            | ClientCommand::NewSessionFor { .. }
+            | ClientCommand::OpenSessionFor { .. }
+            | ClientCommand::DeleteSessionFor { .. }
+    )
+}
+
 fn execution_mode(value: leveler_client_protocol::PermissionProfile) -> PermissionProfile {
     match value {
         leveler_client_protocol::PermissionProfile::RequestApproval => {
@@ -15415,6 +15436,31 @@ impl InProcessRuntimeClient {
             && !matches!(envelope.command, ClientCommand::AnswerClarification { .. })
         {
             return self.send(envelope.command).await;
+        }
+
+        // Requester-scoped global commands (Bot, Group, Worker, Task and
+        // automation management, Schedule, MCP, Settings and session-list
+        // queries) name a requester session only so their reply event can be
+        // routed back. The multi-host TUI router relays such a command to the
+        // Host that owns the target resource while the requester session lives
+        // on another Host; that Host has no `sessions` row for the requester,
+        // so `command_receipts.session_id` cannot represent it (foreign key).
+        // They carry their own domain-level request identity and are safe to
+        // dispatch directly, exactly like the session-less global queries.
+        if is_requester_global_command(&envelope.command) {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|e| ClientError::Runtime(e.to_string()))?;
+            let local = leveler_storage::SessionRepository::new(&db)
+                .get(&envelope.session_id)
+                .await
+                .map_err(|e| ClientError::Runtime(e.to_string()))?
+                .is_some();
+            if !local {
+                return self.send(envelope.command).await;
+            }
         }
 
         let db = self
