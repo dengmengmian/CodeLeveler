@@ -36,7 +36,8 @@ function preferences() {
   return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true, groupContext: contexts, botContext: botContexts };
 }
 
-export function botConnectionBlocked(frame) {
+export function botConnectionBlocked(frame, switching = false) {
+  if (switching && frame.event === 'bots_changed' && frame.data?.reason === 'disconnected') return false;
   const reason = frame.data?.reason || frame.state;
   return ['disconnected', 'reconnecting', 'connecting', 'restore_failed', 'failed', 'closed'].includes(reason)
     || (frame.event === 'connection' && RUNTIME_BLOCKING_STATES.includes(frame.runtime?.state));
@@ -109,9 +110,17 @@ export function transferTargets(bots, groups, workspace) {
 }
 
 // A selected member is a durable session binding, never a parsed display name.
-export function groupRecipient(groups, sessionId) {
+export function groupRecipient(groups, sessionId, source) {
   if (!sessionId) return null;
   for (const group of groups) {
+    if (group.conversations?.length) {
+      for (const c of group.conversations) {
+        if (!source || c.source_id !== source) continue;
+        const member = group.members.find(id => c.member_sessions?.[id] === sessionId);
+        if (member) return { group: { ...group, sessions: c.member_sessions }, member };
+      }
+      continue;
+    }
     const member = group.members.find(id => group.sessions[id] === sessionId);
     if (member) return { group, member };
   }
@@ -152,12 +161,26 @@ export function groupTaskUsage(group, taskId, locale) {
   return rows.join(' · ');
 }
 
-export function botSidebar({ api, locale, session, openSession, manage, repaint, busy, directoryChanged, consumeMention, syncTasks, onDirectory, switchProject, appendDraft, headerChanged, workspace }) {
+export async function taskSearch(request, bots, query) {
+  try {
+    return (await request({ type: 'task_search', query })).tasks;
+  } catch (error) {
+    // Only an older local bridge can reject the request at deserialization.
+    // Authorization, transport and Host errors must remain visible.
+    if (!/unknown variant .task_search./.test(error.message)) throw error;
+    const pages = await Promise.all(bots.map(b => request({ type: 'task_list', bot_ref: b.id, include_closed: true })));
+    return pages.flatMap(page => page.tasks).filter(t =>
+      [t.title, t.description].join(' ').toLowerCase().includes(query));
+  }
+}
+
+export function botSidebar({ api, locale, session, sessionScope, openSession, manage, repaint, busy, openingSession, directoryChanged, consumeMention, syncTasks, onDirectory, switchProject, appendDraft, headerChanged, workspace }) {
   const ui = (zh, en) => locale() === 'en' ? en : zh;
   const prefs = preferences();
   const quick = $('bot-shortcuts');
   let shortcutRecent = prefs.recent;
   let sourceId, attaching = false, opening;
+  let deferredDisconnect = false;
   let choice;
   let bots = [], groups = [], transcript = null, selected = null;
   let epoch = 0, navigating = 0, refreshTimer, connected = false, sessionId;
@@ -177,7 +200,13 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   }
   const entries = () => orderedEntries(bots, groups, prefs);
   const error = e => toast(e.message, { tone: 'error', holdMs: 4000 });
-  const active = () => groupRecipient(groups, session());
+  const active = () => groupRecipient(groups, session(), sourceId);
+  const sessionOwner = id => sourceId && bots.find(b => b.sessions?.some(s => s.session_id === id && s.source_id === sourceId));
+  const conversation = binding => binding?.group.conversations?.find(c =>
+    c.source_id === sourceId && c.member_sessions?.[binding.member] === session());
+  const currentTranscript = (binding = active()) => transcript && transcript.id === binding?.group.id &&
+    transcript.sessions?.[binding.member] === session() &&
+    (!conversation(binding) || transcript.conversations?.[0]?.id === conversation(binding).id);
   const needsRecipient = (binding = active()) => {
     if (!binding) return false;
     const { group, member } = binding;
@@ -206,6 +235,13 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     return node;
   }
   let visiting = false;
+  function syncNavigation() {
+    const disabled = attaching || visiting || openingSession();
+    $('nav-bots').disabled = disabled;
+    for (const button of document.querySelectorAll('#bot-shortcuts .bot-quick, #bot-directory .bot-quick')) {
+      button.disabled = disabled;
+    }
+  }
   let routedTarget = null;
   function noteRuntimeSwitch(targetWorkspace, source) {
     if (!source) return;
@@ -216,10 +252,12 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     if (!connected || attaching || visiting || busy()) return;
     // A click during navigation must never edit the previous group or Bot.
     visiting = true;
+    syncNavigation();
     $('bot-controls').inert = $('header-crumbs').inert = true;
     try { return await openEntry(entry, recipient, transfer, newSession, options); }
     finally {
       visiting = false;
+      syncNavigation();
       $('bot-controls').inert = $('header-crumbs').inert = false;
     }
   }
@@ -232,7 +270,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const source = await switchProject(targetWorkspace);
     if (!source) return null;
     noteRuntimeSwitch(targetWorkspace, source);
-    await refresh();
+    await refreshAttachment();
     return source;
   }
   async function openEntry(entry, recipient, transfer, newSession = false, options = {}) {
@@ -260,8 +298,11 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         // confirmed, never silently in the target Bot's default project.
         targetWorkspace = transfer.workspace || null;
         targetKind = targetWorkspace ? 'project' : 'projectless';
-        source = await routeRuntime(runtimeWorkspace(targetWorkspace, targetKind), true);
-        if (!source) return;
+        // Switching the already active Host would detach the origin session
+        // before openSession can revalidate it and append the confirmed draft.
+        if (!source || source !== transfer.source || session() !== transfer.id || workspace() !== targetWorkspace) {
+          throw new Error(ui('来源会话已更改，请重新交接。', 'The source session changed. Start the handoff again.'));
+        }
       } else if (groupOpen) {
         if (options.workspaceKind === 'managed') {
           error(new Error(ui('群聊不支持会话工作目录，请选择项目或无项目。', 'Groups use a project or no-project context, not a session folder.')));
@@ -280,18 +321,15 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
           const recent = prefs.groupContext?.[entry.id];
           groupConversation = recent?.conversationId
             ? entry.conversations?.find(c => c.id === recent.conversationId) : null;
-          let preferred = groupConversation ? (groupConversation.workspace ?? null)
+          const preferred = groupConversation ? (groupConversation.workspace ?? null)
             : recent ? recent.workspace : (workspace() || null);
-          let preferredKind = groupConversation?.workspace_kind || (preferred ? 'project' : 'projectless');
+          const preferredKind = groupConversation?.workspace_kind || (preferred ? 'project' : 'projectless');
           if (recent?.conversationId) requestedConversationId = recent.conversationId;
           try {
             source = await routeRuntime(runtimeWorkspace(preferred, preferredKind), !session() || recent !== undefined || !sourceId);
           } catch (e) {
-            if (recent && preferred !== (workspace() || null)) {
-              preferred = workspace() || null;
-              preferredKind = 'project';
-              source = await routeRuntime(preferred, true);
-            } else throw e;
+            if (!recent) throw e;
+            throw new Error(ui('原项目当前不可用，请恢复项目后重试。', 'The original project is unavailable. Restore the folder and try again.'));
           }
           if (!source) return;
           targetWorkspace = preferred;
@@ -358,15 +396,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
             placement: placementFor(targetWorkspace, targetKind),
             new_conversation: !!options.newConversation && !conversationId,
           });
-          try {
-            result = await openGroup(requestedConversationId);
-          } catch (error) {
-            // A remembered conversation may have been archived or removed by
-            // another client. Stay in its verified execution context and
-            // fall back to that context's latest conversation.
-            if (!requestedConversationId || explicitWorkspace || options.newConversation) throw error;
-            result = await openGroup(undefined);
-          }
+          result = await openGroup(requestedConversationId);
         } else {
           result = await request({
             type: 'open_chat', bot_ref: entry.id,
@@ -384,7 +414,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
           groups = groups.map(g => g.id === entry.id ? result.group : g);
           transcript = result.group;
           choice = recipient ? { sid, version: result.group.version } : null;
-          const picked = result.group.conversations?.find(c => c.member_sessions?.[member] === sid)
+          const picked = result.group.conversations?.find(c => c.source_id === source && c.member_sessions?.[member] === sid)
             || result.group.conversations?.find(c => c.id === requestedConversationId);
           prefs.groupContext[entry.id] = { workspace: targetWorkspace, ...(picked ? { conversationId: picked.id } : {}) };
           save();
@@ -558,6 +588,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const text = ui('查看全部', 'View all') + ' (' + total + ')';
     if (more.textContent !== text) more.textContent = text;
     listRender?.();
+    syncNavigation();
   }
 
   function createMenu(anchor, dialog) {
@@ -784,17 +815,36 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     name.focus();
   }
 
-  async function refresh() {
+  // The ready frame and the explicit project switch can report the same
+  // attach concurrently. Only coalesce that pair, never later invalidations.
+  let attachmentRead;
+  function refreshAttachment() {
+    if (attachmentRead?.source === sourceId && attachmentRead?.token === requestVersion) {
+      return attachmentRead.pending;
+    }
+    const pending = refresh();
+    const read = { source: sourceId, token: requestVersion, pending };
+    attachmentRead = read;
+    return pending.finally(() => { if (attachmentRead === read) attachmentRead = null; });
+  }
+
+  let latestDirectoryRead;
+  function refresh() {
+    latestDirectoryRead = readDirectory();
+    return latestDirectoryRead;
+  }
+
+  async function readDirectory() {
     if (attaching) return;
     const token = ++requestVersion;
     try {
       const [directory, membership] = await Promise.all([request({ type: 'list' }), request({ type: 'group_list' })]);
       if (token !== requestVersion) return;
-      const priorSessions = new Set(bots.flatMap(b => b.sessions.map(s => s.session_id)));
+      const priorSessions = new Set(bots.flatMap(b => b.sessions.map(s => JSON.stringify([s.source_id, s.session_id]))));
       setDirectory(directory.bots, membership.groups);
       connected = true;
       onDirectory();
-      const sessions = bots.flatMap(b => b.sessions.map(s => s.session_id));
+      const sessions = bots.flatMap(b => b.sessions.map(s => JSON.stringify([s.source_id, s.session_id])));
       if (sessions.length !== priorSessions.size || sessions.some(id => !priorSessions.has(id)) || searchQuery) directoryChanged();
       if (searchQuery) {
         clearTimeout(searchTimer);
@@ -823,6 +873,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     sourceId = undefined;
     routedTarget = null;
     attaching = false;
+    deferredDisconnect = false;
     liveDialog?.close();
     setDirectory([], []);
     transcript = null;
@@ -837,18 +888,27 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   }
   function invalidate(frame) {
     const reason = frame.data?.reason || frame.state;
-    if (botConnectionBlocked(frame)) { clear(); return; }
+    const switching = attaching && visiting;
+    if (botConnectionBlocked(frame, switching)) { clear(); return; }
+    // The outgoing subscription may close before install publishes the new
+    // subscription's resync. A ready bridge alone cannot prove resubscription.
+    if (switching && frame.event === 'bots_changed') {
+      if (reason === 'disconnected') deferredDisconnect = true;
+      if (reason === 'resync') deferredDisconnect = false;
+    }
     if (frame.event === 'connection') {
       const runtime = frame.runtime;
       // Opening any session reattaches the bridge. Its resync arrives before
       // ready identifies the source, even when the database hasn't changed.
       if (runtime?.state === 'handshaking') {
         attaching = true;
+        syncNavigation();
         ++requestVersion;
         clearTimeout(refreshTimer);
         return;
       }
       if (runtime?.state === 'ready' && (attaching || runtime.source_id !== sourceId)) {
+        if (deferredDisconnect) { clear(); return; }
         const sourceChanged = !sourceId || sourceId !== runtime.source_id;
         // A deliberate open routes the bridge and awaits its own refresh. The
         // ready event can race that navigation; do not wipe the global Bot
@@ -861,7 +921,8 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         }
         sourceId = runtime.source_id;
         attaching = false;
-        void refresh();
+        syncNavigation();
+        void refreshAttachment();
         return;
       }
       if (reason === 'connected' && (frame.resumed || !frame.runtime || frame.runtime.state === 'unverified')) void connect();
@@ -892,7 +953,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     const binding = active();
     renderRecipient(binding);
     selected = binding?.group.id || (opening?.sid === sessionId && opening?.id)
-      || bots.find(b => b.sessions?.some(s => s.session_id === sessionId))?.id;
+      || sessionOwner(sessionId)?.id;
     headerChanged();
     if (force && selected && $('entry-page').hidden && !$('conversation-viewport').hidden) {
       const hero = $('conversation').querySelector('.bot-welcome');
@@ -901,8 +962,8 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
         updateWelcome(hero, entry, binding?.group);
       }
     }
-    const sync = () => syncTasks({ sessionId, bots, group: binding && (transcript?.id === binding.group.id ? transcript : binding.group), member: binding?.member });
-    const readGroup = binding && (force || opening?.sid !== sessionId || transcript?.id !== binding.group.id);
+    const sync = () => syncTasks({ sessionId, sourceId, bots, group: binding && (currentTranscript(binding) ? transcript : binding.group), member: binding?.member });
+    const readGroup = binding && (force || opening?.sid !== sessionId || !currentTranscript(binding));
     if (!readGroup) sync();
     if (!binding) {
       if (transcript) {
@@ -914,10 +975,24 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     // after the bridge reattaches to reconcile events in the handoff window.
     else if (readGroup) {
       const { group } = binding;
-      if (transcript?.id !== group.id) transcript = null;
+      if (!currentTranscript(binding)) transcript = null;
       const token = requestVersion;
-      void request({ type: 'group_get', group_id: group.id }).then(result => {
-        if (requestVersion !== token || active()?.group.id !== group.id) return;
+      const selected = conversation(binding)?.id;
+      const read = async () => {
+        if (selected) {
+          try {
+            return await request({ type: 'group_conversation_get', group_id: group.id, conversation_id: selected });
+          } catch (e) {
+            if (!/unknown variant .group_conversation_get./.test(e.message)) throw e;
+          }
+        }
+        return request({ type: 'group_get', group_id: group.id });
+      };
+      void read().then(result => {
+        if (requestVersion !== token || active()?.group.id !== group.id || conversation(active())?.id !== selected) return;
+        if (selected && result.group.conversations?.[0]?.id !== selected) {
+          throw new Error(ui('此运行时无法读取选中的群聊。', 'This runtime cannot read the selected conversation.'));
+        }
         const changed = JSON.stringify(transcript) !== JSON.stringify(result.group);
         transcript = result.group;
         sync();
@@ -927,7 +1002,7 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     draw();
   }
   function handoffs() {
-    if (!transcript || transcript.id !== active()?.group.id || !transcript.handoffs?.length) return [];
+    if (!currentTranscript() || !transcript.handoffs?.length) return [];
     const labels = {
       created: '已创建', preparing: '准备中', running: '执行中', waiting_user: '等待处理',
       completed: '已执行', failed: '失败', cancelled: '已取消', interrupted: '已中断', unknown: '结果未知',
@@ -974,7 +1049,17 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
   async function openCreated(entry, route) {
     prefs.folded = false;
     save();
-    await refresh();
+    // A create acknowledgement and its change signal can race. The older
+    // revision is intentionally discarded, so wait for the read that can
+    // actually publish the new entry. Never follow a different attachment.
+    const scope = epoch;
+    let pending = refresh();
+    for (;;) {
+      await pending;
+      if (scope !== epoch || attaching) return false;
+      if (pending === latestDirectoryRead) break;
+      pending = latestDirectoryRead;
+    }
     const target = bot(entry.id);
     if (!target) return false;
     return visit(target, null, route?.transfer, !!route?.newSession);
@@ -1031,11 +1116,15 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
 
   function updateWelcome(hero, entry, group) {
     const description = group ? group.members.map(display).join(' · ') : entry.description || '';
-    const values = [label(group || entry), description, entry.config.default_workspace ? entry.config.default_workspace.split(/[\\/]/).pop() : ui('无项目', 'No project')];
+    const { project, managed } = sessionScope();
+    const scope = managed ? ui('会话工作目录', 'Session folder')
+      : project ? project.split(/[\\/]/).pop() : ui('无项目', 'No project');
+    const values = [label(group || entry), description, scope];
     const fields = hero.querySelectorAll('h2, p');
     fields.forEach((field, index) => {
       if (field.textContent !== values[index]) field.textContent = values[index];
     });
+    fields[2].title = project || scope;
     if (fields[1].hidden !== !description) fields[1].hidden = !description;
   }
   function welcome() {
@@ -1047,7 +1136,10 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     hero.append(el('h2'), el('p'), el('p', 'bot-muted'));
     updateWelcome(hero, entry, active()?.group);
     const actions = el('div', 'bot-actions');
-    for (const text of [ui('介绍这个项目', 'Explain this project'), ui('检查最近的改动', 'Review recent changes'), ui('运行项目测试', 'Run project tests')]) {
+    const prompts = sessionScope().project
+      ? [ui('介绍这个项目', 'Explain this project'), ui('检查最近的改动', 'Review recent changes'), ui('运行项目测试', 'Run project tests')]
+      : [ui('介绍你的职责', 'Describe your role'), ui('梳理下一步', 'Plan next steps')];
+    for (const text of prompts) {
       const button = el('button', 'button secondary small', text);
       button.onclick = () => appendDraft(text);
       actions.append(button);
@@ -1056,26 +1148,23 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     return hero;
   }
 
-  // TaskList is scoped to one Bot. Share the snapshot across keystrokes
-  // until a directory change or search close invalidates it.
+  // Search is a single local read. Never reuse a previous query's results
+  // while a newer query is running, even if the older reply arrives last.
   let searchSnapshot, searchTimer, searchQuery;
   let searchRows = [];
   let searchError = false;
   const resetSearch = () => { clearTimeout(searchTimer); searchSnapshot = null; searchRows = []; searchError = false; };
   async function searchTasks(q) {
+    if (q !== searchQuery || !q) resetSearch();
     searchQuery = q;
-    if (!q) { resetSearch(); return; }
-    if (searchSnapshot) return;
-    const snapshot = Promise.all(bots.map(async b => {
-      const result = await request({ type: 'task_list', bot_ref: b.id, include_closed: true });
-      return result.tasks.map(task => ({ task, bot: b }));
-    }));
+    if (!q || searchSnapshot) return;
+    const snapshot = taskSearch(request, bots, q);
     searchSnapshot = snapshot;
     try {
       const rows = await snapshot;
       if (searchSnapshot !== snapshot) return;
       searchError = false;
-      searchRows = rows.flat();
+      searchRows = rows;
     } catch {
       if (searchSnapshot !== snapshot) return;
       searchRows = [];
@@ -1095,10 +1184,18 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     for (const item of entries().filter(x => [x.name,x.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
       result(label(item), item.members ? ui('群组', 'Group') : 'Bot', item.members ? 'network' : 'bot', () => visit(item));
     }
-    for (const {task, bot} of searchRows.filter(({task}) => [task.title, task.description].join(' ').toLowerCase().includes(q)).slice(0, 20)) {
-      const groupId = groups.find(g => task.execution_session_id && g.sessions[bot.id] === task.execution_session_id)?.id;
-      result(task.title + ' · ' + label(bot), ui('任务', 'Task'), 'list', () => manage({
-        view: 'tasks', selectedBot: bot.id, taskId: task.id, groupId,
+    if (q !== searchQuery) return;
+    for (const task of searchRows.slice(0, 20)) {
+      const owner = bot(task.bot_id);
+      if (!owner) continue;
+      const source = task.execution_session_source;
+      const binding = task.execution_session_id && groups.flatMap(g => g.conversations || []).find(c =>
+        c.source_id === source && c.member_sessions?.[owner.id] === task.execution_session_id);
+      result(task.title + ' · ' + label(owner), ui('任务', 'Task'), 'list', () => manage({
+        view: 'tasks', selectedBot: owner.id, taskId: task.id, groupId: binding?.group_id,
+        conversationId: binding?.id, source,
+        workspace: task.workspace_kind === 'projectless' ? null : task.workspace,
+        workspaceKind: task.workspace_kind,
       }));
     }
     if (searchError) list.append(el('p', 'sidebar-search-note', ui('未能读取任务，请重试。', 'Unable to load tasks. Try again.')));
@@ -1114,10 +1211,11 @@ export function botSidebar({ api, locale, session, openSession, manage, repaint,
     draw();
     void connect();
   }
-  return { init, draw, invalidate, openCreated, owner, transferDraft, welcome, visit, request, recordBotContext, noteRuntimeSwitch,
+  return { init, draw, syncNavigation, invalidate, openCreated, owner, transferDraft, welcome, visit, request, recordBotContext, noteRuntimeSwitch,
     groupName: id => { const group = groups.find(g => g.id === id); return group && label(group); },
     entries, search, searchTasks, entryName: entry => label(entry), source: () => sourceId, bots: () => bots, manage, refresh,
-    isBotSession: id => bots.some(b => b.sessions?.some(s => s.session_id === id)), syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
-    isGroupSession: id => !!groupRecipient(groups, id),
-    messages: () => transcript?.id === active()?.group.id ? transcript?.messages || [] : [] };
+    sessionOwner, isBotSession: id => !!sessionOwner(id) || !!groupRecipient(groups, id, sourceId),
+    syncSession, active, needsRecipient, pickRecipient, memberName: display, edit, handoffs,
+    isGroupSession: (id, source = sourceId) => !!groupRecipient(groups, id, source),
+    messages: () => currentTranscript() ? transcript.messages || [] : [] };
 }

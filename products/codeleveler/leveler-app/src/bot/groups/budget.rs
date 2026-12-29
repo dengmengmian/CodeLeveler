@@ -103,7 +103,7 @@ impl BotStore {
              AND t.group_exhausted_at IS NULL AND t.state IN ('planned','working','waiting','needs_user')
              AND t.bot_id=m.bot_id
              FROM bot_tasks t
-             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id AND t.bot_id=cm.bot_id
+             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id AND t.bot_id=cm.bot_id AND t.execution_session_source=cm.source_id
              JOIN bot_group_conversations c ON c.id=cm.conversation_id
              JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
              LEFT JOIN bot_group_settings s ON s.group_id=m.group_id WHERE t.id=?1",
@@ -170,7 +170,7 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt=conn.prepare(
             "SELECT DISTINCT t.id FROM bot_tasks t
-             JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.bot_id=t.bot_id
+             JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.bot_id=t.bot_id AND t.execution_session_source=cm.source_id
              JOIN bot_group_conversations c ON c.id=cm.conversation_id
              JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
              WHERE c.group_id=?1 AND (?2 IS NULL OR c.id=?2) AND m.position>=0 AND t.origin_run_id IS NULL
@@ -267,7 +267,7 @@ impl BotStore {
         conn.execute(
             "INSERT INTO bot_group_task_turns(session_id,turn_id,task_id)
              SELECT ?1,?2,t.id FROM bot_tasks t
-             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id
+             JOIN bot_group_conversation_members cm ON t.execution_session_id=cm.session_id AND t.execution_session_source=cm.source_id
              WHERE t.id=?3 AND cm.session_id=?1 AND cm.bot_id=t.bot_id AND t.origin_run_id IS NULL
              ON CONFLICT(session_id,turn_id) DO NOTHING",
             params![session.as_str(), turn, task.as_str()],
@@ -389,7 +389,7 @@ impl BotStore {
              (SELECT cm.session_id FROM bot_group_conversation_members cm \
               JOIN bot_group_conversations c ON c.id=cm.conversation_id \
               JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
-              JOIN bot_tasks t ON t.bot_id=cm.bot_id \
+              JOIN bot_tasks t ON t.bot_id=cm.bot_id AND t.execution_session_source=cm.source_id \
               WHERE t.id=?1 AND m.position>=0)",
             params![task.as_str(), budget_json, now, expected_version as i64],
         )?;
@@ -430,7 +430,7 @@ impl BotStore {
                 "SELECT m.session_id,t.group_budget_json,t.created_at,t.started_at,
                   coalesce(t.group_exhausted_at,t.completed_at),t.group_exhausted_at IS NOT NULL
                  FROM bot_tasks t
-                 JOIN bot_group_conversation_members m ON t.execution_session_id=m.session_id
+                 JOIN bot_group_conversation_members m ON t.execution_session_id=m.session_id AND t.execution_session_source=m.source_id
                  WHERE t.id=?1 AND t.bot_id=m.bot_id AND t.origin_run_id IS NULL",
                 [task.as_str()],
                 |r| {
@@ -725,9 +725,9 @@ impl BotStore {
             }
             for sid in &sessions {
                 let mut links = conn.prepare(
-                    "SELECT created_at,resolved_at FROM bot_interactions WHERE session_id=?1",
+                    "SELECT created_at,resolved_at FROM bot_interactions WHERE session_id=?1 AND source_id=?2",
                 )?;
-                let rows = links.query_map([sid.as_str()], |row| {
+                let rows = links.query_map(params![sid.as_str(), self.source_id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
                 })?;
                 let mut list = Vec::new();
@@ -857,7 +857,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_requests_count_interrupted_attempts_once_until_handoff() {
         let home = tempfile::tempdir().unwrap();
-        let store = BotStore::open(home.path()).unwrap();
+        let store = BotStore::open(home.path(), "test".into(), None).unwrap();
         let worker = BotWorkerId::new("bworker_unknown_probe");
         {
             let conn = store

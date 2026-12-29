@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use leveler_client_protocol::bot::{
     BotCreate, BotInteractionState, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
-    BotSessionPlacement, BotUpdate, BotView,
+    BotSessionPlacement, BotUpdate, BotView, BotWorkspaceKind,
 };
 use leveler_client_protocol::{ClientCommand, CommandId, PermissionProfile, SessionId};
 
@@ -385,7 +385,7 @@ pub fn apply_response(
                 .bots
                 .selected_bot()
                 .and_then(|bot| bot.sessions.get(state.bots.session_selected))
-                .map(|session| session.session_id.clone());
+                .map(|session| (session.source_id.clone(), session.session_id.clone()));
             state.bots.list = bots;
             state.bots.stale = false;
             state.bots.reorder();
@@ -393,11 +393,15 @@ pub fn apply_response(
             if let Some(id) = selected_id {
                 select_by_id(state, &id);
             }
-            if let Some(session_id) = selected_session {
+            if let Some((source_id, session_id)) = selected_session {
                 state.bots.session_selected = state
                     .bots
                     .selected_bot()
-                    .and_then(|bot| bot.sessions.iter().position(|s| s.session_id == session_id))
+                    .and_then(|bot| {
+                        bot.sessions
+                            .iter()
+                            .position(|s| s.session_id == session_id && s.source_id == source_id)
+                    })
                     .unwrap_or_default();
             }
             clamp_selection(state);
@@ -528,6 +532,7 @@ pub fn apply_response(
         }
         BotResponse::Groups { .. }
         | BotResponse::Task { .. }
+        | BotResponse::TaskSearch { .. }
         | BotResponse::Tasks { .. }
         | BotResponse::Worker { .. }
         | BotResponse::Workers { .. }
@@ -1040,12 +1045,10 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             if state.bots.chat_query.is_some() {
                 return Vec::new();
             }
-            let request = BotRequest::OpenChat {
-                bot_ref: bot.id.to_string(),
-                session_id: Some(session.session_id.clone()),
-                new_session: false,
-                placement: BotSessionPlacement::Default,
-                request_id: None,
+            let Some(request) = existing_chat_request(bot.id.to_string(), session) else {
+                state.bots.error =
+                    Some(tr(state, "Unknown conversation location", "无法确认会话位置").to_owned());
+                return vec![];
             };
             vec![chat_effect(state, request)]
         }
@@ -1142,6 +1145,28 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+fn existing_chat_request(
+    bot_ref: String,
+    session: &leveler_client_protocol::bot::BotSessionView,
+) -> Option<BotRequest> {
+    Some(BotRequest::OpenChat {
+        bot_ref,
+        session_id: Some(session.session_id.clone()),
+        new_session: false,
+        placement: match (session.workspace.as_deref(), session.workspace_kind) {
+            (Some(path), BotWorkspaceKind::Project) => BotSessionPlacement::Project {
+                path: path.to_owned(),
+            },
+            (None, BotWorkspaceKind::Projectless) => BotSessionPlacement::Projectless,
+            // Only a managed history row needs to preserve its existing
+            // directory without supplying a new human-selected base.
+            (None, BotWorkspaceKind::Managed) => BotSessionPlacement::Default,
+            _ => return None,
+        },
+        request_id: None,
+    })
 }
 
 fn open_chat_selected(state: &mut AppState, new_session: bool) -> Vec<Effect> {
@@ -1729,9 +1754,17 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             } else {
                 runtime_state_label(state, session.runtime_state)
             };
+            let location = match (&session.workspace, session.workspace_kind) {
+                (Some(path), _) => fit_path(path, 28),
+                (None, BotWorkspaceKind::Managed) => tr(state, "Managed", "会话目录").to_owned(),
+                (None, BotWorkspaceKind::Projectless) => {
+                    tr(state, "No project", "无项目").to_owned()
+                }
+                _ => tr(state, "Unknown project", "项目未知").to_owned(),
+            };
             lines.push(Line::styled(
                 format!(
-                    "{} {worker}{} · {status}",
+                    "{} {worker}{} · {location} · {status}",
                     if selected { "›" } else { " " },
                     title.replace(['\n', '\r'], " ")
                 ),

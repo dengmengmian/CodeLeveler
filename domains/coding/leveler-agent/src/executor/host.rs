@@ -462,6 +462,13 @@ impl Executor {
                 });
             }
         };
+        if let Err(reason) = ctx.policy.revalidate_grants().await {
+            return Err(AdmitError::Refused {
+                call,
+                reason,
+                kind: RefusalKind::Permission,
+            });
+        }
         // Re-check after authorization: an authority narrowing that landed
         // while the approval was being recorded must still refuse the call
         // before it can produce a side effect.
@@ -621,13 +628,22 @@ impl Executor {
         // again". Bounded so a pathological flapping profile cannot spin here:
         // the profile owner drives each supersession, and a loop it can drive
         // forever is a bug in the owner, not a question to answer.
+        let mut check_auto_effects = false;
         for _ in 0..MAX_SUPERSEDE_RETRIES {
             // The permission identity a pending question is asked under. If
             // it changes while the question waits, the answer is re-resolved
             // instead of executing under the earlier premise.
             ctx.policy.apply_admission_sync();
             let asked_state = ctx.policy.permission_state();
-            let pending = match self.resolve_policy(call, ctx, cancellation).await {
+            // EffectAuto and the older restricted policy classify different
+            // risks. Narrowing a parked Auto question cannot erase its
+            // irreversible effect, even if the target is inside the project.
+            check_auto_effects |=
+                asked_state.policy_kind() == leveler_execution::PolicyKind::EffectAuto;
+            let pending = match self
+                .resolve_policy_for_attempt(call, ctx, cancellation, check_auto_effects)
+                .await
+            {
                 PolicyResolution::Allow(resolved) => return Ok(resolved),
                 PolicyResolution::Deny(PolicyDenial { reason }) => {
                     return Err(AdmissionRefusal::permission(reason));
@@ -646,12 +662,16 @@ impl Executor {
                 }
                 PolicyResolution::Ask(pending) => pending,
             };
+            // A decision that loses the race with a profile change must not
+            // plant a session grant or queue a standing rule for the retry.
+            let mut staged_session = session_approved.clone();
+            let mut staged_always = None;
             let approval = WebPhase::begin("approval_wait");
             let outcome = self
                 .ask(
                     &pending,
-                    Some(session_approved),
-                    Some(pending_always),
+                    Some(&mut staged_session),
+                    Some(&mut staged_always),
                     cancellation,
                 )
                 .await;
@@ -680,6 +700,8 @@ impl Executor {
                     {
                         return Err(AdmissionRefusal::permission(reason));
                     }
+                    *session_approved = staged_session;
+                    *pending_always = staged_always;
                     // An approval of `secret_apply` authorizes one exact
                     // `(reference, target, field)` use. Record it in the vault
                     // so the tool can distinguish a confirmed unbound use from
@@ -879,15 +901,27 @@ impl Executor {
         ))
     }
 
-    /// Pure resolution (PR 5): pre hooks → permission rules → profile policy.
-    /// Produces Allow / Ask / Deny and asks nobody. The write scope and
-    /// network policy come from `ctx` — the inputs the loop assembled (live
-    /// profile, turn grants, this call's escalation) — and are frozen here.
+    #[cfg(test)]
     pub(crate) async fn resolve_policy(
         &self,
         call: &ToolCall,
         ctx: &ToolContext,
         cancellation: &CancellationToken,
+    ) -> PolicyResolution {
+        self.resolve_policy_for_attempt(call, ctx, cancellation, false)
+            .await
+    }
+
+    /// Pure resolution (PR 5): pre hooks → permission rules → profile policy.
+    /// Produces Allow / Ask / Deny and asks nobody. The write scope and
+    /// network policy come from `ctx` — the inputs the loop assembled (live
+    /// profile, turn grants, this call's escalation) — and are frozen here.
+    async fn resolve_policy_for_attempt(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        cancellation: &CancellationToken,
+        check_auto_effects: bool,
     ) -> PolicyResolution {
         // A bounded execution's live authority can narrow while this turn
         // runs (a Bot whose configuration, permission scope or lifecycle
@@ -959,7 +993,8 @@ impl Executor {
         let effect_fact = if policy == leveler_execution::PolicyKind::Full {
             None
         } else {
-            let auto_fact = (policy == leveler_execution::PolicyKind::EffectAuto
+            let auto_fact = ((check_auto_effects
+                || policy == leveler_execution::PolicyKind::EffectAuto)
                 && !desktop_system_admission)
                 .then(|| {
                     leveler_execution::irreversibility::analyze(
@@ -3064,6 +3099,7 @@ mod authorize_tests {
     struct SupersedeOnce {
         session: leveler_execution::SharedPermissionProfile,
         switch_to: PermissionProfile,
+        stale_reply: Option<ApprovalDecision>,
         calls: std::sync::atomic::AtomicUsize,
     }
 
@@ -3080,7 +3116,8 @@ mod authorize_tests {
             let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if call == 0 {
                 self.session.set(self.switch_to);
-                leveler_execution::ApprovalOutcome::Superseded
+                self.stale_reply
+                    .map_or(ApprovalOutcome::Superseded, ApprovalOutcome::Decided)
             } else {
                 leveler_execution::ApprovalOutcome::Decided(ApprovalDecision::ApproveOnce)
             }
@@ -3096,6 +3133,7 @@ mod authorize_tests {
         let approver = Arc::new(SupersedeOnce {
             session: session.clone(),
             switch_to: PermissionProfile::FullAccess,
+            stale_reply: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let exec = executor_sharing_any(dir.path(), &session, approver.clone());
@@ -3128,6 +3166,47 @@ mod authorize_tests {
         );
     }
 
+    #[tokio::test]
+    async fn superseded_auto_delete_needs_fresh_consent_even_inside_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fixture.txt"), "fixture").unwrap();
+        for stale_reply in [
+            None,
+            Some(ApprovalDecision::ApproveSession),
+            Some(ApprovalDecision::ApproveAlways),
+        ] {
+            let session = leveler_execution::SharedPermissionProfile::new_with_contract(
+                leveler_execution::PermissionContract::V2,
+                PermissionProfile::Assisted,
+            );
+            let approver = Arc::new(SupersedeOnce {
+                session: session.clone(),
+                switch_to: PermissionProfile::RequestApproval,
+                stale_reply,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let exec = executor_sharing_any(dir.path(), &session, approver.clone());
+            let action = call(
+                "command",
+                serde_json::json!({"command":"rm -f fixture.txt && printf x >> approved.log"}),
+            );
+            let mut grants = HashSet::new();
+            let mut standing = None;
+            exec.authorize_with_cancellation(
+                &action,
+                &exec.tool_context.clone(),
+                &mut grants,
+                &mut standing,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("only the second, fresh consent allows the call");
+            assert_eq!(approver.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert!(grants.is_empty());
+            assert!(standing.is_none());
+        }
+    }
+
     /// The security-relevant direction: a supersession caused by a STRICTER
     /// profile must re-ask under that profile instead of riding the old answer.
     #[tokio::test]
@@ -3137,6 +3216,7 @@ mod authorize_tests {
         let approver = Arc::new(SupersedeOnce {
             session: session.clone(),
             switch_to: PermissionProfile::RequestApproval,
+            stale_reply: None,
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let exec = executor_sharing_any(dir.path(), &session, approver.clone());

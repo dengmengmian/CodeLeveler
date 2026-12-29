@@ -215,7 +215,9 @@ async function load({ silent = false } = {}) {
     paint(silent);
   } catch (error) {
     if (token !== snapshot) return;
-    setState({ loading: false, error: error.message });
+    const message = error.message.startsWith('Runtime request timed out')
+      ? ui('读取超时，请刷新后重试。', 'Loading timed out. Refresh to try again.') : error.message;
+    setState({ loading: false, error: message });
     paint();
   }
 }
@@ -309,7 +311,7 @@ function botMainHtml(bot) {
 
 function historyHtml(bot) {
   const sessions = bot.sessions
-    .filter(s => !s.worker_id && !ctx.isGroupSession(s.session_id))
+    .filter(s => !s.worker_id && !ctx.isGroupSession(s.session_id, s.source_id))
     .filter((s, index, all) => all.findIndex(other => other.session_id === s.session_id && other.source_id === s.source_id) === index);
   const context = s => s.workspace_kind === 'managed'
     ? ui('会话工作目录', 'Session folder')
@@ -569,7 +571,7 @@ async function verifyEditorText(text) {
 }
 async function openSession(bot, sessionId, options = {}) {
   if (!sessionId || !bot) throw new Error(ui('此会话不可用。', 'Session unavailable.'));
-  const item = bot.attention?.find(n => n.session_id === sessionId);
+  const item = bot.attention?.find(n => n.session_id === sessionId && (!options.source || n.source_id === options.source));
   const run = state.modal?.run || state.runs?.find(r => r.session_id === sessionId);
   const view = state.view === 'needs' ? { view: 'needs', attentionOwner: state.attentionOwner } :
     { selectedBot: bot.id, view: state.view, ruleId: run?.automation_id || state.ruleId, runId: state.modal?.run?.id };
@@ -579,11 +581,10 @@ async function openSession(bot, sessionId, options = {}) {
   // The file bridge is rooted in the parent repository. Never open a
   // same-named parent file for an isolated Worker deliverable.
   const diff = options.diff === '1';
-  const sessionView = bot.sessions?.find(s => s.session_id === sessionId && (!options.source || s.source_id === options.source))
-    || bot.sessions?.find(s => s.session_id === sessionId);
+  const sessionView = bot.sessions?.find(s => s.session_id === sessionId && (!options.source || s.source_id === options.source));
   const workspace = options.workspace !== undefined
     ? (options.workspace || null)
-    : (sessionView?.workspace ?? bot.config.default_workspace ?? null);
+    : (sessionView?.workspace ?? null);
   const source = options.source || sessionView?.source_id;
   const kind = options.kind || sessionView?.workspace_kind || (workspace ? 'project' : 'projectless');
   const opened = await ctx.openSession(sessionId, workspace, {
@@ -610,9 +611,8 @@ async function act(name, data, anchor) {
         route.member = data.member || undefined;
         route.sessionId = data.session || undefined;
       }
-      if (route.workspace !== undefined && ctx.routeTarget) {
-        await ctx.routeTarget(route.workspace, route.workspaceKind);
-      }
+      // openTasks resolves the owner and routes the Host in one navigation.
+      // Pre-routing can clear the directory before it has captured the owner.
       await ctx.openTasks(route);
       return;
     }
@@ -664,8 +664,8 @@ async function act(name, data, anchor) {
       else if (state.settings) {
         state.settings.workspace = '';
         state.configDirty = true;
-        paint();
       }
+      paint();
       return;
     }
     if (name === 'bot-model' || name === 'bot-permission') {

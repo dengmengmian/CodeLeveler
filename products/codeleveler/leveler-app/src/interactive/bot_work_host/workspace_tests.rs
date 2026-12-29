@@ -4,7 +4,7 @@ use crate::bot::automation_store::NewAutomationRun;
 use leveler_client_protocol::PermissionProfile;
 use leveler_client_protocol::bot::BotConfig;
 use leveler_client_protocol::bot_automation::{
-    BotAutomationBudget, BotAutomationId, BotAutomationRunState,
+    BotAutomationBudget, BotAutomationId, BotAutomationRunState, BotAutomationSource,
 };
 
 #[tokio::test]
@@ -116,6 +116,7 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
                 bot_id: bot.id,
                 automation_id: BotAutomationId::generate(),
                 automation_name: "Report".into(),
+                grant_revision: "test".into(),
                 target: leveler_client_protocol::bot::BotExecutionTarget::Project {
                     path: workspace.clone(),
                 },

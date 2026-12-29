@@ -10,36 +10,30 @@ use std::sync::Arc;
 
 use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
+use leveler_mindspace::{MindSpaceConfig, MindSpaceService};
+
 #[derive(Debug)]
 pub(crate) struct MindSpaceVaultPolicy {
+    config: MindSpaceConfig,
+    space_id: Option<String>,
     vault_root: PathBuf,
     state_root: PathBuf,
     legacy_memory_root: PathBuf,
 }
 
 impl MindSpaceVaultPolicy {
-    pub(crate) fn new(
-        vault_root: PathBuf,
-        state_root: PathBuf,
-        legacy_memory_root: PathBuf,
-    ) -> Self {
-        Self {
-            vault_root: canonical_best(&vault_root),
-            state_root: canonical_best(&state_root),
-            legacy_memory_root: canonical_best(&legacy_memory_root),
-        }
-    }
-
     pub(crate) fn resource(
-        vault_root: PathBuf,
-        state_root: PathBuf,
+        config: MindSpaceConfig,
+        space_id: Option<String>,
         legacy_memory_root: PathBuf,
     ) -> MemoryAccessResource {
-        MemoryAccessResource(Arc::new(Self::new(
-            vault_root,
-            state_root,
-            legacy_memory_root,
-        )))
+        MemoryAccessResource(Arc::new(Self {
+            vault_root: canonical_best(&config.vault_path),
+            state_root: canonical_best(&config.state_path),
+            config,
+            space_id,
+            legacy_memory_root: canonical_best(&legacy_memory_root),
+        }))
     }
 
     fn write_denial(&self, path: &Path) -> Option<String> {
@@ -79,11 +73,31 @@ impl MemoryAccess for MindSpaceVaultPolicy {
                     .into(),
             );
         }
-        Ok(resolved.starts_with(&self.vault_root))
+        let Ok(relative) = resolved.strip_prefix(&self.vault_root) else {
+            return Ok(false);
+        };
+        // The workspace boundary identifies the Vault, not the reader's
+        // authority. Reopen the bound Space so in-flight ACL changes apply
+        // to file reads just as they do to recall.
+        let id = self
+            .space_id
+            .as_deref()
+            .ok_or("MindSpace read denied: no active Space")?;
+        let relative = relative
+            .to_str()
+            .ok_or("MindSpace read denied: invalid path")?;
+        let path = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        let allowed = MindSpaceService::open_existing(&self.config, Some(id))
+            .and_then(|service| service.checked_access("read", Some(&path)))
+            .map_err(|_| "MindSpace read denied: policy unavailable")?;
+        if !allowed {
+            return Err("MindSpace read denied by the current access policy".into());
+        }
+        Ok(true)
     }
 
-    fn record_read(&self, _path: &Path, _contents: &[u8]) -> Result<(), String> {
-        Ok(())
+    fn record_read(&self, path: &Path, _contents: &[u8]) -> Result<(), String> {
+        self.validate_read(path).map(|_| ())
     }
 
     fn preflight_write(&self, path: &Path, _contents: &[u8]) -> Result<bool, String> {

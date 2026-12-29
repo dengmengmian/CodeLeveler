@@ -1803,3 +1803,100 @@ fn attention_preview_and_inbox_hide_technical_payloads_without_changing_the_rout
         matches!(effects.as_slice(),[Effect::Send(ClientCommand::OpenSessionFor{session_id,..})] if session_id.as_str()==uuid)
     );
 }
+
+#[test]
+fn session_history_keeps_the_selected_store_when_ids_and_titles_collide() {
+    use leveler_client_protocol::bot::BotSessionPlacement;
+    let mut state = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    let mut other = bot.sessions[0].clone();
+    other.source_id = "different-source".into();
+    other.workspace = Some("/tmp/workspace-b".into());
+    bot.sessions.push(other);
+    refresh_list(&mut state, vec![bot.clone()]);
+    press(&mut state, KeyCode::Right);
+    let query = list_query(&press(&mut state, KeyCode::Char('r'))).unwrap();
+    apply_response(&mut state, query, BotResponse::List { bots: vec![bot] });
+    let view = render_text(&mut state, 140, 42);
+    assert!(view.contains("workspace-b"), "{view}");
+    let effects = press(&mut state, KeyCode::Char('o'));
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Send(ClientCommand::ManageBots{request,..})
+            if matches!(request.as_ref(), BotRequest::OpenChat{
+                session_id:Some(id),
+                placement:BotSessionPlacement::Project{path},..
+            } if id.as_str()=="bot-session-1" && path=="/tmp/workspace-b")
+    )));
+}
+
+#[test]
+fn pending_action_opens_the_selected_store_before_switching_to_a_reused_session_id() {
+    use leveler_client_protocol::bot::BotSessionPlacement;
+    let mut state = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::NeedsUser,
+    );
+    let mut other = bot.sessions[0].clone();
+    other.source_id = "different-source".into();
+    other.workspace = Some("/tmp/workspace-b".into());
+    let waiting = &mut bot.attention.as_mut().unwrap()[0];
+    waiting.source_id = Some(other.source_id.clone());
+    waiting.workspace = other.workspace.clone();
+    bot.sessions.push(other);
+    refresh_list(&mut state, vec![bot]);
+    let effects = press(&mut state, KeyCode::Char('!'));
+    assert!(effects.iter().any(|effect|matches!(effect,
+        Effect::Send(ClientCommand::ManageBots{request,..})
+            if matches!(request.as_ref(),BotRequest::OpenChat{
+                session_id:Some(id),placement:BotSessionPlacement::Project{path},new_session:false,..
+            } if id.as_str()=="bot-session-1" && path=="/tmp/workspace-b")
+    )));
+    assert_eq!(
+        state.bots.list[0].pending[0].state,
+        BotInteractionState::Pending
+    );
+}
+
+#[test]
+fn pending_managed_namesake_reopens_the_existing_chat_without_creating_a_directory() {
+    use leveler_client_protocol::bot::{BotSessionPlacement, BotWorkspaceKind};
+    let mut state = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::NeedsUser,
+    );
+    let mut managed = bot.sessions[0].clone();
+    managed.source_id = "managed-store".into();
+    managed.workspace = None;
+    managed.workspace_kind = BotWorkspaceKind::Managed;
+    let waiting = &mut bot.attention.as_mut().unwrap()[0];
+    waiting.source_id = Some(managed.source_id.clone());
+    waiting.workspace = None;
+    waiting.workspace_kind = Some(BotWorkspaceKind::Managed);
+    bot.sessions.push(managed);
+    refresh_list(&mut state, vec![bot]);
+    let effects = press(&mut state, KeyCode::Char('!'));
+    assert!(effects.iter().any(|effect| matches!(effect,
+        Effect::Send(ClientCommand::ManageBots{request,..})
+            if matches!(request.as_ref(),BotRequest::OpenChat{
+                session_id:Some(id),placement:BotSessionPlacement::Default,new_session:false,..
+            } if id.as_str()=="bot-session-1")
+    )));
+    assert_eq!(
+        state.bots.list[0].pending[0].state,
+        BotInteractionState::Pending
+    );
+}

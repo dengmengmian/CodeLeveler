@@ -20,9 +20,9 @@ use ratatui::backend::CrosstermBackend;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use leveler_client_protocol::{
-    ClientCommand, ClientError, CommandEnvelope, CommandId, InteractiveRuntimeClient,
-    NotificationLevel, ProtocolEnvelope, RuntimeEvent, SessionId, UiSessionSnapshot,
-    UserShellPtyInput,
+    AttachmentRef, ClientCommand, ClientError, CommandEnvelope, CommandId,
+    InteractiveRuntimeClient, NotificationLevel, ProtocolEnvelope, RuntimeEvent, SessionId,
+    UiSessionSnapshot, UserShellPtyInput,
 };
 
 use crate::action::{Action, CleanHost, Effect, EffectCompletion, UrlOpener};
@@ -210,13 +210,7 @@ pub async fn run_with_bot_tools(
     }
 
     let mut events = client.subscribe_session(&state.session_id);
-    let mut session_drafts: std::collections::HashMap<
-        DraftKey,
-        (
-            crate::composer::Composer,
-            Vec<leveler_client_protocol::AttachmentRef>,
-        ),
-    > = std::collections::HashMap::new();
+    let mut session_drafts = SessionDrafts::default();
     // Subscribe first so events that arrive during the snapshot can still be
     // applied. A failed read cannot establish an empty session or crash window.
     let snapshot = client.snapshot(&state.session_id).await.map_err(|error| {
@@ -231,8 +225,8 @@ pub async fn run_with_bot_tools(
     // scope so switching to a Bot or another project can never pick it up.
     if let Some(base) = state.draft_path().map(std::path::Path::to_path_buf) {
         let initial_key = draft_key(snapshot.repository.as_deref(), &snapshot.id);
-        if let Some(text) = load_persisted_draft(&session_draft_path(&base, &initial_key)) {
-            state.composer.replace(text);
+        if let Some(draft) = load_session_draft(&base, &initial_key) {
+            draft.apply(&mut state);
         } else if snapshot.identity.is_none()
             && snapshot
                 .history
@@ -463,53 +457,6 @@ pub async fn run_with_bot_tools(
                         if let RuntimeEvent::SessionOpened { session } = &event
                             && session.id != state.session_id
                         {
-                            // Stash the unsent draft (text, cursor, edit state,
-                            // attachments) under its owning Session. Switching
-                            // context never copies a draft or attachment into
-                            // another project's composer.
-                            let previous = state.session_id.clone();
-                            let previous_key =
-                                draft_key(state.repository.as_deref(), &previous);
-                            let incoming_key =
-                                draft_key(session.repository.as_deref(), &session.id);
-                            let previous_text = state.composer.canonical_text();
-                            if !previous_text.trim().is_empty()
-                                || !state.pending_attachments.is_empty()
-                            {
-                                session_drafts.insert(
-                                    previous_key.clone(),
-                                    (
-                                        state.composer.clone(),
-                                        state.pending_attachments.clone(),
-                                    ),
-                                );
-                                if let Some(base) = state.draft_path() {
-                                    persist_draft(
-                                        &session_draft_path(base, &previous_key),
-                                        &previous_text,
-                                    );
-                                }
-                            } else {
-                                session_drafts.remove(&previous_key);
-                                if let Some(base) = state.draft_path() {
-                                    let _ = std::fs::remove_file(session_draft_path(
-                                        base,
-                                        &previous_key,
-                                    ));
-                                }
-                            }
-                            if let Some((composer, attachments)) =
-                                session_drafts.remove(&incoming_key)
-                            {
-                                state.composer = composer;
-                                state.pending_attachments = attachments;
-                            } else {
-                                let restored = state.draft_path().and_then(|base| {
-                                    load_persisted_draft(&session_draft_path(base, &incoming_key))
-                                });
-                                state.composer.replace(restored.unwrap_or_default());
-                                state.pending_attachments.clear();
-                            }
                             events = client.subscribe_session(&session.id);
                             events_open = true;
                         }
@@ -525,7 +472,7 @@ pub async fn run_with_bot_tools(
                             recorder.record(&event);
                         }
                         let apply_start = crate::profile::start();
-                        effects = reduce(&mut state, Action::Runtime(event));
+                        effects = session_drafts.reduce_event(&mut state, event);
                         crate::profile::stop(apply_start, "tui.state_apply_ms");
                         crate::profile::add("tui.runtime_event_count", 1);
                         if let Some(bytes) = delta_bytes {
@@ -777,12 +724,14 @@ pub async fn run_with_bot_tools(
     // overwrite what a fresh ordinary launch would restore.
     if let Some(path) = state.draft_path() {
         let key = draft_key(state.repository.as_deref(), &state.session_id);
-        persist_draft(
-            &session_draft_path(path, &key),
-            &state.composer.canonical_text(),
-        );
+        persist_session_draft(path, &key, &state);
         if state.session_id == *state.boot_session_id() && state.session_identity.is_none() {
-            persist_draft(path, &state.composer.canonical_text());
+            // An attachment is never transferable to the next fresh Session.
+            if state.pending_attachments.is_empty() {
+                persist_draft(path, &state.composer.canonical_text());
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
     // Persist the input history (last HISTORY_CAP entries) for ↑ recall. The
@@ -2248,6 +2197,122 @@ fn draft_key(repository: Option<&str>, session_id: &SessionId) -> DraftKey {
     (repository.map(str::to_owned), session_id.clone())
 }
 
+#[derive(Default)]
+struct SessionDrafts {
+    live: std::collections::HashMap<DraftKey, (crate::composer::Composer, Vec<AttachmentRef>)>,
+}
+
+impl SessionDrafts {
+    fn reduce_event(&mut self, state: &mut AppState, event: RuntimeEvent) -> Vec<Effect> {
+        let RuntimeEvent::SessionOpened { session } = &event else {
+            return reduce(state, Action::Runtime(event));
+        };
+        if state.session_id == session.id && state.repository == session.repository {
+            return reduce(state, Action::Runtime(event));
+        }
+
+        crate::pending_steer::restore_draft(state);
+        crate::reducer::leave_btw(state);
+        let previous = draft_key(state.repository.as_deref(), &state.session_id);
+        let incoming = draft_key(session.repository.as_deref(), &session.id);
+        if let Some(base) = state.draft_path() {
+            persist_session_draft(base, &previous, state);
+        }
+        if state.composer.is_empty() && state.pending_attachments.is_empty() {
+            self.live.remove(&previous);
+        } else {
+            self.live.insert(
+                previous,
+                (state.composer.clone(), state.pending_attachments.clone()),
+            );
+        }
+
+        // Session adoption clears the outgoing attachment bindings. Restoring
+        // before it leaves the visible image chips without their underlying IDs.
+        let effects = reduce(state, Action::Runtime(event));
+        if let Some((composer, attachments)) = self.live.remove(&incoming) {
+            state.composer = composer;
+            state.pending_attachments = attachments;
+            state
+                .composer
+                .set_edit_attachments(&state.pending_attachments);
+        } else {
+            let draft = state
+                .draft_path()
+                .and_then(|base| load_session_draft(base, &incoming));
+            draft.unwrap_or_default().apply(state);
+        }
+        effects
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct StoredDraft {
+    text: String,
+    attachments: Vec<AttachmentRef>,
+}
+
+impl StoredDraft {
+    fn apply(self, state: &mut AppState) {
+        state.composer.replace(self.text);
+        state.composer.clear_edit_history();
+        state.pending_attachments = self.attachments;
+        state
+            .composer
+            .set_edit_attachments(&state.pending_attachments);
+    }
+}
+
+fn load_session_draft(base: &std::path::Path, key: &DraftKey) -> Option<StoredDraft> {
+    let path = session_draft_path(base, key);
+    let media = path.with_extension("json");
+    if media.exists() {
+        let (owner, mut draft): (DraftKey, StoredDraft) =
+            serde_json::from_slice(&std::fs::read(&media).ok()?).ok()?;
+        if &owner != key || has_secret_candidate(&draft.text) {
+            return None;
+        }
+        // A draft file never grants access to a local preview path.
+        for image in &mut draft.attachments {
+            image.source_path = None;
+            image.preview_path = None;
+        }
+        return Some(draft);
+    }
+    Some(StoredDraft {
+        text: load_persisted_draft(&path)?,
+        attachments: Vec::new(),
+    })
+}
+
+fn persist_session_draft(base: &std::path::Path, key: &DraftKey, state: &AppState) {
+    let path = session_draft_path(base, key);
+    let media = path.with_extension("json");
+    let text = state.composer.canonical_text();
+    if state.pending_attachments.is_empty() || has_secret_candidate(&text) {
+        let _ = std::fs::remove_file(media);
+        persist_draft(&path, &text);
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    let mut attachments = state.pending_attachments.clone();
+    for image in &mut attachments {
+        image.source_path = None;
+        image.preview_path = None;
+    }
+    let write = || -> io::Result<()> {
+        let parent = media.parent().unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut file, &(key, StoredDraft { text, attachments }))?;
+        file.persist(&media)?;
+        Ok(())
+    };
+    if let Err(error) = write() {
+        tracing::warn!(kind = ?error.kind(), "could not save draft attachments");
+    }
+}
+
 /// Stable FNV-1a digest of the execution-workspace scope. The path segment
 /// stays filename-safe and deterministic across runs and processes.
 fn draft_scope_digest(repository: Option<&str>) -> String {
@@ -2553,6 +2618,70 @@ mod tests {
                 lifetime: Some("goal".into()),
             });
         snapshot
+    }
+
+    #[tokio::test]
+    async fn session_draft_restores_image_bindings_after_session_adoption() {
+        let mut state = state();
+        let mut drafts = SessionDrafts::default();
+        let mut a = quit_snapshot().await;
+        a.repository = Some("/a".into());
+        let mut b = a.clone();
+        b.id = SessionId::new("s2");
+        b.repository = Some("/b".into());
+        state.repository = a.repository.clone();
+        let image = AttachmentRef {
+            id: leveler_client_protocol::AttachmentId::new("photo"),
+            kind: leveler_client_protocol::AttachmentKind::Image,
+            name: "photo.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: 7,
+            sha256: "ab".repeat(32),
+            width: Some(1),
+            height: Some(1),
+            source_path: Some("/private/original.png".into()),
+            preview_path: Some("/private/preview.png".into()),
+        };
+        state.composer.replace("中文");
+        state.composer.insert_image_token();
+        state.pending_attachments.push(image.clone());
+        let text = state.composer.canonical_text();
+        let base_dir = tempfile::tempdir().unwrap();
+        let base = base_dir.path().join("draft.txt");
+        let key = draft_key(a.repository.as_deref(), &a.id);
+        persist_session_draft(&base, &key, &state);
+        let restored = load_session_draft(&base, &key).unwrap();
+        assert_eq!(restored.text, text);
+        assert_eq!(restored.attachments[0].id, image.id);
+        assert!(restored.attachments[0].source_path.is_none());
+        assert!(restored.attachments[0].preview_path.is_none());
+        assert!(load_session_draft(&base, &draft_key(b.repository.as_deref(), &a.id)).is_none());
+        drafts.reduce_event(
+            &mut state,
+            RuntimeEvent::SessionOpened { session: b.clone() },
+        );
+        assert!(state.pending_attachments.is_empty() && state.composer.is_empty());
+        assert!(!state.composer.can_undo());
+        state.composer.replace("B only");
+        drafts.reduce_event(
+            &mut state,
+            RuntimeEvent::SessionOpened { session: a.clone() },
+        );
+        assert_eq!(state.composer.canonical_text(), text);
+        assert_eq!(state.pending_attachments, vec![image.clone()]);
+        b.id = a.id.clone();
+        state.diff_pending = true;
+        drafts.reduce_event(&mut state, RuntimeEvent::SessionOpened { session: b });
+        assert!(
+            !state.diff_pending,
+            "diff selection leaked into another store"
+        );
+        assert!(state.pending_attachments.is_empty() && state.composer.is_empty());
+        drafts.reduce_event(&mut state, RuntimeEvent::SessionOpened { session: a });
+        assert_eq!(state.pending_attachments, vec![image]);
+        state.composer.replace("API_KEY=abc123");
+        persist_session_draft(&base, &key, &state);
+        assert!(load_session_draft(&base, &key).is_none());
     }
 
     #[tokio::test]

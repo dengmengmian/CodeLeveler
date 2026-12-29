@@ -10588,12 +10588,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 request_id,
                 decision,
                 session_id,
-            } => crate::prompt_bridge::resolve_approval_for_session(
-                &self.pending,
-                &request_id,
-                execution_decision(decision),
-                &session_id,
-            ),
+            } => {
+                self.check_live_approval(&session_id, &request_id).await?;
+                crate::prompt_bridge::resolve_approval_for_session(
+                    &self.pending,
+                    &request_id,
+                    execution_decision(decision),
+                    &session_id,
+                )
+            }
             ClientCommand::DefinitionTrustDecision {
                 request_id,
                 decision,
@@ -15399,6 +15402,51 @@ fn spawn_force_retire_drain(runtime: &InProcessRuntimeClient) {
 }
 
 impl InProcessRuntimeClient {
+    /// Trusted raw sends and receipted deliveries share the same live
+    /// approval boundary. Peer updates can predate the next driver tick.
+    async fn check_live_approval(
+        &self,
+        session: &SessionId,
+        id: &leveler_core::ApprovalId,
+    ) -> Result<(), ClientError> {
+        if self
+            .pending
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_none_or(|p| &p.binding.session_id != session)
+        {
+            return Err(ClientError::Runtime(
+                "pending approval not found or already resolved".into(),
+            ));
+        }
+        let ceiling = match self.app.bot_approval_ceiling(session).await {
+            Ok(Some(mode)) => mode,
+            Ok(None) => return Ok(()),
+            Err(reason) => {
+                self.pending.lock().unwrap().remove(id);
+                let _ = self.events_for(session).send(RuntimeEvent::Notification {
+                    level: leveler_client_protocol::NotificationLevel::Warning,
+                    message: reason.clone(),
+                });
+                return Err(ClientError::Runtime(reason));
+            }
+        };
+        let Some(live) = self.app.live_permission_profile(session.as_str()) else {
+            return Ok(());
+        };
+        let clamped = crate::bot::policy::clamp_runtime_mode(live, ceiling);
+        if clamped != live {
+            self.app
+                .set_live_permission_profile(session.as_str(), clamped);
+            supersede_pending_approvals(&self.pending, session);
+            return Err(ClientError::Runtime(
+                "Bot permissions changed; answer the current approval".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Dispatch a delivered command with the trust class assigned by the
     /// transport that received it. Human-only consent decisions are accepted
     /// only from a trusted local interactive surface.
@@ -15548,22 +15596,8 @@ impl InProcessRuntimeClient {
                 .map_err(ClientError::Runtime)?;
                 entry.binding.session_id.clone()
             };
-            // A Bot approval binds one action under the authority that asked
-            // for it. If the Bot's lifecycle was paused-with-cancel or
-            // archived while the request waited (possibly on another Host),
-            // this old answer cannot widen the authority now in force: refuse
-            // it without consuming it, drop the waiter (safe Deny) so the call
-            // cannot run, and say why.
-            if let Err(reason) = self.app.bot_session_permits_action(&waiting_session).await {
-                self.pending.lock().unwrap().remove(request_id);
-                let _ = self
-                    .events_for(&waiting_session)
-                    .send(RuntimeEvent::Notification {
-                        level: leveler_client_protocol::NotificationLevel::Warning,
-                        message: reason.clone(),
-                    });
-                return Err(ClientError::Runtime(reason));
-            }
+            self.check_live_approval(&waiting_session, request_id)
+                .await?;
         }
 
         let versioned = envelope

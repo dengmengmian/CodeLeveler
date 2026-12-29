@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use leveler_client_protocol::bot::{BotRequest, BotResponse, BotSessionPlacement};
+use leveler_client_protocol::bot::{
+    BotRequest, BotResponse, BotSessionPlacement, BotWorkspaceKind,
+};
 use leveler_client_protocol::{
     ClientCommand, ClientError, CommandEnvelope, CommandId, InteractiveRuntimeClient,
     ProtocolEnvelope, RuntimeEvent, SessionId, UiSessionSnapshot,
@@ -26,6 +28,14 @@ use crate::run_cmds::ensure_tui_runtime;
 
 type HostKey = Option<PathBuf>;
 type SessionRoutes = Arc<RwLock<HashMap<SessionId, HostKey>>>;
+// Only successful chat replies nominate the next source. A list of global
+// sessions does not prove that the Host answering the list owns them.
+struct PendingOpen {
+    query: CommandId,
+    host: HostKey,
+    sessions: HashSet<SessionId>,
+}
+type PendingOpens = Arc<Mutex<HashMap<SessionId, PendingOpen>>>;
 type SessionChannels = Arc<Mutex<HashMap<SessionId, broadcast::Sender<RuntimeEvent>>>>;
 
 fn canonical_key(label: &str) -> Result<HostKey, ClientError> {
@@ -47,7 +57,8 @@ pub struct TuiRouterClient {
     hosts: AsyncMutex<HashMap<HostKey, Arc<LocalSocketRuntimeClient>>>,
     routes: SessionRoutes,
     channels: SessionChannels,
-    forwarders: Arc<Mutex<HashSet<SessionId>>>,
+    forwarders: Arc<Mutex<HashSet<(SessionId, HostKey)>>>,
+    pending_opens: PendingOpens,
     all_events: broadcast::Sender<RuntimeEvent>,
 }
 
@@ -72,6 +83,7 @@ impl TuiRouterClient {
             hosts: AsyncMutex::new(hosts),
             routes: Arc::new(RwLock::new(routes)),
             channels: Arc::new(Mutex::new(HashMap::new())),
+            pending_opens: Default::default(),
             forwarders: Arc::new(Mutex::new(HashSet::new())),
             all_events,
         })
@@ -166,17 +178,32 @@ impl TuiRouterClient {
     ) {
         let first = {
             let mut forwarders = self.forwarders.lock().unwrap();
-            forwarders.insert(session.clone())
+            forwarders.insert((session.clone(), key.clone()))
         };
         if !first {
             return;
         }
         let tx = self.channel(&session);
+        let routes = self.routes.clone();
+        let opens = self.pending_opens.clone();
+        let mut rx = host.subscribe_session(&session);
         tokio::spawn(async move {
-            let mut rx = host.subscribe_session(&session);
             loop {
                 match rx.recv().await {
                     Ok(event) => {
+                        // The UI subscribes to the visible ID. Serialize source
+                        // changes with publication so a previous Host cannot
+                        // append events after SessionOpened for a namesake.
+                        let active = routes.read().unwrap();
+                        if active.get(&session) != Some(&key) {
+                            continue;
+                        }
+                        if let RuntimeEvent::BotManaged {
+                            query_id, response, ..
+                        } = &event
+                        {
+                            Self::nominate_open(&session, query_id, response, &key, &opens);
+                        }
                         let _ = tx.send(event);
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -266,29 +293,28 @@ impl TuiRouterClient {
         }
     }
 
-    fn claim_sessions(response: &BotResponse, key: &HostKey, routes: &SessionRoutes) {
-        let mut sessions: Vec<SessionId> = Vec::new();
-        match response {
-            BotResponse::Chat { session_id, .. } => sessions.push(session_id.clone()),
-            BotResponse::Group { group } => {
-                for session in group.sessions.values() {
-                    sessions.push(session.clone());
-                }
-                for conversation in &group.conversations {
-                    for session in conversation.member_sessions.values() {
-                        sessions.push(session.clone());
-                    }
-                }
-            }
-            _ => {}
+    fn nominate_open(
+        requester: &SessionId,
+        query: &CommandId,
+        response: &BotResponse,
+        key: &HostKey,
+        opens: &PendingOpens,
+    ) {
+        let mut pending = opens.lock().unwrap();
+        let Some(selection) = pending.get_mut(requester) else {
+            return;
+        };
+        if &selection.query != query || &selection.host != key {
+            return;
         }
-        if !sessions.is_empty()
-            && let Ok(mut map) = routes.write()
-        {
-            for session in sessions {
-                map.insert(session, key.clone());
+        selection.sessions = match response {
+            BotResponse::Chat { session_id, .. } => HashSet::from([session_id.clone()]),
+            BotResponse::Group { group } => group.sessions.values().cloned().collect(),
+            _ => {
+                pending.remove(requester);
+                return;
             }
-        }
+        };
     }
 
     async fn open_session_for(
@@ -296,23 +322,27 @@ impl TuiRouterClient {
         requester: &SessionId,
         target: &SessionId,
     ) -> Result<(), ClientError> {
-        let key = self
-            .resolve_session_key(target)
-            .await
-            .ok_or_else(|| ClientError::SessionNotFound(target.clone()))?;
-        let host = self.bind_and_start(target, key).await?;
+        let selection = self.pending_opens.lock().unwrap().remove(requester);
+        let key = match selection {
+            Some(selection) if selection.sessions.contains(target) => selection.host,
+            _ => self
+                .resolve_session_key(target)
+                .await
+                .ok_or_else(|| ClientError::SessionNotFound(target.clone()))?,
+        };
+        let host = self.ensure_host(key.clone()).await?;
         let snapshot = host.snapshot(target).await?;
-        // Re-subscribe the requester's view first so the runtime switch event
-        // lands on the active stream.
         let requester_tx = self.channel(requester);
+        self.start_forwarder(target.clone(), key.clone(), host);
+        let mut routes = self.routes.write().unwrap();
+        routes.insert(target.clone(), key);
         let _ = requester_tx.send(RuntimeEvent::SessionOpened { session: snapshot });
         Ok(())
     }
 
     /// Merge `BotRequest::List` across every Host this TUI has connected to.
-    /// Each Host projects only the sessions and pending interactions it owns,
-    /// so a single response cannot show another project's history; the merge
-    /// keeps every session bound to the Host that actually owns it.
+    /// Each Host includes global history and its own active interactions.
+    /// Preserve source identities even for identical IDs in different stores.
     async fn aggregate_list(
         &self,
         query_id: CommandId,
@@ -343,25 +373,19 @@ impl TuiRouterClient {
                 continue;
             };
             for bot in bots {
-                for session in &bot.sessions {
-                    self.bind(session.session_id.clone(), key.clone());
-                }
                 if let Some(existing) = merged.iter_mut().find(|item| item.id == bot.id) {
                     for session in bot.sessions {
-                        if !existing
-                            .sessions
-                            .iter()
-                            .any(|s| s.session_id == session.session_id)
-                        {
+                        if !existing.sessions.iter().any(|s| {
+                            s.source_id == session.source_id && s.session_id == session.session_id
+                        }) {
                             existing.sessions.push(session);
                         }
                     }
                     for pending in bot.pending {
-                        if !existing
-                            .pending
-                            .iter()
-                            .any(|p| p.interaction_id == pending.interaction_id)
-                        {
+                        if !existing.pending.iter().any(|p| {
+                            p.source_id == pending.source_id
+                                && p.interaction_id == pending.interaction_id
+                        }) {
                             existing.pending.push(pending);
                         }
                     }
@@ -416,11 +440,25 @@ impl TuiRouterClient {
                 placement,
                 ..
             } => {
-                if let Some(existing) = session_id {
-                    match self.resolve_session_key(existing).await {
-                        Some(key) => key,
-                        None => self.placement_key(bot_ref, placement).await?,
+                if let Some(existing) = session_id
+                    && matches!(placement, BotSessionPlacement::Default)
+                {
+                    // TUI history sends an explicit placement for projects
+                    // and projectless sessions. Only an existing managed
+                    // directory has no new placement. Verify its owning
+                    // store instead of following a cached namesake.
+                    let home = self.layout.home();
+                    let source = home.no_workspace_state_dir().join("sessions.db");
+                    let (sessions, _) =
+                        leveler_app::global_task_index::query_bot_sessions(home, bot_ref).await?;
+                    if !sessions.iter().any(|s| {
+                        s.session_id == *existing
+                            && s.workspace_kind == BotWorkspaceKind::Managed
+                            && std::path::Path::new(&s.source_id) == source
+                    }) {
+                        return Err(ClientError::SessionNotFound(existing.clone()));
                     }
+                    None
                 } else {
                     self.placement_key(bot_ref, placement).await?
                 }
@@ -449,6 +487,19 @@ impl TuiRouterClient {
             _ => requester_key.clone(),
         };
         let target = self.ensure_host(target_key.clone()).await?;
+        if matches!(
+            request.as_ref(),
+            BotRequest::OpenChat { .. } | BotRequest::GroupOpen { .. }
+        ) {
+            self.pending_opens.lock().unwrap().insert(
+                requester.clone(),
+                PendingOpen {
+                    query: query_id.clone(),
+                    host: target_key.clone(),
+                    sessions: HashSet::new(),
+                },
+            );
+        }
         if target_key == requester_key {
             return target
                 .deliver_protocol(ProtocolEnvelope::wrap(envelope))
@@ -461,7 +512,7 @@ impl TuiRouterClient {
             .deliver_protocol(ProtocolEnvelope::wrap(envelope))
             .await;
         delivered?;
-        let routes = self.routes.clone();
+        let opens = self.pending_opens.clone();
         let channels = self.channels.clone();
         tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -478,7 +529,7 @@ impl TuiRouterClient {
                         ..
                     })) if answered == query_id => {
                         let response = *response;
-                        Self::claim_sessions(&response, &target_key, &routes);
+                        Self::nominate_open(&requester, &query_id, &response, &target_key, &opens);
                         let tx = channels
                             .lock()
                             .unwrap()

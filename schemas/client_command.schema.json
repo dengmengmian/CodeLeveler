@@ -5149,7 +5149,7 @@
       "additionalProperties": false
     },
     "BotCreate": {
-      "description": "Request to create a Bot. Omitted optional fields receive safe host defaults (RequestApproval permission, current workspace, core coding tools, no skills, MCP servers or MindSpace grants).",
+      "description": "Request to create a Bot. Omitted optional fields receive safe host defaults (RequestApproval permission, no default project, default model). Tools, Skills, MCP and knowledge follow the ordinary Agent capability surface of the execution context; retired capability allowlist fields are rejected.",
       "type": "object",
       "required": [
         "name"
@@ -5418,6 +5418,48 @@
     },
     "BotRequest": {
       "oneOf": [
+        {
+          "description": "Trusted-local substring search across task titles and descriptions.",
+          "type": "object",
+          "required": [
+            "query",
+            "type"
+          ],
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_search"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Read an existing conversation without creating a member session.",
+          "type": "object",
+          "required": [
+            "conversation_id",
+            "group_id",
+            "type"
+          ],
+          "properties": {
+            "conversation_id": {
+              "type": "string"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "group_conversation_get"
+              ]
+            }
+          }
+        },
         {
           "type": "object",
           "required": [

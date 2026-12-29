@@ -213,12 +213,21 @@ pub async fn query_bot_sessions(
     home: &LevelerHome,
     bot_id: &str,
 ) -> Result<(Vec<BotSessionReference>, Vec<UiGlobalTaskSourceError>), ClientError> {
+    let (mut directory, errors) = query_bot_history(home, Some(bot_id)).await;
+    Ok((directory.remove(bot_id).unwrap_or_default(), errors))
+}
+
+/// Read each discovered store once per directory request. Preserve both store
+/// and owner when grouping references. A single-owner lookup stays scoped.
+pub(crate) async fn query_bot_history(
+    home: &LevelerHome,
+    bot_id: Option<&str>,
+) -> (
+    HashMap<String, Vec<BotSessionReference>>,
+    Vec<UiGlobalTaskSourceError>,
+) {
     let (paths, mut errors) = discover_session_stores(home);
-    let identity = leveler_storage::SessionIdentity {
-        kind: "bot".to_owned(),
-        id: bot_id.to_owned(),
-    };
-    let mut out = Vec::new();
+    let mut directory: HashMap<String, Vec<BotSessionReference>> = HashMap::new();
     for path in paths {
         let db = match Database::connect_read_only(&path).await {
             Ok(db) => db,
@@ -232,22 +241,27 @@ pub async fn query_bot_sessions(
             }
         };
         let repo = leveler_storage::SessionRepository::new(&db);
-        let sessions = match repo.list_all_by_identity(&identity).await {
-            Ok(sessions) => sessions,
-            Err(error) => {
-                errors.push(source_error(
-                    &path,
-                    UiGlobalTaskSourceErrorKind::Storage,
-                    error,
-                ));
-                continue;
-            }
+        let ids = match bot_id {
+            Some(id) => vec![id.to_owned()],
+            None => match repo.identity_ids("bot").await {
+                Ok(ids) => ids,
+                Err(error) => {
+                    errors.push(source_error(
+                        &path,
+                        UiGlobalTaskSourceErrorKind::Storage,
+                        error,
+                    ));
+                    continue;
+                }
+            },
         };
-        let source_id = path.display().to_string();
-        for linked in sessions {
-            let session_id = SessionId::new(linked.session.id.clone());
-            let managed = match db.session_execution_workspace(&session_id).await {
-                Ok(value) => value.is_some(),
+        for id in ids {
+            let identity = leveler_storage::SessionIdentity {
+                kind: "bot".to_owned(),
+                id,
+            };
+            let sessions = match repo.list_all_by_identity(&identity).await {
+                Ok(sessions) => sessions,
                 Err(error) => {
                     errors.push(source_error(
                         &path,
@@ -257,54 +271,134 @@ pub async fn query_bot_sessions(
                     continue;
                 }
             };
-            let (workspace_kind, workspace) = if managed {
-                (
-                    leveler_client_protocol::bot::BotWorkspaceKind::Managed,
-                    None,
-                )
-            } else {
-                match linked.session.repository.as_deref() {
-                    Some(repository) => (
-                        leveler_client_protocol::bot::BotWorkspaceKind::Project,
-                        Some(
-                            std::fs::canonicalize(repository)
-                                .unwrap_or_else(|_| PathBuf::from(repository))
-                                .to_string_lossy()
-                                .into_owned(),
-                        ),
-                    ),
-                    None => (
-                        leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+            let out = directory.entry(identity.id).or_default();
+            let source_id = path.display().to_string();
+            for linked in sessions {
+                let session_id = SessionId::new(linked.session.id.clone());
+                let managed = match db.session_execution_workspace(&session_id).await {
+                    Ok(value) => value.is_some(),
+                    Err(error) => {
+                        errors.push(source_error(
+                            &path,
+                            UiGlobalTaskSourceErrorKind::Storage,
+                            error,
+                        ));
+                        continue;
+                    }
+                };
+                let (workspace_kind, workspace) = if managed {
+                    (
+                        leveler_client_protocol::bot::BotWorkspaceKind::Managed,
                         None,
-                    ),
-                }
-            };
-            out.push(BotSessionReference {
-                session_id,
-                source_id: source_id.clone(),
-                workspace,
-                workspace_kind,
-                title: linked.session.title.clone(),
-                goal: linked.session.goal.clone(),
-                status: linked.session.status.as_str().to_owned(),
-                model: linked.session.model.clone(),
-                updated_at: linked.session.updated_at.clone(),
-                archived: linked.archived,
-            });
+                    )
+                } else {
+                    match linked.session.repository.as_deref() {
+                        Some(repository) => (
+                            leveler_client_protocol::bot::BotWorkspaceKind::Project,
+                            Some(
+                                std::fs::canonicalize(repository)
+                                    .unwrap_or_else(|_| PathBuf::from(repository))
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            ),
+                        ),
+                        None => (
+                            leveler_client_protocol::bot::BotWorkspaceKind::Projectless,
+                            None,
+                        ),
+                    }
+                };
+                out.push(BotSessionReference {
+                    session_id,
+                    source_id: source_id.clone(),
+                    workspace,
+                    workspace_kind,
+                    title: linked.session.title.clone(),
+                    goal: linked.session.goal.clone(),
+                    status: linked.session.status.as_str().to_owned(),
+                    model: linked.session.model.clone(),
+                    updated_at: linked.session.updated_at.clone(),
+                    archived: linked.archived,
+                });
+            }
         }
     }
-    out.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.source_id.cmp(&b.source_id))
-            .then_with(|| a.session_id.as_str().cmp(b.session_id.as_str()))
-    });
-    Ok((out, errors))
+    for out in directory.values_mut() {
+        out.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.source_id.cmp(&b.source_id))
+                .then_with(|| a.session_id.as_str().cmp(b.session_id.as_str()))
+        });
+    }
+    (directory, errors)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn batched_bot_directory_matches_individual_read_across_source_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = LevelerHome::from_root(tmp.path());
+        for (folder, reverse) in [
+            (home.no_workspace_state_dir(), false),
+            (home.projects_dir().join("other"), true),
+        ] {
+            std::fs::create_dir_all(&folder).unwrap();
+            let db = Database::connect(&folder.join("sessions.db"))
+                .await
+                .unwrap();
+            let repo = leveler_storage::SessionRepository::new(&db);
+            for (key, kind) in [("one", "bot"), ("two", "bot"), ("other", "agent")] {
+                let mut record = leveler_storage::SessionRecord::without_workspace(
+                    key,
+                    "m",
+                    leveler_core::now(),
+                );
+                record.id = if reverse {
+                    match key {
+                        "one" => "two",
+                        "two" => "one",
+                        _ => key,
+                    }
+                } else {
+                    key
+                }
+                .into();
+                repo.create(&record).await.unwrap();
+                repo.set_identity(
+                    &SessionId::new(record.id),
+                    &leveler_storage::SessionIdentity {
+                        kind: kind.to_string(),
+                        id: key.to_string(),
+                    },
+                    leveler_core::now(),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let (directory, errors) = query_bot_history(&home, None).await;
+        assert!(errors.is_empty());
+        assert_eq!(directory.len(), 2);
+        for id in ["one", "two"] {
+            let (single, errors) = query_bot_sessions(&home, id).await.unwrap();
+            assert!(errors.is_empty());
+            let rows = &directory[id];
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].source_id, rows[1].source_id);
+            assert_ne!(rows[0].session_id, rows[1].session_id);
+            assert_eq!(single.len(), rows.len());
+            for (left, right) in single.iter().zip(rows) {
+                assert_eq!(left.session_id, right.session_id);
+                assert_eq!(left.source_id, right.source_id);
+                assert_eq!(right.goal, id);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn persisted_assistant_final_and_successful_tool_do_not_complete_a_task() {
         let tmp = tempfile::tempdir().unwrap();

@@ -689,8 +689,8 @@ impl BotStore {
             .query_row(
                 "SELECT c.group_id,c.id,c.source_id FROM bot_group_conversation_members m
                  JOIN bot_group_conversations c ON c.id=m.conversation_id
-                 WHERE m.session_id=?1",
-                [session.as_str()],
+                 WHERE m.session_id=?1 AND m.source_id=?2 AND c.source_id=?2",
+                params![session.as_str(), self.source_id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -1019,14 +1019,15 @@ impl BotStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stmt = conn.prepare(
                 "SELECT t.id FROM bot_tasks t
-                 LEFT JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id
+                 LEFT JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.source_id=t.execution_session_source AND cm.bot_id=t.bot_id
                  WHERE t.bot_id=?1 AND ((?2=0 AND cm.session_id IS NULL)
                     OR (?2=1 AND cm.session_id=?3 AND cm.bot_id=?1
-                       AND cm.conversation_id=(SELECT conversation_id FROM bot_group_conversation_members WHERE session_id=?3)))",
+                       AND cm.source_id=?4))",
             )?;
-            stmt.query_map(params![bot.as_str(), grouped, session.as_str()], |r| {
-                r.get::<_, String>(0).map(BotTaskId::new)
-            })?
+            stmt.query_map(
+                params![bot.as_str(), grouped, session.as_str(), self.source_id],
+                |r| r.get::<_, String>(0).map(BotTaskId::new),
+            )?
             .collect::<Result<HashSet<_>, _>>()?
         };
         let visible_worker = |id: &BotWorkerId| -> Result<bool, BotError> {
@@ -1200,10 +1201,10 @@ impl BotStore {
                     SELECT 1 FROM bot_group_conversation_members cm
                     JOIN bot_group_conversations c ON c.id=cm.conversation_id
                     JOIN bot_group_settings s ON s.group_id=c.group_id
-                    WHERE cm.session_id=?1 AND cm.bot_id=?2 AND c.group_id=?3
+                    WHERE cm.session_id=?1 AND cm.bot_id=?2 AND c.group_id=?3 AND cm.source_id=?4
                       AND coalesce(s.dissolved,0)=0
                       AND (cm.session_id IS NULL OR cm.bot_id IS NOT NULL))",
-                params![source.as_str(), sender.as_str(), group.id],
+                params![source.as_str(), sender.as_str(), group.id, self.source_id],
                 |row| row.get(0),
             )?
         };
@@ -1271,7 +1272,7 @@ impl Delegation {
              JOIN bot_group_members r ON r.group_id=g.id AND r.bot_id=?7 AND r.position>=0
              JOIN bots b ON b.id=r.bot_id AND b.lifecycle='active'
              JOIN bots a ON a.id=m.bot_id AND a.lifecycle='active'
-             JOIN bot_tasks t ON t.id=?2 AND t.bot_id=m.bot_id AND t.execution_session_id=cm.session_id
+             JOIN bot_tasks t ON t.id=?2 AND t.bot_id=m.bot_id AND t.execution_session_id=cm.session_id AND t.execution_session_source=cm.source_id
              WHERE g.id=?3 AND s.version=?4 AND s.dissolved=0
                AND r.bot_id=?7 AND b.config_version=?8 AND t.origin_run_id IS NULL
                AND t.cancel_requested=0 AND t.state IN ('planned','working','waiting','needs_user')
@@ -1300,7 +1301,7 @@ mod tests {
     #[test]
     fn roster_is_scoped_redacted_and_routes_by_current_identity() {
         let home = tempfile::tempdir().unwrap();
-        let store = BotStore::open(home.path()).unwrap();
+        let store = BotStore::open(home.path(), "test".into(), None).unwrap();
         let workspace = home.path().to_str().unwrap();
         let create = |description: &str| {
             let config = BotConfig {

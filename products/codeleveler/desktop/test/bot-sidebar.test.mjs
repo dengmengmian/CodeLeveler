@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { directoryLabels, groupRecipient, groupTaskUsage, orderedEntries } from '../src/bot-sidebar.mjs';
+import { botConnectionBlocked, directoryLabels, groupRecipient, groupTaskUsage, orderedEntries } from '../src/bot-sidebar.mjs';
+
+test('a Bot visit defers the outgoing subscription disconnect until bridge resync', () => {
+  const subscription = { event: 'bots_changed', data: { reason: 'disconnected' } };
+  assert.equal(botConnectionBlocked(subscription), true);
+  assert.equal(botConnectionBlocked(subscription, true), false);
+  assert.equal(botConnectionBlocked({ event: 'connection', state: 'disconnected' }, true), true);
+  assert.equal(botConnectionBlocked({ event: 'connection', state: 'failed' }, true), true);
+  assert.equal(botConnectionBlocked({ event: 'bots_changed', data: { reason: 'closed' } }, true), true);
+});
 
 const create = (id, created_at) => ({ id, created_at, name: 'QA', accessible_here: true });
 const first = create('one', '2025-01');
@@ -133,4 +142,53 @@ test('Bot and group labels disambiguate names and colliding short IDs without ch
   assert.equal(label(team), 'Review · 2000000');
   assert.equal(label(other), 'Docs');
   assert.equal(directoryLabels([bot])(bot), 'Review');
+});
+
+test('same member session ID in two stores never aliases another group', () => {
+  const fixture = source => ({
+    id: source, members: ['one'], sessions: { one: 'shared' },
+    conversations: [{ source_id: source, member_sessions: { one: 'shared' } }],
+  });
+  const a = fixture('store-a'), b = fixture('store-b');
+  assert.deepEqual(groupRecipient([a, b], 'shared', 'store-b'), { group: b, member: 'one' });
+  assert.equal(groupRecipient([a, b], 'shared', 'store-c'), null);
+});
+
+test('chat tasks are scoped by session source, including a Worker without direct execution binding', async () => {
+  const { chatTasks } = await import('../src/bot-tasks.mjs');
+  const own = { id: 'own', execution_session_id: 'same', execution_session_source: 'b' };
+  const alien = { ...own, id: 'foreign', execution_session_source: 'a' };
+  const worker = { id: 'delegation', workers: [{ id:'w', session_id:'same' }] };
+  assert.deepEqual(chatTasks([own, alien, worker], 'same', null, 'b'), [own]);
+  assert.deepEqual(chatTasks([worker], 'same', null, 'b', 'w'), [worker]);
+});
+
+test('global search issues one projection and only downgrades for an old bridge', async () => {
+  const { taskSearch } = await import('../src/bot-sidebar.mjs');
+  const bots = Array.from({ length: 100 }, (_, i) => ({ id: String(i) }));
+  const task = { title: 'Alpha', description: '中文', bot_id: '9' };
+  const calls = [];
+  const request = async command => { calls.push(command); return { tasks: [task] }; };
+  assert.deepEqual(await taskSearch(request, bots, '中文'), [task]);
+  assert.deepEqual(calls, [{ type: 'task_search', query: '中文' }]);
+  await assert.rejects(taskSearch(async () => { throw new Error('denied'); }, bots, 'alpha'), /denied/);
+  const legacy = async command => {
+    if (command.type === 'task_search') throw new Error('unknown variant `task_search`');
+    return { tasks: command.bot_ref === '9' ? [task] : [] };
+  };
+  assert.deepEqual(await taskSearch(legacy, bots, 'alpha'), [task]);
+});
+
+test('returning to an earlier conversation projects its members even when the directory default changed', () => {
+  const group = {
+    id: 'team', members: ['one'], sessions: { one: 'new' },
+    conversations: [
+      { id: 'B', source_id: 'b', member_sessions: { one: 'new' } },
+      { id: 'A', source_id: 'a', member_sessions: { one: 'previous' } },
+    ],
+  };
+  const bound = groupRecipient([group], 'previous', 'a');
+  assert.equal(bound?.group.sessions.one, 'previous');
+  assert.equal(group.sessions.one, 'new');
+  assert.equal(groupRecipient([group], 'previous', 'b'), null);
 });

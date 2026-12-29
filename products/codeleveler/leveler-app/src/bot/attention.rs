@@ -32,6 +32,7 @@ struct Task {
 }
 
 struct Worker {
+    source: Option<String>,
     id: String,
     title: String,
     updated: String,
@@ -47,7 +48,14 @@ impl Task {
         item.task_title = Some(self.title.clone());
         item.workspace = self.workspace.clone();
         item.workspace_kind = Some(self.workspace_kind);
-        item.source_id = self.session_source.clone();
+        // A Worker can precede the first main session of its Task. Keep
+        // the owning store of the interaction even when the Task is unbound.
+        if let Some(source) = worker
+            .and_then(|w| w.source.as_ref())
+            .or(self.session_source.as_ref())
+        {
+            item.source_id = Some(source.clone());
+        }
         item.automation_id = self.automation.clone();
         if let Some(w) = worker {
             item.worker_id = Some(w.id.clone());
@@ -151,7 +159,7 @@ fn open_tasks(conn: &Connection, visible: &str) -> Result<HashMap<String, Task>,
     }
     let ids = serde_json::json!(tasks.keys().collect::<Vec<_>>()).to_string();
     let mut query = conn.prepare(
-        "SELECT w.id,w.task_id,w.bot_id,w.title,w.updated_at,w.state,w.attempt,w.session_id,m.bot_id
+        "SELECT w.id,w.task_id,w.bot_id,w.title,w.updated_at,w.state,w.attempt,w.session_id,m.bot_id,coalesce(w.session_source,t.execution_session_source)
          FROM bot_workers w
          JOIN bot_tasks t ON t.id=w.task_id
          LEFT JOIN bot_group_delegations d ON d.worker_id=w.id AND d.source_session=t.execution_session_id
@@ -179,6 +187,7 @@ fn open_tasks(conn: &Connection, visible: &str) -> Result<HashMap<String, Task>,
             attempt: row.get(6)?,
             session: row.get(7)?,
             recipient: row.get(8)?,
+            source: row.get(9)?,
         });
     }
     Ok(tasks)
@@ -271,7 +280,11 @@ impl BotStore {
                     _ => BotWorkspaceKind::Unknown,
                 };
                 groups.insert(
-                    (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                    (
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(6)?,
+                    ),
                     (
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
@@ -290,14 +303,17 @@ impl BotStore {
         let mut shared = HashSet::new();
         for task in tasks.values() {
             if let Some(sid) = task.session.as_deref() {
-                let key = (task.owner.as_str(), sid);
+                let key = (task.owner.as_str(), sid, task.session_source.as_deref());
                 if by_session.insert(key, (task, None)).is_some() {
                     shared.insert(key);
                 }
             }
             for worker in &task.workers {
                 if let Some(sid) = worker.session.as_deref() {
-                    by_session.insert((task.owner.as_str(), sid), (task, Some(worker)));
+                    by_session.insert(
+                        (task.owner.as_str(), sid, worker.source.as_deref()),
+                        (task, Some(worker)),
+                    );
                 }
             }
         }
@@ -329,13 +345,17 @@ impl BotStore {
                 entry.workspace = pending.workspace.clone();
                 entry.workspace_kind = Some(pending.workspace_kind);
                 entry.source_id = Some(pending.source_id.clone());
-                let key = (owner.as_str(), pending.session_id.as_str());
+                let key = (
+                    owner.as_str(),
+                    pending.session_id.as_str(),
+                    Some(pending.source_id.as_str()),
+                );
                 let context = by_session.get(&key).filter(|_| !shared.contains(&key));
                 let source = context
                     .and_then(|(task, _)| task.session.as_deref())
                     .unwrap_or(key.1);
                 if let Some((group, conversation, workspace, kind, source_id)) =
-                    groups.get(&(source.to_owned(), owner.clone()))
+                    groups.get(&(source.to_owned(), owner.clone(), pending.source_id.clone()))
                 {
                     entry.group_id = Some(group.clone());
                     entry.conversation_id = Some(conversation.clone());
@@ -346,7 +366,6 @@ impl BotStore {
                 if let Some((task, worker)) = context {
                     waiting.insert(task.id.as_str());
                     task.annotate(&mut entry, *worker);
-                    entry.source_id = task.session_source.clone().or(entry.source_id);
                 }
                 items.push(entry);
             }
@@ -355,10 +374,9 @@ impl BotStore {
             let Some(items) = &mut bots[visible[&task.owner]].attention else {
                 continue;
             };
-            let group = task
-                .session
-                .as_ref()
-                .and_then(|s| groups.get(&(s.clone(), task.owner.clone())));
+            let group = task.session.as_ref().and_then(|s| {
+                groups.get(&(s.clone(), task.owner.clone(), task.session_source.clone()?))
+            });
             if let Some(kind) = task.action(waiting.contains(task.id.as_str())) {
                 let mut entry = item(
                     kind,

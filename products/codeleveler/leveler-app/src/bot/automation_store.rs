@@ -105,6 +105,7 @@ pub struct BotAutomationRunRecord {
     pub bot_id: BotId,
     pub automation_id: BotAutomationId,
     pub automation_name: String,
+    pub grant_revision: Option<String>,
     /// Snapshot of the rule's fixed target at run creation.
     pub target: BotExecutionTarget,
     pub session_source: Option<String>,
@@ -138,9 +139,10 @@ pub struct BotAutomationRunRecord {
     pub baseline_requests: u64,
     pub baseline_input_tokens: u64,
     pub baseline_output_tokens: u64,
-    /// Turn ordinal of the single worker-result wake continuation admitted
-    /// after WaitingWorkers settled; `None` until that wake is claimed.
+    /// Latest turn admitted for new Worker results. A prior wake never suppresses a new attempt.
     pub worker_wake_turn: Option<i64>,
+    /// Boot owning the intent to submit the next continuation, until confirmed.
+    pub worker_wake_boot: Option<String>,
     pub attempt: u32,
     pub retry_at: Option<String>,
     pub submitted_at: Option<String>,
@@ -163,6 +165,7 @@ pub struct NewAutomationRun {
     pub bot_id: BotId,
     pub automation_id: BotAutomationId,
     pub automation_name: String,
+    pub grant_revision: String,
     pub target: BotExecutionTarget,
     pub source: BotAutomationSource,
     pub source_key: String,
@@ -299,7 +302,7 @@ const RUN_COLUMNS: &str = "id, bot_id, automation_id, automation_name, task_id, 
     baseline_turn_ordinal, turn_ordinal, baseline_message_count, baseline_requests, \
     baseline_input_tokens, baseline_output_tokens, attempt, retry_at, submitted_at, \
     started_at, finished_at, created_at, updated_at, waited_secs, target_workspace, target_kind, \
-    session_source, worker_wake_turn";
+    session_source, worker_wake_turn, worker_wake_boot, grant_revision";
 
 const EVENT_COLUMNS: &str = "id, bot_id, task_id, worker_id, run_id, kind, source, payload_json, \
     origin_run_id, origin_automation_id, chain_json, chain_depth, state, reason, matched_runs, \
@@ -447,7 +450,9 @@ impl BotStore {
             created_at: row.get(37)?,
             updated_at: row.get(38)?,
             waited_secs: row.get::<_, i64>(39)?.max(0) as u64,
-            worker_wake_turn: row.get(43)?,
+            grant_revision: row.get("grant_revision")?,
+            worker_wake_turn: row.get("worker_wake_turn")?,
+            worker_wake_boot: row.get("worker_wake_boot")?,
         })
     }
 
@@ -1064,10 +1069,10 @@ impl BotStore {
              chain_depth, state, outcome, stop, reason, error, cancel_requested, cancel_reason, \
              cancel_origin, budget_json, usage_json, session_id, session_request_id, \
              prompt_text, marker, attempt, retry_at, submitted_at, started_at, finished_at, \
-             created_at, updated_at, target_workspace, target_kind) \
+             created_at, updated_at, target_workspace, target_kind, grant_revision) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, NULL, \
              0, NULL, NULL, ?15, NULL, NULL, ?16, ?17, ?18, 1, NULL, NULL, NULL, ?19, ?20, ?20, \
-             ?21, ?22)",
+             ?21, ?22, ?23)",
             params![
                 new.id.as_str(),
                 new.bot_id.as_str(),
@@ -1094,6 +1099,7 @@ impl BotStore {
                     BotExecutionTarget::Project { .. } => "project",
                     BotExecutionTarget::Projectless => "projectless",
                 },
+                new.grant_revision,
             ],
         )?;
         tx.execute(
@@ -1140,6 +1146,16 @@ impl BotStore {
             .map_err(BotError::from)
     }
 
+    pub(crate) fn owns_run_session(&self, run: &BotAutomationRunRecord) -> bool {
+        match run.session_source.as_deref() {
+            Some(source) => source == self.source_id,
+            None => run.target.workspace_key() == self.host_workspace.as_deref(),
+        }
+    }
+
+    const RUN_SOURCE:&str="AND (session_source=?2 OR (session_source IS NULL AND target_workspace IS ?3
+        AND ((?3 IS NULL AND target_kind='projectless') OR (?3 IS NOT NULL AND target_kind='project'))))";
+
     pub fn automation_for_session(
         &self,
         session: &SessionId,
@@ -1149,10 +1165,17 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let sql = format!("SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE session_id = ?1");
-        conn.query_row(&sql, params![session.as_str()], Self::run_from_row)
-            .optional()
-            .map_err(BotError::from)
+        let sql = format!(
+            "SELECT {RUN_COLUMNS} FROM bot_automation_runs WHERE session_id = ?1 {}",
+            Self::RUN_SOURCE
+        );
+        conn.query_row(
+            &sql,
+            params![session.as_str(), self.source_id, self.host_workspace],
+            Self::run_from_row,
+        )
+        .optional()
+        .map_err(BotError::from)
     }
 
     pub fn automation_run_by_source_key(
@@ -1266,11 +1289,13 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt = conn.prepare(
-            "SELECT session_id FROM bot_automation_runs WHERE bot_id = ?1 \
-             AND session_id IS NOT NULL",
+        let mut stmt = conn.prepare(&format!(
+            "SELECT session_id FROM bot_automation_runs WHERE bot_id = ?1 AND session_id IS NOT NULL {}",Self::RUN_SOURCE
+        ))?;
+        let rows = stmt.query_map(
+            params![bot_id.as_str(), self.source_id, self.host_workspace],
+            |row| row.get::<_, String>(0),
         )?;
-        let rows = stmt.query_map(params![bot_id.as_str()], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(SessionId::new(row?));
@@ -1356,7 +1381,7 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
             "UPDATE bot_automation_runs SET session_id = ?2, session_source = ?4, updated_at = ?3 \
-             WHERE id = ?1 AND (session_id IS NULL OR session_id = ?2)",
+             WHERE id = ?1 AND (session_id IS NULL OR session_id = ?2) AND (session_source IS NULL OR session_source=?4)",
             params![id.as_str(), session_id.as_str(), now, session_source],
         )?;
         Ok(changed > 0)
@@ -1420,7 +1445,7 @@ impl BotStore {
         )?;
         if changed > 0 {
             tx.execute(
-                "UPDATE bot_tasks SET execution_session_id = (SELECT session_id FROM bot_automation_runs WHERE id = ?1)
+                "UPDATE bot_tasks SET execution_session_id = (SELECT session_id FROM bot_automation_runs WHERE id = ?1), execution_session_source=(SELECT session_source FROM bot_automation_runs WHERE id=?1)
                  WHERE origin_run_id = ?1 AND execution_session_id IS NULL",
                 params![id.as_str()],
             )?;
@@ -1429,14 +1454,67 @@ impl BotStore {
         Ok(changed > 0)
     }
 
-    /// Claim the single worker-result wake continuation for a WaitingWorkers
-    /// run and make its turn ordinal the run-owned turn. Only a run still in
-    /// WaitingWorkers reaches this transition.
+    /// Fence peer Hosts at the exact parent turn. An existing intent may
+    /// be taken over only after its owner boot is proven dead and the
+    /// Runtime has been checked for a prior admission. The second CAS
+    /// by the same boot also fences revocation during async grant checks.
+    pub fn claim_worker_wake(
+        &self,
+        run: &BotAutomationRunRecord,
+        boot: &leveler_core::BootId,
+        task_version: u64,
+        bot_version: u64,
+        batch: &[(&str, u32, u64)],
+    ) -> Result<bool, BotError> {
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        // Taking over or dismissing a settled Worker can leave the Task
+        // version unchanged. Fence every result in the notice atomically.
+        let batch = serde_json::to_string(batch)
+            .map_err(|error| BotError::internal(format!("serialize wake batch: {error}")))?;
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = conn.execute(
+            "UPDATE bot_automation_runs SET worker_wake_boot=?1, updated_at=?2
+             WHERE id=?3 AND state='waiting_workers' AND turn_ordinal=?4
+               AND worker_wake_boot IS ?5 AND cancel_requested=0
+               AND (worker_wake_boot IS NOT ?1 OR EXISTS (
+                    SELECT 1 FROM bot_automations a WHERE a.id=bot_automation_runs.automation_id
+                    AND a.bot_id=bot_automation_runs.bot_id AND a.enabled=1
+                    AND a.definition_hash=bot_automation_runs.grant_revision))
+               AND EXISTS (SELECT 1 FROM bots b WHERE b.id=bot_automation_runs.bot_id
+                    AND b.lifecycle='active' AND b.config_version=?6)
+               AND EXISTS (SELECT 1 FROM bot_tasks t WHERE t.id=bot_automation_runs.task_id
+                    AND t.origin_run_id=?3 AND t.version=?7 AND t.cancel_requested=0
+                    AND t.state IN ('working','waiting','planned','needs_user'))
+               AND NOT EXISTS (SELECT 1 FROM json_each(?8) item WHERE NOT EXISTS (
+                    SELECT 1 FROM bot_workers w WHERE w.id=json_extract(item.value, '$[0]')
+                    AND w.bot_id=bot_automation_runs.bot_id AND w.task_id=bot_automation_runs.task_id
+                    AND w.attempt=json_extract(item.value, '$[1]')
+                    AND w.version=json_extract(item.value, '$[2]')
+                    AND w.state IN ('completed','failed') AND w.dismissed=0 AND w.takeover_by IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM bot_automation_worker_usage u WHERE u.worker_id=w.id)))
+               AND NOT EXISTS (SELECT 1 FROM bot_workers w WHERE w.task_id=bot_automation_runs.task_id
+                    AND w.state IN ('created','preparing','running','waiting_user')
+                    AND NOT EXISTS (SELECT 1 FROM bot_automation_worker_usage u WHERE u.worker_id=w.id))",
+            params![
+                boot.as_str(), now_rfc3339(), run.id.as_str(),
+                run.turn_ordinal, run.worker_wake_boot, bot_version, task_version, batch
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Confirm the exact next turn, including after a lost acknowledgement.
+    /// A concurrent cancellation must remain visible to the new turn.
     pub fn mark_run_woken(
         &self,
-        id: &BotAutomationRunId,
+        run: &BotAutomationRunRecord,
         turn_ordinal: i64,
-        now: &str,
     ) -> Result<bool, BotError> {
         let conn = self
             .inner
@@ -1444,23 +1522,28 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
-            "UPDATE bot_automation_runs SET state = 'running', outcome = NULL, stop = NULL, \
-             reason = NULL, error = NULL, turn_ordinal = ?2, worker_wake_turn = ?2, \
-             started_at = COALESCE(started_at, ?3), updated_at = ?3 \
-             WHERE id = ?1 AND state = 'waiting_workers' AND worker_wake_turn IS NULL",
-            params![id.as_str(), turn_ordinal, now],
+            "UPDATE bot_automation_runs SET state='running', outcome=NULL, stop=NULL,
+             reason=NULL, error=NULL, turn_ordinal=?2, worker_wake_turn=?2,
+             worker_wake_boot=NULL, updated_at=?3
+             WHERE id=?1 AND state='waiting_workers' AND turn_ordinal=?2-1
+             AND worker_wake_boot=?4",
+            params![
+                run.id.as_str(),
+                turn_ordinal,
+                now_rfc3339(),
+                run.worker_wake_boot
+            ],
         )?;
         drop(conn);
-        if changed == 0 {
-            return Ok(false);
+        if changed > 0 {
+            self.signal_change();
         }
-        self.signal_change();
-        Ok(true)
+        Ok(changed == 1)
     }
 
     pub fn mark_run_waiting(
         &self,
-        id: &BotAutomationRunId,
+        run: &BotAutomationRunRecord,
         state: BotAutomationRunState,
     ) -> Result<bool, BotError> {
         debug_assert!(matches!(
@@ -1477,8 +1560,8 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
             "UPDATE bot_automation_runs SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state IN ('running', 'waiting_approval', 'waiting_clarification', 'waiting_workers')",
-            params![id.as_str(), state.as_str(), now],
+             WHERE id = ?1 AND turn_ordinal IS ?4 AND state IN ('running', 'waiting_approval', 'waiting_clarification')",
+            params![run.id.as_str(), state.as_str(), now, run.turn_ordinal],
         )?;
         Ok(changed > 0)
     }
@@ -1491,6 +1574,7 @@ impl BotStore {
         &self,
         id: &BotAutomationRunId,
         from: &[BotAutomationRunState],
+        expected_turn: Option<i64>,
         to: BotAutomationRunState,
         outcome: Option<&str>,
         stop: Option<&str>,
@@ -1514,7 +1598,7 @@ impl BotStore {
              stop = COALESCE(?4, stop), reason = COALESCE(?5, reason), \
              error = COALESCE(?6, error), \
              finished_at = CASE WHEN ?7 THEN COALESCE(finished_at, ?8) ELSE finished_at END, \
-             updated_at = ?8 WHERE id = ?1 AND state IN ({placeholders})"
+             updated_at = ?8 WHERE id = ?1 AND turn_ordinal IS ?9 AND state IN ({placeholders})"
         );
         let conn = self
             .inner
@@ -1531,7 +1615,8 @@ impl BotStore {
                 reason,
                 error,
                 finished,
-                now
+                now,
+                expected_turn
             ],
         )?;
         drop(conn);
@@ -1550,6 +1635,7 @@ impl BotStore {
         &self,
         id: &BotAutomationRunId,
         from: &[BotAutomationRunState],
+        expected_turn: Option<i64>,
         to: BotAutomationRunState,
         outcome: Option<&str>,
         stop: Option<&str>,
@@ -1590,8 +1676,18 @@ impl BotStore {
             "UPDATE bot_automation_runs SET state = ?2, outcome = COALESCE(?3, outcome), \
              stop = COALESCE(?4, stop), reason = COALESCE(?5, reason), \
              error = COALESCE(?6, error), usage_json = COALESCE(?7, usage_json), \
-             finished_at = COALESCE(finished_at, ?8), updated_at = ?8 \
-             WHERE id = ?1 AND state IN ({placeholders}) AND NOT EXISTS (
+             finished_at = COALESCE(finished_at, ?8), updated_at = ?8, worker_wake_boot = NULL \
+             WHERE id = ?1 AND turn_ordinal IS ?9 AND state IN ({placeholders})
+             AND (state != 'waiting_workers' OR (
+                (?2 != 'completed' OR EXISTS (
+                    SELECT 1 FROM bot_tasks t WHERE t.id = bot_automation_runs.task_id
+                    AND t.state = 'done' AND t.completion_json IS NOT NULL
+                ))
+                AND (?3 IS NOT 'task_incomplete' OR NOT EXISTS (
+                    SELECT 1 FROM bot_tasks t WHERE t.id = bot_automation_runs.task_id AND t.state = 'done'
+                ))
+             ))
+             AND NOT EXISTS (
                 SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id = w.task_id
                 WHERE t.origin_run_id = ?1 AND w.state IN ('created','preparing','running','waiting_user')
                 AND NOT EXISTS (SELECT 1 FROM bot_automation_worker_usage u WHERE u.worker_id = w.id)
@@ -1607,7 +1703,8 @@ impl BotStore {
                 reason,
                 error,
                 usage_json,
-                now
+                now,
+                expected_turn
             ],
         )?;
         if changed == 0 {
@@ -1629,6 +1726,19 @@ impl BotStore {
                         Task::Waiting,
                         Some("automation run completed; review results"),
                     )),
+                    (Run::Failed, Task::Planned | Task::Working)
+                        if settled.outcome.as_deref() == Some("task_incomplete") =>
+                    {
+                        Some((
+                            Task::Waiting,
+                            Some("Worker results require review and verified acceptance"),
+                        ))
+                    }
+                    (Run::Failed, Task::Waiting)
+                        if settled.outcome.as_deref() == Some("task_incomplete") =>
+                    {
+                        None
+                    }
                     (Run::Failed, Task::Planned | Task::Working | Task::Waiting) => {
                         Some((Task::Failed, Some("automation run failed")))
                     }
@@ -2111,13 +2221,14 @@ pub(super) fn append_interaction_event(
     conn: &Connection,
     bot_id: &BotId,
     session_id: &SessionId,
+    source_id: &str,
     kind: BotInteractionKind,
     request_id: &str,
     state: BotInteractionState,
     now: &str,
 ) -> Result<bool, BotError> {
     let (chain, chain_depth, origin_run_id, origin_automation_id) =
-        session_chain(conn, session_id)?;
+        session_chain(conn, session_id, Some(source_id), bot_id)?;
     let payload = serde_json::json!({
         "session_id": session_id,
         "kind": kind,
@@ -2157,12 +2268,14 @@ pub(super) fn append_interaction_event(
 pub(super) fn session_chain(
     conn: &Connection,
     session_id: &SessionId,
+    source_id: Option<&str>,
+    bot_id: &BotId,
 ) -> Result<(Vec<String>, u32, Option<String>, Option<String>), BotError> {
     if let Some((chain_text, _depth, run_id, automation_id)) = conn
         .query_row(
             "SELECT chain_json, chain_depth, id, automation_id FROM bot_automation_runs \
-             WHERE session_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
-            params![session_id.as_str()],
+             WHERE session_id = ?1 AND session_source=?2 AND bot_id=?3 ORDER BY created_at DESC, id DESC LIMIT 1",
+            params![session_id.as_str(),source_id,bot_id.as_str()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -2183,8 +2296,8 @@ pub(super) fn session_chain(
         .query_row(
             "SELECT t.chain_json, t.chain_depth, t.origin_run_id, t.origin_automation_id \
              FROM bot_workers w JOIN bot_tasks t ON t.id = w.task_id \
-             WHERE w.session_id = ?1",
-            params![session_id.as_str()],
+             WHERE w.session_id = ?1 AND coalesce(w.session_source,t.execution_session_source)=?2 AND w.bot_id=?3",
+            params![session_id.as_str(),source_id,bot_id.as_str()],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -2307,7 +2420,7 @@ mod tests {
 
     fn new_store() -> (tempfile::TempDir, BotStore) {
         let tmp = tempfile::tempdir().unwrap();
-        let store = BotStore::open(tmp.path()).unwrap();
+        let store = BotStore::open(tmp.path(), "test".into(), None).unwrap();
         (tmp, store)
     }
 
@@ -2334,6 +2447,7 @@ mod tests {
             bot_id: BotId::new("bot_test"),
             automation_id: BotAutomationId::new("bauto_1"),
             automation_name: "Rule".into(),
+            grant_revision: "test".into(),
             target: BotExecutionTarget::Project {
                 path: "/fixture".into(),
             },
@@ -2348,6 +2462,104 @@ mod tests {
             prompt_text: "[automation-run] do it".into(),
             marker: format!("[automation-run:{id}]"),
         }
+    }
+
+    #[test]
+    fn delete_removes_only_its_own_frozen_worker_usage() {
+        use leveler_client_protocol::bot::BotConfig;
+        let (_home, store) = new_store();
+        let setup = |name: &str| {
+            let (bot, _) = store
+                .create_with_receipt(
+                    name,
+                    "",
+                    BotConfig {
+                        default_workspace: None,
+                        model: None,
+                        permission_mode: leveler_client_protocol::PermissionProfile::Assisted,
+                    },
+                    None,
+                    "user:local",
+                    None,
+                )
+                .unwrap();
+            let mut scheduled = run(name, name, BotAutomationRunState::Queued);
+            scheduled.bot_id = bot.id.clone();
+            store.enqueue_automation_run(&scheduled, None, 2).unwrap();
+            let worker = BotWorkerId::new(format!("worker_{name}"));
+            store
+                .record_automation_worker_usage_snapshot(
+                    &worker,
+                    scheduled.id.as_str(),
+                    &BotAutomationUsage {
+                        requests: 3,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            (bot.id, worker)
+        };
+        let (deleted, worker) = setup("deleted");
+        let (_, retained) = setup("retained");
+        store.begin_delete(&deleted, "user:local").unwrap();
+        let usage = |worker| store.automation_worker_usage_snapshot(worker).unwrap();
+        assert_eq!(usage(&worker).unwrap().requests, 3);
+        store.delete_row(&deleted, "user:local").unwrap();
+        let after_delete = usage(&worker);
+        // A concurrent Host may already have read the old Worker and
+        // fetched its usage, but not yet written the attribution snapshot.
+        store
+            .record_automation_worker_usage_snapshot(
+                &worker,
+                "deleted",
+                &BotAutomationUsage::default(),
+            )
+            .unwrap();
+        assert_eq!((after_delete, usage(&worker)), (None, None));
+        assert_eq!(usage(&retained).unwrap().requests, 3);
+    }
+
+    #[test]
+    fn run_session_authority_never_follows_a_collision_in_a_peer_store() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = BotStore::open(home.path(), "A".into(), Some("/fixture".into())).unwrap();
+        let peer = BotStore::open(home.path(), "B".into(), Some("/peer".into())).unwrap();
+        let queued = run("brun_local", "manual:local", BotAutomationRunState::Queued);
+        owner.enqueue_automation_run(&queued, None, 2).unwrap();
+        let sid = SessionId::generate();
+        // An older v3 binding has a fixed target, but no explicit source yet.
+        assert!(owner.attach_run_session(&queued.id, &sid, None).unwrap());
+        for source in [None, Some("A")] {
+            assert!(owner.attach_run_session(&queued.id, &sid, source).unwrap());
+            let current = owner.automation_for_session(&sid).unwrap().unwrap();
+            assert_eq!(current.id, queued.id);
+            assert!(owner.owns_run_session(&current));
+            assert!(!peer.owns_run_session(&current));
+            assert!(peer.automation_for_session(&sid).unwrap().is_none());
+            assert!(
+                peer.run_sessions_for_bot(&queued.bot_id)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                owner.run_sessions_for_bot(&queued.bot_id).unwrap(),
+                std::slice::from_ref(&sid)
+            );
+        }
+        assert!(
+            !peer
+                .attach_run_session(&queued.id, &sid, Some("B"))
+                .unwrap()
+        );
+        assert_eq!(
+            owner
+                .automation_for_session(&sid)
+                .unwrap()
+                .unwrap()
+                .session_source
+                .as_deref(),
+            Some("A")
+        );
     }
 
     #[test]
@@ -2391,6 +2603,7 @@ mod tests {
                 .settle_automation_run(
                     &queued.id,
                     &[BotAutomationRunState::Queued],
+                    None,
                     BotAutomationRunState::Cancelled,
                     Some("cancelled"),
                     Some("cancelled"),
@@ -2586,5 +2799,203 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(attempts, i64::from(BOT_EVENT_MAX_DELIVERY_ATTEMPTS));
         assert!(error.unwrap().contains("provider busy"));
+    }
+
+    #[test]
+    fn worker_wake_fences_peer_claims_stale_turns_and_cancellation() {
+        use leveler_client_protocol::bot::BotConfig;
+        let (tmp, first) = new_store();
+        let second = BotStore::open(tmp.path(), "test".into(), None).unwrap();
+        let (bot, _) = first
+            .create_with_receipt(
+                "Runner",
+                "",
+                BotConfig {
+                    default_workspace: None,
+                    model: None,
+                    permission_mode: leveler_client_protocol::PermissionProfile::Assisted,
+                },
+                None,
+                "user:local",
+                None,
+            )
+            .unwrap();
+        let mut waiting = run("brun_wake", "manual:wake", BotAutomationRunState::Queued);
+        waiting.bot_id = bot.id;
+        let task = NewRunTask {
+            id: BotTaskId::new("task"),
+            title: "review".into(),
+            description: "review".into(),
+            workspace: Some("/fixture".into()),
+            workspace_kind: BotWorkspaceKind::Project,
+        };
+        first
+            .enqueue_automation_run(&waiting, Some(&task), 1)
+            .unwrap();
+        first
+            .mark_run_running(&waiting.id, 1, &now_rfc3339())
+            .unwrap();
+        let wait = |ordinal| {
+            first
+                .set_run_state(
+                    &waiting.id,
+                    &[BotAutomationRunState::Running],
+                    Some(ordinal),
+                    BotAutomationRunState::WaitingWorkers,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap()
+        };
+        let original = wait(1).unwrap();
+        let batch = [("settled", 1, 1)];
+        let peer = second.inner.conn.lock().unwrap();
+        peer.execute(
+            "INSERT INTO bot_workers(id,bot_id,task_id,title,brief,session_request_id,
+                workspace_kind,workspace_path,workspace_state,permission_mode,
+                config_snapshot_json,state,version,attempt,created_by,created_at,updated_at)
+             VALUES ('settled',?1,'task','report','','req','project','/fixture','ready',
+                'assisted','{}','completed',1,1,'user','','')",
+            params![waiting.bot_id.as_str()],
+        )
+        .unwrap();
+        drop(peer);
+        let a = leveler_core::BootId::generate();
+        let b = leveler_core::BootId::generate();
+        let barrier = std::sync::Barrier::new(2);
+        let enter = |store: &BotStore, boot: &leveler_core::BootId| {
+            barrier.wait();
+            store
+                .claim_worker_wake(&original, boot, 1, bot.config_version, &batch)
+                .unwrap()
+        };
+        std::thread::scope(|scope| {
+            let left = scope.spawn(|| enter(&first, &a));
+            let right = scope.spawn(|| enter(&second, &b));
+            assert_ne!(left.join().unwrap(), right.join().unwrap());
+        });
+        let claimed = first.automation_run(&waiting.id).unwrap().unwrap();
+        assert!(!second.mark_run_woken(&original, 2).unwrap());
+        assert!(first.mark_run_woken(&claimed, 2).unwrap());
+        assert!(wait(1).is_none());
+        assert!(
+            !second
+                .mark_run_waiting(&original, BotAutomationRunState::WaitingApproval)
+                .unwrap()
+        );
+        let retry = wait(2).unwrap();
+        assert!(!second.mark_run_woken(&claimed, 2).unwrap());
+        assert!(
+            second
+                .settle_automation_run(
+                    &waiting.id,
+                    &[BotAutomationRunState::WaitingWorkers],
+                    Some(1),
+                    BotAutomationRunState::Failed,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            first
+                .claim_worker_wake(&retry, &a, 1, bot.config_version, &batch)
+                .unwrap()
+        );
+        let intent = first.automation_run(&waiting.id).unwrap().unwrap();
+        // While the Host is authorizing the wake, another Host can take
+        // over a settled Worker without changing the parent Task version.
+        let peer = second.inner.conn.lock().unwrap();
+        peer.execute(
+            "INSERT INTO bot_automations(id,bot_id,name,description,trigger_kind,trigger_json,
+                prompt,task_title,max_duration_secs,max_model_requests,max_model_tokens,
+                definition_hash,created_by,created_at,updated_at)
+             VALUES ('bauto_1',?1,'Rule','','manual','{}','','',1,1,1,'test','user','','')",
+            params![waiting.bot_id.as_str()],
+        )
+        .unwrap();
+        let still_eligible = || {
+            first
+                .claim_worker_wake(&intent, &a, 1, bot.config_version, &batch)
+                .unwrap()
+        };
+        assert!(still_eligible());
+        peer.execute("UPDATE bot_workers SET takeover_by='user', version=2", [])
+            .unwrap();
+        assert!(
+            !still_eligible(),
+            "taken-over Worker admitted stale feedback"
+        );
+        peer.execute(
+            "UPDATE bot_workers SET takeover_by=NULL, version=1, dismissed=1",
+            [],
+        )
+        .unwrap();
+        assert!(!still_eligible());
+        peer.execute("UPDATE bot_workers SET dismissed=0, attempt=2", [])
+            .unwrap();
+        assert!(!still_eligible());
+        peer.execute("UPDATE bot_workers SET version=2, attempt=1", [])
+            .unwrap();
+        assert!(!still_eligible());
+        peer.execute("UPDATE bot_workers SET version=1, attempt=1", [])
+            .unwrap();
+        peer.execute(
+            "INSERT INTO bot_automation_worker_usage(worker_id,run_id,frozen_at)
+             VALUES ('settled','brun_wake','')",
+            [],
+        )
+        .unwrap();
+        assert!(!still_eligible());
+        peer.execute("DELETE FROM bot_automation_worker_usage", [])
+            .unwrap();
+        assert!(still_eligible());
+        peer.execute("DELETE FROM bot_automations", []).unwrap();
+        drop(peer);
+        // The original rule disappeared before the second, admission CAS.
+        let admitted = first
+            .claim_worker_wake(&intent, &a, 1, bot.config_version, &batch)
+            .unwrap();
+        second
+            .request_run_cancel(&waiting.id, "stop", "user")
+            .unwrap();
+        assert!(
+            !first
+                .claim_worker_wake(&intent, &b, 1, bot.config_version, &batch)
+                .unwrap()
+        );
+        // A stale observer must not report an incomplete task after a
+        // concurrent reviewer has already marked it done.
+        second
+            .inner
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE bot_tasks SET state='done' WHERE id=?1",
+                params![task.id.as_str()],
+            )
+            .unwrap();
+        let stale = first
+            .settle_automation_run(
+                &waiting.id,
+                &[BotAutomationRunState::WaitingWorkers],
+                Some(2),
+                BotAutomationRunState::Failed,
+                Some("task_incomplete"),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!((admitted, stale.is_some()), (false, false));
     }
 }

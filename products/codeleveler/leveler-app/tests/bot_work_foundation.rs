@@ -455,6 +455,24 @@ async fn task_lifecycle_cas_idempotency_and_completion_guards() {
         other => panic!("expected Tasks, got {other:?}"),
     };
     assert_eq!(tasks.len(), 1);
+    for (query, expected) in [("FINAL report", 1), ("ship", 1), ("%", 0)] {
+        let result = ask_bots(
+            &h.client,
+            BotRequest::TaskSearch {
+                query: query.into(),
+            },
+        )
+        .await;
+        let BotResponse::TaskSearch { tasks } = result else {
+            panic!("expected search results, got {result:?}");
+        };
+        assert_eq!(tasks.len(), expected);
+        if let Some(hit) = tasks.first() {
+            assert_eq!(hit.id, first.id);
+            assert_eq!(hit.workspace, first.workspace);
+            assert_eq!(hit.bot_id, first.bot_id);
+        }
+    }
 
     let updated = expect_task(
         ask_bots(
@@ -1625,6 +1643,59 @@ async fn worker_continue_reuses_the_session_and_is_idempotent() {
     assert_eq!(worker_server.request_count(), 3);
 
     let continue_id = CommandId::generate();
+    let resume = |id, text: &str| BotRequest::WorkerContinue {
+        bot_ref: bot_id.clone(),
+        worker_id: worker.id.clone(),
+        request_id: Some(id),
+        content: text.into(),
+    };
+    let next = "Now write two.txt and declare complete.";
+    // Force a failure between attempt creation and the Worker transition.
+    // The two writes must be atomic even under a rejected transition.
+    let db = rusqlite::Connection::open(h._home.path().join("bots/bots.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_worker_resume BEFORE UPDATE OF attempt ON bot_workers
+         WHEN OLD.attempt = 1 AND NEW.attempt = 2 BEGIN
+             SELECT RAISE(ABORT, 'fixture transition rejected');
+         END;",
+    )
+    .unwrap();
+    expect_error(ask_bots(&h.client, resume(continue_id.clone(), next)).await);
+    db.execute_batch("DROP TRIGGER reject_worker_resume;")
+        .unwrap();
+    let orphan_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM bot_worker_attempts WHERE worker_id=?1 AND attempt=2",
+            [worker.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_count, 0, "failed transition left a prepared attempt");
+    assert_eq!(worker_server.request_count(), 3);
+
+    // Earlier builds could persist this row without advancing the parent.
+    // Only its original command may resume the exact instruction.
+    let attempt_id = format!("{}-a2", worker.id);
+    db.execute(
+        "INSERT INTO bot_worker_attempts(attempt_id,worker_id,attempt,request_id,state,
+             baseline_message_count,instruction,command_request_id)
+         VALUES(?1,?2,2,?3,'prepared',0,?4,?5)",
+        rusqlite::params![
+            attempt_id,
+            worker.id.as_str(),
+            format!("bot-worker-submit-{attempt_id}"),
+            next,
+            continue_id.as_str()
+        ],
+    )
+    .unwrap();
+    for instruction in [next, "Different instruction."] {
+        let (code, _) =
+            expect_error(ask_bots(&h.client, resume(CommandId::generate(), instruction)).await);
+        assert_eq!(code, "conflict");
+        assert_eq!(worker_server.request_count(), 3);
+    }
+    drop(db);
     let response = expect_worker(
         ask_bots(
             &h.client,
@@ -1662,6 +1733,29 @@ async fn worker_continue_reuses_the_session_and_is_idempotent() {
         .await,
     );
     assert_eq!(replay.attempt, 2);
+    assert_eq!(worker_server.request_count(), 6);
+    // A receipt alone is not proof that this command has no Worker
+    // attempt. Exercise a Fresh claim after an attempt is already durable.
+    let db = rusqlite::Connection::open(h._home.path().join("bots/bots.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "DELETE FROM bot_commands WHERE request_id=?1",
+            [continue_id.as_str()],
+        )
+        .unwrap(),
+        1
+    );
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            resume(continue_id.clone(), "Changed after receipt loss."),
+        )
+        .await,
+    );
+    assert_eq!(code, "conflict");
+    assert_eq!(worker_server.request_count(), 6);
+    let replay = expect_worker(ask_bots(&h.client, resume(continue_id.clone(), next)).await);
+    assert_eq!(replay.attempt, 2, "the attempt already owns this command");
     assert_eq!(worker_server.request_count(), 6);
     // Same request identity + different content conflicts.
     let (code, message) = expect_error(
@@ -1783,6 +1877,75 @@ async fn read_only_worker_cannot_write_or_create_workers_and_fake_done_is_blocke
     let still = task_get(&h, &bot_id, &task.id).await;
     assert_eq!(still.state, BotTaskState::Waiting);
     assert!(still.completed_at.is_none());
+}
+
+#[tokio::test]
+async fn group_conversation_read_keeps_the_selected_timeline_and_does_not_create_members() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    let a = create_bot(&h, "A").await.id;
+    let b = create_bot(&h, "B").await.id;
+    let BotResponse::Group { group } = ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Separate conversations".into(),
+            members: vec![a.clone(), b.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("create failed")
+    };
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        let BotResponse::Group { group: opened } = ask_bots(
+            &h.client,
+            BotRequest::GroupOpen {
+                group_id: group.id.clone(),
+                member: a.clone(),
+                conversation_id: None,
+                placement: None,
+                new_conversation: true,
+            },
+        )
+        .await
+        else {
+            panic!("open failed")
+        };
+        expected.push((
+            opened.conversations[0].id.clone(),
+            opened.sessions[&a].clone(),
+        ));
+    }
+    assert_ne!(expected[0], expected[1]);
+    for (id, session) in expected {
+        let BotResponse::Group { group: read } = ask_bots(
+            &h.client,
+            BotRequest::GroupConversationGet {
+                group_id: group.id.clone(),
+                conversation_id: id.clone(),
+            },
+        )
+        .await
+        else {
+            panic!("read failed")
+        };
+        assert_eq!(read.conversations[0].id, id);
+        assert_eq!(read.sessions[&a], session);
+        assert!(!read.sessions.contains_key(&b));
+        assert_eq!(read.conversations.len(), 2);
+    }
+    expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::GroupConversationGet {
+                group_id: group.id,
+                conversation_id: "missing".into(),
+            },
+        )
+        .await,
+    );
 }
 
 #[tokio::test]
@@ -4376,6 +4539,20 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
             })
         })
     };
+    for tool in [
+        "task_manage",
+        "task_inspect",
+        "worker_create",
+        "worker_inspect",
+        "worker_control",
+        "worker_deliver",
+    ] {
+        let schema = schema_of(tool);
+        assert!(
+            schema.get("title").is_none(),
+            "Rust type names should not be projected for {tool}"
+        );
+    }
     let manage = schema_of("task_manage");
     assert!(requires(&manage, "complete", "task_id"), "{manage}");
     assert!(
@@ -4565,6 +4742,10 @@ async fn task_list_and_worker_result_tools_do_not_repeat_full_payloads() {
     };
     let list = tool_output(2);
     let result = tool_output(3);
+    assert!(
+        !list.contains('\n') && !result.contains('\n'),
+        "avoid JSON indentation on the model path"
+    );
     assert!(
         raw_list.len() > 3000,
         "fixture must exercise a large full view: {}",

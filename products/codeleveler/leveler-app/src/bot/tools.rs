@@ -78,7 +78,7 @@ pub(crate) fn register_bot_work_tools(
 }
 
 fn render<T: serde::Serialize>(tool: &str, value: &T) -> Result<ToolOutput, ToolError> {
-    serde_json::to_string_pretty(value)
+    serde_json::to_string(value)
         .map(ToolOutput::ok)
         .map_err(|error| ToolError::InvalidArguments {
             tool: tool.to_owned(),
@@ -127,7 +127,12 @@ macro_rules! impl_work_tool {
                     false
                 }
                 fn input_schema(&self) -> serde_json::Value {
-                    WorkTool::input_schema(self)
+                    let mut schema = WorkTool::input_schema(self);
+                    // Schemars' Rust type name is not part of the wire contract.
+                    if let Some(object) = schema.as_object_mut() {
+                        object.remove("title");
+                    }
+                    schema
                 }
                 fn risk(&self) -> RiskLevel {
                     WorkTool::risk(self)
@@ -261,6 +266,7 @@ fn action_conditions(
     schema: &mut serde_json::Value,
     cases: &[(&str, &[&str], &[&str], &[&[&str]])],
 ) {
+    // All four input structs already require action at the root.
     let clauses = cases
         .iter()
         .map(|(action, required, forbidden, any_of)| {
@@ -284,8 +290,7 @@ fn action_conditions(
             }
             serde_json::json!({
                 "if": {
-                    "properties": {"action": {"const": action}},
-                    "required": ["action"]
+                    "properties": {"action": {"const": action}}
                 },
                 "then": serde_json::Value::Object(then)
             })
@@ -392,12 +397,9 @@ impl WorkTool for TaskInspectTool {
     }
 
     fn description(&self) -> &str {
-        "Read this Bot's persistent business tasks. `list` returns compact task summaries with \
-         linked Worker states (no briefs or results; use `get` for details; include_closed \
-         defaults true). `get` returns one task by id with description, acceptance \
-         requirements, Workers/results, pending interactions and host-derived \
-         `completion_blockers` explaining what still prevents completion and which evidence or \
-         acceptance change is legal. Read-only; use `task_manage` to change a task."
+        "List compact tasks and Worker states, or get a task by ID for version, acceptance, \
+         Worker results, pending interactions and host completion_blockers with legal remedies. \
+         Read-only."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -633,11 +635,8 @@ struct TaskManageInput {
     /// `create`: task description; `update`: replacement description.
     #[serde(default)]
     description: Option<String>,
-    /// `create`/`update`: structured acceptance requirements. Each item is
-    /// `{"description":"...","check":{"kind":"...", ...}}` — put `kind` and its
-    /// fields inside `check`, never on the item itself. Kinds:
-    /// `workspace_file` {path, min_bytes}, `deliverable_file` {path, min_bytes},
-    /// `worker_completed`, `verification_passed` {command}, `manual`.
+    /// Create/update items as {"description":"...","check":{"kind":"...", ...}}.
+    /// Keep kind and its fields inside check. Manual checks require a human.
     #[serde(default)]
     acceptance: Option<Vec<AcceptanceInput>>,
     /// `set_state`: target non-terminal state.
@@ -759,15 +758,12 @@ impl WorkTool for TaskManageTool {
     }
 
     fn description(&self) -> &str {
-        "Create and drive this Bot's persistent business tasks: create, update, start, \
-         set_state, complete, cancel, reopen. `complete` needs task_id + expected_version + \
-         host-verified evidence: a completed Worker's settled `file`, a bound main-workspace \
-         `workspace_file`, or a passing `deliverable_file`/`verification_passed` acceptance. A \
-         Worker terminal or model summary alone is never proof; failed, cancelled, interrupted, \
-         unknown or active Workers block completion until resolved or dismissed. For isolated \
-         Workers use `worker_deliver` for declared main-workspace copies or Worker-scoped \
-         `deliverable_file`/`worker_completed`/`verification_passed` checks. Read task_inspect \
-         for version, completion_blockers, Worker states and explicit group budget usage."
+        "Manage persistent tasks. For changes, use task_inspect for version and blockers. \
+         Completion needs host-verified evidence (settled Worker file, bound workspace_file or \
+         passing acceptance), never just a Worker terminal or summary. Resolve or dismiss \
+         unsuccessful Workers and wait for active ones. Use worker_deliver for declared main \
+         copies or Worker-scoped deliverable_file, worker_completed and verification_passed \
+         checks."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1090,13 +1086,9 @@ impl WorkTool for WorkerCreateTool {
     }
 
     fn description(&self) -> &str {
-        "Start one independent persistent Worker for a task; it inherits a narrowed snapshot, \
-         works in an isolated workspace and continues after your turn. A delegated group \
-         member uses its own authorized tools bounded by the stricter permission mode of owner \
-         and member; the task main workspace keeps its prior files unless declared files are \
-         delivered with `worker_deliver`. Set `required_tools` for needed tools (omit for \
-         reasoning-only work): the Host rejects an impossible Worker before launch. Use \
-         worker_inspect to follow it; do not poll, the Host wakes you on settlement."
+        "Start an isolated persistent Worker for a task. It continues after this turn. Set \
+         required_tools to preflight capabilities. Changes stay isolated until worker_deliver. \
+         The Host wakes you on settlement. Do not poll."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1105,7 +1097,7 @@ impl WorkTool for WorkerCreateTool {
             if let Some(route) = &self.group_route {
                 properties.insert("group_member_id".into(), serde_json::json!({
                     "type":"string", "enum":route.targets,
-                    "description":"Eligible group member ID for a specialist Worker. Omit model. Uses the member's own authorized tools and skills bounded by the stricter permission mode of the owner and member; required_tools are prechecked before launch. Omit this ID for an ordinary Worker."
+                    "description":"Delegate to this eligible member under the stricter owner/member permissions. Omit model. Omit this ID for an ordinary Worker."
                 }));
             } else {
                 properties.remove("group_member_id");
@@ -1257,12 +1249,9 @@ impl WorkTool for WorkerInspectTool {
     }
 
     fn description(&self) -> &str {
-        "Read this Bot's persistent Workers: `list` (optionally filtered by task), `get` one \
-         Worker (state, workspace, session, brief, result), `result` for its latest result record \
-         only, or `wait` (bounded up to 60000 ms) until any listed Worker settles. Waiting never \
-         starts a model request and returns the full current state, including each settled \
-         Worker's result record and verification report (do not call get/result again for facts \
-         wait already returned); on timeout it returns current state. Read-only."
+        "List Workers by task, get one with session and brief, fetch result only, or wait until \
+         any settles. Wait makes no model request and returns current states even on timeout. \
+         Use the included results and verification reports without re-fetching."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1460,10 +1449,9 @@ impl WorkTool for WorkerControlTool {
     }
 
     fn description(&self) -> &str {
-        "Control a Worker: `continue` starts a new attempt in the same Worker session with the \
-         given instruction; `cancel` requests Runtime cancellation of the active turn; `dismiss` \
-         excludes a settled Worker from this task's completion requirements with a recorded \
-         reason. A Worker taken over by the user cannot be continued or cancelled by the Bot."
+        "Continue in the same session with a new attempt, request cancellation, or dismiss a \
+         settled Worker from completion requirements with a reason. Only the user controls a \
+         taken-over Worker."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1578,11 +1566,10 @@ impl WorkTool for WorkerDeliverTool {
     }
 
     fn description(&self) -> &str {
-        "Copy declared, settlement-verified deliverables from a completed isolated Worker into \
-         the task main workspace. Only paths declared in task acceptance are accepted; files \
-         must match the Worker settlement digest, and symlinks, path escapes and files above \
-         16 MiB are refused. Existing targets with different content require overwrite=true \
-         (subject to the approval policy). Never auto-merges, commits or pushes."
+        "Copy acceptance-declared files from a completed Worker into the task workspace. \
+         Settlement digests must match. No symlinks, escapes or files over 16 MiB. Replacing \
+         different content requires overwrite=true and follows approval policy. Never \
+         auto-merges, commits or pushes."
     }
 
     fn input_schema(&self) -> serde_json::Value {

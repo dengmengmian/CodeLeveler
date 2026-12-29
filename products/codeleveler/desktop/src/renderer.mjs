@@ -234,6 +234,10 @@ async function switchBotProject(path) {
   // Desktop with only a sidebar project (no session yet) has no ready Runtime
   // to switch away from, and opening a Bot must still connect its placement.
   const target = path || null;
+  // Reconnecting the same live Host detaches its current session and
+  // attachment scope. Only reuse it when both the source and target agree.
+  if (current && currentSource && currentSource === botNav.source()
+      && (current.session.repository || null) === target) return currentSource;
   let folder = null;
   if (target) {
     folder = chosenWorkspaces.get(workspaceKey(target)) || (selection?.path === target && selection);
@@ -280,14 +284,15 @@ async function openBotTasks(route) {
   }
   if (!routed && owner.lifecycle !== 'active') {
     // Inspection must not create a new chat or change a paused Bot's state.
-    const candidates = owner.sessions.filter(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id));
+    const candidates = owner.sessions.filter(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id, s.source_id));
     const matching = candidates.find(s => route.workspace !== undefined
       ? (s.source_id === route.source && (s.workspace ?? null) === (route.workspace ?? null)) : true);
-    const existing = groupId ? botNav.entries().find(g => g.id === groupId)?.sessions[owner.id]
-      : (matching || candidates[0])?.session_id;
-    if (existing && existing !== current?.session.id) {
+    const existingSession = groupId ? owner.sessions.find(s =>
+      s.session_id === botNav.entries().find(g => g.id === groupId)?.sessions[owner.id] && (!route.source || s.source_id === route.source))
+      : matching;
+    const existing = existingSession?.session_id;
+    if (existing && (existing !== current?.session.id || currentSource !== existingSession.source_id)) {
       const previous = current;
-      const existingSession = owner.sessions?.find(s => s.session_id === existing);
       if (!await openBotSession(existing, existingSession?.workspace ?? null, {
         label: owner.name, shortcut: true,
         source: existingSession?.source_id,
@@ -307,9 +312,20 @@ async function openBotTasks(route) {
 }
 const botNav = botSidebar({
   syncTasks: scope => botTasks.sync(scope),
-  headerChanged: renderHeader, switchProject: switchBotProject, appendDraft: appendBotDraft, workspace: botWorkspace,
+  headerChanged() {
+    renderHeader();
+    // Group membership may arrive after the chat snapshot. Its execution
+    // scope picker must follow that binding into the shared composer.
+    if (current) renderComposerMeta();
+  },
+  switchProject: switchBotProject, appendDraft: appendBotDraft, workspace: botWorkspace,
   api, locale: () => botLanguage || browserSettingsState?.data?.language || 'zh',
   session: () => current?.session.id, openSession: openBotSession,
+  sessionScope: () => ({
+    project: current?.session.repository,
+    managed: !!current?.session.execution_workspace || currentExecutionKind === 'managed',
+  }),
+  openingSession: () => !!openingTask,
   busy: () => !!openingTask || composerSubmitting || uploadPending(),
   manage(route) {
     if (route.view === 'tasks') return openBotTasks(route);
@@ -1980,9 +1996,10 @@ function openSidebarSearch() {
     sidebarQuery = input.value;
     renderSidebar();
     clearTimeout(contentSearchTimer);
-    contentSearchTimer = setTimeout(() => runContentSearch(sidebarQuery), 250);
+    contentSearchTimer = setTimeout(() => runContentSearch(sidebarQuery), 60);
   });
   const close = () => {
+    clearTimeout(contentSearchTimer);
     sidebarQuery = '';
     botNav.searchTasks('');
     contentSearchSeq += 1;
@@ -7080,7 +7097,7 @@ function openBotProjectMenu(anchor) {
   if (!current) return;
   const active = botNav.active();
   const owner = (active && botNav.bots().find(b => b.id === active.member))
-    || botNav.bots().find(b => b.sessions?.some(s => s.session_id === current.session.id));
+    || botNav.sessionOwner(current.session.id);
   if (!owner) return;
   const group = active?.group || null;
   const entry = group || owner;
@@ -8141,6 +8158,7 @@ async function openTask(task, { restoring = false } = {}) {
   const priorSession = current;
   pendingReturnScroll = null;
   openingTask = task;
+  botNav.syncNavigation();
   activeView = 'chat';
   renderHeader();
   renderContextMeter();
@@ -8187,6 +8205,7 @@ async function openTask(task, { restoring = false } = {}) {
     $('message').value = sessionDraft(openedKey, current.session.id) ?? '';
     queueDraftScan(openedKey, $('message').value);
     openingTask = null;
+    botNav.syncNavigation();
     $('conversation').replaceChildren();
     loadRightbar(current.session.id);
     render();
@@ -8199,6 +8218,7 @@ async function openTask(task, { restoring = false } = {}) {
   } finally {
     if (version === opening && openingTask) {
       openingTask = null;
+      botNav.syncNavigation();
       renderHeader();
       renderContextMeter();
       renderConversation();

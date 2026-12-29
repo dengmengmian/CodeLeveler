@@ -26,11 +26,14 @@ export const verificationLabels = {
   unverified: ['未验证', 'Unverified', 'warn'],
 };
 
-export function chatTasks(tasks, sessionId, group) {
+export function chatTasks(tasks, sessionId, group, source, workerId) {
   if (!sessionId || (group && !Object.values(group.sessions).includes(sessionId))) return [];
-  const matches = tasks.filter(task => group
-    ? task.execution_session_id && group.sessions[task.bot_id] === task.execution_session_id
-    : task.execution_session_id === sessionId || task.workers?.some(w => w.session_id === sessionId));
+  const matches = tasks.filter(task => {
+    if (!group && task.workers?.some(w => w.session_id === sessionId && (!source || (workerId && workerId === w.id)))) return true;
+    if (source && task.execution_session_source && source !== task.execution_session_source) return false;
+    return group ? task.execution_session_id && group.sessions[task.bot_id] === task.execution_session_id
+      : task.execution_session_id === sessionId;
+  });
   return [...new Map(matches.map(t => [t.id, t])).values()];
 }
 
@@ -93,20 +96,21 @@ export function createBotTasks(ctx) {
   }
   function groupTasks(group) {
     const owners = group.members.filter(id => group.sessions[id] && getBot(id));
-    return Promise.all(owners.map(list)).then(results => chatTasks(results.flat(), ctx.session(), group));
+    return Promise.all(owners.map(list)).then(results => chatTasks(results.flat(), ctx.session(), group, scope.sourceId));
   }
   async function updateCards() {
     const token = ++cardRevision;
     const session = ctx.session();
     const valid = () => token === cardRevision && ctx.session() === session;
     const group = activeGroup();
-    const bot = session && scope.bots?.find(b => b.sessions?.some(s => s.session_id === session));
+    const bound = s => s.session_id === session && s.source_id === scope.sourceId;
+    const bot = session && scope.bots?.find(b => b.sessions?.some(bound));
     if (!session || session !== scope.sessionId || (!group && !bot)) {
       cards.replaceChildren();
       return;
     }
     try {
-      const tasks = group ? await groupTasks(group) : chatTasks(await list(bot.id), session);
+      const tasks = group ? await groupTasks(group) : chatTasks(await list(bot.id), session, null, scope.sourceId, bot.sessions.find(bound)?.worker_id);
       if (!valid()) return;
       const existing = new Map([...cards.children].map(node => [node.dataset.id, node]));
       const rows = tasks.slice(0, 4).reverse().map(task => {
@@ -134,16 +138,16 @@ export function createBotTasks(ctx) {
     }
   }
   function sync(next) {
-    if (next.sessionId !== scope.sessionId || next.group?.id !== scope.group?.id) cards.replaceChildren();
+    if (next.sessionId !== scope.sessionId || next.sourceId !== scope.sourceId || next.group?.id !== scope.group?.id) cards.replaceChildren();
     scope = next;
     lists = new Map();
     void updateCards();
     if (panel?.visible()) void panel.load();
   }
-  function open({ selectedBot, taskId, workerId, groupId, handoff, recipient }) {
+  function open({ selectedBot, taskId, workerId, groupId, handoff, recipient, source }) {
     ctx.openTab('bot-tasks', {
       title: ui('任务', 'Tasks'),
-      taskRoute: { selectedBot, taskId, workerId, groupId, recipient: handoff?.recipient || recipient },
+      taskRoute: { selectedBot, taskId, workerId, groupId, source, recipient: handoff?.recipient || recipient },
     });
   }
   function view(tab) {
@@ -512,11 +516,13 @@ export function createBotTasks(ctx) {
         return;
       }
       const diff = options.diff === '1';
-      const sessionView = bot.sessions?.find(s => s.session_id === id);
+      const targetSource = task.execution_session_source || route.source || scope.sourceId;
+      const sessionView = bot.sessions?.find(s => s.session_id === id &&
+        (worker?.session_id === id ? s.worker_id === worker.id : s.source_id === targetSource));
       const workspace = sessionView ? (sessionView.workspace ?? null) : (task.workspace ?? null);
       const kind = sessionView?.workspace_kind || (task.workspace_kind === 'projectless' ? 'projectless' : 'project');
-      const source = sessionView?.source_id || route.source;
-      const view = { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace(), returnWorkspaceKind: kind, returnSource: source };
+      const source = sessionView?.source_id || targetSource;
+      const view = { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace(), returnWorkspaceKind: kind, returnSource: scope.sourceId };
       await ctx.openSession(id, workspace, {
         shortcut: true, valid: visible, view, label: worker?.title || task.title,
         kind, source, diff, preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
@@ -566,7 +572,7 @@ export function createBotTasks(ctx) {
         return navigate(response.task.id);
       }
       if (name === 'task-chat') {
-        const bound = bot.sessions.find(s => s.session_id === session && !s.worker_id && !s.archived);
+        const bound = bot.sessions.find(s => s.session_id === session && s.source_id === scope.sourceId && !s.worker_id && !s.archived);
         const chat = bound && !group() ? bound : await call({ type: 'open_chat', bot_ref, new_session: false, request_id });
         if (!visible()) return;
         await call({ type: 'task_start', ...root, session_id: chat.session_id });

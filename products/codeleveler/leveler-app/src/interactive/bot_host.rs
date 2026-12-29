@@ -146,7 +146,9 @@ impl InProcessRuntimeClient {
             BotRequest::List
                 | BotRequest::GroupList
                 | BotRequest::GroupGet { .. }
+                | BotRequest::GroupConversationGet { .. }
                 | BotRequest::Get { .. }
+                | BotRequest::TaskSearch { .. }
                 | BotRequest::TaskList { .. }
                 | BotRequest::TaskGet { .. }
                 | BotRequest::WorkerList { .. }
@@ -287,6 +289,32 @@ impl InProcessRuntimeClient {
                 self.bot_store()?.update_group(&mut group)?;
                 Ok(BotResponse::Group { group })
             }
+            BotRequest::GroupConversationGet {
+                group_id,
+                conversation_id,
+            } => {
+                if actor != "user:local" {
+                    return Err(BotError::invalid(
+                        "conversation lookup requires the local user",
+                    ));
+                }
+                let mut group = self
+                    .app
+                    .local_group_conversation(&group_id, &conversation_id)?;
+                let (workspace, kind) = self.app.host_execution_context();
+                if !group.conversations.first().is_some_and(|c| {
+                    c.id == conversation_id
+                        && c.source_id == self.app.host_source_id()
+                        && c.workspace == workspace
+                        && c.workspace_kind == kind
+                }) {
+                    return Err(BotError::blocked(
+                        "conversation is unavailable on this Host",
+                    ));
+                }
+                self.app.project_group(&mut group).await?;
+                Ok(BotResponse::Group { group })
+            }
             BotRequest::GroupGet { group_id } => {
                 let mut group = self.app.local_group(&group_id)?;
                 self.app.project_group(&mut group).await?;
@@ -380,6 +408,10 @@ impl InProcessRuntimeClient {
                         )?
                     }
                 };
+                super::bot_work_host::hit_worker_crash_barrier(
+                    "LEVELER_TEST_AFTER_GROUP_CONVERSATION_BARRIER",
+                    b"after_group_conversation\n",
+                );
                 let creation =
                     store.conversation_member_creation_or_reserve(&selected.id, &member)?;
                 let ready = match selected.member_sessions.get(&member) {
@@ -411,12 +443,29 @@ impl InProcessRuntimeClient {
                 self.app.project_group(&mut group).await?;
                 Ok(BotResponse::Group { group })
             }
+            BotRequest::TaskSearch { query } => {
+                if actor != "user:local" {
+                    return Err(BotError::invalid("task search requires the local user"));
+                }
+                Ok(BotResponse::TaskSearch {
+                    tasks: self.bot_store()?.search_tasks(&query)?,
+                })
+            }
             BotRequest::List => {
                 let store = self.bot_store()?;
                 let records = store.list()?;
                 let mut bots = Vec::with_capacity(records.len());
-                for record in &records {
-                    bots.push(self.bot_view(&store, record).await?);
+                if !records.is_empty() {
+                    let (mut history, errors) =
+                        crate::global_task_index::query_bot_history(self.app.layout.home(), None)
+                            .await;
+                    if !errors.is_empty() {
+                        tracing::warn!(stores = errors.len(), "incomplete Bot history directory");
+                    }
+                    for record in &records {
+                        let refs = history.remove(record.id.as_str()).unwrap_or_default();
+                        bots.push(self.bot_view_with_history(&store, record, refs).await?);
+                    }
                 }
                 if actor == "user:local" {
                     let workspace = self.app.bot_workspace_key();
@@ -459,6 +508,10 @@ impl InProcessRuntimeClient {
                 let record = resolve_bot(&store, &bot_ref)?;
                 let update = self.validate_update(&record, update)?;
                 let record = store.update(&record.id, expected_version, &update, "user:local")?;
+                super::bot_work_host::hit_worker_crash_barrier(
+                    "LEVELER_TEST_AFTER_BOT_CONFIG_UPDATE_BARRIER",
+                    b"after_bot_config_update\n",
+                );
                 Ok(BotResponse::Bot {
                     bot: Box::new(self.bot_view(&store, &record).await?),
                 })
@@ -494,6 +547,10 @@ impl InProcessRuntimeClient {
                     "user:local",
                     cancel_active,
                 )?;
+                super::bot_work_host::hit_worker_crash_barrier(
+                    "LEVELER_TEST_AFTER_BOT_PAUSE_BARRIER",
+                    b"after_bot_pause\n",
+                );
                 if cancel_active {
                     self.cancel_bot_workers_for_pause(&record)
                         .await
@@ -526,6 +583,10 @@ impl InProcessRuntimeClient {
                     .await?;
                 let record =
                     store.set_lifecycle(&record.id, BotLifecycle::Archived, "user:local")?;
+                super::bot_work_host::hit_worker_crash_barrier(
+                    "LEVELER_TEST_AFTER_BOT_ARCHIVE_BARRIER",
+                    b"after_bot_archive\n",
+                );
                 Ok(BotResponse::Bot {
                     bot: Box::new(self.bot_view(&store, &record).await?),
                 })
@@ -556,10 +617,15 @@ impl InProcessRuntimeClient {
                     .open_database()
                     .await
                     .map_err(|error| BotError::internal(error.to_string()))?;
+                store.begin_delete(&record.id, "user:local")?;
                 SessionRepository::new(&local_db)
                     .clear_identities_for(&identity)
                     .await
                     .map_err(|error| BotError::internal(error.to_string()))?;
+                super::bot_work_host::hit_worker_crash_barrier(
+                    "LEVELER_TEST_AFTER_BOT_LOCAL_IDENTITY_CLEAR_BARRIER",
+                    b"after_bot_local_identity_clear\n",
+                );
                 for path in paths {
                     if path == local_db_path {
                         continue;
@@ -1032,12 +1098,7 @@ impl InProcessRuntimeClient {
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
         let store = self.bot_store()?;
-        let mut background_sessions: HashSet<SessionId> = store
-            .workers_for_bot(bot_id, None, true)
-            .map_err(|error| BotError::internal(error.to_string()))?
-            .into_iter()
-            .filter_map(|worker| worker.session_id)
-            .collect();
+        let mut background_sessions: HashSet<SessionId> = store.local_worker_sessions(bot_id)?;
         background_sessions.extend(
             store
                 .run_sessions_for_bot(bot_id)
@@ -1126,6 +1187,10 @@ impl InProcessRuntimeClient {
             BotError::internal(format!("could not create Bot session: {error}"))
         })?;
         let session_id = bootstrap.session.id;
+        super::bot_work_host::hit_worker_crash_barrier(
+            "LEVELER_TEST_AFTER_BOT_SESSION_CREATE_BARRIER",
+            b"after_bot_session_create\n",
+        );
         if let Some((conversation_id, creation_id)) = group
             && let Err(error) = self.bot_store()?.bind_group_conversation_session(
                 conversation_id,
@@ -1473,6 +1538,24 @@ impl InProcessRuntimeClient {
         store: &BotStore,
         record: &BotRecord,
     ) -> Result<BotView, BotError> {
+        let (mut history, errors) = crate::global_task_index::query_bot_history(
+            self.app.layout.home(),
+            Some(record.id.as_str()),
+        )
+        .await;
+        if !errors.is_empty() {
+            tracing::warn!(bot = %record.id, stores = errors.len(), "incomplete Bot history directory");
+        }
+        let refs = history.remove(record.id.as_str()).unwrap_or_default();
+        self.bot_view_with_history(store, record, refs).await
+    }
+
+    async fn bot_view_with_history(
+        &self,
+        store: &BotStore,
+        record: &BotRecord,
+        refs: Vec<crate::global_task_index::BotSessionReference>,
+    ) -> Result<BotView, BotError> {
         let (soul, soul_error) = match store.read_soul(record) {
             Ok(soul) => (soul, None),
             Err(error) => {
@@ -1582,79 +1665,62 @@ impl InProcessRuntimeClient {
         // Merge read-only references from other Runtime stores so history and
         // attention are complete without starting those Hosts. Diagnostics of
         // another source can never claim actionable live state here.
-        match crate::global_task_index::query_bot_sessions(
-            self.app.layout.home(),
-            record.id.as_str(),
-        )
-        .await
-        {
-            Ok((refs, errors)) => {
-                if !errors.is_empty() {
-                    tracing::warn!(
-                        bot = %record.id,
-                        stores = errors.len(),
-                        "some Runtime stores could not be inspected for Bot session history"
-                    );
-                }
-                for reference in refs {
-                    if reference.source_id == local_source {
-                        continue;
-                    }
-                    let remote_pending_count = interactions
-                        .iter()
-                        .filter(|item| {
-                            item.session_id == reference.session_id
-                                && item.source_id == reference.source_id
-                                && item.state == BotInteractionState::Pending
-                        })
-                        .count() as u32;
-                    let worker = store
-                        .worker_for_session(&reference.session_id)
-                        .map_err(|error| BotError::internal(error.to_string()))?;
-                    let runtime_state = if remote_pending_count > 0 {
-                        BotRuntimeState::NeedsUser
-                    } else if reference.status == "running" {
-                        BotRuntimeState::Unknown
-                    } else {
-                        BotRuntimeState::Idle
-                    };
-                    if runtime_state == BotRuntimeState::NeedsUser
-                        && aggregate != BotRuntimeState::Running
-                    {
-                        aggregate = BotRuntimeState::NeedsUser;
-                    } else if runtime_state == BotRuntimeState::Unknown
-                        && aggregate == BotRuntimeState::Idle
-                    {
-                        aggregate = BotRuntimeState::Unknown;
-                    }
-                    let title = reference.title.or_else(|| {
-                        (reference.goal == "interactive session")
-                            .then(|| format!("{} chat", record.name))
-                    });
-                    session_views.push(BotSessionView {
-                        session_id: reference.session_id,
-                        workspace: reference.workspace,
-                        workspace_kind: reference.workspace_kind,
-                        source_id: reference.source_id,
-                        title,
-                        goal: reference.goal,
-                        status: reference.status,
-                        model: reference
-                            .model
-                            .as_deref()
-                            .and_then(leveler_model::ModelRef::parse),
-                        runtime_state,
-                        pending_count: remote_pending_count,
-                        updated_at: reference.updated_at,
-                        archived: reference.archived,
-                        worker_id: worker.as_ref().map(|item| item.id.clone()),
-                        worker_title: worker.as_ref().map(|item| item.title.clone()),
-                    });
-                }
+        for reference in refs {
+            if reference.source_id == local_source {
+                continue;
             }
-            Err(error) => {
-                tracing::warn!(%error, bot = %record.id, "could not inspect Bot session history stores");
+            let remote_pending_count = interactions
+                .iter()
+                .filter(|item| {
+                    item.session_id == reference.session_id
+                        && item.source_id == reference.source_id
+                        && item.state == BotInteractionState::Pending
+                })
+                .count() as u32;
+            let worker = store
+                .worker_for_session_at(
+                    &reference.session_id,
+                    &reference.source_id,
+                    reference.workspace.as_deref(),
+                )
+                .map_err(|error| BotError::internal(error.to_string()))?;
+            let runtime_state = if remote_pending_count > 0 {
+                BotRuntimeState::NeedsUser
+            } else if reference.status == "running" {
+                BotRuntimeState::Unknown
+            } else {
+                BotRuntimeState::Idle
+            };
+            if runtime_state == BotRuntimeState::NeedsUser && aggregate != BotRuntimeState::Running
+            {
+                aggregate = BotRuntimeState::NeedsUser;
+            } else if runtime_state == BotRuntimeState::Unknown
+                && aggregate == BotRuntimeState::Idle
+            {
+                aggregate = BotRuntimeState::Unknown;
             }
+            let title = reference.title.or_else(|| {
+                (reference.goal == "interactive session").then(|| format!("{} chat", record.name))
+            });
+            session_views.push(BotSessionView {
+                session_id: reference.session_id,
+                workspace: reference.workspace,
+                workspace_kind: reference.workspace_kind,
+                source_id: reference.source_id,
+                title,
+                goal: reference.goal,
+                status: reference.status,
+                model: reference
+                    .model
+                    .as_deref()
+                    .and_then(leveler_model::ModelRef::parse),
+                runtime_state,
+                pending_count: remote_pending_count,
+                updated_at: reference.updated_at,
+                archived: reference.archived,
+                worker_id: worker.as_ref().map(|item| item.id.clone()),
+                worker_title: worker.as_ref().map(|item| item.title.clone()),
+            });
         }
         session_views.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         if aggregate == BotRuntimeState::Idle && any_unknown {

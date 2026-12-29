@@ -387,6 +387,50 @@ impl MindSpaceRuntime {
         Ok(config)
     }
 
+    /// Read only the scope, without opening a service or binding a new workspace.
+    pub(crate) fn automation_policy(
+        &self,
+        project: Option<&Path>,
+    ) -> Result<serde_json::Value, String> {
+        let settings = self.settings();
+        if !settings.enabled {
+            return Ok(serde_json::Value::Null);
+        }
+        let config = self.resolved_config(&settings)?;
+        let state =
+            StateStore::open_existing(&config.state_db_path()).map_err(|e| e.to_string())?;
+        let key = format!(
+            "codeleveler:{}",
+            crate::memory::workspace::workspace_dir_name(project.unwrap_or(&self.workspace))
+        );
+        let bound = state
+            .find_space_by_workspace(&key)
+            .map_err(|e| e.to_string())?;
+        let id = bound
+            .map(|s| s.space_id)
+            .or(settings.space_id)
+            .ok_or("MindSpace has no execution binding")?;
+        let space = state
+            .get_space(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or("MindSpace binding unavailable")?;
+        let policy = space
+            .default_policy_id
+            .as_deref()
+            .map(|id| state.get_access_policy(id))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok(json!([
+            id,
+            space.principal_id,
+            space.vault_path,
+            config.state_path,
+            policy,
+            settings.auto_capture,
+            settings.auto_dream
+        ]))
+    }
+
     fn resolve_binding(&self) -> Result<Option<ResolvedBinding>, String> {
         self.resolve_binding_for_read(false)
     }
@@ -551,12 +595,25 @@ impl MindSpaceRuntime {
     /// File-tool policy for the active MindSpace Vault/state. Installed by
     /// prompt composition so read/write/edit tools cannot bypass Commit
     /// Authority on managed knowledge files.
-    pub(crate) fn access_resource(&self) -> Option<leveler_memory::MemoryAccessResource> {
-        let binding = self.resolve_binding().ok().flatten()?;
-        Some(access::MindSpaceVaultPolicy::resource(
-            binding.config.vault_path.clone(),
-            binding.config.state_path.clone(),
-            self.memory.root().to_path_buf(),
+    pub(crate) fn access_resource(
+        &self,
+    ) -> Option<(leveler_memory::MemoryAccessResource, Option<PathBuf>)> {
+        let settings = self.settings();
+        if !settings.enabled {
+            return None;
+        }
+        // Keep configured managed paths protected even when the Space is
+        // unavailable. Only an actual binding may extend a Bot's read roots.
+        let (config, id, root) = match self.resolve_binding() {
+            Ok(Some(binding)) => {
+                let root = dunce::canonicalize(&binding.config.vault_path).ok();
+                (binding.config, Some(binding.space_id), root)
+            }
+            _ => (self.resolved_config(&settings).ok()?, None, None),
+        };
+        Some((
+            access::MindSpaceVaultPolicy::resource(config, id, self.memory.root().to_path_buf()),
+            root,
         ))
     }
 
@@ -2239,13 +2296,6 @@ impl MindSpaceRuntime {
         .await
         .ok()?
         .ok()?
-    }
-
-    /// Canonical Vault root of the Space bound to this workspace when
-    /// MindSpace is enabled. Read-only horizon used by Bot read confinement.
-    pub(crate) fn bound_vault_root(&self) -> Option<PathBuf> {
-        let binding = self.resolve_binding().ok().flatten()?;
-        dunce::canonicalize(&binding.config.vault_path).ok()
     }
 
     /// Remember a note on behalf of a Bot principal through the ordinary

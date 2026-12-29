@@ -258,6 +258,7 @@ mod imp {
             BotResponse::Group { .. }
             | BotResponse::Groups { .. }
             | BotResponse::Task { .. }
+            | BotResponse::TaskSearch { .. }
             | BotResponse::Tasks { .. }
             | BotResponse::Worker { .. }
             | BotResponse::Workers { .. }

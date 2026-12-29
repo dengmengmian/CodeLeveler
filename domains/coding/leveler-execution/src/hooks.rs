@@ -35,7 +35,7 @@ pub struct HooksSection {
     pub lifecycle: Vec<HookCommand>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct HookCommand {
     /// argv[0], argv[1..]
     pub command: Vec<String>,
@@ -111,6 +111,12 @@ impl HookRunner {
     /// In-repo hooks files that were present but skipped for lack of trust.
     pub fn untrusted(&self) -> &[UntrustedConfig] {
         &self.untrusted
+    }
+
+    /// Effective pre, post and lifecycle commands, preserving execution order.
+    /// Untrusted files are excluded. Arguments may be sensitive: never log them.
+    pub fn effective_commands(&self) -> [&[HookCommand]; 3] {
+        [&self.pre, &self.post, &self.lifecycle]
     }
 
     /// Load global hooks unconditionally and in-repo hooks only when the user

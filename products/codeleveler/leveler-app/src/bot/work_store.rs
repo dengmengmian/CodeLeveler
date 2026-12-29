@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use leveler_client_protocol::PermissionProfile;
 use leveler_client_protocol::bot::{
-    BotConfig, BotId, BotWorkspaceKind, GroupBudgetDimension, GroupBudgetLimits,
+    BotConfig, BotId, BotTaskSearchHit, BotWorkspaceKind, GroupBudgetDimension, GroupBudgetLimits,
 };
 use leveler_client_protocol::bot_automation::BotAutomationUsage;
 use leveler_client_protocol::bot_work::{
@@ -97,6 +97,7 @@ pub struct BotWorkerRecord {
     pub title: String,
     pub brief: String,
     pub session_id: Option<SessionId>,
+    pub session_source: Option<String>,
     pub session_request_id: String,
     pub workspace_kind: BotWorkerWorkspaceKind,
     pub workspace_path: String,
@@ -297,6 +298,48 @@ impl BotStore {
             .map_err(BotError::from)
     }
 
+    /// Keep directory and task ordering. Filter with Unicode lowercasing as in
+    /// the renderer (SQLite NOCASE is ASCII-only). No Worker or evidence joins.
+    pub(crate) fn search_tasks(&self, query: &str) -> Result<Vec<BotTaskSearchHit>, BotError> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT t.id,t.bot_id,t.title,t.description,t.workspace,t.workspace_kind,
+                    t.execution_session_source,t.execution_session_id
+             FROM bots b JOIN bot_tasks t ON t.bot_id=b.id
+             ORDER BY b.updated_at DESC,b.name COLLATE NOCASE ASC,b.id,
+                      t.updated_at DESC,t.created_at DESC,t.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let title: String = row.get(2)?;
+            let description: String = row.get(3)?;
+            if format!("{title} {description}")
+                .to_lowercase()
+                .contains(&query)
+            {
+                hits.push(BotTaskSearchHit {
+                    id: BotTaskId::new(row.get::<_, String>(0)?),
+                    bot_id: BotId::new(row.get::<_, String>(1)?),
+                    title,
+                    workspace: row.get(4)?,
+                    workspace_kind: parse_workspace_kind(&row.get::<_, String>(5)?),
+                    execution_session_source: row.get(6)?,
+                    execution_session_id: row.get::<_, Option<String>>(7)?.map(SessionId::new),
+                });
+            }
+        }
+        Ok(hits)
+    }
+
     pub fn tasks_for_bot(
         &self,
         bot_id: &BotId,
@@ -427,12 +470,16 @@ impl BotStore {
                   JOIN bot_group_conversations c ON c.id=m.conversation_id
                   JOIN bot_group_members gm ON gm.group_id=c.group_id AND gm.bot_id=m.bot_id AND gm.position>=0
                   LEFT JOIN bot_group_settings s ON s.group_id=c.group_id
-                  WHERE m.session_id=?2 AND m.bot_id=?3)
+                  WHERE m.session_id=?2 AND m.bot_id=?3 AND m.source_id=?4)
                 WHERE id=?1",
-                params![id.as_str(), session.as_str(), bot_id.as_str()],
+                params![id.as_str(), session.as_str(), bot_id.as_str(),execution_session_source],
             )?;
-            let (chain, depth, origin, automation) =
-                super::automation_store::session_chain(&tx, session)?;
+            let (chain, depth, origin, automation) = super::automation_store::session_chain(
+                &tx,
+                session,
+                execution_session_source,
+                bot_id,
+            )?;
             if let Some(run_id) = origin {
                 tx.execute(
                     "UPDATE bot_tasks SET origin_run_id = ?2, origin_automation_id = ?3,
@@ -646,12 +693,12 @@ impl BotStore {
             .ok_or_else(|| BotError::internal(format!("task {id} has invalid state `{state}`")))?;
         if let Some(session) = execution_session {
             let claimed = tx.execute(
-                "UPDATE bot_tasks SET execution_session_id = ?2 WHERE id = ?1
+                "UPDATE bot_tasks SET execution_session_id = ?2, execution_session_source=?3 WHERE id = ?1 AND (execution_session_source IS NULL OR execution_session_source=?3)
                  AND (execution_session_id IS NULL OR execution_session_id = ?2)
                  AND (origin_run_id IS NULL OR EXISTS (
-                    SELECT 1 FROM bot_automation_runs WHERE id = bot_tasks.origin_run_id AND session_id = ?2
+                    SELECT 1 FROM bot_automation_runs WHERE id = bot_tasks.origin_run_id AND session_id = ?2 AND session_source=?3
                  ))",
-                params![id.as_str(), session.as_str()],
+                params![id.as_str(), session.as_str(), self.source_id],
             )?;
             if claimed != 1 {
                 return Err(BotError::conflict(
@@ -837,7 +884,7 @@ impl BotStore {
         workspace_released_at, model, permission_mode, config_snapshot_json, read_only, \
         timeout_secs, state, version, attempt, cancel_requested, cancel_reason, takeover_by, \
         taken_over_at, dismissed, dismissed_reason, result_json, created_by, created_at, \
-        updated_at, started_at, finished_at, create_request_id, create_fingerprint";
+        updated_at, started_at, finished_at, create_request_id, create_fingerprint, session_source";
 
     fn worker_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotWorkerRecord> {
         let kind: String = row.get(7)?;
@@ -924,6 +971,7 @@ impl BotStore {
             finished_at: row.get(35)?,
             create_request_id: row.get(36)?,
             create_fingerprint: row.get(37)?,
+            session_source: row.get(38)?,
         })
     }
 
@@ -942,9 +990,63 @@ impl BotStore {
             .map_err(BotError::from)
     }
 
+    // Older v3 rows can inherit the Task's durable source. Only if both
+    // are absent can its fixed execution target resolve a local owner.
+    const WORKER_SOURCE: &str = "AND (session_source=?2 OR (session_source IS NULL AND EXISTS (
+        SELECT 1 FROM bot_tasks t WHERE t.id=bot_workers.task_id AND t.bot_id=bot_workers.bot_id
+         AND (t.execution_session_source=?2 OR (t.execution_session_source IS NULL AND t.workspace IS ?3
+          AND ((?3 IS NULL AND t.workspace_kind='projectless') OR (?3 IS NOT NULL AND t.workspace_kind='project')))))))";
+
+    /// Only a local session can supply live interactions, tool results,
+    /// cancellation targets or request ledger entries for this Worker.
+    pub(crate) fn local_worker_session<'a>(
+        &self,
+        worker: &'a BotWorkerRecord,
+    ) -> Result<Option<&'a SessionId>, BotError> {
+        let Some(session) = worker.session_id.as_ref() else {
+            return Ok(None);
+        };
+        let owned = match worker.session_source.as_deref() {
+            Some(source) => source == self.source_id,
+            None => self
+                .worker_for_session(session)?
+                .is_some_and(|local| local.id == worker.id),
+        };
+        Ok(owned.then_some(session))
+    }
+
     pub fn worker_for_session(
         &self,
         session_id: &SessionId,
+    ) -> Result<Option<BotWorkerRecord>, BotError> {
+        self.worker_for_session_at(session_id, &self.source_id, self.host_workspace.as_deref())
+    }
+
+    pub(crate) fn local_worker_sessions(
+        &self,
+        bot_id: &BotId,
+    ) -> Result<std::collections::HashSet<SessionId>, BotError> {
+        let conn = self
+            .inner
+            .conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT session_id FROM bot_workers WHERE bot_id=?1 AND session_id IS NOT NULL {}",
+            Self::WORKER_SOURCE
+        ))?;
+        let rows = stmt.query_map(
+            params![bot_id.as_str(), self.source_id, self.host_workspace],
+            |row| row.get::<_, String>(0).map(SessionId::new),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn worker_for_session_at(
+        &self,
+        session_id: &SessionId,
+        source: &str,
+        workspace: Option<&str>,
     ) -> Result<Option<BotWorkerRecord>, BotError> {
         let conn = self
             .inner
@@ -952,12 +1054,17 @@ impl BotStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sql = format!(
-            "SELECT {} FROM bot_workers WHERE session_id = ?1",
-            Self::WORKER_COLUMNS
+            "SELECT {} FROM bot_workers WHERE session_id = ?1 {}",
+            Self::WORKER_COLUMNS,
+            Self::WORKER_SOURCE
         );
-        conn.query_row(&sql, params![session_id.as_str()], Self::worker_from_row)
-            .optional()
-            .map_err(BotError::from)
+        conn.query_row(
+            &sql,
+            params![session_id.as_str(), source, workspace],
+            Self::worker_from_row,
+        )
+        .optional()
+        .map_err(BotError::from)
     }
 
     pub fn workers_for_bot(
@@ -1118,11 +1225,14 @@ impl BotStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Usage is read from another database. A peer may have completed
+        // deletion in the meantime, so bind this write to a surviving run.
         conn.execute(
             "INSERT INTO bot_automation_worker_usage(worker_id, run_id, requests, \
              input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, \
              estimated_tokens, unmeasured_requests, unknown_requests, frozen_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11 \
+             WHERE EXISTS (SELECT 1 FROM bot_automation_runs WHERE id = ?2) \
              ON CONFLICT(worker_id) DO NOTHING",
             params![
                 worker_id.as_str(),
@@ -1545,7 +1655,15 @@ impl BotStore {
         } else {
             finished_at
         };
-        let next_attempt = patch.attempt.unwrap_or(attempt);
+        let next_attempt = if let Some(intent) = &patch.attempt {
+            let next = attempt
+                .checked_add(1)
+                .ok_or_else(|| BotError::blocked("Worker attempt count exhausted"))?;
+            Self::prepare_worker_attempt(&tx, id, next, intent)?;
+            next
+        } else {
+            attempt
+        };
         let next_cancel = patch
             .cancel_requested
             .map(i64::from)
@@ -1577,7 +1695,7 @@ impl BotStore {
              result_json = COALESCE(?13, result_json), \
              workspace_state = COALESCE(?14, workspace_state), \
              workspace_released_at = COALESCE(?15, workspace_released_at), \
-             session_id = COALESCE(?16, session_id), \
+             session_id = COALESCE(?16, session_id), session_source=CASE WHEN ?16 IS NOT NULL THEN ?23 ELSE session_source END, \
              workspace_branch = COALESCE(?17, workspace_branch), \
              workspace_base_commit = COALESCE(?18, workspace_base_commit), \
              workspace_repo = COALESCE(?19, workspace_repo), \
@@ -1605,7 +1723,7 @@ impl BotStore {
                 patch.workspace_repo,
                 version,
                 patch.workspace_managed.map(i64::from),
-                i64::from(patch.clear_cancel_reason),
+                i64::from(patch.clear_cancel_reason),self.source_id,
             ],
         )?;
         if patch.takeover.as_ref().is_some_and(Option::is_some) && old_state.is_settled() {
@@ -1761,54 +1879,68 @@ impl BotStore {
         .optional()
         .map_err(BotError::from)
     }
-    /// Insert one attempt intent before any turn submission. Repeating the
-    /// same attempt identity returns the existing row.
-    pub fn insert_worker_attempt(
-        &self,
+    /// Commit the instruction and Worker transition in one transaction.
+    /// A prepared row left by an older build can only be adopted by the
+    /// original request. An unrelated continuation must not inherit it.
+    fn prepare_worker_attempt(
+        tx: &rusqlite::Transaction<'_>,
         worker_id: &BotWorkerId,
         attempt: u32,
-        request_id: &str,
-        baseline_message_count: u64,
-        instruction: Option<&str>,
-        command_request_id: Option<&str>,
-    ) -> Result<BotWorkerAttemptRecord, BotError> {
-        let attempt_id = format!("{}-a{attempt}", worker_id.as_str());
-        let mut conn = self
-            .inner
-            .conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        intent: &WorkerAttemptIntent,
+    ) -> Result<(), BotError> {
+        let attempt_id = format!("{worker_id}-a{attempt}");
+        let request_id = format!("bot-worker-submit-{attempt_id}");
+        let existing: Option<bool> = tx
+            .query_row(
+                "SELECT worker_id=?2 AND attempt=?3 AND request_id=?4 AND state='prepared'
+                        AND instruction IS ?5 AND command_request_id IS ?6
+                 FROM bot_worker_attempts WHERE attempt_id=?1",
+                params![
+                    attempt_id,
+                    worker_id.as_str(),
+                    attempt,
+                    request_id,
+                    intent.instruction,
+                    intent.command_request_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                return Err(BotError::conflict(
+                    "a different request already reserved this Worker attempt",
+                    None,
+                ));
+            }
+            None => {}
+        }
         if attempt > 1 {
-            let (task,controlled,existing):(String,bool,bool)=tx.query_row(
-                "SELECT task_id,takeover_by IS NOT NULL, EXISTS(SELECT 1 FROM bot_worker_attempts WHERE attempt_id=?2)
-                 FROM bot_workers WHERE id=?1",params![worker_id.as_str(),attempt_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            if !controlled && !existing {
-                Self::check_group_capacity(&tx, &BotTaskId::new(task), Some(worker_id))?;
+            let (task, controlled): (String, bool) = tx.query_row(
+                "SELECT task_id,takeover_by IS NOT NULL FROM bot_workers WHERE id=?1",
+                params![worker_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if !controlled {
+                Self::check_group_capacity(tx, &BotTaskId::new(task), Some(worker_id))?;
             }
         }
         tx.execute(
-            "INSERT INTO bot_worker_attempts(attempt_id, worker_id, attempt, request_id, state, \
-             outcome, baseline_sequence, baseline_turn_ordinal, turn_ordinal, \
-             baseline_message_count, instruction, submitted_at, settled_at, error, result_json, \
-             command_request_id) \
-             VALUES (?1, ?2, ?3, ?4, 'prepared', NULL, NULL, NULL, NULL, ?5, ?6, NULL, NULL, NULL, \
-             NULL, ?7) \
-             ON CONFLICT(attempt_id) DO NOTHING",
+            "INSERT INTO bot_worker_attempts(attempt_id, worker_id, attempt, request_id, state,
+             baseline_message_count, instruction, command_request_id)
+             VALUES (?1, ?2, ?3, ?4, 'prepared', ?5, ?6, ?7)",
             params![
                 attempt_id,
                 worker_id.as_str(),
-                i64::from(attempt),
+                attempt,
                 request_id,
-                i64::try_from(baseline_message_count).unwrap_or(i64::MAX),
-                instruction,
-                command_request_id
+                i64::try_from(intent.baseline_message_count).unwrap_or(i64::MAX),
+                intent.instruction,
+                intent.command_request_id,
             ],
         )?;
-        tx.commit()?;
-        drop(conn);
-        self.worker_attempt(&attempt_id)?
-            .ok_or_else(|| BotError::internal("attempt row disappeared after insert"))
+        Ok(())
     }
 
     pub fn worker_attempt_for_command(
@@ -2102,7 +2234,7 @@ impl BotStore {
                 "UPDATE bot_events SET state = 'delivering', delivery_request_id = ?2, \
                  updated_at = ?3 WHERE id = ?1 AND state = 'pending' AND NOT EXISTS (
                   SELECT 1 FROM bot_workers w JOIN bot_tasks t ON t.id=w.task_id
-                  JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id
+                  JOIN bot_group_conversation_members cm ON cm.session_id=t.execution_session_id AND cm.source_id=t.execution_session_source AND cm.bot_id=t.bot_id
                   JOIN bot_group_conversations c ON c.id=cm.conversation_id
                   JOIN bot_group_members m ON m.group_id=c.group_id AND m.bot_id=cm.bot_id
                   WHERE w.id=bot_events.worker_id AND (w.takeover_by IS NOT NULL
@@ -2190,6 +2322,13 @@ impl BotStore {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct WorkerAttemptIntent {
+    pub baseline_message_count: u64,
+    pub instruction: Option<String>,
+    pub command_request_id: Option<String>,
+}
+
 /// Patch applied by [`BotStore::update_worker`]. `None` fields keep the stored
 /// value; explicit transitions are expressed by setting `state` plus
 /// [`WorkerPatch::expected_states`] when the caller needs a stale-write guard.
@@ -2200,7 +2339,7 @@ pub struct WorkerPatch {
     pub started: bool,
     pub finished: bool,
     pub clear_finished: bool,
-    pub attempt: Option<u32>,
+    pub attempt: Option<WorkerAttemptIntent>,
     pub cancel_requested: Option<bool>,
     pub cancel_reason: Option<String>,
     pub takeover: Option<Option<String>>,

@@ -89,6 +89,10 @@ pub enum BotCommandClaim {
 #[derive(Clone)]
 pub struct BotStore {
     pub(super) inner: Arc<Inner>,
+    // Session IDs are local to a Runtime database. The global Bot store
+    // must always interpret a bare session reference on the owning Host.
+    pub(super) source_id: String,
+    pub(super) host_workspace: Option<String>,
 }
 
 pub(super) struct Inner {
@@ -108,7 +112,7 @@ pub(super) fn now_rfc3339() -> String {
     leveler_core::now().to_rfc3339()
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -311,7 +315,9 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
             updated_at TEXT NOT NULL,
             waiting_since TEXT,
             waited_secs INTEGER NOT NULL DEFAULT 0,
-            worker_wake_turn INTEGER
+            grant_revision TEXT,
+            worker_wake_turn INTEGER,
+            worker_wake_boot TEXT
          );
          CREATE INDEX IF NOT EXISTS idx_bot_automation_runs_bot
             ON bot_automation_runs(bot_id, created_at DESC);
@@ -382,7 +388,9 @@ fn ensure_automation_schema(conn: &Connection) -> Result<(), BotError> {
         ("session_source", "session_source TEXT"),
         ("target_workspace", "target_workspace TEXT"),
         ("target_kind", "target_kind TEXT NOT NULL DEFAULT 'project'"),
+        ("grant_revision", "grant_revision TEXT"),
         ("worker_wake_turn", "worker_wake_turn INTEGER"),
+        ("worker_wake_boot", "worker_wake_boot TEXT"),
     ] {
         ensure_store_column(conn, "bot_automation_runs", column, ddl)?;
     }
@@ -646,7 +654,11 @@ impl BotStore {
     }
 
     /// Open (or initialize) the Bot store under `<home>/bots/`.
-    pub fn open(home_root: &Path) -> Result<Self, BotError> {
+    pub fn open(
+        home_root: &Path,
+        source_id: String,
+        host_workspace: Option<String>,
+    ) -> Result<Self, BotError> {
         let root = home_root.join("bots");
         match fs::symlink_metadata(&root) {
             Ok(metadata) => {
@@ -818,6 +830,7 @@ impl BotStore {
                 title TEXT NOT NULL,
                 brief TEXT NOT NULL,
                 session_id TEXT,
+                session_source TEXT,
                 session_request_id TEXT NOT NULL,
                 workspace_kind TEXT NOT NULL,
                 workspace_path TEXT NOT NULL,
@@ -896,9 +909,17 @@ impl BotStore {
              CREATE INDEX IF NOT EXISTS idx_bot_events_state ON bot_events(state, bot_id);",
         )?;
         ensure_bot_command_columns(&conn)?;
+        ensure_store_column(
+            &conn,
+            "bot_workers",
+            "session_source",
+            "session_source TEXT",
+        )?;
         ensure_automation_schema(&conn)?;
         super::groups::ensure_group_columns(&conn)?;
         let store = Self {
+            source_id,
+            host_workspace,
             inner: Arc::new(Inner {
                 conn: Mutex::new(conn),
                 root,
@@ -1391,7 +1412,26 @@ impl BotStore {
         actor: &str,
         cancel_active: bool,
     ) -> Result<BotRecord, BotError> {
+        self.change_lifecycle(id, next, actor, cancel_active, false)
+    }
+
+    /// Freeze admission before clearing identities across independent session
+    /// stores. A crash leaves a retryable delete, never a resumable partial Bot.
+    pub(crate) fn begin_delete(&self, id: &BotId, actor: &str) -> Result<(), BotError> {
+        self.change_lifecycle(id, BotLifecycle::Archived, actor, false, true)?;
+        Ok(())
+    }
+
+    fn change_lifecycle(
+        &self,
+        id: &BotId,
+        next: BotLifecycle,
+        actor: &str,
+        cancel_active: bool,
+        deleting: bool,
+    ) -> Result<BotRecord, BotError> {
         let now = now_rfc3339();
+        let delete_key = format!("delete_pending:{}", id.as_str());
         let cancel_key = format!("pause_cancel:{}", id.as_str());
         let mut conn = self
             .inner
@@ -1411,7 +1451,23 @@ impl BotStore {
         };
         let lifecycle = BotLifecycle::parse(&lifecycle_raw)
             .ok_or_else(|| BotError::internal("stored Bot lifecycle is invalid"))?;
+        if deleting {
+            tx.execute(
+                "INSERT INTO bot_meta(key, value) VALUES(?1, '1') ON CONFLICT(key) DO NOTHING",
+                params![delete_key],
+            )?;
+        }
         if next == BotLifecycle::Active {
+            let pending: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_meta WHERE key = ?1)",
+                params![delete_key],
+                |row| row.get(0),
+            )?;
+            if pending {
+                return Err(BotError::blocked(format!(
+                    "Bot {id} deletion is incomplete; retry delete to finish clearing its session identities"
+                )));
+            }
             tx.execute("DELETE FROM bot_meta WHERE key = ?1", params![cancel_key])?;
         } else if next == BotLifecycle::Paused && cancel_active {
             tx.execute(
@@ -1541,9 +1597,18 @@ impl BotStore {
         if !exists {
             return Err(BotError::not_found(format!("Bot {id} not found")));
         }
+        tx.execute(
+            "DELETE FROM bot_meta WHERE key IN (?1, ?2)",
+            params![format!("delete_pending:{id}"), format!("pause_cancel:{id}")],
+        )?;
         tx.execute("DELETE FROM bots WHERE id = ?1", params![id.as_str()])?;
         tx.execute(
             "DELETE FROM bot_interactions WHERE bot_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM bot_automation_worker_usage WHERE run_id IN \
+             (SELECT id FROM bot_automation_runs WHERE bot_id = ?1)",
             params![id.as_str()],
         )?;
         tx.execute(
@@ -1641,7 +1706,7 @@ impl BotStore {
                kind = excluded.kind, tool = excluded.tool, \
                summary = excluded.summary, state = 'pending', updated_at = excluded.updated_at, \
                resolved_at = NULL \
-             WHERE bot_interactions.state = 'pending'",
+             WHERE bot_interactions.state = 'pending' AND bot_interactions.source_id = excluded.source_id AND bot_interactions.bot_id = excluded.bot_id",
             params![
                 id,
                 bot_id.as_str(),
@@ -1679,13 +1744,13 @@ impl BotStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = conn.execute(
             "UPDATE bot_interactions SET state = ?4, updated_at = ?5, resolved_at = ?5 \
-             WHERE session_id = ?1 AND kind = ?2 AND request_id = ?3 AND state = 'pending'",
+             WHERE session_id = ?1 AND kind = ?2 AND request_id = ?3 AND state = 'pending' AND source_id=?6",
             params![
                 session_id.as_str(),
                 kind_str,
                 request_id,
                 state.as_str(),
-                now
+                now,self.source_id
             ],
         )?;
         if changed > 0 && state != BotInteractionState::Invalidated {
@@ -1695,8 +1760,8 @@ impl BotStore {
             let bot_id = conn
                 .query_row(
                     "SELECT bot_id FROM bot_interactions WHERE session_id = ?1 \
-                     AND kind = ?2 AND request_id = ?3",
-                    params![session_id.as_str(), kind_str, request_id],
+                     AND kind = ?2 AND request_id = ?3 AND source_id=?4",
+                    params![session_id.as_str(), kind_str, request_id, self.source_id],
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?;
@@ -1705,6 +1770,7 @@ impl BotStore {
                     &conn,
                     &BotId::new(bot_id),
                     session_id,
+                    &self.source_id,
                     kind,
                     request_id,
                     state,

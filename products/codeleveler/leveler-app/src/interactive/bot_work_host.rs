@@ -18,9 +18,7 @@ use leveler_client_protocol::UiTaskStatus;
 use leveler_client_protocol::bot::{
     BotConfig, BotId, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
 };
-use leveler_client_protocol::bot_automation::{
-    BotAutomationRunId, BotAutomationSource, BotAutomationUsage,
-};
+use leveler_client_protocol::bot_automation::{BotAutomationRunId, BotAutomationUsage};
 use leveler_client_protocol::bot_work::{
     BOT_TASK_ACCEPTANCE_DESCRIPTION_MAX_CHARS, BOT_TASK_ACCEPTANCE_MAX_ITEMS,
     BOT_TASK_DESCRIPTION_MAX_CHARS, BOT_TASK_EVIDENCE_MAX_ITEMS, BOT_TASK_TITLE_MAX_CHARS,
@@ -50,7 +48,7 @@ use crate::bot::BotError;
 use crate::bot::store::BotRecord;
 use crate::bot::work_store::{
     BotEventRecord, BotTaskRecord, BotWorkerAttemptRecord, BotWorkerRecord, NewBotWorker,
-    WorkerPatch,
+    WorkerAttemptIntent, WorkerPatch,
 };
 
 const USER_ACTOR: &str = "user:local";
@@ -928,8 +926,14 @@ impl InProcessRuntimeClient {
         let (store, record) = self.work_deps(bot_ref, actor, "list tasks").await?;
         let tasks = store.tasks_for_bot(&record.id, include_closed)?;
         let mut views = Vec::with_capacity(tasks.len());
-        for task in &tasks {
-            views.push(self.build_task_view(&store, &record, task, false).await?);
+        if !tasks.is_empty() {
+            let pending = self.bot_view(&store, &record).await?.pending;
+            for task in &tasks {
+                views.push(
+                    self.project_task_view(&store, &record, task, false, &pending)
+                        .await?,
+                );
+            }
         }
         Ok(BotResponse::Tasks { tasks: views })
     }
@@ -1254,7 +1258,11 @@ impl InProcessRuntimeClient {
             } else {
                 leveler_client_protocol::bot::BotWorkspaceKind::Projectless
             };
-        if workspace != task.workspace
+        if task
+            .execution_session_source
+            .as_ref()
+            .is_some_and(|source| source != &self.app.host_source_id())
+            || workspace != task.workspace
             || (kind == leveler_client_protocol::bot::BotWorkspaceKind::Project)
                 != (expected_kind == leveler_client_protocol::bot::BotWorkspaceKind::Project)
         {
@@ -1399,7 +1407,7 @@ impl InProcessRuntimeClient {
             ));
         }
         for worker in &workers {
-            if let Some(session) = &worker.session_id {
+            if let Some(session) = store.local_worker_session(worker)? {
                 let pending = self.session_live_pending_count(session).await?;
                 if pending > 0 {
                     blockers.push(format!(
@@ -1962,6 +1970,10 @@ impl InProcessRuntimeClient {
                 status: status.to_owned(),
             });
         }
+        hit_worker_crash_barrier(
+            "LEVELER_TEST_AFTER_WORKER_DELIVERY_WRITE_BARRIER",
+            b"after_worker_delivery_write\n",
+        );
         let _ = store.audit(
             &record.id,
             actor,
@@ -2023,20 +2035,10 @@ impl InProcessRuntimeClient {
                 "automation run is stopping or already terminal",
             ));
         }
-        // A scheduled turn's original admission is not authority to start
-        // another Worker after revocation or a change of execution scope.
-        if matches!(current.source, BotAutomationSource::Schedule { .. }) {
-            let owner = store
-                .get(&current.bot_id)?
-                .ok_or_else(|| BotError::blocked("owning Bot is unavailable"))?;
-            let rule = store
-                .automation(&current.automation_id)?
-                .filter(|rule| rule.bot_id == owner.id && rule.enabled)
-                .ok_or_else(|| BotError::blocked("scheduled automation is disabled or missing"))?;
-            self.verify_schedule_link(&owner, &rule, Some(&current.source))
-                .await?;
-        }
-        Ok(())
+        let owner = store
+            .get(&current.bot_id)?
+            .ok_or_else(|| BotError::blocked("owning Bot is unavailable"))?;
+        self.verify_run_grant(store, &owner, &current).await
     }
 
     // A group conversation is shared across user requests. Charge its
@@ -2469,32 +2471,37 @@ impl InProcessRuntimeClient {
         } else {
             None
         };
-        let mut pending_receipt = false;
-        if let (Some(request_id), Some(fingerprint)) = (request_id.as_ref(), fingerprint.as_deref())
-        {
-            match store.begin_command(request_id.as_str(), actor, "worker_continue", fingerprint)? {
-                crate::bot::store::BotCommandClaim::Completed(_) => {
-                    let worker = require_worker(&store, &record.id, worker_id)?;
-                    let fresh = self
-                        .maybe_reconcile_worker(&store, worker_id)
-                        .await?
-                        .unwrap_or(worker);
-                    return Ok(BotResponse::Worker {
-                        worker: Box::new(self.build_worker_view(&store, &fresh).await?),
-                    });
-                }
-                crate::bot::store::BotCommandClaim::Pending => pending_receipt = true,
-                crate::bot::store::BotCommandClaim::Fresh => {}
-            }
-        }
+        // A peer may have an unrelated Session with the same ID. Reject
+        // before reserving a command receipt or writing the next attempt.
         let worker = require_worker(&store, &record.id, worker_id)?;
-        if worker.dismissed {
+        if worker.session_id.is_some() && store.local_worker_session(&worker)?.is_none() {
+            return Err(BotError::wrong_workspace(format!(
+                "Worker {worker_id} must be continued on the Runtime that owns its session"
+            )));
+        }
+        if let (Some(request_id), Some(fingerprint)) = (request_id.as_ref(), fingerprint.as_deref())
+            && let crate::bot::store::BotCommandClaim::Completed(_) =
+                store.begin_command(request_id.as_str(), actor, "worker_continue", fingerprint)?
+        {
+            let current = self
+                .maybe_reconcile_worker(&store, worker_id)
+                .await?
+                .unwrap_or(worker);
+            return Ok(BotResponse::Worker {
+                worker: Box::new(self.build_worker_view(&store, &current).await?),
+            });
+        }
+        let fresh = self
+            .maybe_reconcile_worker(&store, worker_id)
+            .await?
+            .unwrap_or(worker);
+        if fresh.dismissed {
             return Err(BotError::blocked(format!(
                 "Worker {worker_id} was dismissed; create a new Worker instead"
             )));
         }
-        if worker.takeover_by.is_none()
-            && let Some(task) = store.task(&worker.task_id)?
+        if fresh.takeover_by.is_none()
+            && let Some(task) = store.task(&fresh.task_id)?
             && let Some(run) = task.origin_run_id.as_deref()
         {
             if store.automation_worker_usage_snapshot(worker_id)?.is_some() {
@@ -2504,19 +2511,15 @@ impl InProcessRuntimeClient {
             }
             self.require_dispatchable_run(&store, run).await?;
         }
-        if !is_human(actor) && worker.takeover_by.is_some() {
+        if !is_human(actor) && fresh.takeover_by.is_some() {
             return Err(BotError::conflict(
                 format!(
                     "Worker {worker_id} is under user control ({}); the Bot cannot continue it until released",
-                    worker.controlled_by()
+                    fresh.controlled_by()
                 ),
-                Some(worker.version),
+                Some(fresh.version),
             ));
         }
-        let fresh = self
-            .maybe_reconcile_worker(&store, worker_id)
-            .await?
-            .unwrap_or(worker);
         if fresh.workspace_state != "ready" || fresh.workspace_released_at.is_some() {
             return Err(BotError::blocked(format!(
                 "Worker {worker_id} workspace is {} and cannot accept new work",
@@ -2567,23 +2570,26 @@ impl InProcessRuntimeClient {
                 "Worker {worker_id} session {session} is behind the crash-recovery gate; acknowledge the interrupted tool calls in the session before continuing"
             )));
         }
-        // A retried continuation whose original handler died before completing
-        // its receipt is bound to the attempt it already created. Resume that
-        // attempt and finish the receipt; never add a second attempt for the
-        // same command id, even if the attempt has already settled.
-        if pending_receipt
-            && let (Some(request_id), Some(fingerprint)) =
-                (request_id.as_ref(), fingerprint.as_deref())
+        // A peer can finish a retry after this caller reserved a fresh
+        // receipt. The attempt, not the claim outcome, proves execution.
+        if let (Some(request_id), Some(fingerprint)) = (request_id.as_ref(), fingerprint.as_deref())
             && let Some(existing) =
                 store.worker_attempt_for_command(worker_id, request_id.as_str())?
+            && existing.attempt <= fresh.attempt
         {
-            let worker_now = if fresh.state.is_preparing() {
-                self.advance_worker_creation(&store, &record, &fresh)
-                    .await?
-            } else {
-                fresh
-            };
-            let _ = store.complete_command(
+            if existing.instruction.as_deref() != Some(content.as_str()) {
+                store.abort_pending_command(
+                    request_id.as_str(),
+                    actor,
+                    "worker_continue",
+                    fingerprint,
+                )?;
+                return Err(BotError::conflict(
+                    "the Worker attempt belongs to a different instruction",
+                    Some(fresh.version),
+                ));
+            }
+            store.complete_command(
                 request_id.as_str(),
                 Some(&record.id),
                 actor,
@@ -2593,11 +2599,11 @@ impl InProcessRuntimeClient {
                     "worker_id": worker_id,
                     "attempt": existing.attempt
                 }),
-            );
-            self.notify_worker_active(&store, &worker_now);
+            )?;
+            self.notify_worker_active(&store, &fresh);
             self.app.bot_work_notify().notify_one();
             return Ok(BotResponse::Worker {
-                worker: Box::new(self.build_worker_view(&store, &worker_now).await?),
+                worker: Box::new(self.build_worker_view(&store, &fresh).await?),
             });
         }
         // Takeover changes cancellation and attribution, never membership.
@@ -2614,73 +2620,37 @@ impl InProcessRuntimeClient {
                 return Err(BotError::blocked("group task budget exhausted"));
             }
         }
-        // A Pending receipt with the worker already Preparing or Running is a
-        // resumed command; advance the existing attempt instead of adding one.
-        let next_attempt = fresh.attempt.saturating_add(1);
-        let next_attempt_id = format!("{}-a{next_attempt}", fresh.id.as_str());
-        let existing_attempt = store.worker_attempt(&next_attempt_id)?;
-        let updated = if existing_attempt.is_some() {
-            if fresh.state.is_preparing() || fresh.attempt >= next_attempt {
-                self.advance_worker_creation(&store, &record, &fresh)
-                    .await?
-            } else {
-                // Attempt row exists but the worker record was not moved yet
-                // (crash between insertion and state update).
-                let moved = store.update_worker(
-                    &fresh.id,
-                    Some(fresh.version),
-                    true,
-                    &WorkerPatch {
-                        state: Some(BotWorkerState::Preparing),
-                        expected_states: Some(vec![fresh.state]),
-                        attempt: Some(next_attempt),
-                        clear_finished: true,
-                        cancel_requested: Some(false),
-                        clear_cancel_reason: true,
-                        ..WorkerPatch::default()
-                    },
-                    Some((actor, "worker_continued", "resumed attempt")),
-                )?;
-                self.advance_worker_creation(&store, &record, &moved)
-                    .await?
-            }
-        } else {
-            let db = self
-                .app
-                .open_database()
-                .await
-                .map_err(|error| BotError::internal(error.to_string()))?;
-            let baseline_count = MessageRepository::new(&db)
-                .count(&session)
-                .await
-                .map_err(|error| BotError::internal(error.to_string()))?;
-            let attempt_request = format!("bot-worker-submit-{next_attempt_id}");
-            store.insert_worker_attempt(
-                &fresh.id,
-                next_attempt,
-                &attempt_request,
-                baseline_count,
-                Some(&content),
-                request_id.as_ref().map(CommandId::as_str),
-            )?;
-            let moved = store.update_worker(
-                &fresh.id,
-                Some(fresh.version),
-                true,
-                &WorkerPatch {
-                    state: Some(BotWorkerState::Preparing),
-                    expected_states: Some(vec![fresh.state]),
-                    attempt: Some(next_attempt),
-                    clear_finished: true,
-                    cancel_requested: Some(false),
-                    clear_cancel_reason: true,
-                    ..WorkerPatch::default()
-                },
-                Some((actor, "worker_continued", "new attempt")),
-            )?;
-            self.advance_worker_creation(&store, &record, &moved)
-                .await?
-        };
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let baseline_message_count = MessageRepository::new(&db)
+            .count(&session)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let moved = store.update_worker(
+            &fresh.id,
+            Some(fresh.version),
+            true,
+            &WorkerPatch {
+                state: Some(BotWorkerState::Preparing),
+                expected_states: Some(vec![fresh.state]),
+                attempt: Some(WorkerAttemptIntent {
+                    baseline_message_count,
+                    instruction: Some(content),
+                    command_request_id: request_id.as_ref().map(ToString::to_string),
+                }),
+                clear_finished: true,
+                cancel_requested: Some(false),
+                clear_cancel_reason: true,
+                ..WorkerPatch::default()
+            },
+            Some((actor, "worker_continued", "new attempt")),
+        )?;
+        let updated = self
+            .advance_worker_creation(&store, &record, &moved)
+            .await?;
         if let (Some(request_id), Some(fingerprint)) = (request_id.as_ref(), fingerprint.as_deref())
         {
             let _ = store.complete_command(
@@ -3154,22 +3124,41 @@ impl InProcessRuntimeClient {
         task: &BotTaskRecord,
         include_blockers: bool,
     ) -> Result<BotTaskView, BotError> {
+        let pending = self.bot_view(store, record).await?.pending;
+        self.project_task_view(store, record, task, include_blockers, &pending)
+            .await
+    }
+
+    async fn project_task_view(
+        &self,
+        store: &Arc<crate::bot::BotStore>,
+        record: &BotRecord,
+        task: &BotTaskRecord,
+        include_blockers: bool,
+        interactions: &[leveler_client_protocol::bot::BotInteractionView],
+    ) -> Result<BotTaskView, BotError> {
         let workers = store.workers_for_task(&task.id)?;
         let mut worker_views = Vec::with_capacity(workers.len());
         let mut worker_sessions = HashSet::new();
         for worker in &workers {
-            if let Some(session) = &worker.session_id {
-                worker_sessions.insert(session.clone());
+            if let Some(session) = &worker.session_id
+                && let Some(source) = worker
+                    .session_source
+                    .as_deref()
+                    .or(task.execution_session_source.as_deref())
+            {
+                worker_sessions.insert((session, source));
             }
             worker_views.push(self.build_worker_view(store, worker).await?);
         }
-        let bot = self.bot_view(store, record).await?;
-        let pending: Vec<_> = bot
-            .pending
-            .into_iter()
-            .filter(|item| worker_sessions.contains(&item.session_id))
+        let pending: Vec<_> = interactions
+            .iter()
+            .filter(|item| worker_sessions.contains(&(&item.session_id, item.source_id.as_str())))
+            .cloned()
             .collect();
-        let group_budget_usage = if task.group_budget.is_some() {
+        let group_budget_usage = if task.group_budget.is_some()
+            && task.execution_session_source.as_deref() == Some(self.app.host_source_id().as_str())
+        {
             let db = self
                 .app
                 .open_database()
@@ -3280,7 +3269,7 @@ impl InProcessRuntimeClient {
             ));
         }
         for worker in &workers {
-            if let Some(session) = &worker.session_id {
+            if let Some(session) = store.local_worker_session(worker)? {
                 let pending = self.session_live_pending_count(session).await?;
                 if pending > 0 {
                     blockers.push(format!(
@@ -3360,7 +3349,8 @@ impl InProcessRuntimeClient {
         store: &Arc<crate::bot::BotStore>,
         worker: &BotWorkerRecord,
     ) -> Result<BotWorkerView, BotError> {
-        let pending_count = match &worker.session_id {
+        let local_session = store.local_worker_session(worker)?;
+        let pending_count = match local_session {
             Some(session) => self.session_live_pending_count(session).await? as u32,
             None => 0,
         };
@@ -3369,10 +3359,7 @@ impl InProcessRuntimeClient {
         } else {
             worker.state
         };
-        let live = worker
-            .session_id
-            .as_ref()
-            .is_some_and(|session| self.active.is_running(session));
+        let live = local_session.is_some_and(|session| self.active.is_running(session));
         let runtime_state = if pending_count > 0 {
             BotRuntimeState::NeedsUser
         } else if live {
@@ -3389,7 +3376,7 @@ impl InProcessRuntimeClient {
             .transpose()
             .map_err(|error| BotError::internal(format!("corrupt Worker result record: {error}")))?
             .map(Box::new);
-        let usage = if let Some(session) = &worker.session_id {
+        let usage = if let Some(session) = local_session {
             let db = self
                 .app
                 .open_database()
@@ -3542,7 +3529,7 @@ impl InProcessRuntimeClient {
         }
         let mut pending = false;
         for worker in &active {
-            if let Some(session) = &worker.session_id
+            if let Some(session) = store.local_worker_session(worker)?
                 && self.session_live_pending_count(session).await? > 0
             {
                 pending = true;
@@ -4548,21 +4535,16 @@ impl InProcessRuntimeClient {
                     .count(&session)
                     .await
                     .map_err(|error| BotError::internal(error.to_string()))?;
-                let attempt_request = format!("bot-worker-submit-{}-a1", current.id);
-                store.insert_worker_attempt(
-                    &current.id,
-                    1,
-                    &attempt_request,
-                    baseline_count,
-                    None,
-                    None,
-                )?;
                 current = store.update_worker(
                     &current.id,
                     Some(current.version),
                     true,
                     &WorkerPatch {
-                        attempt: Some(1),
+                        attempt: Some(WorkerAttemptIntent {
+                            baseline_message_count: baseline_count,
+                            instruction: None,
+                            command_request_id: None,
+                        }),
                         expected_states: Some(vec![BotWorkerState::Preparing]),
                         ..WorkerPatch::default()
                     },
@@ -5286,7 +5268,9 @@ impl InProcessRuntimeClient {
         let Some(worker) = store.worker(worker_id)? else {
             return Ok(None);
         };
-        if worker.state.is_settled() {
+        if worker.state.is_settled()
+            || (worker.session_id.is_some() && store.local_worker_session(&worker)?.is_none())
+        {
             return Ok(None);
         }
         if worker.state.is_preparing() {
@@ -6026,7 +6010,7 @@ impl InProcessRuntimeClient {
         let Some(run_id) = task.origin_run_id.as_deref() else {
             return Ok(());
         };
-        let Some(session) = worker.session_id.as_ref() else {
+        let Some(session) = store.local_worker_session(worker)? else {
             return Ok(());
         };
         let db = self
@@ -6113,7 +6097,7 @@ impl InProcessRuntimeClient {
                 None,
             )?;
         }
-        if let Some(session) = &worker.session_id {
+        if let Some(session) = store.local_worker_session(&worker)? {
             let _ = self
                 .cancel_pending_inputs(session, "Worker cancelled")
                 .await;
@@ -6613,6 +6597,13 @@ impl InProcessRuntimeClient {
         task: &BotTaskRecord,
     ) -> Result<Option<SessionId>, BotError> {
         if let Some(session) = &task.execution_session_id {
+            if task
+                .execution_session_source
+                .as_ref()
+                .is_some_and(|source| source != &self.app.host_source_id())
+            {
+                return Ok(None);
+            }
             if store.group_for_session(session)?.is_some() {
                 return Ok(Some(session.clone()));
             }
@@ -6645,11 +6636,7 @@ impl InProcessRuntimeClient {
             .list_all_by_identity(&identity)
             .await
             .map_err(|error| BotError::internal(error.to_string()))?;
-        let mut background: HashSet<SessionId> = store
-            .workers_for_bot(&bot.id, None, true)?
-            .into_iter()
-            .filter_map(|worker| worker.session_id)
-            .collect();
+        let mut background: HashSet<SessionId> = store.local_worker_sessions(&bot.id)?;
         background.extend(store.run_sessions_for_bot(&bot.id)?);
         let mut candidates = Vec::new();
         for linked in sessions {

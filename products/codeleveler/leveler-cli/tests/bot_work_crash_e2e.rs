@@ -92,6 +92,7 @@ fn spawn_daemon(env: &Env, ready: &Path, barrier: Option<(&str, &Path)>) -> Mana
         .arg("--ready-json")
         .arg(ready)
         .env("LEVELER_HOME", &env.home)
+        .env("HOME", &env.home)
         .env("LEVELER_CONFIG_DIR", &env.config_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -471,8 +472,9 @@ fn wait_barrier(path: &Path, daemon: &mut ManagedChild, timeout: Duration) {
 }
 
 fn kill_daemon(daemon: &mut ManagedChild) {
+    use std::os::unix::process::ExitStatusExt;
     daemon.kill().expect("SIGKILL daemon");
-    let _ = daemon.wait();
+    assert_eq!(daemon.wait().expect("wait for daemon").signal(), Some(9));
 }
 
 fn goal_complete_response(summary: &str) -> MockResponse {
@@ -521,6 +523,15 @@ fn worker_creation_sigkill_after_workspace_reuses_workspace_and_session() {
 }
 
 async fn worker_creation_sigkill_after_workspace_reuses_workspace_and_session_body() {
+    worker_creation_crash("LEVELER_TEST_AFTER_WORKER_WORKSPACE_BARRIER", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn k07_sigkill_after_worker_session_before_submission() {
+    worker_creation_crash("LEVELER_TEST_AFTER_WORKER_SESSION_BARRIER", true).await;
+}
+
+async fn worker_creation_crash(boundary: &str, has_session: bool) {
     let server = MockServer::start(vec![
         goal_complete_response("worker finished after recovery"),
         text_response("Worker completed the recovered assignment."),
@@ -530,11 +541,7 @@ async fn worker_creation_sigkill_after_workspace_reuses_workspace_and_session_bo
     let env = test_env(&server.base_url());
     let ready1 = env.home.join("ready-1.json");
     let barrier = env.home.join(crash_marker());
-    let mut daemon = spawn_daemon(
-        &env,
-        &ready1,
-        Some(("LEVELER_TEST_AFTER_WORKER_WORKSPACE_BARRIER", &barrier)),
-    );
+    let mut daemon = spawn_daemon(&env, &ready1, Some((boundary, &barrier)));
     wait_ready(&ready1, &mut daemon, Duration::from_secs(30));
     let client = connect(&env).await;
     let setup = setup_bot_and_task(&env, &client).await;
@@ -560,6 +567,15 @@ async fn worker_creation_sigkill_after_workspace_reuses_workspace_and_session_bo
     );
     kill_daemon(&mut daemon);
     drop(client);
+    let db = Database::connect(&sessions_db_path(&env)).await.unwrap();
+    let rows = leveler_storage::SessionRepository::new(&db)
+        .list()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1 + usize::from(has_session));
+    let before = rows.iter().find(|row| row.id != setup.chat.as_str());
+    assert_eq!(before.is_some(), has_session);
+    drop(db);
 
     let ready2 = env.home.join("ready-2.json");
     let mut daemon = spawn_daemon(&env, &ready2, None);
@@ -584,6 +600,13 @@ async fn worker_creation_sigkill_after_workspace_reuses_workspace_and_session_bo
         .expect("recovered Worker has a session");
     assert!(!session.as_str().is_empty(), "{session}");
     assert_ne!(session, setup.chat, "Worker session must be independent");
+    if let Some(row) = before {
+        assert_eq!(
+            row.id,
+            session.as_str(),
+            "must reuse the committed Worker session"
+        );
+    }
     let workspace = &worker.workspace.path;
     assert!(
         Path::new(workspace).is_dir(),
@@ -1388,6 +1411,26 @@ async fn worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_neve
         "the Bot projects the same durable Worker clarification as pending: {:?}",
         bot.pending
     );
+    let BotResponse::List { bots } = bot_manage(&client, BotRequest::List).await else {
+        panic!("expected Bot directory");
+    };
+    let item = bots
+        .iter()
+        .find(|b| b.id == bot.id)
+        .unwrap()
+        .attention
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|item| item.session_id.as_ref() == Some(&session))
+        .unwrap();
+    assert_eq!(item.worker_id.as_deref(), Some(worker_id.as_str()));
+    let source = bot
+        .sessions
+        .iter()
+        .find(|s| s.session_id == session)
+        .unwrap();
+    assert_eq!(item.source_id.as_deref(), Some(source.source_id.as_str()));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while server.request_count() < 2 {
         assert!(
@@ -1429,12 +1472,39 @@ async fn worker_waiting_for_clarification_sigkill_keeps_durable_pending_and_neve
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        server.request_count() <= 4,
-        "no extra replay beyond the continuation and its wake: {}",
-        server.request_count()
+    assert_eq!(
+        wait_wake_marker_count(&client, &setup.chat, 2, Duration::from_secs(20)).await,
+        2
     );
-    wait_wake_marker_count(&client, &setup.chat, 2, Duration::from_secs(20)).await;
+    wait_snapshot_settled(&client, &session, Duration::from_secs(20)).await;
+    wait_snapshot_settled(&client, &setup.chat, Duration::from_secs(20)).await;
+    let db = Database::connect(&sessions_db_path(&env)).await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db);
+    let bodies = server.request_bodies().await;
+    // The scripted update_goal call requires a second request in the
+    // clarification continuation. Account for that result and both wakes
+    // after settlement, independent of the timing of the fifth request.
+    assert_eq!(bodies.len(), 5);
+    let worker_requests = bodies
+        .iter()
+        .filter(|body| body.contains("[worker-attempt:"))
+        .collect::<Vec<_>>();
+    assert_eq!(worker_requests.len(), 3);
+    assert!(!worker_requests[0].contains("crash-question"));
+    assert!(worker_requests[1].contains("crash-question"));
+    assert!(!worker_requests[1].contains("call-goal-complete"));
+    assert!(worker_requests[2].contains("call-goal-complete"));
+    assert_eq!(
+        bodies
+            .iter()
+            .filter(|body| body.contains("[BOT INTERNAL EVENT]"))
+            .count(),
+        2
+    );
+    assert_eq!(turns.list(&session).await.unwrap().len(), 2);
+    assert_eq!(turns.list(&setup.chat).await.unwrap().len(), 2);
+    assert_eq!(session_totals(&env, &session).await.requests, 3);
+    assert_eq!(session_totals(&env, &setup.chat).await.requests, 2);
     let task = task_get(&client, &setup).await;
     assert_ne!(
         task.state,
@@ -2406,3 +2476,12 @@ async fn group_wake_sigkill_after_admission_recovers_delivery_and_task_usage_onc
     );
     kill_daemon(&mut daemon);
 }
+
+#[path = "bot_work_crash_e2e/workspace.rs"]
+mod workspace;
+
+#[path = "bot_work_crash_e2e/client_races.rs"]
+mod client_races;
+
+#[path = "bot_work_crash_e2e/parity.rs"]
+mod parity;

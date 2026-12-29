@@ -2550,6 +2550,32 @@ impl Application {
             .unwrap_or_default()
     }
 
+    // The grant and the turn must resolve the same trusted policy. A management
+    // client can be attached to another project when reviewing a fixed target.
+    fn execution_policy_for(
+        &self,
+        root: &std::path::Path,
+    ) -> (
+        leveler_execution::PermissionRuleSet,
+        leveler_execution::HookRunner,
+    ) {
+        let home = leveler_core::LevelerHome::resolve(&self.environment);
+        let state_rules = if self.layout.primary_workspace().is_some_and(|local| {
+            local == root || dunce::canonicalize(local).is_ok_and(|canonical| canonical == root)
+        }) {
+            self.layout.permissions_path()
+        } else {
+            self.layout
+                .home()
+                .project_state_dir(&leveler_project::layout::encode_repo_path(root))
+                .join("permissions.yaml")
+        };
+        (
+            leveler_execution::load_merged_rules(home.root(), &state_rules, root).rules,
+            leveler_execution::HookRunner::load(home.root(), root),
+        )
+    }
+
     /// Whether an idle assist affordance is switched on.
     pub(crate) fn assist_enabled(&self, kind: crate::prompt_assist::AssistKind) -> bool {
         let snapshot = self.config.snapshot();
@@ -2697,9 +2723,22 @@ impl Application {
 
     /// Open (once) the persistent Bot store under the resolved home.
     pub(crate) fn bot_store(&self) -> Result<Arc<bot::BotStore>, bot::BotError> {
-        let stored = self
-            .bot_store
-            .get_or_init(|| bot::BotStore::open(self.layout.home().root()).map(Arc::new));
+        let stored = self.bot_store.get_or_init(|| {
+            bot::BotStore::open(
+                self.layout.home().root(),
+                self.host_source_id(),
+                // Unbound runs carry a canonical project path. Preserve
+                // Some even when a project has disappeared: a missing root
+                // must not grant ownership of projectless work.
+                self.layout.primary_workspace().map(|path| {
+                    dunce::canonicalize(path)
+                        .unwrap_or_else(|_| path.to_path_buf())
+                        .display()
+                        .to_string()
+                }),
+            )
+            .map(Arc::new)
+        });
         match stored {
             Ok(store) => Ok(store.clone()),
             Err(error) => Err(error.clone()),
@@ -2743,7 +2782,8 @@ impl Application {
         // The bound MindSpace Vault (if any) is part of the Bot's authorized
         // reading horizon; like an ordinary Agent, the Bot reads knowledge
         // from the same Space in the same workspace context.
-        let vault_root = self.mindspace.bound_vault_root();
+        let mindspace_access = self.mindspace.access_resource();
+        let vault_root = mindspace_access.as_ref().and_then(|(_, root)| root.clone());
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
         let workspace = match managed {
@@ -2853,12 +2893,22 @@ impl Application {
                 // from another Host while this turn runs. Re-check it at every
                 // tool admission and before each policy resolution; the gate
                 // only narrows authority already granted to this turn.
+                let automation = match &bot.automation_run {
+                    Some(run) => {
+                        let host = self
+                            .bot_work_host_client()
+                            .ok_or_else(|| AppError::Bot("automation host unavailable".into()))?;
+                        Some((Arc::downgrade(&host), run.clone()))
+                    }
+                    None => None,
+                };
                 let gate = crate::bot::access::BotAdmissionGate::new(
                     self.bot_store()
                         .map_err(|error| AppError::Bot(error.to_string()))?,
                     bot.record.id.clone(),
                     leveler_core::SessionId::new(scope.to_owned()),
                     tool_context.policy.permission_profile().clone(),
+                    automation,
                 );
                 tool_context = tool_context.with_admission_gate(std::sync::Arc::new(gate));
             }
@@ -2870,20 +2920,15 @@ impl Application {
         // Vault file boundary as its memory policy.
         let mindspace_enabled = self.mindspace.enabled();
         let tool_context = if mindspace_enabled {
-            let route = self.mindspace.route(session_scope);
-            if route.backend == mindspace::KnowledgeBackend::MindSpace {
-                let tool_context = match bot_context {
-                    Some(bot) => {
-                        tool_context.with_memory(crate::bot::access::BotFileAccess::resource(
-                            bot.execution_root.clone(),
-                            vault_root.clone(),
-                        ))
-                    }
-                    None => match self.mindspace.access_resource() {
-                        Some(resource) => tool_context.with_memory(resource),
-                        None => tool_context,
-                    },
+            if let Some((resource, _)) = mindspace_access {
+                let memory = match bot_context {
+                    Some(bot) => crate::bot::access::BotFileAccess::resource(
+                        bot.execution_root.clone(),
+                        resource,
+                    ),
+                    None => resource,
                 };
+                let tool_context = tool_context.with_memory(memory);
                 match self
                     .mindspace
                     .prompt_brief(session_scope, recall_query)
@@ -3032,6 +3077,11 @@ impl Application {
         if workspace.is_none() {
             registry = registry.workspace_independent_subset();
         }
+        if read_only {
+            // Use the actual model surface for preflight too. Do not start
+            // an external server whose tools this Worker cannot receive.
+            return registry.read_only_subset().names();
+        }
         let mut names: std::collections::BTreeSet<String> = registry.names().into_iter().collect();
         if self.schedule_manager().await.is_ok() {
             for name in ["schedule_inspect", "schedule_manage", "session_schedule"] {
@@ -3040,15 +3090,6 @@ impl Application {
         }
         for tool in self.mcp_tools(&snapshot, mode).await {
             names.insert(tool.name().to_owned());
-        }
-        if read_only {
-            let read_only_names: std::collections::HashSet<String> =
-                leveler_tools::default_registry()
-                    .read_only_subset()
-                    .names()
-                    .into_iter()
-                    .collect();
-            names.retain(|name| read_only_names.contains(name));
         }
         for name in crate::bot::policy::BOT_ORCHESTRATION_TOOLS {
             names.remove(*name);
@@ -3302,11 +3343,11 @@ impl Application {
             }
             None => mode,
         };
-        let read_only = read_only
-            || bot_context
-                .as_ref()
-                .and_then(|bot| bot.worker.as_ref())
-                .is_some_and(|worker| worker.read_only);
+        let read_only_worker = bot_context
+            .as_ref()
+            .and_then(|bot| bot.worker.as_ref())
+            .is_some_and(|worker| worker.read_only);
+        let read_only = read_only || read_only_worker;
         if let Some(scope) = session_scope
             && bot_context.is_some()
         {
@@ -3343,9 +3384,13 @@ impl Application {
             &mut registry,
             leveler_agent::HarnessControls::ALL,
         );
-        // Attach external MCP tools (connect once, cached across turns).
-        for tool in self.mcp_tools(&snapshot, tool_context.policy.mode()).await {
-            registry.register(tool);
+        // Late registration and refresh must preserve the read-only Worker
+        // surface. External servers and delegated agents can act independently
+        // of the Worker's local filesystem limits.
+        if !read_only_worker {
+            for tool in self.mcp_tools(&snapshot, tool_context.policy.mode()).await {
+                registry.register(tool);
+            }
         }
         // Resolve the roster and tool targets from the same turn snapshot.
         let (group_context, group_route) = match &bot_context {
@@ -3421,8 +3466,11 @@ impl Application {
             .into_iter()
             .filter(|id| match id {
                 CapabilityId::MultiAgent => {
-                    self.project_config().agents.delegation && snapshot.loaded.agents_delegation
+                    !read_only_worker
+                        && self.project_config().agents.delegation
+                        && snapshot.loaded.agents_delegation
                 }
+                CapabilityId::ExternalTools => !read_only_worker,
                 CapabilityId::Authoring => unrestricted || !read_only,
                 _ => true,
             })
@@ -3487,26 +3535,12 @@ impl Application {
                 .map_err(AppError::Engine)?
                 .with_unavailable(unavailable),
         );
-        // The global home root (never a cwd-relative `.leveler`, which would
-        // read/write user config inside whatever directory we launched from).
-        let leveler_home = leveler_core::LevelerHome::resolve(leveler_core::environment())
-            .root()
-            .to_path_buf();
-        let permission_rules = self
-            .layout
-            .primary_workspace()
-            .map(|root| {
-                leveler_execution::load_merged_rules(
-                    &leveler_home,
-                    &self.layout.permissions_path(),
-                    root,
-                )
-                .rules
-            })
-            .unwrap_or_default();
-        let hook_runner = match self.layout.primary_workspace() {
-            Some(root) => leveler_execution::HookRunner::load(&leveler_home, root),
-            None => leveler_execution::HookRunner::empty(self.layout.state_dir.clone()),
+        let (permission_rules, hook_runner) = match self.layout.primary_workspace() {
+            Some(root) => self.execution_policy_for(root),
+            None => (
+                Default::default(),
+                leveler_execution::HookRunner::empty(self.layout.state_dir.clone()),
+            ),
         };
         let runtime: Arc<dyn ModelRuntime> = snapshot.registry.clone();
         let db = self.open_database().await?;
@@ -3519,11 +3553,13 @@ impl Application {
                 registry: Arc::new(registry),
                 // A turn outlives the moment its surface was composed; the
                 // catalog it grows into is the application's one MCP cache.
-                tool_discovery: Some(Arc::new(McpDiscovery {
-                    source: Arc::clone(&self.mcp_tools),
-                    snapshot: Arc::clone(&snapshot),
-                    mode: tool_context.policy.mode(),
-                })),
+                tool_discovery: (!read_only_worker).then(|| {
+                    Arc::new(McpDiscovery {
+                        source: Arc::clone(&self.mcp_tools),
+                        snapshot: Arc::clone(&snapshot),
+                        mode: tool_context.policy.mode(),
+                    }) as Arc<dyn leveler_tools::tool::ToolDiscovery>
+                }),
                 tool_context,
                 model: model.clone(),
                 // Attached per turn by the interactive host that owns the

@@ -75,7 +75,10 @@ await botJourney('navigation', () => assert.fail('Navigation must not invoke a m
   assert.deepEqual(await all.locator('.bot-quick-name').allTextContents(),[group.name]);
   await directory().locator('input').fill('Other 5');
   assert.deepEqual(await all.locator('.bot-quick-name').allTextContents(),['Other 5']);
-  await page.keyboard.press('Escape');
+  // Deliver Escape to the filter itself and verify dismissal before an
+  // unrelated pause event can redraw the sidebar behind the modal dialog.
+  await directory().locator('input').press('Escape');
+  await directory().waitFor({ state: 'hidden' });
   record('U04 U05 U06 U07 U08 Two mixed pins, six shortcuts and nine objects. Type filters and both name searches.');
   const result = await query({type:'pause',bot_ref:b.id});
   assert.equal(result.bot.lifecycle,'paused');

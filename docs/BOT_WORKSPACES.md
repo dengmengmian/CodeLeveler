@@ -33,6 +33,14 @@ An existing session always reopens in its durable context. Opening a different p
 - Tasks fix their target at creation (explicit project, verified bound session's context, or explicit projectless). Workers derive their workspace from the task target; a projectless task refuses workers before any session or model request.
 - Automation rules fix an execution target at creation — a project or `projectless` — using the existing Scheduler. Changing a Bot's default project does not retarget a rule or invalidate its grant. Retargeting requires a new rule and grant.
 
+## Reopening work and reviewing automation
+
+History and pending decisions belong to a specific runtime store and session. Reopen the original project or managed folder when two entries share an ID. A decision must reach the current waiter in the owning runtime. If access narrows, review the new request before approving.
+
+Review the fixed target and the effective permissions, trusted definitions, Skills, MCP tools and knowledge policy before renewing an unattended grant. If the authorized scope changes, the existing grant cannot silently adopt the change. Scheduled work requires an explicit grant. For event rules, review the updated rule and explicitly enable it.
+
+An automation can delegate again after a Worker returns. The host groups new results by Worker and attempt. A new attempt can produce new feedback. A repeated notification cannot complete a task. For delegated work, inspect the root task's verified completion evidence and the run's budget and outcome. An unresolved result may need human review after a restart.
+
 ## Clients
 
 ```bash

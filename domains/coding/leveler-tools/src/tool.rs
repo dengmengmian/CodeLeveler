@@ -177,7 +177,14 @@ fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
 /// and the Full shortcut, so neither a profile nor an approval can override
 /// it. A gate can only narrow the frozen turn surface (`allowed_tools`,
 /// MCP/skill allowlists); it can never widen one.
+#[async_trait]
 pub trait ToolAdmissionGate: Send + Sync {
+    /// Revalidate asynchronous authorities after any approval wait and
+    /// immediately before releasing the authorized invocation.
+    async fn before_execution(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Apply any downward-only authority change to the live permission cell
     /// before policy reads it for this call. Must never widen authority.
     fn sync_authority(&self) {}
@@ -420,6 +427,14 @@ impl ToolPolicy {
         self.admission_gate
             .as_ref()
             .and_then(|gate| gate.check(name, arguments).err())
+    }
+
+    /// Recheck live external grants at the final admission boundary.
+    pub async fn revalidate_grants(&self) -> Result<(), String> {
+        if let Some(gate) = &self.admission_gate {
+            gate.before_execution().await?;
+        }
+        Ok(())
     }
 
     /// Full structural admission check: frozen allowlists first, then the

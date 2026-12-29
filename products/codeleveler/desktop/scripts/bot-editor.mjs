@@ -38,7 +38,12 @@ auto_dream=false
   await page.locator('#bot-add').click();
   await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await act('choose-bot-folder').waitFor();
-  assert.equal(await act('create-bot').isDisabled(), true);
+  assert.ok(await act('create-bot').isEnabled());
+  assert.equal(await act('choose-bot-folder').getAttribute('title'), '');
+  await act('choose-bot-folder').click();
+  await act('clear-bot-default-workspace').click();
+  assert.equal(await act('choose-bot-folder').getAttribute('title'), '', 'Clearing the default immediately updates the create dialog');
+  assert.equal(await act('clear-bot-default-workspace').count(), 0);
   await act('choose-bot-folder').click();
   await field('newDescription').focus();
   await page.keyboard.press('Shift+Tab');
@@ -89,8 +94,8 @@ auto_dream=false
   assert.equal(sessions[0].identity_kind, 'bot');
   assert.deepEqual(sessions.map(row => row.id), bot.sessions.map(item => item.session_id), 'Binding an empty project creates only the Bot home chat');
   await page.locator('#workspace-list .session-row').waitFor({ state: 'detached' });
-  assert.equal(bot.config.workspace, workspace);
-  assert.equal(bot.config.permission_mode, 'request_approval');
+  assert.equal(bot.config.default_workspace, workspace);
+  assert.equal(bot.sessions[0].workspace, workspace);
   assert.equal(bot.config.permission_mode, 'request_approval');
   assert.ok(!bot.config.model);
   for (const key of ['allowed_tools', 'allowed_skills', 'allowed_mcp', 'knowledge_read', 'knowledge_write']) assert.equal(Object.hasOwn(bot.config, key), false);
@@ -100,7 +105,8 @@ auto_dream=false
   const openEditor = async (target = page) => {
     await shortcut(target).click({ button: 'right' });
     await target.getByRole('menuitem', { name: '编辑 Bot' }).click();
-    await target.locator('.bot-editor [data-choice=tools]').waitFor();
+    await target.locator('.bot-editor [data-bot-act=bot-permission]').waitFor();
+    assert.equal(await target.locator('.bot-editor [data-choice]').count(), 0);
   };
   await openEditor();
   await screenshot('settings');
@@ -122,6 +128,7 @@ auto_dream=false
   await act('bot-model').click();
   await page.getByRole('menuitemradio', { name: /alternate/ }).click();
   await act('bot-permission').click();
+  assert.equal(await page.getByRole('menuitemradio').count(), 3);
   await page.getByRole('menuitemradio', { name: '完全访问' }).click();
   await act('save-config').click();
   await page.locator('dialog.confirm-modal .button.secondary').click();

@@ -683,8 +683,29 @@ pub struct BotGroupMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BotTaskSearchHit {
+    pub id: BotTaskId,
+    pub bot_id: BotId,
+    pub title: String,
+    pub workspace: Option<String>,
+    pub workspace_kind: BotWorkspaceKind,
+    pub execution_session_source: Option<String>,
+    pub execution_session_id: Option<SessionId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BotRequest {
+    /// Trusted-local substring search across task titles and descriptions.
+    TaskSearch {
+        query: String,
+    },
+    /// Read an existing conversation without creating a member session.
+    GroupConversationGet {
+        group_id: String,
+        conversation_id: String,
+    },
     GroupList,
     GroupCreate {
         request_id: CommandId,
@@ -1081,6 +1102,9 @@ pub enum BotResponse {
     },
     Task {
         task: Box<BotTaskView>,
+    },
+    TaskSearch {
+        tasks: Vec<BotTaskSearchHit>,
     },
     Tasks {
         tasks: Vec<BotTaskView>,

@@ -3581,7 +3581,10 @@ fn apply_session_with(
     // Only a switch to a DIFFERENT session resets per-session view state; a
     // same-session resync (e.g. after a broadcast lag) must keep live plan/diff/
     // token state intact.
-    let switching = state.session_id != session.id;
+    // The initial snapshot establishes the launch repository. After that,
+    // another store can reuse the same SessionId with unrelated view state.
+    let switching = state.session_id != session.id
+        || (state.launch_repository_resolved && state.repository != session.repository);
     if adoption == TranscriptAdoption::Replace {
         // Snapshots carry live tools, but no in-flight model attempt.
         state.model_processing_since = None;

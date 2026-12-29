@@ -491,14 +491,14 @@ async fn cli_manual_and_scheduled_automation_run_real_provider_turns() {
 mod crash {
     use super::*;
 
-    fn crash_marker() -> PathBuf {
+    pub(super) fn crash_marker() -> PathBuf {
         PathBuf::from(format!(
             ".test-crash-barrier-{}",
             leveler_core::new_uuid_string()
         ))
     }
 
-    fn wait_barrier(path: &Path, daemon: &mut ManagedChild, timeout: Duration) {
+    pub(super) fn wait_barrier(path: &Path, daemon: &mut ManagedChild, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         while !path.is_file() {
             if let Some(status) = daemon.try_wait().unwrap() {
@@ -512,9 +512,10 @@ mod crash {
         }
     }
 
-    fn kill_daemon(daemon: &mut ManagedChild) {
+    pub(super) fn kill_daemon(daemon: &mut ManagedChild) {
+        use std::os::unix::process::ExitStatusExt;
         daemon.kill().expect("SIGKILL daemon");
-        let _ = daemon.wait();
+        assert_eq!(daemon.wait().expect("wait for daemon").signal(), Some(9));
     }
 
     fn create_event_automation(env: &Env, bot: &str, name: &str) -> String {
@@ -1248,3 +1249,7 @@ async fn direct_task_cli_binds_home_checks_file_and_replays_creation() {
     assert_eq!(evidence["size_bytes"], 8);
     assert_eq!(server.request_count(), 0);
 }
+
+#[cfg(feature = "test-crash-barrier")]
+#[path = "bot_automation_e2e/recovery.rs"]
+mod recovery;

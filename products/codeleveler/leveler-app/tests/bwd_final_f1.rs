@@ -312,9 +312,10 @@ async fn cross_host_pause_cancels_remote_turn_fast_without_fallback_delay() {
         paused.lifecycle,
         leveler_client_protocol::bot::BotLifecycle::Paused
     );
+    let acknowledged = paused_at.elapsed();
     let settle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut cancelled = false;
     loop {
-        let mut cancelled = false;
         while let Ok(event) = events.try_recv() {
             if matches!(
                 event,
@@ -324,9 +325,8 @@ async fn cross_host_pause_cancels_remote_turn_fast_without_fallback_delay() {
             }
         }
         let snapshot = client_a.snapshot(&session).await.unwrap();
-        let status = format!("{:?}", snapshot.status);
-        let settled = cancelled || (!status.contains("Running") && !status.contains("Waiting"));
-        if settled {
+        let status = snapshot.status;
+        if cancelled && !matches!(status.as_str(), "running" | "waiting_user") {
             let bot_now = expect_bot(
                 ask_bots(
                     &client_a,
@@ -348,6 +348,21 @@ async fn cross_host_pause_cancels_remote_turn_fast_without_fallback_delay() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let elapsed = paused_at.elapsed();
+    eprintln!(
+        "pause_ack_us={} terminal_us={}",
+        acknowledged.as_micros(),
+        elapsed.as_micros()
+    );
+    assert!(
+        client_a
+            .send(ClientCommand::SubmitMessage {
+                session_id: session.clone(),
+                content: "blocked".into(),
+                attachments: Vec::new(),
+            })
+            .await
+            .is_err()
+    );
     assert!(
         elapsed < Duration::from_secs(5),
         "cross-host pause settlement took {elapsed:?}; the 20s fallback must not be on the normal path"

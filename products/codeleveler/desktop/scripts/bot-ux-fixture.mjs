@@ -135,10 +135,10 @@ context_window=131072
       const overflow = [...document.querySelectorAll('body, .sidebar-panels, .sidebar-workspaces, #composer-seat, .bot-editor, .bot-task-panel, .bot-group-form, #bot-transfer-dialog, .bot-sheet-list, .bot-modal, .bot-page, .bot-task-card, .bot-worker-detail, .bot-task-detail, .bot-quick-row, .bot-directory')]
         .filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1)
         .map(node => [node.className || node.id || node.tagName, node.clientWidth, node.scrollWidth]);
-      return { width: window.innerWidth, height: window.innerHeight, theme: document.documentElement.dataset.theme, overflow };
+      return { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, theme: document.documentElement.dataset.theme, overflow };
     });
     const file = id + '-' + bounds.width + 'x' + bounds.height + '-' + bounds.theme + '.png';
-    await page.screenshot({ scale: 'css', path: path.join(capture, file) });
+    await page.screenshot({ scale: id.includes('hidpi') ? 'device' : 'css', path: path.join(capture, file) });
     evidence.screenshots.push({ file, ...bounds });
   }
   async function theme(mode) {
@@ -157,6 +157,9 @@ context_window=131072
   } catch (error) {
     evidence.failure = error.message.split('\n')[0];
     if (page && !page.isClosed()) {
+      evidence.focus = await page.evaluate(() => ({
+        tag: document.activeElement?.tagName, id: document.activeElement?.id, focused: document.hasFocus(),
+      }));
       await screenshot('failure');
       console.error((await page.locator('body').innerText()).slice(-1350));
     }

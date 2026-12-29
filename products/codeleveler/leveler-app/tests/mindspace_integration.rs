@@ -2647,3 +2647,70 @@ async fn r3_space_queries_reject_unknown_and_read_denied_spaces() {
     assert!(!status.initialized);
     assert_eq!(status.counts.nodes, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_file_read_respects_live_mindspace_acl_and_preserves_ordinary_files() {
+    let h = harness(vec![]).await;
+    let service = h.service();
+    let note = h.vault_file("03-知识/controlled.md");
+    let ordinary = h.root.path().join("ordinary.txt");
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "Cedar-private-marker").unwrap();
+    std::fs::write(&ordinary, "Cedar-public-marker").unwrap();
+    service.reconcile().unwrap();
+    let id = service.space().default_policy_id.as_deref().unwrap();
+    let mut policy = service.state().get_access_policy(id).unwrap().unwrap();
+    for (path, allowed, marker) in [
+        (&note, true, "Cedar-private-marker"),
+        (&note, false, "Cedar-private-marker"),
+        (&ordinary, true, "Cedar-public-marker"),
+    ] {
+        if !allowed {
+            policy.default_effect = "deny_owner".to_owned();
+            policy.rules.clear();
+            service
+                .state()
+                .insert_access_policy(&leveler_mindspace::model::now_utc_rfc3339(), &policy)
+                .unwrap();
+        }
+        let session = h
+            .app
+            .create_session(&h.model, "read permission")
+            .await
+            .unwrap();
+        let offset = h.server.request_bodies().await.len();
+        h.server
+            .push(tool_call_response(
+                "call_read",
+                "read",
+                serde_json::json!({"path": path}),
+            ))
+            .await;
+        h.server.push(text_response("done")).await;
+        h.server.push(noop_capture()).await;
+        h.app
+            .run_in_session(
+                &session,
+                &h.model,
+                PermissionProfile::FullAccess,
+                "Read the fixture.",
+                Arc::new(leveler_execution::AutoApprove),
+                false,
+                &mut |_| {},
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        h.wait_for_capture(&session).await;
+        let requests = h.server.request_bodies().await;
+        let after = &requests[offset + 1..];
+        assert_eq!(after.iter().any(|body| body.contains(marker)), allowed);
+        if !allowed {
+            assert!(
+                after
+                    .iter()
+                    .any(|body| body.contains("MindSpace") && body.contains("denied"))
+            );
+        }
+    }
+}

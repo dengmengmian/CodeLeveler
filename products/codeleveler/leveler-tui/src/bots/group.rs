@@ -357,13 +357,13 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
         }
         KeyCode::Char('h' | 'w') => {
             let group = Box::new(group?.clone());
-            let group_id = group.id.clone();
+            let read = group_read(&group, &state.session_id, state.repository.as_deref());
             state.bots.groups.dialog = Some(if key.code == KeyCode::Char('w') {
                 Dialog::Handoffs { group, selected: 0 }
             } else {
                 Dialog::History { group, offset: 0 }
             });
-            Some(action_effect(state, BotRequest::GroupGet { group_id }))
+            Some(action_effect(state, read))
         }
         KeyCode::Enter => {
             let g = group?;
@@ -391,6 +391,24 @@ pub(super) fn handle_key(state: &mut AppState, key: &KeyEvent) -> Option<Vec<Eff
     state.bots.list_query = None;
     state.bots.error = None;
     Some(effect.into_iter().collect())
+}
+
+fn group_read(
+    group: &BotGroup,
+    session_id: &leveler_core::SessionId,
+    workspace: Option<&str>,
+) -> BotRequest {
+    let group_id = group.id.clone();
+    if let Some(conversation) = group.conversations.iter().find(|c| {
+        c.workspace.as_deref() == workspace
+            && c.member_sessions.values().any(|sid| sid == session_id)
+    }) {
+        return BotRequest::GroupConversationGet {
+            group_id,
+            conversation_id: conversation.id.clone(),
+        };
+    }
+    BotRequest::GroupGet { group_id }
 }
 
 pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
@@ -451,9 +469,11 @@ pub(super) fn handle_dialog(state: &mut AppState, key: &KeyEvent) -> Vec<Effect>
             }
             KeyCode::Char('r') => {
                 state.bots.error = None;
-                request = Some(BotRequest::GroupGet {
-                    group_id: group.id.clone(),
-                });
+                request = Some(group_read(
+                    group,
+                    &state.session_id,
+                    state.repository.as_deref(),
+                ));
             }
             KeyCode::Char('t' | 'w') if state.bots.error.is_none() => {
                 let Some(item) = group.handoffs.get(*selected).cloned() else {

@@ -48,8 +48,8 @@ await botJourney('scale', () => { throw new Error('Unexpected inference'); }, as
   const date = new Date().toISOString();
   try {
     db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
-    const task = db.prepare(`INSERT INTO bot_tasks(id,bot_id,title,description,acceptance_json,state,version,created_by,created_at,updated_at,workspace)
-      VALUES(?,?,?,'Load test','[]','planned',1,'user',?,?,?)`);
+    const task = db.prepare(`INSERT INTO bot_tasks(id,bot_id,title,description,acceptance_json,state,version,created_by,created_at,updated_at,workspace,workspace_kind)
+      VALUES(?,?,?,'Load test','[]','planned',1,'user',?,?,?,'project')`);
     const worker = db.prepare(`INSERT INTO bot_workers(id,bot_id,task_id,title,brief,session_request_id,workspace_kind,workspace_path,workspace_state,
       permission_mode,config_snapshot_json,state,version,attempt,created_by,created_at,updated_at)
       VALUES(?,?,?,?,'Load test',?,'shared',?,'ready','request_approval',?,?,1,1,'user',?,?)`);

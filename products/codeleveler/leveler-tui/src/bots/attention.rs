@@ -153,6 +153,43 @@ fn visit(state: &mut AppState) -> Vec<Effect> {
             let Some(session_id) = item.session_id.clone() else {
                 return vec![];
             };
+            // A bare ID can name the current chat in a different store.
+            // Resolve the selected interaction's owner before switching views.
+            let mut history = state
+                .bots
+                .list
+                .iter()
+                .flat_map(|entry| &entry.sessions)
+                .filter(|session| session.session_id == session_id);
+            if let Some(first) = history.next()
+                && history.any(|session| session.source_id != first.source_id)
+            {
+                if state.bots.chat_query.is_some() {
+                    return vec![];
+                }
+                let Some(request) = bot
+                    .sessions
+                    .iter()
+                    .find(|session| {
+                        session.session_id == session_id
+                            && item.source_id.as_deref() == Some(session.source_id.as_str())
+                            && !session.source_id.is_empty()
+                    })
+                    .and_then(|selected| existing_chat_request(id, selected))
+                else {
+                    state.bots.error = Some(
+                        tr(
+                            state,
+                            "Cannot identify this session's project",
+                            "无法确认待处理会话所属项目",
+                        )
+                        .to_owned(),
+                    );
+                    return vec![];
+                };
+                state.bots.inbox = None;
+                return vec![chat_effect(state, request)];
+            }
             state.active_screen = Screen::Conversation;
             state.screen_scroll = 0;
             vec![Effect::Send(ClientCommand::OpenSessionFor {

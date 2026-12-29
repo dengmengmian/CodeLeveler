@@ -47,7 +47,8 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await page.locator('#bot-add').click();
   await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await field('newDescription').waitFor();
-  assert.ok(await act('create-bot').isDisabled());
+  assert.ok(await act('create-bot').isEnabled());
+  assert.equal(await act('choose-bot-folder').getAttribute('title'), '');
   await frames('no-project');
   await choose();
   await act('choose-bot-folder').click();
@@ -56,12 +57,12 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await act('create-bot').click();
   await page.locator('.bot-welcome').waitFor();
   const [bot] = (await query({ type: 'list' })).bots;
-  assert.equal(bot.config.workspace, workspace);
+  assert.equal(bot.config.default_workspace, workspace);
   assert.equal(evidence.streams, 0);
   const bot_ref = bot.id;
   const quick = page.locator('#bot-shortcuts [data-entry-id="' + bot.id + '"] .bot-quick');
   const extra = await query({ type: 'create', request_id: randomUUID(), create: {
-    workspace, name: 'Project delivery verifier · '.repeat(2), description: 'Test coverage',
+    default_workspace: workspace, name: 'Project delivery verifier · '.repeat(2), description: 'Test coverage',
   } });
   assert.equal(extra.type, 'bot');
   const group = await query({ type: 'group_create', request_id: randomUUID(), name: 'Documentation review', members: [bot.id, extra.bot.id] });
@@ -119,6 +120,10 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   assert.equal(await field('ruleGrant').isChecked(), false);
   assert.equal(await field('ruleExternal').isChecked(), false);
   assert.deepEqual(await Promise.all(['ruleRequests', 'ruleDuration', 'ruleTokens'].map(key => field(key).inputValue())), ['40', '900', '1500000']);
+  assert.ok(await field('ruleTask').isChecked());
+  // A reminder has no business task to accept. Task-backed runs must
+  // satisfy the separate task acceptance contract before completion.
+  await field('ruleTask').uncheck();
   await field('ruleGrant').check();
   await field('ruleExternal').check();
   await act('create-rule').click();
@@ -137,6 +142,7 @@ await botJourney('matrix', script, async ({ page, resize, workspace, git, query,
   await page.locator('.bot-toggle.on').waitFor();
   assert.equal((await rules())[0].enabled, true);
   await act('close-bots').click();
+  await page.locator('#bot-edit').waitFor();
   await page.locator('#nav-automation').click();
   const linked = page.locator('.schedule-row').filter({ hasText: 'Release reminder' });
   await linked.first().waitFor();

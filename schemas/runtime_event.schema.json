@@ -6427,6 +6427,27 @@
             "tasks": {
               "type": "array",
               "items": {
+                "$ref": "#/definitions/BotTaskSearchHit"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "task_search"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "tasks",
+            "type"
+          ],
+          "properties": {
+            "tasks": {
+              "type": "array",
+              "items": {
                 "$ref": "#/definitions/BotTaskView"
               }
             },
@@ -7004,6 +7025,51 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "BotTaskSearchHit": {
+      "type": "object",
+      "required": [
+        "bot_id",
+        "id",
+        "title",
+        "workspace_kind"
+      ],
+      "properties": {
+        "bot_id": {
+          "type": "string"
+        },
+        "execution_session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution_session_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_kind": {
+          "$ref": "#/definitions/BotWorkspaceKind"
         }
       }
     },

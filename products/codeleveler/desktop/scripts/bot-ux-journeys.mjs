@@ -248,16 +248,18 @@ await botJourney('journeys', script, async fixture => {
   await preview('Second project only');
   await page.keyboard.press(shortcut('Alt+b'));
   await message().fill(sourceDraft);
-  const empty = await transfer();
-  assert.equal(await empty.locator('.bot-quick').count(), 0);
-  await empty.locator('button').filter({ hasText: '为该项目创建 Bot' }).click();
+  const destinations = await transfer();
+  const globalNames = [reviewer.name, general.name, group.name];
+  assert.deepEqual((await destinations.locator('.bot-quick-name').allTextContents()).sort(), [...globalNames].sort());
+  await destinations.locator('button').filter({ hasText: '为该项目创建 Bot' }).click();
   await field('newDescription').fill('Second review');
   await act('create-bot').click();
   await page.waitForFunction(text => document.querySelector('#message').value.includes(text), sourceDraft);
   await page.locator('.bot-welcome').waitFor();
-  const secondBot = (await all()).find(b => b.config.workspace === second);
+  const secondBot = (await all()).find(b => b.config.default_workspace === second);
   assert.ok(secondBot);
   assert.equal(secondBot.sessions.length, 1);
+  assert.equal(secondBot.sessions[0].workspace, second);
   await send('Retain this review after deletion');
   const sessionId = secondBot.sessions[0].session_id;
   const lookup = () => page.evaluate(async id => (await window.desktop.listTasks({ include_archived: true })).tasks.find(item => item.id === id), sessionId);
@@ -273,16 +275,17 @@ await botJourney('journeys', script, async fixture => {
   }
   assert.equal(await selected(), secondId);
   const secondTransfer = await transfer();
-  assert.deepEqual(await secondTransfer.locator('.bot-quick-name').allTextContents(), [secondBot.name]);
+  assert.deepEqual((await secondTransfer.locator('.bot-quick-name').allTextContents()).sort(), [...globalNames, secondBot.name].sort());
   await page.keyboard.press('Escape');
   await openOrigin(origin);
   await page.locator('.message.user').filter({ hasText: ordinaryText }).waitFor();
-  assert.equal(await botRow(secondBot.id).count(), 0);
+  await botRow(secondBot.id).waitFor();
   await botRow(reviewer.id).waitFor();
   await row(secondId).click();
   await botRow(secondBot.id).waitFor();
-  assert.equal(await botRow(reviewer.id).count(), 0);
-  record('J13 two actual project roots, distinct files, scoped transfer, no-target creation, return');
+  await botRow(reviewer.id).waitFor();
+  assert.equal((await snapshot(secondId)).repository, second);
+  record('J13 two actual project roots, distinct files, global destinations, project-scoped handoff and creation, return');
   const menu = async text => {
     await botRow(secondBot.id).click({ button: 'right' });
     await page.getByRole('menuitem', { name: text, exact: true }).click();

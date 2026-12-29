@@ -34,6 +34,10 @@ use crate::mindspace::access::canonical_best;
 ///  - `check` refuses all tools once the Bot is archived or paused with an
 ///    active cancellation, before policy, approval or the Full shortcut.
 pub(crate) struct BotAdmissionGate {
+    automation: Option<(
+        std::sync::Weak<crate::InProcessRuntimeClient>,
+        leveler_client_protocol::bot_automation::BotAutomationRunId,
+    )>,
     store: Arc<BotStore>,
     bot_id: BotId,
     session_id: SessionId,
@@ -46,8 +50,13 @@ impl BotAdmissionGate {
         bot_id: BotId,
         session_id: SessionId,
         profile: leveler_execution::SharedPermissionProfile,
+        automation: Option<(
+            std::sync::Weak<crate::InProcessRuntimeClient>,
+            leveler_client_protocol::bot_automation::BotAutomationRunId,
+        )>,
     ) -> Self {
         Self {
+            automation,
             store,
             bot_id,
             session_id,
@@ -66,6 +75,7 @@ impl BotAdmissionGate {
     }
 }
 
+#[async_trait::async_trait]
 impl leveler_tools::ToolAdmissionGate for BotAdmissionGate {
     fn sync_authority(&self) {
         let Ok((_name, authority)) = self.current() else {
@@ -84,6 +94,21 @@ impl leveler_tools::ToolAdmissionGate for BotAdmissionGate {
         if mode_rank(runtime_mode_to_wire(clamped)) < mode_rank(runtime_mode_to_wire(live)) {
             self.profile.set(clamped);
         }
+    }
+
+    async fn before_execution(&self) -> Result<(), String> {
+        if let Some((host, run)) = &self.automation {
+            let host = host.upgrade().ok_or("automation host unavailable")?;
+            let owner = self
+                .store
+                .get(&self.bot_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("automation owner unavailable")?;
+            host.check_automation_scope(&self.store, &owner, run)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     fn check(&self, _name: &str, _arguments: &serde_json::Value) -> Result<(), String> {
@@ -105,18 +130,17 @@ pub(crate) struct BotFileAccess {
     /// session directory). `None` for a projectless conversation: only the
     /// authorized MindSpace read surface remains and every write is refused.
     workspace: Option<PathBuf>,
-    vault: Option<PathBuf>,
+    knowledge: MemoryAccessResource,
 }
 
 impl BotFileAccess {
     pub(crate) fn resource(
         workspace: Option<PathBuf>,
-        vault: Option<PathBuf>,
+        knowledge: MemoryAccessResource,
     ) -> MemoryAccessResource {
-        let workspace = workspace.map(|workspace| canonical_best(&workspace));
         MemoryAccessResource(Arc::new(Self {
-            workspace,
-            vault: vault.map(|vault| canonical_best(&vault)),
+            workspace: workspace.map(|path| canonical_best(&path)),
+            knowledge,
         }))
     }
 
@@ -131,11 +155,7 @@ impl BotFileAccess {
 impl MemoryAccess for BotFileAccess {
     fn validate_read(&self, path: &Path) -> Result<bool, String> {
         let resolved = canonical_best(path);
-        if self
-            .vault
-            .as_ref()
-            .is_some_and(|vault| resolved.starts_with(vault))
-        {
+        if self.knowledge.0.validate_read(&resolved)? {
             return Ok(true);
         }
         if self
@@ -152,19 +172,9 @@ impl MemoryAccess for BotFileAccess {
         self.validate_read(path).map(|_| ())
     }
 
-    fn preflight_write(&self, path: &Path, _contents: &[u8]) -> Result<bool, String> {
+    fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String> {
         let resolved = canonical_best(path);
-        if self
-            .vault
-            .as_ref()
-            .is_some_and(|vault| resolved.starts_with(vault))
-        {
-            return Err(
-                "the shared MindSpace Vault is write-protected for tools; contribute through \
-                 the Bot knowledge path (session /remember or `leveler bot remember`)"
-                    .to_owned(),
-            );
-        }
+        self.knowledge.0.preflight_write(&resolved, contents)?;
         if self
             .workspace
             .as_ref()
@@ -181,36 +191,13 @@ impl MemoryAccess for BotFileAccess {
         })
     }
 
-    fn write(&self, path: &Path, _contents: &[u8]) -> Result<MemoryWrite, String> {
-        let resolved = canonical_best(path);
-        if self
-            .vault
-            .as_ref()
-            .is_some_and(|vault| resolved.starts_with(vault))
-        {
-            return Err("the shared MindSpace Vault is write-protected for tools".to_owned());
-        }
-        if self
-            .workspace
-            .as_ref()
-            .is_some_and(|workspace| resolved.starts_with(workspace))
-        {
-            return Ok(MemoryWrite::Outside);
-        }
-        Err(match &self.workspace {
-            Some(_) => format!(
-                "{} is outside this Bot's workspace; writes are confined to the Bot workspace",
-                resolved.display()
-            ),
-            None => "a projectless Bot has no filesystem execution root; choose a project or managed session directory before writing files".to_owned(),
-        })
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String> {
+        self.preflight_write(path, contents)?;
+        Ok(MemoryWrite::Outside)
     }
 
     fn scope_roots(&self) -> [PathBuf; 2] {
-        let workspace = self.workspace.clone().unwrap_or_default();
-        [
-            self.vault.clone().unwrap_or_else(|| workspace.clone()),
-            workspace,
-        ]
+        let [vault, _] = self.knowledge.0.scope_roots();
+        [vault, self.workspace.clone().unwrap_or_default()]
     }
 }

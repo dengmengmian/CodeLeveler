@@ -66,20 +66,21 @@ impl Application {
     /// the exact action under the authority that requested it, so a Bot whose
     /// lifecycle was paused-with-cancel or archived while the request waited
     /// (possibly on another Host) cannot be widened by the old answer.
-    pub(crate) async fn bot_session_permits_action(
+    pub(crate) async fn bot_approval_ceiling(
         &self,
         session_id: &SessionId,
-    ) -> Result<(), String> {
+    ) -> Result<Option<leveler_client_protocol::PermissionProfile>, String> {
         let Some(record) = self
             .session_bot_record(session_id)
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Ok(());
+            return Ok(None);
         };
         let store = self.bot_store().map_err(|error| error.to_string())?;
         let authority = policy::current_bot_authority(&store, &record, session_id)?;
-        policy::authority_tool_denial(&authority, &record.name).map_or(Ok(()), Err)
+        policy::authority_tool_denial(&authority, &record.name)
+            .map_or(Ok(Some(authority.permission_mode)), Err)
     }
 
     /// Identity snapshot for clients. A Bot that was deleted keeps its session
@@ -306,6 +307,7 @@ impl Application {
         let worker_record = store
             .worker_for_session(session_id)
             .map_err(|error| AppError::Bot(error.to_string()))?;
+        let mut automation_run = None;
         let (execution_root, effective_config, worker) = match worker_record {
             Some(worker) => {
                 if worker.bot_id != record.id {
@@ -342,6 +344,12 @@ impl Application {
                             worker.id, worker.task_id
                         ))
                     })?;
+                if worker.takeover_by.is_none() {
+                    automation_run = task
+                        .origin_run_id
+                        .clone()
+                        .map(leveler_client_protocol::bot_automation::BotAutomationRunId::new);
+                }
                 let mut effective = policy::effective_worker_config(
                     &record.config,
                     &worker.config_snapshot,
@@ -393,7 +401,20 @@ impl Application {
                 };
                 (Some(root), effective, Some(context))
             }
-            None => (host_root, record.config.clone(), None),
+            None => {
+                if let Some(run) = store
+                    .automation_for_session(session_id)
+                    .map_err(|e| AppError::Bot(e.to_string()))?
+                {
+                    // The source-scoped lookup includes older fixed-target
+                    // rows. Never drop their grant check or change owners.
+                    if run.bot_id != record.id {
+                        return Err(AppError::Bot("automation session owner mismatch".into()));
+                    }
+                    automation_run = Some(run.id);
+                }
+                (host_root, record.config.clone(), None)
+            }
         };
         let group = if let Some((group_id, conversation_id, _)) = store
             .conversation_for_session(session_id)
@@ -410,6 +431,7 @@ impl Application {
             None
         };
         Ok(Some(BotRuntimeContext {
+            automation_run,
             group,
             record,
             specialist,

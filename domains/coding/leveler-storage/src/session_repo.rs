@@ -545,6 +545,17 @@ impl<'a> SessionRepository<'a> {
             .collect()
     }
 
+    /// Enumerate distinct owners for a read-only identity directory without
+    /// loading ordinary sessions or their transcripts.
+    pub async fn identity_ids(&self, kind: &str) -> Result<Vec<String>, StorageError> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT identity_id FROM session_identities WHERE kind = ?1",
+        )
+        .bind(kind)
+        .fetch_all(self.db.pool())
+        .await?)
+    }
+
     /// Insert a new session.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(&self, record: &SessionRecord) -> Result<(), StorageError> {

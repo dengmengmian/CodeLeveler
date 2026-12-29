@@ -1,5 +1,6 @@
 """Real PTY half of bot-ux-clients.mjs. Run only inside its temporary fixture."""
 from pathlib import Path
+import json
 import os
 import re
 import sys
@@ -10,7 +11,7 @@ from pty_dogfood import Pty
 home = Path(os.environ['HOME']).resolve()
 workspace = Path.cwd().resolve()
 profile = Path(os.environ['LEVELER_HOME']).resolve()
-if (not home.name.startswith('desktop-journeys-') or workspace != home / 'workspace'
+if (not home.name.startswith('desktop-journeys-') or workspace not in (home / 'workspace', home / 'project-b')
         or profile != home / 'leveler' or not re.search(
             r'^base_url="http://127\.0\.0\.1:\d+"$', (profile / 'config.toml').read_text(), re.M)):
     raise RuntimeError('Expected an isolated Desktop Bot journey')
@@ -44,7 +45,17 @@ def paste(text):
 
 try:
     expect('CodeLeveler')
-    if phase == 'create':
+    if phase == 'joint':
+        for line in sys.stdin:
+            step = json.loads(line)
+            for key in step.get('keys', []):
+                term.key(key)
+            if step.get('expect'):
+                expect(step['expect'])
+            if 'frame' in step:
+                snapshot(step['frame'])
+            print('ok', flush=True)
+    elif phase == 'create':
         for index, description in enumerate(['Review docs', '']):
             command('bots')
             expect('CLI reader')

@@ -99,8 +99,41 @@ try {
   await modal.waitFor();
   assert.equal(await modal.locator('[data-bot-act="create-bot"]').isEnabled(), true, 'zero-field create is enabled');
   await page.screenshot({ scale: 'css', path: path.join(out, 'create-zero-input.png') });
+  if (process.argv.includes('--overlap')) {
+    // The create acknowledgement and the independent directory change
+    // signal can both trigger refreshes. Release the first response while
+    // the newer read is still pending, without altering either reply.
+    await app.evaluate(({ ipcMain }) => {
+      const channel = 'desktop:bots';
+      const read = ipcMain._invokeHandlers.get(channel);
+      ipcMain.removeHandler(channel);
+      let created = false, release;
+      ipcMain.f9Lists = 0;
+      ipcMain.handle(channel, async (event, payload) => {
+        const type = payload.request.type;
+        if (type === 'create') created = true;
+        const number = created && type === 'group_list' ? ++ipcMain.f9Lists : 0;
+        const result = await read(event, payload);
+        if (number === 1) {
+          await new Promise(resolve => {
+            release = () => { ipcMain.f9Overlapped = true; resolve(); };
+            setTimeout(resolve, 2000);
+          });
+        }
+        if (number === 2) {
+          release?.();
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        return result;
+      });
+    });
+  }
   await modal.locator('[data-bot-act="create-bot"]').click();
   await delay(600);
+  if (process.argv.includes('--overlap')) {
+    evidence.overlap = await app.evaluate(({ ipcMain }) => ipcMain.f9Overlapped);
+    assert.equal(evidence.overlap, true, 'Both post-create directory reads must be in flight');
+  }
   const earlyToasts = await page.locator('.toast').allInnerTexts().catch(() => []);
   if (earlyToasts.length) { console.log('EARLY TOASTS', earlyToasts); evidence.earlyToasts = earlyToasts; }
   await page.locator('#message').waitFor();
@@ -129,6 +162,9 @@ try {
   const menu = page.locator('.menu');
   await menu.locator('.menu-item').filter({ hasText: 'project-a' }).click();
   await page.locator('#workspace-picker').filter({ hasText: 'project-a' }).waitFor();
+  // The picker changes when the Runtime attaches, before the new session
+  // binding commits. Require the actual Bot chat to finish opening.
+  await page.locator('.bot-welcome').waitFor();
   list = await query({ type: 'list' });
   Object.assign(bot, list.bots.find(item => item.id === bot.id));
   assert.equal(bot.sessions.length, 2, JSON.stringify(bot.sessions));
