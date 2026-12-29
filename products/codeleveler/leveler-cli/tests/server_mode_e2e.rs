@@ -1024,6 +1024,8 @@ async fn bot_read_grants_isolate_workspaces_and_resnapshot_on_reconnect() {
             "private-details",
             "--model",
             "mock/m",
+            "--workspace",
+            env.repo.to_str().unwrap(),
         ],
     );
     let bot = created["id"].as_str().unwrap();

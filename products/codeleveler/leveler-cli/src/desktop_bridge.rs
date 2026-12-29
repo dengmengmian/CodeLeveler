@@ -3742,19 +3742,14 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             Some(config_dir),
         );
         let payload = model_list_payload(layout).unwrap();
-        let tools = payload["bot_tools"]
-            .as_array()
-            .expect("the editor can discover configurable Bot capabilities");
-        for tool in ["read", "worker_create", "web_search", "spawn_agent"] {
-            assert!(tools.contains(&json!(tool)), "missing {tool}");
-        }
-        assert!(tools.windows(2).all(|w| w[0].as_str() < w[1].as_str()));
-        assert!(!tools.contains(&json!("commit_task")));
         assert!(
-            payload["bot_controls"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("update_plan"))
+            payload.get("bot_tools").is_none() && payload.get("bot_controls").is_none(),
+            "retired Bot capability catalogs are not served: {payload}"
+        );
+        assert_eq!(
+            payload.as_object().map(|object| object.len()),
+            Some(1),
+            "only the model list remains: {payload}"
         );
         assert!(
             payload["models"]

@@ -115,14 +115,14 @@ impl BotCollection {
     fn select(self) -> &'static str {
         match self {
             Self::Bots => "SELECT r.id, r.name, r.lifecycle, r.config_version, r.soul_version, r.updated_at
-                FROM bots r WHERE json_extract(r.config_json,'$.workspace') = ?1",
+                FROM bots r WHERE json_extract(r.config_json,'$.default_workspace') = ?1",
             Self::Tasks => "SELECT r.id, r.bot_id, r.title, r.state, r.version, r.cancel_requested, r.updated_at
                 FROM bot_tasks r WHERE r.bot_id = ?2 AND (r.workspace IS NULL OR r.workspace = ?1)",
             Self::Workers => "SELECT r.id, r.bot_id, r.task_id, r.title, r.state, r.version, r.attempt,
                     r.cancel_requested, r.takeover_by IS NOT NULL AS taken_over, r.updated_at
                 FROM bot_workers r JOIN bot_tasks t ON t.id = r.task_id AND t.bot_id = r.bot_id
                 WHERE r.bot_id = ?2 AND (t.workspace IS NULL OR t.workspace = ?1)
-                    AND json_extract(r.config_snapshot_json,'$.workspace') = ?1
+                    AND json_extract(r.config_snapshot_json,'$.default_workspace') = ?1
                     AND (r.workspace_managed = 1 OR r.workspace_path = ?1)",
             Self::Automations => "SELECT r.id, r.bot_id, r.name, r.trigger_kind, r.enabled, r.version,
                     r.failure_streak, r.max_duration_secs, r.max_model_requests, r.max_model_tokens, r.updated_at
