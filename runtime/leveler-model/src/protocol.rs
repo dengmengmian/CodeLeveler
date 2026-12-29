@@ -99,6 +99,9 @@ pub enum ProtocolError {
     Encode(String),
     #[error("failed to decode response: {0}")]
     Decode(String),
+    /// The provider explicitly refused to answer (content-safety refusal).
+    #[error("provider refused the response: {0}")]
+    Refused(String),
     #[error("provider returned status {status}: {message}")]
     Status { status: u16, message: String },
     #[error("malformed stream: {0}")]

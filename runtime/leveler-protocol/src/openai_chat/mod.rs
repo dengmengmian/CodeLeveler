@@ -207,8 +207,22 @@ impl ProtocolAdapter for OpenAiChatAdapter {
         let msg = choice.message.unwrap_or(wire::RespMessage {
             content: None,
             reasoning_content: None,
+            refusal: None,
             tool_calls: Vec::new(),
         });
+
+        // An explicit provider refusal is a terminal answer, not an empty
+        // message. Surface the provider's explanation as a typed content-
+        // filtering failure (bounded: refusal text is provider-controlled).
+        if let Some(refusal) = msg
+            .refusal
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let refusal: String = refusal.chars().take(1000).collect();
+            return Err(ProtocolError::Refused(refusal));
+        }
 
         let mut content = Vec::new();
         if let Some(reasoning) = msg.reasoning_content.filter(|s| !s.is_empty()) {
@@ -2905,5 +2919,33 @@ mod tests {
         assert_eq!(resp.usage.cached_input_tokens, 64);
         assert_eq!(resp.usage.cache_creation_input_tokens, 30);
         assert_eq!(resp.usage.output_tokens, 5);
+    }
+
+    /// An official content-safety refusal may arrive with a plain `stop` and
+    /// empty content. It is a terminal refusal with the provider's
+    /// explanation, never an ordinary empty answer.
+    #[test]
+    fn a_provider_refusal_is_a_typed_failure_not_an_empty_answer() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "id": "chatcmpl_refused",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "refusal": "I can't help with that request."
+                },
+                "finish_reason": "stop"
+            }]
+        }))
+        .unwrap();
+        let error = OpenAiChatAdapter::new()
+            .decode_response(&body, &ctx())
+            .expect_err("a refusal must not decode as an empty answer");
+        match error {
+            ProtocolError::Refused(text) => {
+                assert!(text.contains("I can't help with that request."), "{text}")
+            }
+            other => panic!("expected a typed refusal, got {other:?}"),
+        }
     }
 }

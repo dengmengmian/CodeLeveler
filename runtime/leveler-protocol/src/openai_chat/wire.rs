@@ -163,6 +163,10 @@ pub struct RespMessage {
     pub content: Option<String>,
     #[serde(default)]
     pub reasoning_content: Option<String>,
+    /// OpenAI-compatible refusal explanation (content-safety refusal). The
+    /// provider may return it with an empty content and a plain `stop` finish.
+    #[serde(default)]
+    pub refusal: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub tool_calls: Vec<RespToolCall>,
 }
@@ -278,6 +282,9 @@ pub struct ChunkDelta {
     pub content: Option<String>,
     #[serde(default)]
     pub reasoning_content: Option<String>,
+    /// Streaming refusal explanation, when the provider sends one.
+    #[serde(default)]
+    pub refusal: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub tool_calls: Vec<ChunkToolCall>,
 }

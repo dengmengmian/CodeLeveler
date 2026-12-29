@@ -48,6 +48,8 @@ pub struct ChatStreamAssembler {
     tool_arguments_overflowed: bool,
     has_output: bool,
     completed: bool,
+    /// Provider content-safety refusal explanation, accumulated from deltas.
+    refusal: Option<String>,
 }
 
 impl Default for ChatStreamAssembler {
@@ -60,6 +62,7 @@ impl Default for ChatStreamAssembler {
             tool_arguments_overflowed: false,
             has_output: false,
             completed: false,
+            refusal: None,
         }
     }
 }
@@ -92,6 +95,16 @@ impl ChatStreamAssembler {
             if let Some(reasoning) = delta.reasoning_content.filter(|t| !t.is_empty()) {
                 self.has_output = true;
                 events.push(ModelEvent::ReasoningDelta { delta: reasoning });
+            }
+            if let Some(refusal) = delta.refusal.filter(|t| !t.trim().is_empty()) {
+                // A refusal is a terminal provider answer even when it carries
+                // no visible content; mark output so `[DONE]` finalizes it.
+                self.has_output = true;
+                let mut text = self.refusal.take().unwrap_or_default();
+                if text.chars().count() < 1000 {
+                    text.push_str(refusal.trim());
+                }
+                self.refusal = Some(text.chars().take(1000).collect());
             }
 
             for tc in delta.tool_calls {
@@ -251,6 +264,19 @@ impl ChatStreamAssembler {
             });
             return events;
         }
+        // An explicit content-safety refusal with an empty/partial answer is a
+        // terminal failure carrying the provider's explanation; never fold it
+        // into an ordinary empty answer or dispatch its partial tool batch.
+        if let Some(refusal) = self.refusal.take() {
+            self.tool_calls.clear();
+            events.push(ModelEvent::Error {
+                error: ModelError::new(
+                    ModelErrorKind::ContentFiltered,
+                    format!("provider refused the response: {refusal}"),
+                ),
+            });
+            return events;
+        }
 
         for (index, state) in std::mem::take(&mut self.tool_calls) {
             let Some(name) = state.name else {
@@ -396,6 +422,58 @@ mod tests {
             vec![ModelEvent::TextDelta {
                 delta: "Hel".into()
             }]
+        );
+    }
+
+    /// A streamed content-safety refusal is terminal and carries the
+    /// provider's explanation; it is not folded into an empty completion and
+    /// a partial tool batch is not dispatched. Both the explicit-finish and
+    /// `[DONE]`-finalized paths surface the same typed error.
+    #[test]
+    fn a_streamed_refusal_is_a_terminal_content_filtered_error() {
+        let mut with_finish = ChatStreamAssembler::new();
+        let events = with_finish.on_chunk(chunk(serde_json::json!({
+            "choices": [{
+                "delta": {
+                    "refusal": "I can't help with that request.",
+                    "tool_calls": [{
+                        "index": 0, "id": "call_1",
+                        "function": {"name": "read", "arguments": "{\"path\":\"a\"}"}
+                    }]
+                },
+                "finish_reason": "stop"
+            }]
+        })));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ModelEvent::Error { error }
+                    if error.kind == ModelErrorKind::ContentFiltered
+                        && error.message.contains("I can't help with that request.")
+            )),
+            "the refusal must be a typed failure: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                ModelEvent::ToolCallCompleted { .. } | ModelEvent::MessageCompleted { .. }
+            )),
+            "a refusal must not dispatch tools or complete as an answer: {events:?}"
+        );
+
+        let mut done_finalized = ChatStreamAssembler::new();
+        let _ = done_finalized.on_chunk(chunk(serde_json::json!({
+            "choices": [{"delta": {"refusal": "refused by policy"}}]
+        })));
+        let done_events = done_finalized.on_done();
+        assert!(
+            done_events.iter().any(|event| matches!(
+                event,
+                ModelEvent::Error { error }
+                    if error.kind == ModelErrorKind::ContentFiltered
+                        && error.message.contains("refused by policy")
+            )),
+            "a refusal finalized by [DONE] must still surface: {done_events:?}"
         );
     }
 

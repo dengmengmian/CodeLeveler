@@ -15,8 +15,8 @@ use tokio_util::sync::CancellationToken;
 use leveler_core::RequestId;
 use leveler_model::{
     ModelError, ModelErrorKind, ModelEvent, ModelEventStream, ModelProfile, ModelRef, ModelRequest,
-    ModelResponse, ModelRuntime, ProtocolAdapter, ProtocolContext, ProtocolKind, RetryBudget,
-    TransportPolicy,
+    ModelResponse, ModelRuntime, ProtocolAdapter, ProtocolContext, ProtocolError, ProtocolKind,
+    RetryBudget, TransportPolicy,
 };
 use leveler_protocol::{AnthropicMessagesAdapter, OpenAiChatAdapter};
 
@@ -495,10 +495,17 @@ impl ModelRuntime for ProviderRegistry {
                 result = crate::transport::read_generation(response) => result?,
             };
 
-            let mut decoded = provider
-                .adapter
-                .decode_response(&body, &context)
-                .map_err(|e| ModelError::new(ModelErrorKind::Decode, e.to_string()))?;
+            let mut decoded =
+                provider
+                    .adapter
+                    .decode_response(&body, &context)
+                    .map_err(|e| match e {
+                        ProtocolError::Refused(refusal) => ModelError::new(
+                            ModelErrorKind::ContentFiltered,
+                            format!("provider refused the response: {refusal}"),
+                        ),
+                        other => ModelError::new(ModelErrorKind::Decode, other.to_string()),
+                    })?;
             decoded.request_id = RequestId::new(request.request_id.into_inner());
             // The runtime that addressed this route records it on the turn it
             // produced. This is not a guess: the request just went to this
