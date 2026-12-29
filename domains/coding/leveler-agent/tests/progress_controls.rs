@@ -576,3 +576,63 @@ async fn parallel_identical_reads_keep_order_and_are_noted_on_repeat() {
         results[3]
     );
 }
+
+/// P01: the same file read twice in a row is noted on the second call.
+#[tokio::test]
+async fn identical_sequential_reads_are_noted_on_the_second() {
+    let fixture = Fixture::new("read-twice", &[("a.txt", "alpha\n")]);
+    let read = serde_json::json!({"path": "a.txt"});
+    let run = run(
+        &fixture,
+        vec![
+            assistant_tool_call("c1", "read", read.clone()),
+            assistant_tool_call("c2", "read", read),
+            assistant_text("done"),
+        ],
+    )
+    .await;
+    let results = run.tool_results();
+    assert_eq!(results.len(), 2);
+    assert!(!results[0].contains("[progress]"), "{}", results[0]);
+    assert!(
+        results[1].contains("[progress] No new information"),
+        "{}",
+        results[1]
+    );
+}
+
+/// P11: an identically invalid call is executed, errors, and the second time
+/// reports the same failure — never refused.
+#[tokio::test]
+async fn repeated_invalid_arguments_report_the_same_failure() {
+    let fixture = Fixture::new("invalid-args", &[("a.txt", "x\nx\n")]);
+    let ambiguous = serde_json::json!({"path": "a.txt", "old_text": "x", "new_text": "y"});
+    let run = run(
+        &fixture,
+        vec![
+            assistant_tool_call("c1", "edit", ambiguous.clone()),
+            assistant_tool_call("c2", "edit", ambiguous),
+            assistant_text("done"),
+        ],
+    )
+    .await;
+    assert_eq!(run.executed("edit"), 2, "both calls reached the tool");
+    let results = run.tool_results();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        results[0].contains("[progress]"),
+        false,
+        "the first error is new information: {}",
+        results[0]
+    );
+    assert!(
+        results[1].contains("[progress] Same failure again"),
+        "the repeated error is noted: {}",
+        results[1]
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.dir.join("a.txt")).unwrap(),
+        "x\nx\n",
+        "a refused edit wrote nothing"
+    );
+}
