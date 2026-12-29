@@ -4616,7 +4616,8 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
         schema["oneOf"].as_array().is_some_and(|branches| {
             branches.iter().any(|branch| {
                 branch["properties"]["action"]["const"] == action
-                    && branch["properties"][field] == false
+                    && (branch["properties"][field] == false
+                        || branch["properties"][field] == serde_json::json!({"type": "null"}))
             })
         })
     };

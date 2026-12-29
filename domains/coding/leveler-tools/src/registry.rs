@@ -660,6 +660,15 @@ fn render_validation_error(
         // not own. The generic message ("False schema does not allow ...") is
         // accurate but reads oddly; name the field and say it is not allowed.
         ValidationErrorKind::FalseSchema => "value is not allowed".to_owned(),
+        // A forbidden optional field is spelled `{"type":"null"}` so an
+        // explicit `null` matches serde's `Option`. A non-null value is still
+        // "not allowed"; name the selected action so the model sees why.
+        _ if error.to_string().contains("is not of type \"null\"") => {
+            match instance.get("action").and_then(serde_json::Value::as_str) {
+                Some(action) => format!("value is not allowed for action `{action}`"),
+                None => "value is not allowed".to_owned(),
+            }
+        }
         _ => error.to_string(),
     };
     out.push(if path.is_empty() {
