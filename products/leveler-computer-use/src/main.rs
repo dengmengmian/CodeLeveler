@@ -278,9 +278,7 @@ fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
-    if argv.len() == 1
-        && let Some(code) = platform_macos::permissions::gate::run_permission_probe_if_requested()
-    {
+    if let Some(code) = platform_macos::permissions::gate::run_permission_probe_if_requested() {
         std::process::exit(code);
     }
     #[cfg(target_os = "macos")]

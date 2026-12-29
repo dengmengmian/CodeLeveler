@@ -32,6 +32,9 @@ use anyhow::Result;
 use crate::permissions::guide::{PollCadence, PollSchedule};
 use crate::permissions::status::{current_status, request_next_missing, PermissionsStatus};
 
+// Only an executable that handles the private argv protocol may re-exec itself.
+static PROBE_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
 const PERMISSION_PROBE_ARG: &str = "--cua-internal-permission-probe";
 const PERMISSION_PROBE_REQUEST_ARG: &str = "--cua-internal-permission-probe-request";
 
@@ -96,6 +99,10 @@ pub fn missing_from_status(status: PermissionsStatus) -> Vec<MissingPermission> 
 /// caches that result in the process which later executes desktop tools. Each
 /// gate poll therefore starts this fresh copy of the signed app executable.
 pub fn run_permission_probe_if_requested() -> Option<i32> {
+    PROBE_SUPPORTED.store(true, Ordering::Relaxed);
+    if std::env::args_os().len() != 2 {
+        return None;
+    }
     let request = if has_internal_arg(PERMISSION_PROBE_REQUEST_ARG) {
         true
     } else if has_internal_arg(PERMISSION_PROBE_ARG) {
@@ -123,6 +130,10 @@ pub fn run_permission_probe_if_requested() -> Option<i32> {
 }
 
 pub(crate) fn fresh_status_with_request(request: bool) -> Result<PermissionsStatus> {
+    anyhow::ensure!(
+        PROBE_SUPPORTED.load(Ordering::Relaxed),
+        "permission probe protocol unavailable in this host"
+    );
     let executable = std::env::current_exe()?;
     let output = std::process::Command::new(executable)
         .arg(if request {
@@ -828,6 +839,15 @@ fn fmt_missing(missing: &[MissingPermission]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unregistered_host_does_not_invoke_its_own_executable() {
+        let err = super::fresh_status_with_request(false).unwrap_err();
+        assert!(
+            err.to_string().contains("probe protocol unavailable"),
+            "{err}"
+        );
+    }
+
     use super::*;
 
     /// Crate-wide env-var test lock — `from_env_and_flag` reads

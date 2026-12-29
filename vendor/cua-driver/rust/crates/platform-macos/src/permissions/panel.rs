@@ -1594,9 +1594,16 @@ mod tests {
             unsafe { bundle_shown_name(&localized) }.as_deref(),
             Some("Host App")
         );
+        // Finder may show extensions. Calibrate against the unlocalized
+        // sibling and require the same display policy for both bundles.
+        let expected = match unsafe { finder_name(&bundle) }.as_deref() {
+            Some("Host") => "Localized",
+            Some("Host.app") => "Localized.app",
+            other => panic!("unexpected Finder name for the control bundle: {other:?}"),
+        };
         assert_eq!(
             unsafe { finder_name(&localized) }.as_deref(),
-            Some("Localized")
+            Some(expected)
         );
     }
 

@@ -378,6 +378,41 @@ fn ax_api_disabled_in(text: &str) -> bool {
         || lower.contains("not allowed to make accessibility requests")
 }
 
+fn verification_result(reply: Reply, pid: u32) -> CuaResult<Value> {
+    let mut result = reply.structured;
+    if !matches!(
+        result["status"].as_str(),
+        Some("satisfied" | "unsatisfied" | "unknown")
+    ) || (result["status"] == "satisfied" && result["stable"] != true)
+    {
+        return Err(CuaError::Backend {
+            backend: NAME,
+            detail: "invalid or unstable verification response".into(),
+        });
+    }
+    let unknown = result["status"] == "unknown";
+    // Only an unavailable observation carries a driver error. Other
+    // predicates and the reply summary may contain arbitrary UI text.
+    if let Some(predicates) = result["predicates"].as_array_mut() {
+        for predicate in predicates {
+            if unknown
+                && predicate["status"] == "unknown"
+                && predicate["unknown_reason"] == "observation_unavailable"
+                && let Some(raw) = predicate["observed_json"].as_str()
+                && let Ok(observed) = serde_json::from_str::<Value>(raw)
+                && let Some(error) = observed["error"].as_str()
+                && ax_api_disabled_in(error)
+            {
+                return Err(ax_denied_error(Some(pid), error));
+            }
+            if let Some(object) = predicate.as_object_mut() {
+                object.remove("observed_json");
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn ax_denied_error(pid: Option<u32>, raw: &str) -> CuaError {
     #[cfg(target_os = "macos")]
     let target = pid
@@ -1188,32 +1223,7 @@ impl Backend for EngineBackend {
             Some(window),
             Some(pid),
         )?;
-        let mut result = reply.structured;
-        if !matches!(
-            result["status"].as_str(),
-            Some("satisfied" | "unsatisfied" | "unknown")
-        ) || (result["status"] == "satisfied" && result["stable"] != true)
-        {
-            return Err(CuaError::Backend {
-                backend: NAME,
-                detail: "invalid or unstable verification response".into(),
-            });
-        }
-        if result["status"] == "unknown" {
-            let evidence = format!("{} {}", reply.text, result);
-            if ax_api_disabled_in(&evidence) {
-                return Err(ax_denied_error(Some(pid), &reply.text));
-            }
-        }
-        // Report the predicate outcomes without echoing unrelated UI content.
-        if let Some(predicates) = result["predicates"].as_array_mut() {
-            for predicate in predicates {
-                if let Some(object) = predicate.as_object_mut() {
-                    object.remove("observed_json");
-                }
-            }
-        }
-        Ok(result)
+        verification_result(reply, pid)
     }
 
     fn tree(
@@ -2544,6 +2554,39 @@ mod result_mapping_tests {
                 ),
                 "AXErrorAPIDisabled must be a permission denial, got: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn verification_ax_denial_requires_a_structured_observation_error() {
+        let outcome = |reason: &str, observed: Value| {
+            let data = json!({
+                "status": "unknown",
+                "stable": false,
+                "predicates": [{
+                    "index": 0, "status": "unknown", "unknown_reason": reason,
+                    "observed_json": observed.to_string()
+                }]
+            });
+            verification_result(reply(data, "UI text -25211", false), 9)
+        };
+        let denied = json!({"error":"AXWindows failed with AXError -25211"});
+        assert!(matches!(
+            outcome("observation_unavailable", denied.clone()),
+            Err(CuaError::PermissionDenied {
+                kind: PermissionKind::Accessibility,
+                ..
+            })
+        ));
+        for (reason, observed) in [
+            ("untrusted_source", denied),
+            ("multi_match", json!({"title":"AXError -25211"})),
+            ("observation_unavailable", json!({"title":"-25211"})),
+            ("observation_unavailable", json!({"error":"window missing"})),
+        ] {
+            let result = outcome(reason, observed).unwrap();
+            assert_eq!(result["status"], "unknown");
+            assert!(result["predicates"][0].get("observed_json").is_none());
         }
     }
 

@@ -96,12 +96,22 @@ impl PermissionsStatus {
 /// `AXIsProcessTrusted()` meaning (trusted for all apps or none).
 pub fn current_status() -> PermissionsStatus {
     let accessibility = accessibility_granted();
-    let accessibility_all_apps = accessibility_granted_all_apps().or(Some(accessibility));
+    let accessibility_all_apps = accessibility_granted_all_apps()
+        .or_else(|| legacy_scope(accessibility, macos_product_version().as_deref()));
     PermissionsStatus {
         accessibility,
         screen_recording: screen_recording_granted(),
         accessibility_all_apps,
     }
+}
+
+// A missing scope query is all-or-nothing only on a known legacy system.
+pub(crate) fn legacy_scope(accessibility: bool, version: Option<&str>) -> Option<bool> {
+    let version = version?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    ((major, minor) < (27, 3)).then_some(accessibility)
 }
 
 /// Live AX trust state — `AXIsProcessTrusted()`.
@@ -330,6 +340,14 @@ pub fn request_next_missing(status: PermissionsStatus) -> Option<super::gate::Mi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_modern_scope_cannot_promote_an_app_grant() {
+        assert_eq!(legacy_scope(true, Some("27.3.1")), None);
+        assert_eq!(legacy_scope(true, None), None);
+        assert_eq!(legacy_scope(true, Some("27.2")), Some(true));
+        assert_eq!(legacy_scope(false, Some("26.5")), Some(false));
+    }
 
     #[test]
     fn scope_distinguishes_partial_from_all_apps() {

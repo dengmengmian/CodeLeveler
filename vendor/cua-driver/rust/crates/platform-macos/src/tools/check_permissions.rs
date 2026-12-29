@@ -13,7 +13,8 @@ use super::ToolState;
 use crate::permission_observation::{DirectCaptureEvidenceStore, DirectCaptureVerification};
 use crate::permissions::status::{
     accessibility_granted_for_bundle_id, current_status, fine_grained_accessibility_supported,
-    fresh_current_status, request_next_missing, AccessibilityScope, PermissionsStatus,
+    fresh_current_status, legacy_scope, request_next_missing, AccessibilityScope,
+    PermissionsStatus,
 };
 
 /// Private argv sentinel shared by the trusted CLI launcher and the public
@@ -437,17 +438,18 @@ fn live_status() -> (PermissionsStatus, bool) {
 
 fn parse_target_bundle_id(args: &Value) -> Result<Option<String>, String> {
     match args.get("target_bundle_id") {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(Value::String(target)) => {
-            if target.is_empty()
-                || target.len() > 255
-                || !target
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            if target.len() > 255
                 || !target.contains('.')
+                || !target.split('.').all(|part| {
+                    let mut bytes = part.bytes();
+                    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
             {
                 return Err(
-                    "target_bundle_id must be a reverse-DNS bundle identifier (1-255 ASCII letters, digits, '.' or '-')".into(),
+                    "target_bundle_id must be a reverse-DNS bundle identifier (3-255 ASCII letters, digits, '.' or '-')".into(),
                 );
             }
             Ok(Some(target.clone()))
@@ -460,10 +462,9 @@ static DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
 
 fn def() -> &'static ToolDef {
     DEF.get_or_init(|| ToolDef {
-        // Matches Swift `CheckPermissionsTool.swift` description verbatim.
         name: "check_permissions".into(),
         description: "Report TCC permission status for Accessibility and Screen Recording. \
-            By default also raises the system permission dialogs for any missing grants — \
+            Only trusted setup may request system permission dialogs for missing grants — \
             Apple's request APIs are no-ops when the grant is already active, so this is \
             safe to call repeatedly. Pass {\"prompt\": false} for a purely read-only \
             status check. On macOS 27.3+ Accessibility may be granted for specific apps only \
@@ -505,9 +506,9 @@ fn def() -> &'static ToolDef {
                 },
                 "target_bundle_id": {
                     "type": "string",
-                    "minLength": 1,
+                    "minLength": 3,
                     "maxLength": 255,
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*$",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*([.][A-Za-z0-9][A-Za-z0-9-]*)+$",
                     "description": "Optional app bundle identifier (e.g. com.apple.finder). When present, also report whether this process may make accessibility requests to that specific app (macOS 27.3+ fine-grained API; advisory).",
                 }
             },
@@ -573,7 +574,12 @@ impl Tool for CheckPermissionsTool {
         let accessibility_all_apps = status.accessibility_all_apps;
         let accessibility_scope = status.accessibility_scope();
         let target_query = target_bundle_id.clone().map(|bundle_id| TargetQuery {
-            allowed: accessibility_granted_for_bundle_id(&bundle_id).or(Some(accessibility)),
+            allowed: accessibility_granted_for_bundle_id(&bundle_id).or_else(|| {
+                legacy_scope(
+                    accessibility,
+                    crate::permissions::status::macos_product_version().as_deref(),
+                )
+            }),
             bundle_id,
         });
         // (A) Authoritative live probe — see `screen_recording_capturable`.
@@ -906,6 +912,12 @@ mod tests {
         for bad in [
             serde_json::json!({"target_bundle_id": ""}),
             serde_json::json!({"target_bundle_id": "no-dot"}),
+            serde_json::json!({"target_bundle_id": "."}),
+            serde_json::json!({"target_bundle_id": ".hidden"}),
+            serde_json::json!({"target_bundle_id": "com..app"}),
+            serde_json::json!({"target_bundle_id": "com.apple."}),
+            serde_json::json!({"target_bundle_id": "com.-bad"}),
+            serde_json::json!({"target_bundle_id": null}),
             serde_json::json!({"target_bundle_id": "../escape"}),
             serde_json::json!({"target_bundle_id": 42}),
             serde_json::json!({"target_bundle_id": "a".repeat(256)}),

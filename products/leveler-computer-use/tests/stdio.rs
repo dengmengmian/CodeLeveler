@@ -371,6 +371,26 @@ fn permission_report_exposes_scope_fields_and_target_queries() {
     assert_eq!(sc["target_bundle_id"], "com.apple.finder");
     assert!(sc["target_accessibility"].is_boolean(), "{sc}");
 
+    let inventory = Command::new(exe)
+        .args(["list-tools", "--json"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success());
+    let inventory: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    let spec = inventory["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "check_permissions")
+        .unwrap();
+    let validator = jsonschema::validator_for(&spec["inputSchema"]).unwrap();
+    assert!(validator.is_valid(&serde_json::json!({"target_bundle_id":"com.apple.finder"})));
+    for bad in [".", ".bad", "no-dot", "com..app", "com.apple.", "com.-bad"] {
+        let args = serde_json::json!({"prompt": false, "target_bundle_id": bad});
+        assert!(!validator.is_valid(&args), "{args}");
+        assert!(!report(&[&args.to_string()]).status.success(), "{args}");
+    }
+
     // Malformed target identifiers are refused at the tool boundary.
     let out = report(&[r#"{"prompt":false,"target_bundle_id":"../bad"}"#]);
     assert!(!out.status.success(), "malformed target must fail closed");
