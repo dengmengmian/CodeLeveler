@@ -123,11 +123,6 @@ impl MockRuntime {
         self
     }
 
-    fn with_usage(mut self, usage: TokenUsage) -> Self {
-        self.usage = Some(usage);
-        self
-    }
-
     fn push(&self, responses: Vec<ModelResponse>) {
         self.responses.lock().unwrap().extend(responses);
     }
@@ -249,30 +244,6 @@ fn assistant_text(text: &str) -> ModelResponse {
         request_id: RequestId::generate(),
         message: Message::text(Role::Assistant, text),
         finish_reason: FinishReason::Stop,
-        usage: TokenUsage::default(),
-    }
-}
-
-/// A single response carrying several tool calls (used for parallel batches).
-fn assistant_batch(calls: &[(&str, &str, serde_json::Value)]) -> ModelResponse {
-    ModelResponse {
-        request_id: RequestId::generate(),
-        message: Message {
-            origin: None,
-            role: Role::Assistant,
-            content: calls
-                .iter()
-                .map(|(id, name, args)| ContentPart::ToolCall {
-                    call: ToolCall {
-                        id: ToolCallId::new(*id),
-                        name: (*name).to_string(),
-                        arguments: args.clone(),
-                    },
-                })
-                .collect(),
-            route: None,
-        },
-        finish_reason: FinishReason::ToolCalls,
         usage: TokenUsage::default(),
     }
 }
@@ -400,15 +371,15 @@ fn progress_notes_in(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn find_events<T>(events: &[AgentEvent], mut f: impl FnMut(&AgentEvent) -> Option<T>) -> Vec<T> {
-    events.iter().filter_map(|event| f(event)).collect()
+fn find_events<T>(events: &[AgentEvent], f: impl FnMut(&AgentEvent) -> Option<T>) -> Vec<T> {
+    events.iter().filter_map(f).collect()
 }
 
 fn find_engine_events<T>(
     events: &[EngineEvent],
-    mut f: impl FnMut(&EngineEvent) -> Option<T>,
+    f: impl FnMut(&EngineEvent) -> Option<T>,
 ) -> Vec<T> {
-    events.iter().filter_map(|event| f(event)).collect()
+    events.iter().filter_map(f).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -664,8 +635,6 @@ async fn p17_p30_repeated_wait_results_execute_and_only_add_a_factual_note() {
     .await
     .expect("the wait must not hang")
     .expect("the wait is observable");
-    drop(observer);
-
     assert_eq!(outcome.stop_reason, StopReason::Answered);
     let requests = runtime.recorded_requests();
     assert_eq!(
@@ -1019,8 +988,8 @@ async fn p24_p28_each_worker_attempt_gets_a_fresh_progress_signal() {
         "worker 2 second read is attempt #2 of its own drive: {q2}"
     );
     // Both children really read the file through the production tool path.
-    assert_eq!(r2.matches("pub fn a() {}").count() >= 1, true);
-    assert_eq!(q2.matches("pub fn a() {}").count() >= 1, true);
+    assert!(r2.matches("pub fn a() {}").count() >= 1);
+    assert!(q2.matches("pub fn a() {}").count() >= 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1796,22 +1765,6 @@ fn goal_spec_for(h: &EngineHarness, goal: &str, continuation: ContinuationPolicy
     spec
 }
 
-async fn first_window_with_repeat(h: &EngineHarness) -> leveler_core::SessionId {
-    let spec = goal_spec_for(
-        h,
-        "inspect src/lib.rs and report",
-        ContinuationPolicy::bounded(8),
-    );
-    let session = h.engine.create_task(&spec).await.unwrap();
-    let report = h
-        .engine
-        .run(&session, &spec, &mut |_| {}, CancellationToken::new())
-        .await
-        .expect("first window");
-    assert_ne!(report.outcome, leveler_engine::TaskOutcome::Completed);
-    session
-}
-
 /// P26: an explicit resume runs a fresh drive. The first identical call in the
 /// resumed drive is a baseline (no stale note), and the second is attempt #2
 /// naming the resumed drive's own first step.
@@ -2017,7 +1970,6 @@ async fn p27_host_restart_does_not_carry_progress_state() {
 
 struct EngineHarness {
     engine: CodingRuntime,
-    db: Database,
     dir: tempfile::TempDir,
     runtime: Arc<MockRuntime>,
 }
@@ -2082,7 +2034,6 @@ async fn engine_harness(responses: Vec<ModelResponse>, files: &[(&str, &str)]) -
     let engine = coding_runtime(&db, runtime.clone(), dir.path());
     EngineHarness {
         engine,
-        db,
         dir,
         runtime,
     }
