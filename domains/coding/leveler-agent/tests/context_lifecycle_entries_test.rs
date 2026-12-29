@@ -54,14 +54,26 @@ struct EntryRuntime {
     responses: Mutex<VecDeque<ModelResponse>>,
     requests: Mutex<Vec<ModelRequest>>,
     summary: Summary,
+    /// Scripted provider prompt sizes for main rounds: the count reported for
+    /// a request without a compaction breadcrumb, and for a folded request.
+    provider_usage: Option<(u64, u64)>,
+    /// Declared quality boundary for this runtime's model profile.
+    reliable_context: u32,
 }
 
 impl EntryRuntime {
-    fn new(responses: Vec<ModelResponse>, summary: Summary) -> Arc<Self> {
+    fn with_boundary(
+        responses: Vec<ModelResponse>,
+        summary: Summary,
+        provider_usage: Option<(u64, u64)>,
+        reliable_context: u32,
+    ) -> Arc<Self> {
         Arc::new(Self {
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
             summary,
+            provider_usage,
+            reliable_context,
         })
     }
 
@@ -102,6 +114,11 @@ impl EntryRuntime {
                 other => panic!("unexpected scripted content: {other:?}"),
             }
         }
+        if response.usage.input_tokens > 0 {
+            events.push(Ok(ModelEvent::UsageUpdated {
+                usage: response.usage,
+            }));
+        }
         events.push(Ok(ModelEvent::MessageCompleted {
             finish_reason: response.finish_reason,
         }));
@@ -125,6 +142,12 @@ impl ModelRuntime for EntryRuntime {
         cancellation: CancellationToken,
     ) -> Result<ModelEventStream, ModelError> {
         let is_summary = request.tool_choice == ToolChoice::None;
+        let folded_request = self.provider_usage.is_some()
+            && request.messages.iter().any(|message| {
+                message
+                    .text_content()
+                    .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
+            });
         self.requests.lock().unwrap().push(request);
         if is_summary {
             match self.summary {
@@ -149,6 +172,12 @@ impl ModelRuntime for EntryRuntime {
             .unwrap()
             .pop_front()
             .expect("script exhausted");
+        let mut response = response;
+        if let Some((unfolded, folded)) = self.provider_usage {
+            // The provider measures the request it actually received. This is
+            // what the context-usage anchor carries into the next turn.
+            response.usage.input_tokens = if folded_request { folded } else { unfolded };
+        }
         Ok(Self::events(response))
     }
 
@@ -165,7 +194,8 @@ impl ModelRuntime for EntryRuntime {
                 "structured_output": false, "reasoning": false, "vision": false
             },
             "limits": {
-                "context_window": 1000000, "reliable_context": 4096, "max_output_tokens": 1024,
+                "context_window": 1000000, "reliable_context": self.reliable_context,
+                "max_output_tokens": 1024,
                 "max_tool_schema_bytes": 65536, "max_parallel_tool_calls": 1
             },
             "reasoning": {"style": "none"}
@@ -215,6 +245,15 @@ struct Harness {
 }
 
 async fn harness(responses: Vec<ModelResponse>, summary: Summary) -> Harness {
+    harness_with_usage(responses, summary, None, 4096).await
+}
+
+async fn harness_with_usage(
+    responses: Vec<ModelResponse>,
+    summary: Summary,
+    provider_usage: Option<(u64, u64)>,
+    reliable_context: u32,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(
@@ -225,7 +264,7 @@ async fn harness(responses: Vec<ModelResponse>, summary: Summary) -> Harness {
     let workspace = Workspace::new(dir.path()).unwrap();
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let runtime = EntryRuntime::new(responses, summary);
+    let runtime = EntryRuntime::with_boundary(responses, summary, provider_usage, reliable_context);
     let db = Database::connect_in_memory().await.unwrap();
     let engine = CodingRuntime {
         engine: TaskEngine {
@@ -239,7 +278,7 @@ async fn harness(responses: Vec<ModelResponse>, summary: Summary) -> Harness {
         factory: ExecutorFactory {
             session_brief: None,
             session_reminder: None,
-            context_usage_anchor: None,
+            context_usage_anchor: Some(std::sync::Arc::new(Mutex::new(None))),
             browser_scope_cleanup: None,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
@@ -303,6 +342,35 @@ async fn seed_soft_pressure_history(db: &Database, session: &leveler_core::Sessi
             serde_json::to_string(&Message::text(
                 Role::Assistant,
                 format!("turn {index} {pad}"),
+            ))
+            .unwrap(),
+        );
+    }
+    MessageRepository::new(db)
+        .append(session, &payloads, leveler_core::now())
+        .await
+        .unwrap();
+}
+
+/// A history comfortably under the quality boundary in estimator units, so a
+/// provider-anchored request can be over the boundary while the raw fallback
+/// estimate stays under it — the regime that exposed the projection
+/// alternation after a fold.
+async fn seed_anchor_pressure_history(db: &Database, session: &leveler_core::SessionId) {
+    let mut payloads =
+        vec![serde_json::to_string(&Message::text(Role::User, "fix the login timeout")).unwrap()];
+    for index in 0..10 {
+        payloads.push(
+            serde_json::to_string(&Message::text(
+                Role::Assistant,
+                format!("anchor-pressure-seed-{index} short answer"),
+            ))
+            .unwrap(),
+        );
+        payloads.push(
+            serde_json::to_string(&Message::text(
+                Role::User,
+                format!("continue anchor seed {index}"),
             ))
             .unwrap(),
         );
@@ -437,6 +505,74 @@ async fn chat_folds_when_the_briefing_is_produced() {
             .text_content()
             .contains("briefing about earlier rounds")),
         "the produced briefing becomes part of the active context"
+    );
+}
+
+/// F02 regression: once a chat has folded, every later request must keep the
+/// compacted view. A raw fallback estimate under the threshold must not
+/// resurrect the full history just because the provider anchor that measured
+/// the previous request does not describe the raw prefix.
+#[tokio::test]
+async fn a_folded_chat_never_resurrects_full_history_when_the_anchor_moves() {
+    let h = harness_with_usage(
+        (0..6).map(|i| text(&format!("reply {i}"))).collect(),
+        Summary::Produced,
+        // A raw request is measured at 60 000 provider tokens (over the
+        // 16 000 quality boundary); a folded request is measured at 2000
+        // (under it). The estimator alone stays under the boundary throughout.
+        Some((60_000, 2_000)),
+        16_000,
+    )
+    .await;
+    let s = spec(&h, "chat session");
+    let session = h.engine.create_task(&s).await.unwrap();
+    seed_anchor_pressure_history(&h.db, &session).await;
+
+    for index in 0..6 {
+        h.engine
+            .chat(
+                &session,
+                &s,
+                vec![ContentPart::Text {
+                    text: format!("turn {index}"),
+                }],
+                &mut |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("chat turn {index}: {error}"));
+    }
+
+    let mains = h.runtime.main_requests();
+    assert_eq!(mains.len(), 6, "one main request per chat turn");
+    let has_marker = |request: &ModelRequest| {
+        request.messages.iter().any(|message| {
+            message
+                .text_content()
+                .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
+        })
+    };
+    assert!(
+        has_marker(&mains[1]),
+        "turn 2 is over the anchored provider threshold and folds"
+    );
+    for (index, main) in mains.iter().enumerate().skip(2) {
+        assert!(
+            has_marker(main),
+            "turn {index} must keep the compacted view, not the full transcript"
+        );
+        assert!(
+            !main
+                .messages
+                .iter()
+                .any(|message| message.text_content().contains("anchor-pressure-seed-0")),
+            "turn {index} resurrected pre-fold history"
+        );
+    }
+    assert_eq!(
+        h.runtime.summary_requests(),
+        1,
+        "one fold serves the rest of the chat; no fold thrash"
     );
 }
 

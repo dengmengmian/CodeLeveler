@@ -38,64 +38,87 @@ pub(crate) fn merge_prior_messages_measured(
     threshold: u64,
     measure: &dyn Fn(&[leveler_model::Message]) -> u64,
 ) -> (Vec<leveler_model::Message>, PriorMerge) {
+    // A usable snapshot is the durable compacted view of the history it was
+    // cut from; raw reconstruction is only the fallback when no snapshot can
+    // stand in for it. Resolve the snapshot boundary BEFORE measuring raw:
+    // otherwise a raw fallback estimate that happens to sit under the
+    // threshold resurrects the full history the snapshot already replaced,
+    // and the next request alternates back to the folded view.
+    if let Some(view) = snapshot
+        && !view.messages.is_empty()
+        && snapshot_is_usable(&view)
+        && let Some(base) = merge_snapshot_tail(&view, &raw, raw_offset)
+    {
+        let tokens = measure(&base);
+        if tokens <= threshold {
+            // Snapshot+tail already fits: persist so next request starts shorter.
+            return (base, PriorMerge::Fits { merged: true });
+        }
+        return (
+            base,
+            PriorMerge::Over {
+                base_tokens: tokens,
+            },
+        );
+    }
+
     let raw_tokens = measure(&raw);
     if raw_tokens <= threshold {
         return (raw, PriorMerge::Fits { merged: false });
     }
-
-    let base = match snapshot {
-        Some(view) if !snapshot_is_usable(&view) => raw,
-        Some(view) if !view.messages.is_empty() => match view.through_ordinal {
-            Some(n) => match n.checked_sub(raw_offset) {
-                // Exact watermark: everything after transcript ordinal `n`
-                // post-dates the snapshot. The tail is appended as-is: a join
-                // that opens on a result the snapshot does not own is refused
-                // at the provider boundary, never repaired here.
-                Some(local) if local as usize <= raw.len() => {
-                    let mut out = view.messages;
-                    out.extend_from_slice(&raw[local as usize..]);
-                    out
-                }
-                // A watermark beyond the live transcript means the transcript
-                // was truncated after the snapshot (context ops normally
-                // rewrite the snapshot too). Never guess a slice: fall back
-                // to the transcript and say so.
-                Some(_) => {
-                    tracing::warn!(
-                        through_ordinal = n,
-                        raw_offset,
-                        raw_len = raw.len(),
-                        "context snapshot watermark exceeds transcript; rebuilding from transcript"
-                    );
-                    raw
-                }
-                // The snapshot predates this load: the rows between its
-                // watermark and the load's start were never read. Never guess
-                // a slice here either.
-                None => {
-                    tracing::warn!(
-                        through_ordinal = n,
-                        raw_offset,
-                        "context snapshot watermark precedes the loaded transcript; rebuilding from transcript"
-                    );
-                    raw
-                }
-            },
-            None => raw,
-        },
-        _ => raw,
-    };
-    let tokens = measure(&base);
-    if tokens <= threshold {
-        // Snapshot+tail already fits: persist so next request starts shorter.
-        return (base, PriorMerge::Fits { merged: true });
-    }
     (
-        base,
+        raw,
         PriorMerge::Over {
-            base_tokens: tokens,
+            base_tokens: raw_tokens,
         },
     )
+}
+
+/// Append the post-snapshot tail at the snapshot's durable watermark.
+///
+/// Returns `None` when the watermark cannot name a slice of this load, so the
+/// caller falls back to the raw transcript rather than guessing. A load may
+/// start at a non-zero transcript ordinal; the watermark is absolute.
+fn merge_snapshot_tail(
+    view: &SnapshotView,
+    raw: &[leveler_model::Message],
+    raw_offset: u64,
+) -> Option<Vec<leveler_model::Message>> {
+    let n = view.through_ordinal?;
+    match n.checked_sub(raw_offset) {
+        // Exact watermark: everything after transcript ordinal `n` post-dates
+        // the snapshot. The tail is appended as-is: a join that opens on a
+        // result the snapshot does not own is refused at the provider
+        // boundary, never repaired here.
+        Some(local) if local as usize <= raw.len() => {
+            let mut out = view.messages.clone();
+            out.extend_from_slice(&raw[local as usize..]);
+            Some(out)
+        }
+        // A watermark beyond the live transcript means the transcript was
+        // truncated after the snapshot (context ops normally rewrite the
+        // snapshot too). Never guess a slice: fall back to the transcript and
+        // say so.
+        Some(_) => {
+            tracing::warn!(
+                through_ordinal = n,
+                raw_offset,
+                raw_len = raw.len(),
+                "context snapshot watermark exceeds transcript; rebuilding from transcript"
+            );
+            None
+        }
+        // The snapshot predates this load: the rows between its watermark and
+        // the load's start were never read. Never guess a slice here either.
+        None => {
+            tracing::warn!(
+                through_ordinal = n,
+                raw_offset,
+                "context snapshot watermark precedes the loaded transcript; rebuilding from transcript"
+            );
+            None
+        }
+    }
 }
 
 /// Whether a persisted snapshot may stand in for the transcript it was cut
@@ -920,6 +943,125 @@ mod multi_turn_session_tests {
                 .any(|m| m.text_content().contains("second turn after snapshot")),
             "under-threshold prior must include post-snapshot raw: {out:?}"
         );
+    }
+
+    /// A usable snapshot is the durable compacted context. When the raw
+    /// transcript's fallback measurement happens to sit under the threshold,
+    /// the snapshot+tail must still be the base — otherwise the full history
+    /// the snapshot replaced comes back on this turn and the projection
+    /// alternates folded/full every turn.
+    #[test]
+    fn a_usable_snapshot_is_honored_before_the_raw_threshold_check() {
+        let mut raw = long_prior(6);
+        let watermark = raw.len() as u64;
+        let tail = vec![
+            msg(Role::User, "latest question after the fold"),
+            msg(Role::Assistant, "latest answer after the fold"),
+            msg(Role::User, "follow-up"),
+        ];
+        raw.extend(tail.clone());
+        let snap = vec![msg(Role::User, "[compaction summary of earlier work]")];
+        let threshold = leveler_context::estimate_tokens(&raw) + 10;
+        assert!(leveler_context::estimate_tokens(&raw) <= threshold);
+
+        let (out, merge) = merge_prior_messages(
+            raw,
+            0,
+            Some(SnapshotView {
+                messages: snap.clone(),
+                through_ordinal: Some(watermark),
+            }),
+            threshold,
+        );
+        assert_eq!(merge, PriorMerge::Fits { merged: true });
+        assert_eq!(out.len(), snap.len() + tail.len(), "snapshot + tail only");
+        assert_eq!(
+            out[0].text_content(),
+            "[compaction summary of earlier work]"
+        );
+        assert_eq!(&out[1..], &tail[..], "the post-snapshot tail is intact");
+        assert!(
+            !out.iter()
+                .any(|m| m.text_content().contains("first task: fix login")),
+            "pre-fold history must not be resurrected: {out:?}"
+        );
+    }
+
+    /// A snapshot that is usable but does not fit is folded (base = snapshot +
+    /// tail); the raw transcript must not replace it just because the raw
+    /// fallback measurement is under the threshold.
+    #[test]
+    fn a_usable_snapshot_that_does_not_fit_reports_over_without_raw_resurrection() {
+        let mut raw = long_prior(6);
+        let watermark = raw.len() as u64;
+        let tail = vec![
+            msg(Role::User, "tail question"),
+            msg(Role::Assistant, "tail answer"),
+        ];
+        raw.extend(tail.clone());
+        let snap = vec![msg(Role::User, "[summary]")];
+        let snapshot_tokens = leveler_context::estimate_tokens(&snap)
+            + leveler_context::estimate_tokens(&raw[watermark as usize..]);
+        let threshold = snapshot_tokens - 1;
+        assert!(leveler_context::estimate_tokens(&raw) > threshold);
+
+        let (out, merge) = merge_prior_messages(
+            raw,
+            0,
+            Some(SnapshotView {
+                messages: snap.clone(),
+                through_ordinal: Some(watermark),
+            }),
+            threshold,
+        );
+        assert!(matches!(merge, PriorMerge::Over { .. }));
+        assert_eq!(out.len(), snap.len() + tail.len());
+        assert_eq!(out[0].text_content(), "[summary]");
+        assert_eq!(&out[1..], &tail[..]);
+    }
+
+    /// A watermark that cannot name a slice of this load keeps the safe
+    /// fallback: the raw transcript.
+    #[test]
+    fn a_watermark_past_the_transcript_falls_back_to_the_raw_transcript() {
+        let raw = vec![msg(Role::User, "task"), msg(Role::Assistant, "answer")];
+        let threshold = leveler_context::estimate_tokens(&raw) + 10;
+        let (out, merge) = merge_prior_messages(
+            raw.clone(),
+            0,
+            Some(SnapshotView {
+                messages: vec![msg(Role::User, "summary")],
+                through_ordinal: Some(99),
+            }),
+            threshold,
+        );
+        assert_eq!(out, raw);
+        assert_eq!(merge, PriorMerge::Fits { merged: false });
+    }
+
+    /// The snapshot-first join rebases the absolute watermark against a
+    /// bounded load that starts at a non-zero transcript ordinal.
+    #[test]
+    fn snapshot_first_join_respects_a_nonzero_load_offset() {
+        let raw = vec![
+            msg(Role::User, "new tail question"),
+            msg(Role::Assistant, "new tail answer"),
+        ];
+        let snap = vec![msg(Role::User, "[summary]")];
+        let threshold =
+            leveler_context::estimate_tokens(&snap) + leveler_context::estimate_tokens(&raw) + 10;
+        let (out, merge) = merge_prior_messages(
+            raw.clone(),
+            170,
+            Some(SnapshotView {
+                messages: snap.clone(),
+                through_ordinal: Some(170),
+            }),
+            threshold,
+        );
+        assert_eq!(merge, PriorMerge::Fits { merged: true });
+        assert_eq!(out.len(), snap.len() + raw.len());
+        assert_eq!(&out[1..], &raw[..]);
     }
 
     /// A snapshot without a durable boundary cannot prove which rows it owns.
