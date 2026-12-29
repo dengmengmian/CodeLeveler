@@ -619,9 +619,8 @@ async fn repeated_invalid_arguments_report_the_same_failure() {
     assert_eq!(run.executed("edit"), 2, "both calls reached the tool");
     let results = run.tool_results();
     assert_eq!(results.len(), 2);
-    assert_eq!(
-        results[0].contains("[progress]"),
-        false,
+    assert!(
+        !results[0].contains("[progress]"),
         "the first error is new information: {}",
         results[0]
     );
