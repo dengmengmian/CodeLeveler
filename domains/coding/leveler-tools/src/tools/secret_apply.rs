@@ -32,23 +32,20 @@ const MAX_ENV_CONTENT: usize = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ApplyOperation {
-    /// Set one dotenv field to the captured value.
     SetEnvKey,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ApplyInput {
-    /// The captured secret reference, exactly as it appears in the user's
-    /// message: `[secret:sec_…]` -> `sec_…`.
+    /// `[secret:sec_…]` -> `sec_…`.
     secret_ref: String,
-    /// The dotenv field to set, e.g. `DEEPSEEK_API_KEY`.
+    /// Dotenv field to set, e.g. `DEEPSEEK_API_KEY`.
     field: String,
-    /// Dotenv file relative to the workspace. Defaults to `.env`. Only file
-    /// names that start with `.env` are accepted.
+    /// Dotenv file relative to the workspace (default `.env`); must start with `.env`.
     #[serde(default = "default_target")]
     target: String,
-    /// Only `set_env_key` is supported. Omit it for the default.
+    /// Only `set_env_key`; omit for the default.
     #[serde(default)]
     operation: Option<ApplyOperation>,
 }
@@ -60,10 +57,10 @@ fn default_target() -> String {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct InspectInput {
-    /// Dotenv file relative to the workspace. Defaults to `.env`.
+    /// Dotenv file relative to the workspace (default `.env`).
     #[serde(default = "default_target")]
     target: String,
-    /// The field whose presence and value shape should be checked.
+    /// Dotenv field whose presence and value shape is checked.
     field: String,
 }
 
@@ -77,13 +74,11 @@ impl Tool for SecretApplyTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write a credential the user captured into a dotenv file in the \
-         workspace. The user's message contains it as `[secret:sec_…]`; pass \
-         the `sec_…` id as secret_ref. The host resolves the value, updates \
-         only the named field, preserves every other line, and returns a \
-         result that never contains the value. Use secret_inspect afterwards \
-         to confirm the field is present. Do not try to read the value through \
-         any other tool; it is not available there."
+        "Write a captured credential into a workspace dotenv file. Pass the \
+         `sec_…` id from the user's `[secret:sec_…]` as secret_ref. The host \
+         resolves the value, updates only `field`, preserves other lines, and \
+         never returns the value. Verify with `secret_inspect`; the value is \
+         not readable through any tool."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -389,9 +384,8 @@ impl Tool for SecretInspectTool {
     }
 
     fn description(&self) -> &'static str {
-        "Check that a dotenv field exists in a workspace file and has a \
-         non-empty value, without revealing the value. Use this to verify a \
-         secret_apply result."
+        "Check that a dotenv field exists with a non-empty value, without \
+         revealing it. Use to verify a secret_apply result."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -644,11 +638,10 @@ fn short_reference(reference: &SecretRef) -> String {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct GenerateInput {
-    /// A short owner-facing file name, e.g. `panel-password`. Letters, digits,
-    /// dot, dash and underscore only; no directory component.
+    /// Owner-facing file name, e.g. `panel-password`; letters, digits, dot,
+    /// dash and underscore only, no directory component.
     name: String,
-    /// The field or purpose this credential is for, e.g. `GOST_PANEL_PASSWORD`.
-    /// A name only.
+    /// Field or purpose this credential is for, e.g. `GOST_PANEL_PASSWORD`.
     #[serde(default)]
     key_hint: Option<String>,
 }
@@ -673,12 +666,11 @@ impl Tool for SecretGenerateTool {
     }
 
     fn description(&self) -> &'static str {
-        "Generate a new random credential. The host creates the value, keeps it \
-         in its vault, and writes it to a private (owner-only) file under the \
-         runtime home. You receive only `secret_ref` and `path`; the value is \
-         never shown to you. Use `secret_apply` with the reference to configure \
-         a dotenv field, or tell the user the `path` so they can read the value \
-         themselves. Never try to read the file: its contents are the credential."
+        "Generate a new random credential kept in the host vault and a private \
+         (owner-only) file under the runtime home. You receive only `secret_ref` \
+         and `path`; the value is never shown. Use `secret_apply` with the \
+         reference, or give the user `path`. Never read the file: it holds the \
+         credential."
     }
 
     fn input_schema(&self) -> serde_json::Value {

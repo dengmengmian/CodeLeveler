@@ -3,6 +3,7 @@ mod catalog;
 mod clean;
 mod cli;
 mod clock;
+mod efficiency;
 mod error;
 mod exec;
 mod fmt;

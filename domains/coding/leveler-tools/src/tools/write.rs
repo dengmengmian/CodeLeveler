@@ -21,14 +21,11 @@ use crate::workspace::{Commit, WorkspaceEditor};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// Path to the file, relative to the workspace root (an approved absolute
-    /// path is also accepted).
+    /// Path relative to the workspace root (or an approved absolute path).
     path: String,
     /// The file's complete new contents.
     content: String,
-    /// Set only when the user explicitly asked for the literal text
-    /// [REDACTED]. Defaults to false: that token is normally the runtime's
-    /// placeholder for a hidden secret and must not be written to disk.
+    /// Set only when the user explicitly asked for the literal `[REDACTED]`.
     #[serde(default)]
     allow_redacted_literal: bool,
 }
@@ -42,14 +39,12 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write a file's complete contents, creating it if it does not exist. \
-         `content` becomes the whole file — anything already there is replaced. \
-         Use this to create a new file or to deliberately rewrite one end to \
-         end; use `edit` to change part of an existing file. Overwriting \
-         a file that changed since you read it is refused. [REDACTED] in your \
-         content is refused because it is the runtime's hidden-secret \
-         placeholder; set allow_redacted_literal only when the user explicitly \
-         asked for that literal text."
+        "Write a file's complete contents, creating it if absent. `content` \
+         becomes the whole file, replacing anything already there. Use this to \
+         create or fully rewrite a file; use `edit` for a partial change. \
+         Overwriting a file that changed since you read it is refused. \
+         `[REDACTED]` in content is refused as the hidden-secret placeholder \
+         unless `allow_redacted_literal` is set for an explicit user request."
     }
 
     fn input_schema(&self) -> serde_json::Value {

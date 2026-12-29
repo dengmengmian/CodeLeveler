@@ -12919,23 +12919,26 @@ fn capability_discovery_fact(inventory: &[(crate::capability::CapabilityId, usiz
     if inventory.is_empty() {
         return NO_INVENTORY.to_string();
     }
+    // One line per available pack keeps the fact compact: the counts and ids
+    // are what the model cannot observe from its own tool table.
     let mut text = String::from(
-        "Optional capability packs are on offer in this session. Enabling one adds its tools to \
-         your surface on the following request:\n",
+        "Optional capability packs (enable adds their tools on the next request; \
+         capability(action=\"list\") describes each and why one is unavailable):\n",
     );
-    for (id, count) in inventory {
-        let noun = if *count == 1 { "tool" } else { "tools" };
-        text.push_str(&format!("- {} ({count} {noun})", id.as_str()));
-        if *id == crate::capability::CapabilityId::Schedule {
-            text.push_str(" — ");
-            text.push_str(id.description());
+    for (index, (id, count)) in inventory.iter().enumerate() {
+        if index > 0 {
+            text.push_str(", ");
         }
-        text.push('\n');
+        text.push_str(&format!("{}({count})", id.as_str()));
+        if *id == crate::capability::CapabilityId::Schedule {
+            text.push_str(
+                " — session_schedule runs periodic checks/reports without shell sleep \
+                 loops, or independent scheduled automation",
+            );
+        }
     }
-    text.push_str(
-        "capability(action=\"list\") says what each pack is and why one is not on offer; \
-         capability(action=\"enable\", id=<pack>) activates one when it is needed.",
-    );
+    text.push('\n');
+    text.push_str("capability(action=\"enable\", id=<pack>) activates one when needed.");
     text
 }
 

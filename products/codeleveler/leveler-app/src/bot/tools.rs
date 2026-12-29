@@ -266,38 +266,37 @@ fn action_conditions(
     schema: &mut serde_json::Value,
     cases: &[(&str, &[&str], &[&str], &[&[&str]])],
 ) {
-    // All four input structs already require action at the root.
-    let clauses = cases
+    // One branch per action: the branch matches only when `action` is its
+    // constant, requires the action's fields, and forbids the others with a
+    // `false` property schema (`properties: {"field": false}` rejects any
+    // instance carrying `field`). The parent keeps the allowed property set
+    // and `additionalProperties:false`. This is the same constraint as an
+    // if/then clause without repeating the wrapper text seven times.
+    let branches = cases
         .iter()
         .map(|(action, required, forbidden, any_of)| {
-            let mut then = serde_json::Map::new();
+            let mut properties = serde_json::Map::new();
+            properties.insert("action".into(), serde_json::json!({"const": action}));
+            for field in *forbidden {
+                properties.insert((*field).to_owned(), serde_json::Value::Bool(false));
+            }
+            let mut branch = serde_json::Map::new();
+            branch.insert("properties".into(), serde_json::Value::Object(properties));
             if !required.is_empty() {
-                then.insert("required".into(), serde_json::json!(required));
+                branch.insert("required".into(), serde_json::json!(required));
             }
             if !any_of.is_empty() {
                 let alternatives: Vec<_> = any_of
                     .iter()
                     .map(|group| serde_json::json!({"required": group}))
                     .collect();
-                then.insert("anyOf".into(), serde_json::Value::Array(alternatives));
+                branch.insert("anyOf".into(), serde_json::Value::Array(alternatives));
             }
-            if !forbidden.is_empty() {
-                let alternatives: Vec<_> = forbidden
-                    .iter()
-                    .map(|field| serde_json::json!({"required": [field]}))
-                    .collect();
-                then.insert("not".into(), serde_json::json!({"anyOf": alternatives}));
-            }
-            serde_json::json!({
-                "if": {
-                    "properties": {"action": {"const": action}}
-                },
-                "then": serde_json::Value::Object(then)
-            })
+            serde_json::Value::Object(branch)
         })
         .collect();
     if let Some(object) = schema.as_object_mut() {
-        object.insert("allOf".into(), serde_json::Value::Array(clauses));
+        object.insert("oneOf".into(), serde_json::Value::Array(branches));
     }
 }
 
@@ -397,9 +396,8 @@ impl WorkTool for TaskInspectTool {
     }
 
     fn description(&self) -> &str {
-        "List compact tasks and Worker states, or get a task by ID for version, acceptance, \
-         Worker results, pending interactions and host completion_blockers with legal remedies. \
-         Read-only."
+        "List compact tasks and Worker states, or get one task with version, acceptance, \
+         Worker results, pending interactions and completion_blockers with remedies. Read-only."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -623,29 +621,28 @@ enum EvidenceInput {
 #[serde(deny_unknown_fields)]
 struct TaskManageInput {
     action: TaskManageAction,
-    /// Target task for every action except `create`.
+    /// Task id (all actions except `create`).
     #[serde(default)]
     task_id: Option<String>,
-    /// Observed task version for every action except `create`.
+    /// Task version (all except `create`).
     #[serde(default)]
     expected_version: Option<u64>,
-    /// `create`: task title.
+    /// `create`: title.
     #[serde(default)]
     title: Option<String>,
-    /// `create`: task description; `update`: replacement description.
+    /// `create`: description; `update`: replacement.
     #[serde(default)]
     description: Option<String>,
-    /// Create/update items as {"description":"...","check":{"kind":"...", ...}}.
-    /// Keep kind and its fields inside check. Manual checks require a human.
+    /// Create/update: {"description":"...","check":{"kind":"..."}}; manual needs a human.
     #[serde(default)]
     acceptance: Option<Vec<AcceptanceInput>>,
-    /// `set_state`: target non-terminal state.
+    /// `set_state`: non-terminal state.
     #[serde(default)]
     state: Option<TaskStateInput>,
-    /// `set_state`/`cancel`/`reopen`: reason recorded in the audit trail.
+    /// `set_state`/`cancel`/`reopen`: audit reason.
     #[serde(default)]
     reason: Option<String>,
-    /// `complete`: verifiable evidence references (`worker`/`file` inside a Worker workspace, or `workspace_file` in the task's authorized main workspace; the host binds the real current Bot session).
+    /// `complete`: `worker` {worker_id}, `file` {worker_id,path}, `workspace_file` {path}; host binds the Bot session.
     #[serde(default)]
     evidence: Option<Vec<EvidenceInput>>,
 }
@@ -745,6 +742,124 @@ fn convert_evidence(
         .collect()
 }
 
+/// Compact flat schema for one acceptance `check`. `kind` selects the required
+/// fields; the typed parser still rejects any field that does not belong to
+/// the selected kind, and there is no second copy of each variant's object
+/// wrapper in the wire schema.
+fn task_check_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "description": "worker_completed; deliverable_file/workspace_file need path; verification_passed (Worker test exit 0); manual.",
+        "properties": {
+            "kind": {"type": "string", "enum": ["worker_completed", "deliverable_file", "workspace_file", "verification_passed", "manual"]},
+            "worker_id": {"type": "string", "description": "Omit to resolve via the task's Worker."},
+            "path": {"type": "string"},
+            "min_bytes": {"type": "integer", "minimum": 0},
+            "command": {"type": "string", "description": "Exact command; verified exit 0."}
+        },
+        "required": ["kind"],
+        "additionalProperties": false,
+        "allOf": [
+            {"if": {"properties": {"kind": {"enum": ["deliverable_file", "workspace_file"]}}}, "then": {"required": ["path"]}}
+        ]
+    })
+}
+
+/// Compact flat schema for one completion evidence item.
+fn task_evidence_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["worker", "file", "workspace_file"]},
+            "worker_id": {"type": "string"},
+            "path": {"type": "string"}
+        },
+        "required": ["kind"],
+        "additionalProperties": false,
+        "allOf": [
+            {"if": {"properties": {"kind": {"const": "worker"}}}, "then": {"required": ["worker_id"]}},
+            {"if": {"properties": {"kind": {"const": "file"}}}, "then": {"required": ["worker_id", "path"]}},
+            {"if": {"properties": {"kind": {"const": "workspace_file"}}}, "then": {"required": ["path"]}}
+        ]
+    })
+}
+
+fn task_manage_schema() -> serde_json::Value {
+    let mut schema = leveler_tools::tools::closed_schema_of::<TaskManageInput>();
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        if let Some(item_properties) = properties
+            .get_mut("acceptance")
+            .and_then(|p| p.get_mut("items"))
+            .and_then(|v| v.as_object_mut())
+            .and_then(|items| items.get_mut("properties"))
+            .and_then(|p| p.as_object_mut())
+        {
+            item_properties.insert("check".to_string(), task_check_schema());
+        }
+        if let Some(evidence) = properties
+            .get_mut("evidence")
+            .and_then(|v| v.as_object_mut())
+        {
+            evidence.insert("items".to_string(), task_evidence_schema());
+        }
+    }
+    action_conditions(
+        &mut schema,
+        &[
+            (
+                "create",
+                &["title"],
+                &["task_id", "expected_version", "state", "reason", "evidence"],
+                &[],
+            ),
+            (
+                "update",
+                &["task_id", "expected_version"],
+                &["state", "reason", "evidence"],
+                &[&["title"], &["description"], &["acceptance"]],
+            ),
+            (
+                "start",
+                &["task_id", "expected_version"],
+                &[
+                    "title",
+                    "description",
+                    "acceptance",
+                    "state",
+                    "reason",
+                    "evidence",
+                ],
+                &[],
+            ),
+            (
+                "set_state",
+                &["task_id", "expected_version", "state"],
+                &["title", "description", "acceptance", "evidence"],
+                &[],
+            ),
+            (
+                "complete",
+                &["task_id", "expected_version"],
+                &["title", "description", "acceptance", "state", "reason"],
+                &[],
+            ),
+            (
+                "cancel",
+                &["task_id", "expected_version"],
+                &["title", "description", "acceptance", "state", "evidence"],
+                &[],
+            ),
+            (
+                "reopen",
+                &["task_id", "expected_version"],
+                &["title", "description", "acceptance", "state", "evidence"],
+                &[],
+            ),
+        ],
+    );
+    schema
+}
+
 struct TaskManageTool {
     host: Arc<InProcessRuntimeClient>,
     bot_ref: String,
@@ -758,71 +873,15 @@ impl WorkTool for TaskManageTool {
     }
 
     fn description(&self) -> &str {
-        "Manage persistent tasks. For changes, use task_inspect for version and blockers. \
-         Completion needs host-verified evidence (settled Worker file, bound workspace_file or \
-         passing acceptance), never just a Worker terminal or summary. Resolve or dismiss \
-         unsuccessful Workers and wait for active ones. Use worker_deliver for declared main \
-         copies or Worker-scoped deliverable_file, worker_completed and verification_passed \
-         checks."
+        "Manage persistent tasks. task_inspect gives version/blockers; completion needs \
+         host-verified evidence (settled Worker file, bound workspace_file or passing \
+         acceptance), never a Worker terminal/summary alone. Resolve or dismiss unsuccessful \
+         Workers and wait for active ones; worker_deliver copies declared main files; checks: \
+         deliverable_file, worker_completed, verification_passed."
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        let mut schema = leveler_tools::tools::closed_schema_of::<TaskManageInput>();
-        action_conditions(
-            &mut schema,
-            &[
-                (
-                    "create",
-                    &["title"],
-                    &["task_id", "expected_version", "state", "reason", "evidence"],
-                    &[],
-                ),
-                (
-                    "update",
-                    &["task_id", "expected_version"],
-                    &["state", "reason", "evidence"],
-                    &[&["title"], &["description"], &["acceptance"]],
-                ),
-                (
-                    "start",
-                    &["task_id", "expected_version"],
-                    &[
-                        "title",
-                        "description",
-                        "acceptance",
-                        "state",
-                        "reason",
-                        "evidence",
-                    ],
-                    &[],
-                ),
-                (
-                    "set_state",
-                    &["task_id", "expected_version", "state"],
-                    &["title", "description", "acceptance", "evidence"],
-                    &[],
-                ),
-                (
-                    "complete",
-                    &["task_id", "expected_version"],
-                    &["title", "description", "acceptance", "state", "reason"],
-                    &[],
-                ),
-                (
-                    "cancel",
-                    &["task_id", "expected_version"],
-                    &["title", "description", "acceptance", "state", "evidence"],
-                    &[],
-                ),
-                (
-                    "reopen",
-                    &["task_id", "expected_version"],
-                    &["title", "description", "acceptance", "state", "evidence"],
-                    &[],
-                ),
-            ],
-        );
-        schema
+        task_manage_schema()
     }
 
     fn risk(&self) -> RiskLevel {
@@ -1047,27 +1106,25 @@ struct WorkerCreateInput {
     group_member_id: Option<String>,
     task_id: String,
     title: String,
-    /// Self-contained instructions and scope for this Worker.
+    /// Self-contained instructions and scope.
     brief: String,
-    /// `default` isolates in a git worktree (git repo) or host-provisioned
-    /// directory (non-git); `worktree` requests a worktree explicitly.
+    /// `default`: worktree in a git repo (or host dir); `worktree`: require a worktree.
     #[serde(default)]
     workspace_kind: Option<WorkspaceKindInput>,
-    /// Optional base ref/commit for a worktree (default HEAD).
+    /// Worktree base ref/commit (default HEAD).
     #[serde(default)]
     base_ref: Option<String>,
-    /// Optional configured model reference; omitted inherits the Bot's.
+    /// Model reference; defaults to the Bot's.
     #[serde(default)]
     model: Option<String>,
-    /// Read-only Worker (write/command tools are removed from its surface).
+    /// Read-only Worker (no write/command).
     #[serde(default)]
     read_only: bool,
-    /// Optional deadline in seconds after which the host requests cancellation.
+    /// Deadline in seconds before the host cancels.
     #[serde(default)]
     timeout_secs: Option<u64>,
-    /// Tools this Worker must legally be able to use (for example
-    /// ["read","write","command"]). Omit for reasoning-only tasks; the Host
-    /// rejects creation before starting a Worker when any is unavailable.
+    /// Tools the Worker must have, e.g. ["read","write","command"]; omit for
+    /// reasoning-only. Host rejects creation if unavailable.
     #[serde(default)]
     required_tools: Option<Vec<String>>,
 }
@@ -1086,9 +1143,9 @@ impl WorkTool for WorkerCreateTool {
     }
 
     fn description(&self) -> &str {
-        "Start an isolated persistent Worker for a task. It continues after this turn. Set \
-         required_tools to preflight capabilities. Changes stay isolated until worker_deliver. \
-         The Host wakes you on settlement. Do not poll."
+        "Start an isolated persistent Worker for a task (continues after this turn). \
+         required_tools preflights capabilities; changes stay isolated until worker_deliver. \
+         The Host wakes you on settlement; do not poll."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1226,10 +1283,10 @@ struct WorkerInspectInput {
     worker_id: Option<String>,
     #[serde(default)]
     task_id: Option<String>,
-    /// `wait`: Worker ids to wait on (bounded wait, no model request).
+    /// `wait`: Worker id array (no model request).
     #[serde(default)]
     worker_ids: Option<Vec<String>>,
-    /// `wait`: maximum wait in milliseconds (bounded to 60000).
+    /// `wait`: max wait in ms (max 60000).
     #[serde(default)]
     timeout_ms: Option<u32>,
     #[serde(default)]
@@ -1250,8 +1307,8 @@ impl WorkTool for WorkerInspectTool {
 
     fn description(&self) -> &str {
         "List Workers by task, get one with session and brief, fetch result only, or wait until \
-         any settles. Wait makes no model request and returns current states even on timeout. \
-         Use the included results and verification reports without re-fetching."
+         any settles (wait makes no model request). Use included results and verification; do \
+         not re-fetch."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1428,10 +1485,10 @@ enum WorkerControlAction {
 struct WorkerControlInput {
     action: WorkerControlAction,
     worker_id: String,
-    /// `continue`: instruction for the next attempt in the same Worker session.
+    /// `continue`: instruction for the next attempt.
     #[serde(default)]
     content: Option<String>,
-    /// `dismiss`: why a settled Worker is no longer required for task completion.
+    /// `dismiss`: why the Worker is no longer required.
     #[serde(default)]
     reason: Option<String>,
 }
@@ -1449,9 +1506,8 @@ impl WorkTool for WorkerControlTool {
     }
 
     fn description(&self) -> &str {
-        "Continue in the same session with a new attempt, request cancellation, or dismiss a \
-         settled Worker from completion requirements with a reason. Only the user controls a \
-         taken-over Worker."
+        "Continue in the same session with a new attempt, cancel, or dismiss a settled Worker \
+         from completion requirements with a reason. Only the user controls a taken-over Worker."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1544,11 +1600,9 @@ impl WorkTool for WorkerControlTool {
 struct WorkerDeliverInput {
     task_id: String,
     worker_id: String,
-    /// Declared task deliverable path(s) to copy from the completed Worker's
-    /// settlement-verified workspace into the task main workspace.
+    /// Declared task deliverable paths from the completed Worker's verified workspace.
     paths: Vec<String>,
-    /// Required to replace an existing target whose bytes differ from the
-    /// Worker's settlement digest; follows the existing approval policy.
+    /// Replace a differing target (approval policy applies).
     #[serde(default)]
     overwrite: bool,
 }
@@ -1566,10 +1620,10 @@ impl WorkTool for WorkerDeliverTool {
     }
 
     fn description(&self) -> &str {
-        "Copy acceptance-declared files from a completed Worker into the task workspace. \
-         Settlement digests must match. No symlinks, escapes or files over 16 MiB. Replacing \
-         different content requires overwrite=true and follows approval policy. Never \
-         auto-merges, commits or pushes."
+        "Copy acceptance-declared files from a completed Worker into the task workspace; \
+         settlement digests must match. No symlinks, escapes or files over 16 MiB; replacing \
+         different bytes needs overwrite=true (approval policy applies). Never auto-merges, \
+         commits or pushes."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1631,5 +1685,122 @@ impl WorkTool for WorkerDeliverTool {
             session_id: context_session(context),
         };
         send(&self.host, &self.actor, context, request).await
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::{task_check_schema, task_evidence_schema, task_manage_schema};
+    use serde_json::json;
+
+    fn validator(schema: &serde_json::Value) -> jsonschema::Validator {
+        jsonschema::validator_for(schema).expect("valid schema")
+    }
+
+    /// The compact flat check/evidence schemas express the same required
+    /// fields per kind as the typed parser; unknown fields and missing
+    /// required fields are still refused before dispatch.
+    #[test]
+    fn compact_check_and_evidence_schemas_keep_the_required_contract() {
+        let check = task_check_schema();
+        let valid = validator(&check);
+        for ok in [
+            json!({"kind": "worker_completed"}),
+            json!({"kind": "worker_completed", "worker_id": "w"}),
+            json!({"kind": "deliverable_file", "path": "a.txt"}),
+            json!({"kind": "deliverable_file", "worker_id": "w", "path": "a.txt", "min_bytes": 2}),
+            json!({"kind": "workspace_file", "path": "a.txt"}),
+            json!({"kind": "verification_passed", "command": "cargo test"}),
+            json!({"kind": "manual"}),
+        ] {
+            assert!(valid.is_valid(&ok), "{ok} rejected by {check}");
+        }
+        for bad in [
+            json!({"kind": "deliverable_file"}),
+            json!({"kind": "workspace_file"}),
+            json!({"kind": "manual", "unknown": 1}),
+            json!({"path": "a.txt"}),
+            json!({"kind": "bogus"}),
+        ] {
+            assert!(!valid.is_valid(&bad), "{bad} accepted by {check}");
+        }
+        // Cross-kind field mixes are refused by the typed parser, not the
+        // schema: the schema states requirements, the parser rejects extras.
+        let evidence = task_evidence_schema();
+        let valid = validator(&evidence);
+        for ok in [
+            json!({"kind": "worker", "worker_id": "w"}),
+            json!({"kind": "file", "worker_id": "w", "path": "a"}),
+            json!({"kind": "workspace_file", "path": "a"}),
+        ] {
+            assert!(valid.is_valid(&ok), "{ok} rejected by {evidence}");
+        }
+        for bad in [
+            json!({"kind": "worker"}),
+            json!({"kind": "file", "worker_id": "w"}),
+            json!({"kind": "workspace_file"}),
+            json!({"kind": "other"}),
+        ] {
+            assert!(!valid.is_valid(&bad), "{bad} accepted by {evidence}");
+        }
+    }
+
+    #[test]
+    fn task_manage_schema_keeps_conditionals_and_is_compact() {
+        let schema = task_manage_schema();
+        let text = serde_json::to_string(&schema).unwrap();
+        assert!(schema["oneOf"].as_array().is_some_and(|branches| {
+            branches.iter().any(|branch| {
+                branch["properties"]["action"]["const"] == "complete"
+                    && branch["properties"]["reason"] == false
+                    && branch["required"]
+                        .as_array()
+                        .is_some_and(|required| required.iter().any(|field| field == "task_id"))
+            })
+        }));
+        assert!(schema["oneOf"].as_array().unwrap().iter().any(|branch| {
+            branch["properties"]["action"]["const"] == "update"
+                && branch["anyOf"].as_array().is_some_and(|alternatives| {
+                    alternatives
+                        .iter()
+                        .any(|alt| alt["required"][0] == "acceptance")
+                })
+        }));
+        let check = &schema["properties"]["acceptance"]["items"]["properties"]["check"];
+        assert_eq!(check["properties"]["kind"]["enum"][0], "worker_completed");
+        // The schema accepts the documented shapes and rejects contradictory
+        // action/field combinations before dispatch.
+        let valid = jsonschema::validator_for(&schema).expect("valid schema");
+        for ok in [
+            json!({"action": "create", "title": "T"}),
+            json!({"action": "update", "task_id": "t", "expected_version": 1, "title": "T"}),
+            json!({"action": "start", "task_id": "t", "expected_version": 1}),
+            json!({"action": "set_state", "task_id": "t", "expected_version": 1, "state": "waiting"}),
+            json!({"action": "complete", "task_id": "t", "expected_version": 1,
+                   "evidence": [{"kind": "workspace_file", "path": "out.txt"}]}),
+            json!({"action": "create", "title": "T", "acceptance": [
+                {"description": "file", "check": {"kind": "deliverable_file", "path": "a.txt"}}]}),
+        ] {
+            let errors: Vec<String> = valid.iter_errors(&ok).map(|e| e.to_string()).collect();
+            assert!(valid.is_valid(&ok), "{ok} rejected: {errors:?}");
+        }
+        for bad in [
+            json!({"action": "create"}),
+            json!({"action": "create", "title": "T", "task_id": "t"}),
+            json!({"action": "complete", "task_id": "t"}),
+            json!({"action": "complete", "task_id": "t", "expected_version": 1, "reason": "x"}),
+            json!({"action": "update", "task_id": "t", "expected_version": 1}),
+            json!({"action": "create", "title": "T", "acceptance": [
+                {"description": "file", "check": {"kind": "deliverable_file"}}]}),
+            json!({"action": "complete", "task_id": "t", "expected_version": 1,
+                   "evidence": [{"kind": "worker"}]}),
+        ] {
+            assert!(!valid.is_valid(&bad), "{bad} accepted by {text}");
+        }
+        assert!(
+            text.len() < 4300,
+            "task_manage schema grew: {} bytes\n{text}",
+            text.len()
+        );
     }
 }

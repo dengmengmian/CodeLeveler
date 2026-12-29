@@ -162,16 +162,16 @@ fn user_input_input_schema() -> serde_json::Value {
         "properties": {
             "question": {
                 "type": "string",
-                "description": "The question to ask. With `questions`, use it as the interaction's one-line headline."
+                "description": "The question; with `questions`, the one-line headline."
             },
             "options": {
                 "type": "array",
                 "items": { "type": "string", "maxLength": USER_INPUT_MAX_OPTION_CHARS as u64 },
-                "description": "2-4 mutually exclusive choices, one short plain-string line each (not objects). Omit for a free-text answer."
+                "description": "2-4 mutually exclusive short plain-string choices (not objects). Omit for free text."
             },
             "questions": {
                 "type": "array",
-                "description": "Several questions answered in one interaction, one tab each.",
+                "description": "Several questions in one interaction, one tab each.",
                 "minItems": 1,
                 "maxItems": USER_INPUT_MAX_QUESTIONS,
                 "items": {
@@ -179,36 +179,35 @@ fn user_input_input_schema() -> serde_json::Value {
                     "properties": {
                         "header": {
                             "type": "string",
-                            "description": "Short tab label (2-6 characters), e.g. 数据策略."
+                            "description": "Short tab label (2-6 chars), e.g. 数据策略."
                         },
                         "question": {
                             "type": "string",
-                            "minLength": 1,
-                            "description": "The full question, one short sentence."
+                            "minLength": 1
                         },
                         "kind": {
                             "type": "string",
                             "enum": ["single", "multi", "text"],
-                            "description": "single = exactly one of `options`; multi = any number of `options`; text = the user types the answer."
+                            "description": "single = one option; multi = any number of options; text = free-text answer."
                         },
                         "options": {
                             "type": "array",
                             "items": { "type": "string", "maxLength": USER_INPUT_MAX_OPTION_CHARS as u64 },
-                            "description": "2-4 mutually exclusive choices for single or multi, one short plain-string line each (not objects)."
+                            "description": "2-4 mutually exclusive short plain-string choices."
                         },
                         "allow_other": {
                             "type": "boolean",
-                            "description": "Adds a free-text entry after the options."
+                            "description": "Add a free-text entry after options."
                         },
                         "min_choices": {
                             "type": "integer",
                             "minimum": 0,
-                            "description": "multi only: fewest picks the user must make (default 0)."
+                            "description": "multi: minimum picks (default 0)."
                         },
                         "max_choices": {
                             "type": "integer",
                             "minimum": 0,
-                            "description": "multi only: most picks the user may make (default: all options)."
+                            "description": "multi: maximum picks (default all)."
                         }
                     },
                     "required": ["question", "kind"],
@@ -244,23 +243,19 @@ fn user_input_input_schema() -> serde_json::Value {
 
 fn user_input_description() -> String {
     format!(
-        "Ask the user a question and wait for the answer (`{REQUEST_USER_INPUT_TOOL}`). \
-         The turn pauses until the user responds or the request is cancelled. \
-         Assistant prose does not pause the turn.\n\n\
-         Use it when progress needs a decision, a policy, an approval, or \
-         information only the user can provide — including decisions you must \
-         not make on the user's behalf (financial, accounting, billing, \
-         funding, destructive or irreversible choices). Ask instead of \
-         assuming or inventing an answer, and do not end the goal as blocked \
-         for a question you never asked.\n\n\
-         Single question: `question`, plus optional `options` (2–4 mutually \
-         exclusive choices, one short line each). Omit `options` for a free-text \
-         answer such as a credential, a name, or a path.\n\n\
-         Several questions in one interaction: `questions`. Each item requires \
-         `question` and `kind` (`single`, `multi`, or `text`). `single` and \
-         `multi` take `options`. Optional fields: `header` (short tab label), \
-         `allow_other`, `min_choices`, `max_choices`. Optional `question` on the \
-         call is the interaction's one-line headline."
+        "Ask the user a question and wait for the answer (`{REQUEST_USER_INPUT_TOOL}`). The \
+         turn pauses until the user responds or the request is cancelled; assistant prose \
+         does not pause the turn.\n\n\
+         Use it when progress needs a decision, policy, approval, or information only the \
+         user can provide — including decisions you must not make for them (financial, \
+         accounting, billing, funding, destructive or irreversible choices). Ask instead of \
+         assuming or inventing; do not end the goal as blocked for a question you never \
+         asked.\n\n\
+         Single question: `question` + optional `options` (2–4 mutually exclusive short \
+         lines); omit `options` for free text (credential, name, path). Several questions: \
+         `questions` (each needs `question` + `kind` = `single`/`multi`/`text`; `single` and \
+         `multi` take `options`; optional `header`, `allow_other`, `min_choices`, \
+         `max_choices`). Top-level `question` is the interaction's headline."
     )
 }
 
@@ -1878,17 +1873,15 @@ pub(crate) fn escalation_missing_axis_message() -> String {
 fn escalation_property() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "description": "Retry this EXACT command with elevated permission after the \
-            sandbox denied it. The approval prompt this raises is how the user consents \
-            — do not ask in prose first, and do not call request_permissions for it. \
-            Ground it in a denial you just saw: never escalate speculatively. Ask only for \
-            what that denial showed: a network failure needs `network`, not `filesystem`. \
-            The user chooses whether the grant covers this call or the rest of the turn. \
-            If the user denies, that answer is final.",
+        "description": "Retry this EXACT command with elevated permission after the sandbox \
+            denied it. The approval prompt is the consent — do not ask in prose or call \
+            request_permissions. Ask only for the axis the denial showed (network failure -> \
+            `network`, not `filesystem`). The grant covers this call or the rest of the turn; \
+            a denial is final.",
         "properties": {
             "reason": {
                 "type": "string",
-                "description": "One sentence for the user: why this exact command needs the wider access."
+                "description": "One sentence: why this command needs wider access."
             },
             "network": {
                 "type": "boolean",
@@ -1897,7 +1890,7 @@ fn escalation_property() -> serde_json::Value {
             "filesystem": {
                 "type": "string",
                 "enum": ["workspace", "git", "unrestricted"],
-                "description": "git = allow current-repository Git metadata writes while keeping workspace confinement; unrestricted = drop workspace confinement. Request the narrowest axis matching the observed denial."
+                "description": "`git` = Git metadata writes in this repo; `unrestricted` = drop workspace confinement."
             },
             "full_access": {
                 "type": "boolean",
@@ -2139,14 +2132,13 @@ pub(crate) fn apply_turn_grants(
 pub(crate) fn request_permissions_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: REQUEST_PERMISSIONS_TOOL.to_string(),
-        description: "Ask for a permission grant that lasts the rest of this turn. \
-            Arguments: `action` (required), optional `reason`, `network` (bool), \
-            `filesystem` (`workspace`, `git`, or `unrestricted`), `full_access` \
-            (bool: network plus unrestricted filesystem). A call that names none \
-            of those three requests network only. `git` allows current-repository \
-            Git metadata writes. `unrestricted` drops command write confinement. \
-            Approval applies the named grant until the turn ends. Denial grants \
-            nothing. This tool is not offered when the mode is already full access."
+        description: "Ask for a permission grant lasting the rest of this turn. `action` is \
+            required. Optional: `reason`, `network` (bool), `filesystem` \
+            (`workspace` default, `git` = Git metadata writes in this repo, \
+            `unrestricted` = drop command write confinement), `full_access` \
+            (network + unrestricted filesystem). Naming none of these axes \
+            requests network only. Approval applies the grant until the turn \
+            ends; denial grants nothing. Not offered in full-access mode."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",

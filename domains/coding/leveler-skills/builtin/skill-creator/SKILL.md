@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create or improve a reusable Agent Skill from a procedure the user just worked out, or update an existing skill. Use when the user asks to "save this as a skill", "make this reusable", "turn this workflow into a skill", "/skill-creator", or to edit/refactor an existing skill. Covers whether a procedure deserves to be a skill, how to name it, how to write its trigger description, what belongs in SKILL.md vs scripts/ vs references/, project vs user scope, and how to avoid pinning temporary or secret context into a durable skill.
+description: Create or improve a reusable Agent Skill from a procedure the user worked out, or edit/refactor an existing skill. Use when the user asks to "save this as a skill", "make this reusable", "turn this workflow into a skill", or "/skill-creator". Covers naming, trigger descriptions, SKILL.md vs scripts/ vs references/, project vs user scope, and avoiding temporary or secret context.
 ---
 
 # Skill Creator

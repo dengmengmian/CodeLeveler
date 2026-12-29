@@ -111,7 +111,91 @@ pub fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
         serde_json::to_value(schemars::schema_for!(T)).unwrap_or(serde_json::Value::Null);
     normalize_to_draft_2020_12(&mut schema);
     dereference(&mut schema);
+    compact_schema_noise(&mut schema);
     schema
+}
+
+/// Remove provider-inert schema decoration that still costs input tokens on
+/// every request: schemars type-name `title`s, `default: null` for optional
+/// fields (absent already means null), single-branch `allOf` wrappers, and
+/// `anyOf: [X, {"type":"null"}]` wrappers where `X` is a plain typed schema.
+///
+/// Every rewrite is semantics-preserving JSON Schema, so the same instance
+/// validates before and after; the parser remains the second check for rules
+/// JSON Schema cannot express. The provider-visible schema is the validation
+/// schema (one source), so there is no second copy to drift.
+fn compact_schema_noise(schema: &mut serde_json::Value) {
+    let Some(map) = schema.as_object_mut() else {
+        return;
+    };
+    map.remove("title");
+    if map.get("default").is_some_and(serde_json::Value::is_null) {
+        map.remove("default");
+    }
+    if let Some(serde_json::Value::Array(items)) = map.get("allOf")
+        && items.len() == 1
+        && let Some(inner) = items[0].as_object().cloned()
+        && inner.keys().all(|key| !map.contains_key(key))
+    {
+        map.remove("allOf");
+        for (key, child) in inner {
+            map.insert(key, child);
+        }
+    }
+    if let Some(serde_json::Value::Array(items)) = map.get("anyOf")
+        && items.len() == 2
+        && let Some(null_side) = items
+            .iter()
+            .position(|item| item.get("type") == Some(&serde_json::json!("null")))
+        && let Some(inner) = items[1 - null_side].as_object().cloned()
+        && inner
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+        && inner.keys().all(|key| !map.contains_key(key))
+    {
+        let mut widened = inner;
+        let ty = widened["type"].as_str().unwrap_or_default().to_string();
+        widened.insert("type".to_string(), serde_json::json!([ty, "null"]));
+        if let Some(serde_json::Value::Array(values)) = widened.get_mut("enum") {
+            values.push(serde_json::Value::Null);
+        }
+        map.remove("anyOf");
+        for (key, child) in widened {
+            map.insert(key, child);
+        }
+    }
+    // Recurse into child *schemas* only. `properties` (and `$defs` /
+    // `patternProperties`) map arbitrary property names to schemas: a field
+    // literally named `title` is a property, not a schema-title keyword, so
+    // those maps are walked by value.
+    for key in [
+        "items",
+        "additionalProperties",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contains",
+        "propertyNames",
+    ] {
+        if let Some(child) = map.get_mut(key) {
+            match child {
+                serde_json::Value::Array(items) => items.iter_mut().for_each(compact_schema_noise),
+                _ => compact_schema_noise(child),
+            }
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if let Some(serde_json::Value::Array(items)) = map.get_mut(key) {
+            items.iter_mut().for_each(compact_schema_noise);
+        }
+    }
+    for key in ["properties", "patternProperties", "$defs"] {
+        if let Some(serde_json::Value::Object(children)) = map.get_mut(key) {
+            children.values_mut().for_each(compact_schema_noise);
+        }
+    }
 }
 
 /// A schema whose input struct rejects fields it does not declare. The parser
@@ -370,6 +454,52 @@ mod schema_tests {
     #[allow(dead_code)]
     struct Node {
         children: Vec<Node>,
+    }
+
+    #[derive(schemars::JsonSchema)]
+    #[allow(dead_code)]
+    struct OptionalShape {
+        /// note
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        mode: Option<Status>,
+        #[serde(default)]
+        items: Option<Vec<String>>,
+    }
+
+    /// Type-name titles, `default: null`, single-branch `allOf`, and nullable
+    /// `anyOf` wrappers cost wire bytes and validate identically without them.
+    #[test]
+    fn schema_noise_is_compacted_without_changing_validation() {
+        let schema = schema_of::<OptionalShape>();
+        let text = serde_json::to_string(&schema).unwrap();
+        assert!(!text.contains("\"title\""), "{text}");
+        assert!(!text.contains("\"default\":null"), "{text}");
+        assert_eq!(
+            schema["properties"]["note"]["type"],
+            serde_json::json!(["string", "null"]),
+            "{text}"
+        );
+        assert_eq!(
+            schema["properties"]["items"]["type"],
+            serde_json::json!(["array", "null"]),
+            "{text}"
+        );
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        for ok in [
+            serde_json::json!({}),
+            serde_json::json!({"note": null, "mode": "pending", "items": ["a"]}),
+        ] {
+            assert!(validator.is_valid(&ok), "{ok} rejected by {text}");
+        }
+        for bad in [
+            serde_json::json!({"note": 3}),
+            serde_json::json!({"mode": "bogus"}),
+            serde_json::json!({"items": "x"}),
+        ] {
+            assert!(!validator.is_valid(&bad), "{bad} accepted by {text}");
+        }
     }
 
     /// schemars 0.8 emits draft-07 (`definitions` + `#/definitions/X`). Moonshot

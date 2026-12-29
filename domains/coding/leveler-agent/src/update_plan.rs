@@ -56,7 +56,7 @@ struct Args {
     /// Optional note about this plan update.
     #[serde(default)]
     explanation: Option<String>,
-    /// The ordered plan items. At most one may be `in_progress`.
+    /// Ordered plan items; at most one `in_progress`; replaces the whole list.
     plan: Vec<PlanItem>,
 }
 

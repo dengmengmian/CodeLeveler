@@ -46,13 +46,12 @@ const MARKER_RESERVE: usize = 512;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// Path to the file, relative to the workspace root (an absolute path is
-    /// read as given).
+    /// Path relative to the workspace root (an absolute path is read as given).
     path: String,
-    /// Optional 1-based first line to include.
+    /// 1-based first line.
     #[serde(default)]
     start_line: Option<usize>,
-    /// Optional 1-based last line to include (inclusive).
+    /// 1-based last line (inclusive).
     #[serde(default)]
     end_line: Option<usize>,
 }
@@ -66,20 +65,14 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a UTF-8 text file and return it with 1-based line numbers. The \
-         right-aligned line number and the single character after it form a display anchor, \
-         not file content: when copying text into an edit, copy only \
-         the text after it. A \
-         relative path is resolved from the workspace root. An absolute path \
-         is read as given; an ordinary agent's reads are not confined to the \
-         workspace, while a review/investigation seat reads only its reviewed \
-         object. A `~` \
-         prefix is not home-expanded. Credential files such as `.env` and \
-         private keys require approval outside full-access mode. A directory path is an error; this tool \
-         does not list directories. `start_line`/`end_line` return that \
-         inclusive range; omitting both returns the whole file. A result too \
-         large for one call is cut at a line boundary and names the line to \
-         continue from."
+        "Read a UTF-8 text file with 1-based line numbers. The right-aligned \
+         line number and following character are a display anchor, not content; copy only the \
+         text after it into an edit. Relative paths resolve from the workspace root; absolute \
+         paths are read as given (a review/investigation seat reads only its reviewed object); \
+         `~` is not expanded. Credential files such as `.env` and private keys need approval \
+         outside full-access mode. Directories are an error (not listed). \
+         `start_line`/`end_line` select an inclusive range; omitting both returns the whole \
+         file. An oversized result is cut at a line boundary and names the continuation line."
     }
 
     fn input_schema(&self) -> serde_json::Value {

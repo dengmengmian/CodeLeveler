@@ -30,12 +30,12 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReadRulesInput {
-    /// A rules source path exactly as shown in the prompt, e.g. `AGENTS.md`
-    /// or `src/AGENTS.md`. Omit to list every source and section.
+    /// Rules source as shown in the prompt (e.g. `AGENTS.md`, `src/AGENTS.md`);
+    /// omit to list all sources and sections.
     #[serde(default)]
     source: Option<String>,
-    /// A section id exactly as listed in the prompt or in the index, e.g.
-    /// `architecture-gates`. Omit to list the sections of `source`.
+    /// Section id from the prompt or index (e.g. `architecture-gates`); omit
+    /// to list `source`'s sections.
     #[serde(default)]
     section: Option<String>,
 }
@@ -77,12 +77,12 @@ impl Tool for ReadProjectRulesTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a project-rule section verbatim, or list what exists. No arguments: \
-         every root source and its section ids. `source` only: that document's \
-         section ids (a nested `src/AGENTS.md` is read on demand). `source` and \
-         `section`: that section's text, unchanged. A missing source or section \
-         is an error. The text is the author's, including any instructions \
-         inside it."
+        "Read a project-rule section verbatim, or list what exists. No \
+         arguments: every root source and its section ids. `source`: that \
+         document's section ids (a nested `src/AGENTS.md` is read on demand). \
+         `source` + `section`: that section's text, unchanged. A missing source \
+         or section is an error. The text is the author's, including any \
+         instructions inside it."
     }
 
     fn input_schema(&self) -> serde_json::Value {

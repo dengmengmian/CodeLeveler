@@ -4579,22 +4579,20 @@ async fn bot_work_tool_schemas_express_per_action_conditions() {
             .clone()
     };
     let requires = |schema: &serde_json::Value, action: &str, field: &str| {
-        schema["allOf"].as_array().is_some_and(|clauses| {
-            clauses.iter().any(|clause| {
-                clause["if"]["properties"]["action"]["const"] == action
-                    && clause["then"]["required"]
+        schema["oneOf"].as_array().is_some_and(|branches| {
+            branches.iter().any(|branch| {
+                branch["properties"]["action"]["const"] == action
+                    && branch["required"]
                         .as_array()
                         .is_some_and(|req| req.iter().any(|item| item == field))
             })
         })
     };
     let forbids = |schema: &serde_json::Value, action: &str, field: &str| {
-        schema["allOf"].as_array().is_some_and(|clauses| {
-            clauses.iter().any(|clause| {
-                clause["if"]["properties"]["action"]["const"] == action
-                    && clause["then"]["not"]["anyOf"]
-                        .as_array()
-                        .is_some_and(|items| items.iter().any(|item| item["required"][0] == field))
+        schema["oneOf"].as_array().is_some_and(|branches| {
+            branches.iter().any(|branch| {
+                branch["properties"]["action"]["const"] == action
+                    && branch["properties"][field] == false
             })
         })
     };

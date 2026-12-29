@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::arch;
 use crate::catalog;
 use crate::clean;
+use crate::efficiency;
 use crate::error::{Fail, Report};
 use crate::exec::{self, CommandSpec, Host, SystemHost};
 use crate::fmt;
@@ -46,6 +47,7 @@ pub fn dispatch_with(repo: &Path, args: &[String], env: &Env, host: &dyn Host) -
         "check" => cmd_cargo(host, &repo, env, rest, false),
         "test" => cmd_cargo(host, &repo, env, rest, true),
         "verify" => cmd_verify(host, &repo, env, rest),
+        "efficiency" => efficiency::dispatch(host, &repo, rest),
         "catalog" => catalog::dispatch(host, &repo, rest),
         "clean" => clean::parse_args(rest).and_then(|mode| clean::apply(host, &repo, mode)),
         "pre-release" => pipeline::pre_release_only(host, &repo, env, rest),
@@ -223,6 +225,7 @@ Development
   check [path...]   cargo check the affected packages
   test [path...]    cargo test the affected packages
   verify [path...]  fmt, then check, then affected tests, then local version consistency
+  efficiency [--out DIR]  offline execution-efficiency gates (fixed surface, prefix cache, schemas)
   catalog validate  deterministic catalog integrity gate (PASS/FAIL, offline)
   catalog check     integrity + per-provider qualification + surveillance discovery (structured JSON)
   catalog refresh   write reviewable candidate YAML updates under .dev/catalog/candidates

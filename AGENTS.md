@@ -42,6 +42,16 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 涉及 Tools、Capability、Skills、MCP、Permission、Model、Provider、Session、Context、Memory、Runtime、Chat、Composer、Desktop、TUI 或 CLI 的改动，评审必须同时检查普通 Agent 与 Bot 的能力一致性；不得只验证普通 Agent 正常，也不得为实现 Bot 需求改变普通 Chat、Goal 或 Subagent 的既有语义。
 - 新增通用工具或能力必须自然进入普通 Agent 与 Bot 的同等发现/激活/准入路径，并由正式回归测试验证；不得通过手写两份相同工具列表验证一致性，不得用 `if bot` 式静态搜索替代调用链分析和行为测试。
 
+## 执行效率契约
+
+效率以端到端真实任务衡量：请求数、Token（输入/缓存/非缓存/输出/推理）、费用与可信完成时间，同时保持成功率、能力、验证与安全不退化。
+
+- 新增模型请求、常驻 Prompt、工具或字段前计入每请求成本；已知权威状态直接投影，不让模型重复查询。
+- 不保留 provider 不校验的 Schema 噪声与重复指引；校验与模型工具表共用同一份 Schema；稳定前缀跨轮保持字节稳定。
+- Bot/Group/Worker/Automation/Subagent 复用普通 Agent 的执行与上下文路径，不建第二套注册表或专属白名单。
+- 优化须通过 `./dev efficiency` 确定性门禁；模型可见改动需配对真实 Provider 交错 A/B 证据（保留失败并合计产品与外部账本）。
+- 禁止以降低验收、删必要工具/检查、关闭验证/审批/沙箱、降低用户推理或输出上限、截断证据来节省 Token。
+
 ## 验证策略
 
 在仓库根目录运行 `./dev help` 查看开发入口。Rust 工具链见 [`rust-toolchain.toml`](rust-toolchain.toml)，窄范围 Cargo alias 见 [`.cargo/config.toml`](.cargo/config.toml)。

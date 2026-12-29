@@ -46,38 +46,29 @@ impl From<BackgroundLifetimeInput> for BackgroundTaskLifetime {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// The complete command line. This is the only required field.
+    /// The complete command line.
     command: String,
-    /// Working directory relative to the workspace root. Defaults to ".".
+    /// Working directory relative to the workspace root (default ".").
     #[serde(default)]
     cwd: Option<String>,
-    /// Optional short note about what this command is for. It is recorded
-    /// nowhere and changes nothing about execution; the field exists because a
-    /// real model sends it and rejecting an inert note only costs a retry.
+    /// Optional note; ignored (no execution effect).
     #[serde(default)]
     #[allow(dead_code)]
     reason: Option<String>,
-    /// Execution deadline in seconds. A foreground call waits for the command
-    /// until it exits or this deadline ends it; the deadline is counted from
-    /// process start. A deadline up to the 120-second foreground ceiling ends
-    /// the command in this call. A longer deadline is waited for up to that
-    /// ceiling, then follows the process after it moves to the background.
-    /// Leave it unset for an ordinary command: the call waits 15 seconds, then
-    /// moves a still-running command to the background without killing it.
+    /// Deadline in seconds from process start. Foreground calls return when
+    /// the command exits or the deadline ends it; deadlines over the 120s
+    /// ceiling are waited up to it, then the process continues in the
+    /// background. Omit for ordinary commands: waits 15s, then backgrounds
+    /// without killing.
     #[serde(default)]
     timeout_seconds: Option<u64>,
-    /// When true, start the command in the background immediately and return a
-    /// task_id. Use get_task / wait_task / kill_task to manage it. Use this for
-    /// a long-lived process (an HTTP server, a watcher): a background task has
-    /// no execution deadline.
+    /// Start immediately in the background and return a task_id (manage with
+    /// get_task/wait_task/kill_task). No execution deadline.
     #[serde(default)]
     background: Option<bool>,
-    /// Cleanup boundary for a background process. Defaults to `goal`, which
-    /// stops it when the current goal finishes. Use `runtime` only when the
-    /// user explicitly asks a dev server or watcher to remain running after
-    /// task completion. `session` is the same but is also stopped when its
-    /// creating session is deleted. `persistent` is the same as `runtime` and
-    /// is the explicit name for a user-requested service.
+    /// Cleanup boundary: `goal` (default) stops it when the goal finishes;
+    /// `session` also on session deletion; `runtime`/`persistent` keep running
+    /// after completion (only when the user asks a server/watcher to stay up).
     #[serde(default)]
     background_lifetime: Option<BackgroundLifetimeInput>,
 }
@@ -125,14 +116,11 @@ impl Tool for CommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run one shell command line. `command` is the whole line: \
-         {\"command\": \"go test ./...\"} or \
-         {\"command\": \"git status --short && cargo test\"}. It runs as `sh -c` \
-         on macOS/Linux and `cmd /C` on Windows — the platform shell, not bash \
-         or zsh; bash-only syntax such as process substitution may fail (run \
-         `bash -c` explicitly when a line needs it). The result starts with \
-         `exit: N`; a pipeline's exit code is the last command's. Temporary \
-         files are writable in the workspace, in `$TMPDIR`, and under /tmp. \
+        "Run one shell command line in `command`: {\"command\": \"cargo test && \
+         git status --short\"}. Executes via `sh -c` (macOS/Linux) or `cmd /C` \
+         (Windows), not bash/zsh; use `bash -c` for bash-only syntax. Output \
+         starts with `exit: N` (a pipeline reports its last command's code). \
+         Temporary files are writable in the workspace, `$TMPDIR`, and /tmp. \
          `cwd` defaults to the workspace root."
     }
 

@@ -134,3 +134,34 @@ These are three independent decisions (R1 `distribution-and-versioning.md`):
 - Persisted wire values, SQLite schema and event payloads remain compatible: legacy aliases decode to canonical values, unknown persisted values fail closed, and already-published migrations are never rewritten. Compatibility layers forward or explicitly convert with one state machine.
 - Mock/scripted models are limited to tests and explicitly marked local debugging; production readiness requires real Provider and real product evidence.
 - Architectural changes are checked by `./dev arch`; the standard local gate files (`docs/ARCHITECTURE*.md`, AGENTS.md, gate config and ratchet) are updated in the same change as the code.
+
+### Execution efficiency contract
+
+Efficiency is measured end to end: model requests, input, cached, uncached, output and
+reasoning tokens, estimated cost and trusted-completion time for the same real task, with
+task success, capability, verification and security held constant. A smaller single request
+does not prove an efficiency gain when round trips, uncached input or failures increase.
+
+- Every model request has an explicit business purpose and a typed call-kind attribution
+  (`round`, `compaction`, `memory_capture`, ...). Idle and management paths make no model
+  request; background features (memory capture/dream, idle assist) remain gated by their
+  configured contract.
+- Model-visible fixed input (control prefix + tool definitions) is a budget: add a tool,
+  field, prompt block or guidance only with its per-request cost considered. Provider-inert
+  schema noise (unvalidated titles, null defaults, redundant wrappers) and duplicated
+  guidance are removed at the projection, with one schema serving validation and the model
+  tool table.
+- Host-known facts are projected or returned directly; models are not asked to rediscover
+  state the runtime already owns. Tool results carry what the next decision needs.
+- The stable prompt/tool prefix stays byte-stable across rounds and turns; per-request state
+  trails the transcript. Capability/tool changes are legal prefix resets.
+- Bot, Group, Worker, Automation and Subagent paths reuse the ordinary Agent execution,
+  context, tool and provider machinery. Domain tools are additive, never a second registry
+  or a Bot-only capability whitelist.
+- Adopt an optimization only with deterministic regression gates (`./dev efficiency`) and,
+  for model-visible changes, paired real-provider evidence (interleaved A/B, failures
+  retained, product and external ledger reconciled). Reverting an unproven optimization is
+  the expected outcome.
+- Efficiency is never bought by lowering task acceptance, deleting necessary tools or checks,
+  disabling verification/sandbox/approvals, lowering the user's reasoning or output ceiling,
+  truncating evidence, or hiding capabilities behind a mandatory discovery round.

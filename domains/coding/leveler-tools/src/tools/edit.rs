@@ -23,24 +23,19 @@ use crate::workspace::{Commit, WorkspaceEditor};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// Path to the file, relative to the workspace root (an approved absolute
-    /// path is also accepted).
+    /// Path relative to the workspace root (or approved absolute path).
     path: String,
-    /// The exact text to replace. Copy it from the file, including indentation.
-    /// The call is refused when this text is absent or not unique.
+    /// Exact text to replace (with indentation); must be unique unless
+    /// `replace_all` is true.
     #[schemars(length(min = 1))]
     old_text: String,
-    /// The replacement text. Use an empty string to delete the matched text.
+    /// Replacement text; empty deletes the match.
     #[serde(default)]
     new_text: String,
-    /// Replace every occurrence. Defaults to false: a call with more than one
-    /// match is refused so the model must include enough context to identify
-    /// the intended location. Set this only when every occurrence should
-    /// change.
+    /// Replace every occurrence instead of requiring a unique match.
     #[serde(default)]
     replace_all: bool,
-    /// Set only when the user explicitly asked for the literal text
-    /// [REDACTED] in the replacement. Defaults to false.
+    /// Only for an explicit user request for literal `[REDACTED]`.
     #[serde(default)]
     allow_redacted_literal: bool,
 }
@@ -54,16 +49,13 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Edit part of an existing file by replacing exact text. `old_text` must \
-         match the file byte for byte and, by default, exactly once. Include \
-         enough surrounding lines to make it unique; a call with several \
-         matches is refused with their line numbers. `new_text` may be empty to \
-         delete. Nothing is written when any check fails. Overwriting a file \
-         that changed since you read it is refused. Use write to create a \
-         file or replace its whole contents. [REDACTED] in new_text is refused \
-         because it is the runtime's hidden-secret placeholder; set \
-         allow_redacted_literal only when the user explicitly asked for that \
-         literal text."
+        "Edit an existing file by replacing exact text. `old_text` must match \
+         byte for byte and normally exactly once; include surrounding lines to make it unique \
+         (several matches are refused with line numbers). Empty `new_text` deletes. \
+         Nothing is written when a check fails, including a file changed since you read it. \
+         Use `write` to create or fully replace a file. `[REDACTED]` in new_text is refused as \
+         the hidden-secret placeholder unless `allow_redacted_literal` is set for an explicit \
+         user request."
     }
 
     fn input_schema(&self) -> serde_json::Value {
