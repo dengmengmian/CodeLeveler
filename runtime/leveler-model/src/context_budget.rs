@@ -196,6 +196,12 @@ impl ContextUsageAnchor {
     /// provider that reports fewer prompt tokens is not evidence the estimator
     /// is too high (cache accounting differs by route), so this never goes
     /// negative.
+    ///
+    /// This is a measurement of that request, not a universal constant: the
+    /// gap mixes the fixed request overhead with the tokenization density of
+    /// the anchored content. Callers may use it as a conservative provider-
+    /// scale correction while the same fixed prefix is in play; a prefix that
+    /// was rewritten by a context operation invalidates the anchor itself.
     pub fn measured_gap(&self) -> u64 {
         self.provider_input_tokens
             .saturating_sub(self.projected_tokens)

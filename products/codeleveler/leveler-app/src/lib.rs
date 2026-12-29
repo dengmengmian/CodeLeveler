@@ -1313,6 +1313,21 @@ impl Application {
         slot
     }
 
+    /// Drop the provider measurement and soft-fold retry point for a session
+    /// whose transcript was rewritten off the normal turn path (manual
+    /// compaction, clearing the conversation, or restoring a checkpoint). Both
+    /// describe a message prefix that no longer exists.
+    pub(crate) fn reset_context_measurements(&self, scope: &str) {
+        self.context_usage_anchors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(scope);
+        self.soft_fold_retries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(scope);
+    }
+
     /// The session's soft-fold retry point for `model`. A model switch starts
     /// a fresh entry for the new route, just like the provider anchor.
     fn soft_fold_retry_for(
@@ -1323,7 +1338,9 @@ impl Application {
         let Some(scope) = scope else {
             return std::sync::Arc::new(std::sync::Mutex::new(None));
         };
-        let model_key = model.to_string();
+        // A retry point is only meaningful for the same route and the same
+        // context policy; a config change starts a fresh entry.
+        let model_key = format!("{}@{}", model, self.config_snapshot().version);
         let mut map = self
             .soft_fold_retries
             .lock()

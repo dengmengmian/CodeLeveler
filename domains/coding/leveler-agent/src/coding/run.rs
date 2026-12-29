@@ -1143,6 +1143,36 @@ fn user_stop_before_epoch(
         })
 }
 
+/// The provider-token retry point after a committed fold.
+///
+/// Only a soft fold that failed to reach low water is gated:
+/// - a fold that lands at or below the quality threshold clears the gate (the
+///   next fold is due when normal growth crosses the boundary);
+/// - a fold with real progress that is still over the boundary waits for growth
+///   equal to what it reclaimed (`after + reclaimed`);
+/// - a fold with no provider-scale progress waits for the hard bound (or, on a
+///   profile without a hard bound, for meaningful growth rather than disabling
+///   soft folds forever).
+fn soft_fold_retry_after(
+    requirement: leveler_context::FoldRequirement,
+    before: u64,
+    after: u64,
+    threshold: u64,
+    hard_capacity: Option<u64>,
+) -> Option<u64> {
+    if requirement != leveler_context::FoldRequirement::Soft || after <= threshold {
+        return None;
+    }
+    let reclaimed = before.saturating_sub(after);
+    if reclaimed == 0 {
+        return Some(match hard_capacity {
+            Some(capacity) => capacity.saturating_add(1),
+            None => after.saturating_add(threshold.saturating_div(8).max(1)),
+        });
+    }
+    Some(after.saturating_add(reclaimed))
+}
+
 impl CodingRuntime {
     /// Replace the estimator projection with the session's provider-anchored
     /// context size when the anchor still describes this message prefix.
@@ -1154,10 +1184,13 @@ impl CodingRuntime {
                 slot.lock().ok().and_then(|guard| {
                     guard.as_ref().map(|anchor| {
                         // When the prefix moved (a fold, a manual compaction),
-                        // keep the measured provider/estimator gap: the
+                        // keep the measured provider/estimator gap as a
+                        // conservative provider-scale correction: the
                         // estimator priced the same fixed request overhead
                         // below what the provider counted. The drive applies
-                        // the same correction to its own decisions.
+                        // the same correction to its own decisions. Context
+                        // rewrites off the turn path and model switches clear
+                        // the anchor, so this cannot outlive its measurement.
                         anchor
                             .estimate(messages, projected)
                             .unwrap_or_else(|| projected.saturating_add(anchor.measured_gap()))
@@ -2073,29 +2106,15 @@ impl CodingRuntime {
             let before = context.before_tokens_estimated;
             let after = measure(&prior);
             if folded {
-                let requirement = context.fold_requirement;
-                soft_fold_retry_update =
-                    Some(if requirement == leveler_context::FoldRequirement::Soft {
-                        // Provider-space progress of this fold: the anchor and
-                        // measured-gap fallback make `before`/`after` comparable.
-                        // A fold that reclaimed nothing cannot reach low water on
-                        // the same fixed prefix; wait for the hard capacity, as
-                        // the drive does. A fold that reclaimed real tokens is due
-                        // again after that much growth.
-                        let reclaimed = before.saturating_sub(after);
-                        if reclaimed == 0 {
-                            Some(
-                                policy
-                                    .context_policy
-                                    .hard_capacity()
-                                    .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
-                            )
-                        } else {
-                            Some(before.saturating_add(reclaimed))
-                        }
-                    } else {
-                        None
-                    });
+                // Provider-space progress of this fold: the anchor and
+                // measured-gap fallback make `before`/`after` comparable.
+                soft_fold_retry_update = Some(soft_fold_retry_after(
+                    context.fold_requirement,
+                    before,
+                    after,
+                    u64::from(policy.context_policy.pressure_threshold),
+                    policy.context_policy.hard_capacity(),
+                ));
             }
             let (summary_est, tail_est, tool_est) = folded_compaction_breakdown(&prior);
             let mut ledger = leveler_model::CompactionLedger::new(
@@ -7096,6 +7115,67 @@ mod goal_recovery_notice_tests {
         assert!(
             !text.contains("继续") && !text.contains("continue\" now"),
             "the runtime does not fabricate user words or a fixed order: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod soft_fold_retry_tests {
+    use super::soft_fold_retry_after;
+    use leveler_context::FoldRequirement;
+
+    #[test]
+    fn a_fold_that_reaches_low_water_clears_the_gate() {
+        // A normal, effective fold lands below the threshold: the next fold is
+        // due when growth crosses the boundary naturally, with no extra delay.
+        assert_eq!(
+            soft_fold_retry_after(FoldRequirement::Soft, 20_000, 9_000, 10_000, Some(30_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fold_with_no_provider_progress_waits_for_the_hard_bound() {
+        // The folded view is still above the threshold and did not shrink in
+        // provider tokens: do not re-brief until the hard bound forces a fold.
+        assert_eq!(
+            soft_fold_retry_after(FoldRequirement::Soft, 11_222, 11_400, 10_500, Some(30_000)),
+            Some(30_001)
+        );
+    }
+
+    #[test]
+    fn a_no_progress_fold_without_a_hard_bound_waits_for_growth_not_forever() {
+        // A profile with a quality boundary but no declared window must not
+        // disable soft folds permanently after one unproductive fold.
+        assert_eq!(
+            soft_fold_retry_after(FoldRequirement::Soft, 11_222, 11_400, 10_500, None),
+            Some(11_400 + 10_500 / 8)
+        );
+    }
+
+    #[test]
+    fn a_partial_fold_waits_for_growth_equal_to_what_it_reclaimed() {
+        // 20k -> 11k still above a 10k boundary: wait for 9k of growth
+        // (11k + 9k = the pre-fold size) before paying for another briefing.
+        assert_eq!(
+            soft_fold_retry_after(FoldRequirement::Soft, 20_000, 11_000, 10_000, Some(30_000)),
+            Some(20_000)
+        );
+    }
+
+    #[test]
+    fn the_hard_bound_always_clears_the_gate() {
+        // The mandatory fold is not deferred: its retry point is cleared.
+        assert_eq!(
+            soft_fold_retry_after(
+                FoldRequirement::HardRequired,
+                40_000,
+                11_000,
+                10_000,
+                Some(30_000)
+            ),
+            None
         );
     }
 }

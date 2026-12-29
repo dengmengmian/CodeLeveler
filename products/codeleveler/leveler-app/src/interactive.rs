@@ -9469,6 +9469,9 @@ impl InProcessRuntimeClient {
         self.auxiliary_assists.cancel(session_id);
         self.drop_btw_thread(session_id);
         self.live_views.clear(session_id);
+        // The restored transcript is a different prefix: both the provider
+        // anchor and the soft-fold retry point describe the old one.
+        self.app.reset_context_measurements(session_id.as_str());
         let events = self.events_for(session_id);
 
         // The conversation cut has committed. Report any independent workspace
@@ -9567,6 +9570,7 @@ impl InProcessRuntimeClient {
                 // replaced — a short/no-op compact must keep them.
                 if rewrote {
                     checkpoints.drop_session(&session_id);
+                    app.reset_context_measurements(session_id.as_str());
                 }
                 active.finish(&admission);
             });
@@ -9591,6 +9595,7 @@ impl InProcessRuntimeClient {
                 self.live_views.clear(&session_id);
                 self.drop_session_checkpoints(&session_id);
                 self.drop_btw_thread(&session_id);
+                self.app.reset_context_measurements(session_id.as_str());
                 if let Ok(session) = self.snapshot(&session_id).await {
                     let _ = self
                         .events_for(&session_id)

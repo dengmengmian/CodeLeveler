@@ -5216,10 +5216,24 @@ impl Drive<'_> {
     /// provided the shared handle, for the session's next turn as well.
     fn persist_soft_fold_retry(&mut self, value: Option<u64>) {
         self.soft_fold_retry_at = value;
-        if let Some(slot) = &self.executor.soft_fold_retry_at
+        // The shared handle belongs to the turn-start route. A live model
+        // switch must not write that route's retry point from the new route's
+        // threshold; the new route starts its own session entry next turn.
+        if self.model == self.executor.model
+            && let Some(slot) = &self.executor.soft_fold_retry_at
             && let Ok(mut guard) = slot.lock()
         {
             *guard = value;
+        }
+    }
+
+    /// Drop the turn-start route's shared retry point when a live switch
+    /// moves this drive to another model's policy.
+    fn clear_turn_start_soft_fold_retry(&self) {
+        if let Some(slot) = &self.executor.soft_fold_retry_at
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = None;
         }
     }
 
@@ -5353,6 +5367,7 @@ impl Drive<'_> {
         }
         self.measured_gap_model = None;
         self.persist_soft_fold_retry(None);
+        self.clear_turn_start_soft_fold_retry();
 
         let context = self.policy.context_policy;
         let reject_context = |drive: &mut Self, previous: AdoptedModelState, detail: String| {
