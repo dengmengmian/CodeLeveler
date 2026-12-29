@@ -147,6 +147,7 @@ pub(crate) fn fresh_status() -> PermissionsStatus {
         PermissionsStatus {
             accessibility: false,
             screen_recording: false,
+            accessibility_all_apps: Some(false),
         }
     })
 }
@@ -665,7 +666,14 @@ fn wait_for_grants_with(
         }
 
         if last_status_print.elapsed() >= opts.status_interval {
-            println!("{}", still_waiting_line(&last_missing, &host));
+            println!(
+                "{}",
+                still_waiting_line_for(
+                    super::status::macos_product_version().as_deref(),
+                    &last_missing,
+                    &host
+                )
+            );
             let _ = std::io::stdout().flush();
             last_status_print = Instant::now();
         }
@@ -679,11 +687,24 @@ fn all_set_line(app: &str) -> String {
     )
 }
 
+#[cfg(test)]
 fn still_waiting_line(missing: &[MissingPermission], app: &str) -> String {
+    still_waiting_line_for(None, missing, app)
+}
+
+fn still_waiting_line_for(
+    version: Option<&str>,
+    missing: &[MissingPermission],
+    app: &str,
+) -> String {
+    let where_to = if super::guide::uses_protection_override(version) {
+        "(System Settings → Privacy & Security: System & App Protection Override and/or Screen & System Audio Recording)"
+    } else {
+        "(System Settings → Privacy & Security, turn on Cua Driver)"
+    };
     super::guide::for_app(
         &format!(
-            "[cua-driver] Still waiting for: {} \
-             (System Settings → Privacy & Security, turn on Cua Driver)",
+            "[cua-driver] Still waiting for: {} {where_to}",
             fmt_missing(missing)
         ),
         app,
@@ -692,7 +713,11 @@ fn still_waiting_line(missing: &[MissingPermission], app: &str) -> String {
 
 fn print_banner(missing: &[MissingPermission], open_settings: bool) {
     let app = super::panel::host_app_name();
-    let text = super::guide::for_app(&banner_text(missing, open_settings), &app);
+    let version = super::status::macos_product_version();
+    let text = super::guide::for_app(
+        &banner_text_for(version.as_deref(), missing, open_settings),
+        &app,
+    );
     print!(
         "{}",
         in_file_picker(text, &app, super::panel::host_app_in_finder())
@@ -716,8 +741,18 @@ fn in_file_picker(text: String, app: &str, file: Option<(String, std::path::Path
     )
 }
 
+#[cfg(test)]
 fn banner_text(missing: &[MissingPermission], open_settings: bool) -> String {
+    banner_text_for(None, missing, open_settings)
+}
+
+fn banner_text_for(
+    version: Option<&str>,
+    missing: &[MissingPermission],
+    open_settings: bool,
+) -> String {
     use std::fmt::Write as _;
+    let modern = super::guide::uses_protection_override(version);
     let mut out = String::new();
     let switches = if missing.len() == 1 {
         "one switch"
@@ -725,19 +760,43 @@ fn banner_text(missing: &[MissingPermission], open_settings: bool) -> String {
         "two switches"
     };
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        " Cua Driver needs {switches} turned on in System Settings → Privacy & Security:"
-    );
+    if modern {
+        let _ = writeln!(
+            out,
+            " Cua Driver needs the permissions below in System Settings → Privacy & Security:"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            " Cua Driver needs {switches} turned on in System Settings → Privacy & Security:"
+        );
+    }
     for (index, m) in missing.iter().enumerate() {
-        let _ = writeln!(out, "   {}. {}: {}", index + 1, m.label(), m.rationale());
+        let label = if modern {
+            match m {
+                MissingPermission::Accessibility => {
+                    "App control (System & App Protection Override)"
+                }
+                MissingPermission::ScreenRecording => "Screen & System Audio Recording",
+            }
+        } else {
+            m.label()
+        };
+        let _ = writeln!(out, "   {}. {}: {}", index + 1, label, m.rationale());
     }
     let _ = writeln!(out);
     if open_settings {
-        let _ = writeln!(
-            out,
-            " Opening System Settings now. Turn on the switch next to Cua Driver."
-        );
+        if modern {
+            let _ = writeln!(
+                out,
+                " Opening System Settings now. Follow the permission guide for Cua Driver."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                " Opening System Settings now. Turn on the switch next to Cua Driver."
+            );
+        }
     } else {
         let _ = writeln!(out, " Open each one with:");
         for m in missing {
@@ -866,14 +925,17 @@ mod tests {
             PermissionsStatus {
                 accessibility: false,
                 screen_recording: true,
+                accessibility_all_apps: Some(false),
             },
             PermissionsStatus {
                 accessibility: true,
                 screen_recording: false,
+                accessibility_all_apps: Some(true),
             },
             PermissionsStatus {
                 accessibility: false,
                 screen_recording: false,
+                accessibility_all_apps: Some(false),
             },
         ] {
             assert!(should_report_started(initial, false));
@@ -886,6 +948,7 @@ mod tests {
             PermissionsStatus {
                 accessibility: true,
                 screen_recording: true,
+                accessibility_all_apps: Some(true),
             },
             false,
         ));
@@ -898,10 +961,12 @@ mod tests {
         begin_gate_episode(PermissionsStatus {
             accessibility: false,
             screen_recording: false,
+            accessibility_all_apps: Some(false),
         });
         begin_gate_episode(PermissionsStatus {
             accessibility: true,
             screen_recording: false,
+            accessibility_all_apps: Some(true),
         });
 
         let context = telemetry_context();
@@ -1041,6 +1106,7 @@ mod tests {
         let neither = PermissionsStatus {
             accessibility: false,
             screen_recording: false,
+            accessibility_all_apps: Some(false),
         };
         assert_eq!(
             missing_from_status(neither),
@@ -1053,6 +1119,7 @@ mod tests {
         let only_sr = PermissionsStatus {
             accessibility: false,
             screen_recording: true,
+            accessibility_all_apps: Some(false),
         };
         assert_eq!(
             missing_from_status(only_sr),
@@ -1062,6 +1129,7 @@ mod tests {
         let only_ax = PermissionsStatus {
             accessibility: true,
             screen_recording: false,
+            accessibility_all_apps: Some(true),
         };
         assert_eq!(
             missing_from_status(only_ax),
@@ -1071,8 +1139,39 @@ mod tests {
         let all = PermissionsStatus {
             accessibility: true,
             screen_recording: true,
+            accessibility_all_apps: Some(true),
         };
         assert!(missing_from_status(all).is_empty());
+    }
+
+    #[test]
+    fn modern_banner_names_the_protection_override_pane() {
+        let both = [
+            MissingPermission::Accessibility,
+            MissingPermission::ScreenRecording,
+        ];
+        let banner = banner_text_for(Some("27.3.1"), &both, true);
+        for expected in [
+            "System & App Protection Override",
+            "Screen & System Audio Recording",
+            "Cua Driver",
+        ] {
+            assert!(banner.contains(expected), "{banner}");
+        }
+        assert!(!banner.contains("two switches"), "{banner}");
+        assert!(!banner.contains("next to Cua Driver"), "{banner}");
+        let waiting = still_waiting_line_for(
+            Some("27.3.1"),
+            &[MissingPermission::Accessibility],
+            "Host App",
+        );
+        assert!(
+            waiting.contains("System & App Protection Override"),
+            "{waiting}"
+        );
+        // Pre-27.3 wording remains the existing switch flow.
+        let old = banner_text_for(Some("26.6.2"), &both, true);
+        assert!(old.contains("two switches") && old.contains("1. Accessibility"));
     }
 
     #[test]

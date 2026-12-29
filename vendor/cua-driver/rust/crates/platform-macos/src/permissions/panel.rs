@@ -83,7 +83,7 @@ use crate::permissions::guide::{
     self, GuideEffect, GuideMachine, GuideStep, PollCadence, PollSchedule,
 };
 use crate::permissions::settings_window;
-use crate::permissions::status::PermissionsStatus;
+use crate::permissions::status::{AccessibilityScope, PermissionsStatus};
 
 // ── Public API ──────────────────────────────────────────────────────────
 
@@ -137,23 +137,25 @@ pub fn panel_enabled() -> bool {
 /// terminal text.
 pub fn show_modal(opts: PanelOpts) -> Option<PanelOutcome> {
     let _mtm = MainThreadMarker::new().expect("show_modal must be called from the main thread");
+    let scope = opts.initial_status.accessibility_scope();
     let machine = GuideMachine::new(opts.initial_status, &opts.already_requested);
-    unsafe { run_window(machine, opts.hooks) }
+    unsafe { run_window(machine, opts.hooks, scope) }
 }
 
 /// Show only the finished state ("All set…") for a moment, then close.
 /// Used when macOS's "Quit & Reopen" restarted the app mid-guide.
-pub fn show_finished(hooks: PanelHooks) {
+pub fn show_finished(mut hooks: PanelHooks) {
     if MainThreadMarker::new().is_none() {
         return;
     }
-    let done = PermissionsStatus {
-        accessibility: true,
-        screen_recording: true,
-    };
+    // Ask for the live status instead of assuming full control: after a
+    // "Quit & Reopen" the user may have granted Accessibility for specific
+    // apps only, and the finished wording must not claim all apps.
+    let done = (hooks.status)();
+    let scope = done.accessibility_scope();
     let machine = GuideMachine::new(done, &[]);
     unsafe {
-        let _ = run_window(machine, hooks);
+        let _ = run_window(machine, hooks, scope);
     }
 }
 
@@ -423,7 +425,11 @@ struct Views {
     window: usize,
     step_view: usize,
     done_view: usize,
+    done_title: usize,
+    done_why: usize,
     docked_view: usize,
+    /// macOS 27.3+ System & App Protection Override wording.
+    override_ui: bool,
     counter: usize,
     title: usize,
     why: usize,
@@ -450,6 +456,7 @@ struct Session {
     hooks: PanelHooks,
     views: Views,
     app: String,
+    scope: AccessibilityScope,
     done_ticks: u32,
     dock: DockState,
 }
@@ -473,7 +480,11 @@ fn ptr(u: usize) -> *mut AnyObject {
     u as *mut AnyObject
 }
 
-unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOutcome> {
+unsafe fn run_window(
+    machine: GuideMachine,
+    hooks: PanelHooks,
+    initial_scope: AccessibilityScope,
+) -> Option<PanelOutcome> {
     // AppKit uses Text Input Sources on this thread from here on.
     crate::input::input_source::main_thread_runs_event_loop();
     let app_name = host_app_name();
@@ -662,6 +673,9 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
         window: window as usize,
         step_view: step_view as usize,
         done_view: done_view as usize,
+        done_title: done_title as usize,
+        done_why: done_why as usize,
+        override_ui: guide::protection_override_ui(),
         docked_view: docked_view as usize,
         counter: counter as usize,
         title: title as usize,
@@ -698,7 +712,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
     let _: () =
         msg_send![docked_view, setFrame: rect_in(views.dock_h, 0.0, 0.0, WIN_W, views.dock_h)];
     let _: () = msg_send![window, setContentSize: NSSize { width: WIN_W, height: views.win_h }];
-    render(&views, machine.step(), &app_name, false);
+    render(&views, machine.step(), &app_name, false, initial_scope);
     OUTCOME.with(|cell| *cell.borrow_mut() = None);
     let views_h = views.win_h;
     SESSION.with(|cell| {
@@ -708,6 +722,7 @@ unsafe fn run_window(machine: GuideMachine, hooks: PanelHooks) -> Option<PanelOu
             hooks,
             views,
             app: app_name,
+            scope: initial_scope,
             done_ticks: 0,
             dock: DockState::default(),
         })
@@ -752,9 +767,23 @@ fn guide_origin(visible: NSRect, win_h: f64) -> NSPoint {
 }
 
 /// Draw `step`: the step's words, or the finished view.
-unsafe fn render(views: &Views, step: GuideStep, app: &str, docked: bool) {
+unsafe fn render(
+    views: &Views,
+    step: GuideStep,
+    app: &str,
+    docked: bool,
+    scope: AccessibilityScope,
+) {
     show_layout(views, step, docked);
     if step == GuideStep::Done {
+        let copy = guide::done_copy_for_scope(scope, chinese());
+        let _: () = msg_send![ptr(views.done_title), setStringValue: ns_string(&guide::for_app(copy.title, app))];
+        let title_h = needed_height(ptr(views.done_title)).max(24.0);
+        let _: () =
+            msg_send![ptr(views.done_title), setFrame: rect(PAD, 184.0, CONTENT_W, title_h)];
+        let _: () = msg_send![ptr(views.done_why), setStringValue: ns_string(&guide::for_app(copy.why, app))];
+        let _: () =
+            msg_send![ptr(views.done_why), setFrame: rect(PAD, 190.0 + title_h, CONTENT_W, 18.0)];
         return;
     }
     set_words(views, step, app);
@@ -781,7 +810,11 @@ unsafe fn render(views: &Views, step: GuideStep, app: &str, docked: bool) {
 
 /// Put `step`'s words in the step view's labels.
 unsafe fn set_words(views: &Views, step: GuideStep, app: &str) {
-    let copy = step.localized(chinese());
+    let copy = if views.override_ui {
+        step.protection_override_copy(chinese())
+    } else {
+        step.localized(chinese())
+    };
     let _: () = msg_send![ptr(views.counter), setStringValue: ns_string(copy.counter)];
     let _: () =
         msg_send![ptr(views.title), setStringValue: ns_string(&guide::for_app(copy.title, app))];
@@ -944,6 +977,7 @@ fn tick() {
             return;
         }
         let status = (session.hooks.status)();
+        session.scope = status.accessibility_scope();
         session.schedule.checked(now);
         let effects = session.machine.on_status(status);
         if !effects.is_empty() {
@@ -958,7 +992,13 @@ fn tick() {
                     if step == GuideStep::Done && session.dock.docked {
                         undock(&session.views, &mut session.dock, step);
                     }
-                    render(&session.views, step, &session.app, session.dock.docked);
+                    render(
+                        &session.views,
+                        step,
+                        &session.app,
+                        session.dock.docked,
+                        session.scope,
+                    );
                 },
                 GuideEffect::Request(permission) => {
                     if permission == MissingPermission::ScreenRecording {

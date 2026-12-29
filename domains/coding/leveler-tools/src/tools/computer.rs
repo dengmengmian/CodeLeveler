@@ -1139,6 +1139,7 @@ fn availability_output(
 fn permission(value: leveler_cua::PermissionState) -> &'static str {
     match value {
         leveler_cua::PermissionState::Granted => "granted",
+        leveler_cua::PermissionState::Partial => "partial",
         leveler_cua::PermissionState::Denied => "denied",
         leveler_cua::PermissionState::Unsupported => "unsupported",
         leveler_cua::PermissionState::Unknown => "unknown",

@@ -12,7 +12,8 @@ use std::{future::Future, path::Path, sync::Arc, time::Duration};
 use super::ToolState;
 use crate::permission_observation::{DirectCaptureEvidenceStore, DirectCaptureVerification};
 use crate::permissions::status::{
-    accessibility_granted, current_status, request_next_missing, screen_recording_granted,
+    accessibility_granted_for_bundle_id, current_status, fine_grained_accessibility_supported,
+    fresh_current_status, request_next_missing, AccessibilityScope, PermissionsStatus,
 };
 
 /// Private argv sentinel shared by the trusted CLI launcher and the public
@@ -417,6 +418,44 @@ fn permission_source(
     })
 }
 
+struct TargetQuery {
+    bundle_id: String,
+    allowed: Option<bool>,
+}
+
+/// Read the live TCC answer in a fresh process copy when the executable
+/// supports the internal probe protocol. macOS caches a negative
+/// `AXIsProcessTrusted()` (and the all-apps query) inside the asking process,
+/// so a long-lived MCP/worker process must not keep answering from its first
+/// negative probe: after the user grants access, the next check has to see it.
+fn live_status() -> (PermissionsStatus, bool) {
+    match fresh_current_status() {
+        Some(status) => (status, true),
+        None => (current_status(), false),
+    }
+}
+
+fn parse_target_bundle_id(args: &Value) -> Result<Option<String>, String> {
+    match args.get("target_bundle_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(target)) => {
+            if target.is_empty()
+                || target.len() > 255
+                || !target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                || !target.contains('.')
+            {
+                return Err(
+                    "target_bundle_id must be a reverse-DNS bundle identifier (1-255 ASCII letters, digits, '.' or '-')".into(),
+                );
+            }
+            Ok(Some(target.clone()))
+        }
+        Some(_) => Err("target_bundle_id must be a string".into()),
+    }
+}
+
 static DEF: std::sync::OnceLock<ToolDef> = std::sync::OnceLock::new();
 
 fn def() -> &'static ToolDef {
@@ -427,10 +466,19 @@ fn def() -> &'static ToolDef {
             By default also raises the system permission dialogs for any missing grants — \
             Apple's request APIs are no-ops when the grant is already active, so this is \
             safe to call repeatedly. Pass {\"prompt\": false} for a purely read-only \
-            status check.\n\n\
+            status check. On macOS 27.3+ Accessibility may be granted for specific apps only \
+            (System & App Protection Override): `accessibility` can be true for a partial grant, \
+            so read `accessibility_scope` (`all_apps`, `some_apps`, `none`, `unknown`) and \
+            `accessibility_all_apps` before treating it as full control. Pass \
+            `target_bundle_id` to ask Apple's per-target accessibility API whether this process \
+            may control that specific app; the answer is advisory and each request is still \
+            decided by macOS.\n\n\
             Returns: `accessibility` + `screen_recording` (booleans from the TCC \
-            preflight APIs), `screen_recording_capturable` (a live ScreenCaptureKit \
-            probe when `prompt` is true; null on read-only calls), \
+            preflight APIs), `accessibility_all_apps` (trusted for all apps; null when unknown), \
+            `accessibility_scope`, `accessibility_fine_grained` (the 27.3+ per-target API is \
+            available), and, when requested, `target_bundle_id` + `target_accessibility` \
+            (null when macOS cannot answer). Also returns `screen_recording_capturable` \
+            (a live ScreenCaptureKit probe when `prompt` is true; null on read-only calls), \
             `direct_capture_status` (`ready`, `unavailable`, `timed_out`, `probe_failed`, \
             `blocked_by_screen_recording`, or `not_checked`), `direct_capture_error` (a structured \
             timeout/probe failure when applicable), `direct_capture_verification` (validated \
@@ -454,6 +502,13 @@ fn def() -> &'static ToolDef {
                 "probe_direct_capture": {
                     "type": "boolean",
                     "description": "When prompting and Screen Recording is granted, also run the live ScreenCaptureKit probe that may raise Tahoe's direct-capture consent. Default true. Set false for a staged Accessibility/Screen Recording request.",
+                },
+                "target_bundle_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]*$",
+                    "description": "Optional app bundle identifier (e.g. com.apple.finder). When present, also report whether this process may make accessibility requests to that specific app (macOS 27.3+ fine-grained API; advisory).",
                 }
             },
             "additionalProperties": false,
@@ -501,6 +556,10 @@ impl Tool for CheckPermissionsTool {
             self.state.host_owns_permission_ux,
         );
         let probe_direct_capture = args.bool_or("probe_direct_capture", true);
+        let target_bundle_id = match parse_target_bundle_id(&args) {
+            Ok(target) => target,
+            Err(error) => return ToolResult::error(error),
+        };
         if should_prompt {
             // One permission per call, Accessibility first. Asking for both
             // at once made macOS drop the Screen Recording prompt, leaving
@@ -508,8 +567,15 @@ impl Tool for CheckPermissionsTool {
             // Accessibility is on.
             let _ = request_next_missing(current_status());
         }
-        let accessibility = accessibility_granted();
-        let screen_recording = screen_recording_granted();
+        let (status, probed_fresh) = live_status();
+        let accessibility = status.accessibility;
+        let screen_recording = status.screen_recording;
+        let accessibility_all_apps = status.accessibility_all_apps;
+        let accessibility_scope = status.accessibility_scope();
+        let target_query = target_bundle_id.clone().map(|bundle_id| TargetQuery {
+            allowed: accessibility_granted_for_bundle_id(&bundle_id).or(Some(accessibility)),
+            bundle_id,
+        });
         // (A) Authoritative live probe — see `screen_recording_capturable`.
         // The probe's capture raises Tahoe's separate private-window-picker
         // bypass consent. A status/read-only call must therefore never
@@ -550,13 +616,13 @@ impl Tool for CheckPermissionsTool {
 
         // Text format mirrors Swift 1:1:
         //   "✅ Accessibility: granted.\n✅ Screen Recording: granted."
-        let ax_prefix = if accessibility { "✅" } else { "❌" };
-        let sr_prefix = if screen_recording { "✅" } else { "❌" };
-        let ax_state = if accessibility {
-            "granted"
-        } else {
-            "NOT granted"
+        let (ax_prefix, ax_state) = match accessibility_scope {
+            AccessibilityScope::AllApps => ("✅", "granted"),
+            AccessibilityScope::SomeApps => ("⚠️ ", "granted for specific apps only"),
+            AccessibilityScope::Unknown if accessibility => ("⚠️ ", "granted (scope unknown)"),
+            AccessibilityScope::None | AccessibilityScope::Unknown => ("❌", "NOT granted"),
         };
+        let sr_prefix = if screen_recording { "✅" } else { "❌" };
         let sr_state = if screen_recording {
             "granted"
         } else {
@@ -565,6 +631,37 @@ impl Tool for CheckPermissionsTool {
         let mut summary = format!(
             "{ax_prefix} Accessibility: {ax_state}.\n{sr_prefix} Screen Recording: {sr_state}."
         );
+        if accessibility_scope == AccessibilityScope::SomeApps {
+            summary.push_str(
+                "\nℹ️  Accessibility is granted only for specific apps, not all apps. \
+                 Add apps or allow all apps in System Settings → Privacy & Security → \
+                 System & App Protection Override.",
+            );
+        }
+        if let Some(target) = &target_query {
+            match target.allowed {
+                Some(true) => summary.push_str(&format!(
+                    "\n✅ Accessibility for {}: allowed.",
+                    target.bundle_id
+                )),
+                Some(false) => summary.push_str(&format!(
+                    "\n❌ Accessibility for {}: NOT allowed.",
+                    target.bundle_id
+                )),
+                None => summary.push_str(&format!(
+                    "\n⚠️  Accessibility for {}: could not be determined.",
+                    target.bundle_id
+                )),
+            }
+        }
+        if !probed_fresh {
+            // The executable in front of the tool cannot spawn the internal
+            // probe; the answer above came from this process and may be
+            // cached. Do not claim otherwise.
+            summary.push_str(
+                "\nℹ️  Status was read in-process; if you just changed a grant, retry from a fresh process.",
+            );
+        }
         // Flag a preflight/probe disagreement (the false-positive tell).
         if direct_capture_verification_error.is_some() {
             summary.push_str("\n⚠️  Direct-capture verification evidence could not be updated.");
@@ -609,12 +706,19 @@ impl Tool for CheckPermissionsTool {
 
         let mut structured = serde_json::json!({
             "accessibility":               accessibility,
+            "accessibility_all_apps":      accessibility_all_apps,
+            "accessibility_scope":         accessibility_scope,
+            "accessibility_fine_grained":  fine_grained_accessibility_supported(),
             "screen_recording":            screen_recording,
             "screen_recording_capturable": screen_recording_capturable,
             "direct_capture_status":        direct_capture_status,
             "direct_capture_error":         direct_capture_error,
             "source":                      source,
         });
+        if let Some(target) = target_query {
+            structured["target_bundle_id"] = serde_json::json!(target.bundle_id);
+            structured["target_accessibility"] = serde_json::json!(target.allowed);
+        }
         if let Some(verification) = direct_capture_verification {
             structured["direct_capture_verification"] = serde_json::json!(verification);
         }
@@ -786,6 +890,28 @@ mod tests {
         );
         assert!(store.load().is_some());
         std::fs::remove_dir_all(home).expect("remove test home");
+    }
+
+    #[test]
+    fn target_bundle_identifier_is_validated() {
+        assert_eq!(
+            parse_target_bundle_id(&serde_json::json!({"target_bundle_id": "com.apple.finder"}))
+                .unwrap(),
+            Some("com.apple.finder".into())
+        );
+        assert_eq!(
+            parse_target_bundle_id(&serde_json::json!({})).unwrap(),
+            None
+        );
+        for bad in [
+            serde_json::json!({"target_bundle_id": ""}),
+            serde_json::json!({"target_bundle_id": "no-dot"}),
+            serde_json::json!({"target_bundle_id": "../escape"}),
+            serde_json::json!({"target_bundle_id": 42}),
+            serde_json::json!({"target_bundle_id": "a".repeat(256)}),
+        ] {
+            assert!(parse_target_bundle_id(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -239,6 +239,17 @@ fn check_embedded_bundle_identity(
 fn check_tcc_accessibility() -> CheckEntry {
     // Reuse the shared probe — do not duplicate AXIsProcessTrusted.
     let status = current_status();
+    if status.accessibility_scope() == crate::permissions::status::AccessibilityScope::SomeApps {
+        return CheckEntry::pass(
+            NAME_TCC_ACCESSIBILITY,
+            "Accessibility is granted for specific apps only (System & App Protection Override); \
+             it is not full control of all apps.",
+        )
+        .with_data(CheckData {
+            bundle_identifier: current_bundle_identifier(),
+            ..Default::default()
+        });
+    }
     accessibility_check(status.accessibility, current_bundle_identifier())
 }
 
@@ -254,11 +265,14 @@ fn accessibility_check(granted: bool, bundle_identifier: Option<String>) -> Chec
     CheckEntry::fail(
         NAME_TCC_ACCESSIBILITY,
         "Accessibility is NOT granted for this process.",
-        "Grant Accessibility to the app or executable macOS attributes this process's \
-         permission request to in System Settings → Privacy & Security → Accessibility. \
+        format!(
+            "Grant Accessibility to the app or executable macOS attributes this process's \
+         permission request to in {}. \
          For standalone CuaDriver, use CuaDriver.app. For an embedded or linked driver, \
          follow the host's permission setup; a grant to a separate CuaDriver.app does not \
          verify this process's access.",
+            crate::permissions::status::accessibility_settings_path()
+        ),
     )
     .with_data(data)
 }
@@ -280,10 +294,10 @@ fn screen_recording_check(granted: bool, bundle_identifier: Option<String>) -> C
         NAME_TCC_SCREEN_RECORDING,
         "Screen Recording is NOT granted for this process.",
         "Grant Screen Recording to the app or executable macOS attributes this process's \
-         permission request to in System Settings → Privacy & Security → Screen Recording. \
-         For standalone CuaDriver, use CuaDriver.app. For an embedded or linked driver, \
-         follow the host's permission setup; a grant to a separate CuaDriver.app does not \
-         verify this process's access.",
+         permission request to in System Settings → Privacy & Security → Screen & System \
+         Audio Recording. For standalone CuaDriver, use CuaDriver.app. For an embedded or \
+         linked driver, follow the host's permission setup; a grant to a separate \
+         CuaDriver.app does not verify this process's access.",
     )
     .with_data(data)
 }
@@ -319,7 +333,7 @@ fn check_screen_capture_capability() -> CheckEntry {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-pub(super) fn application_bundle_identifier_for_pid(pid: u32) -> Option<String> {
+pub(crate) fn application_bundle_identifier_for_pid(pid: u32) -> Option<String> {
     use core_foundation::url::kCFURLPOSIXPathStyle;
     use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode};
 

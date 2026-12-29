@@ -25,6 +25,7 @@ fn main() {
     let status = PermissionsStatus {
         accessibility: step != "accessibility",
         screen_recording: step == "done",
+        accessibility_all_apps: Some(step != "accessibility"),
     };
     let hooks = PanelHooks {
         status: Box::new(move || status),
