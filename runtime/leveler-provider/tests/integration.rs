@@ -732,6 +732,28 @@ fn impatient_registry(server: &MockServer) -> ProviderRegistry {
     .expect("build registry")
 }
 
+/// A route that declares reasoning, so `generate` can know a non-streaming
+/// call may stay silent while the model thinks.
+fn reasoning_model_config() -> ModelProfile {
+    let mut profile = model_config();
+    profile.capabilities.reasoning = true;
+    profile.reasoning = leveler_model::ReasoningConfig {
+        style: leveler_model::ReasoningStyle::ThinkingFlag,
+        supported_efforts: vec![leveler_model::ReasoningEffort::High],
+        default_effort: Some(leveler_model::ReasoningEffort::High),
+        ..Default::default()
+    };
+    profile
+}
+
+fn impatient_reasoning_registry(server: &MockServer) -> ProviderRegistry {
+    ProviderRegistry::build(RegistryInputs {
+        providers: vec![(impatient_config(server.base_url()), None)],
+        models: vec![reasoning_model_config()],
+    })
+    .expect("build reasoning registry")
+}
+
 /// The provider that thinks for longer than the idle watchdog allows.
 fn thinks_for(ms: u64) -> MockResponse {
     MockResponse::SilentThenJson {
@@ -817,6 +839,72 @@ async fn the_two_policies_do_not_share_a_watchdog() {
     );
     assert!(patient_result.is_ok(), "{patient_result:?}");
     assert!(ordinary_result.is_err(), "{ordinary_result:?}");
+}
+
+/// D2: a non-streaming request to a reasoning-capable route can stay silent
+/// while the model thinks, so `generate` must select the patient client by
+/// itself when the caller left the transport at Default and thinking is on.
+/// The default request timeout still bounds it; thinking-disabled and
+/// non-reasoning requests keep the idle watchdog, and streaming is untouched.
+#[tokio::test]
+async fn reasoning_generate_selects_the_patient_client_while_off_and_streaming_keep_the_watchdog() {
+    // Non-streaming, reasoning route, thinking on, no caller transport or
+    // deadline: 1.5 s of silence outlives the 1 s idle watchdog, and the 30 s
+    // configured request timeout is the bound instead.
+    let thinking = MockServer::start_one(thinks_for(1_500)).await;
+    let reg = impatient_reasoning_registry(&thinking);
+    let response = reg
+        .generate(request(), CancellationToken::new())
+        .await
+        .expect("a reasoning route's silent non-streaming call uses the patient client");
+    assert_eq!(response.message.text_content(), "answer");
+    assert_eq!(thinking.request_count(), 1, "one physical attempt");
+
+    // The same route with thinking explicitly disabled: silence is no longer
+    // expected, so the default watchdog still kills the call.
+    let mut off = request();
+    off.thinking_disabled = true;
+    let error = reg
+        .generate(off, CancellationToken::new())
+        .await
+        .expect_err("thinking disabled keeps the idle watchdog");
+    let text = format!("{error}").to_lowercase();
+    assert!(
+        text.contains("timeout") || text.contains("error sending"),
+        "expected an idle timeout, got: {error}"
+    );
+
+    // A route without reasoning capability keeps the idle watchdog.
+    let ordinary_server = MockServer::start_one(thinks_for(1_500)).await;
+    let ordinary = impatient_registry(&ordinary_server);
+    let error = ordinary
+        .generate(request(), CancellationToken::new())
+        .await
+        .expect_err("a non-reasoning route keeps the idle watchdog");
+    let text = format!("{error}").to_lowercase();
+    assert!(
+        text.contains("timeout") || text.contains("error sending"),
+        "expected an idle timeout, got: {error}"
+    );
+
+    // Streaming keeps the default client even on a reasoning route: the
+    // silent server must fail before a stream opens, not wait for the body.
+    let silent_sse = MockServer::start_one(MockResponse::SilentThenJson {
+        silent_ms: 1_500,
+        body: "data: [DONE]\n\n".to_string(),
+    })
+    .await;
+    let streaming = impatient_reasoning_registry(&silent_sse);
+    let error = streaming
+        .stream(request(), CancellationToken::new())
+        .await
+        .err()
+        .expect("streaming keeps the idle watchdog on a reasoning route");
+    let text = format!("{error}").to_lowercase();
+    assert!(
+        text.contains("timeout") || text.contains("error sending"),
+        "expected an idle timeout before the stream opens, got: {error}"
+    );
 }
 
 fn tool_call_message(ids: &[&str]) -> leveler_model::Message {

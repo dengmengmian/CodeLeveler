@@ -16,6 +16,7 @@ use leveler_core::RequestId;
 use leveler_model::{
     ModelError, ModelErrorKind, ModelEvent, ModelEventStream, ModelProfile, ModelRef, ModelRequest,
     ModelResponse, ModelRuntime, ProtocolAdapter, ProtocolContext, ProtocolKind, RetryBudget,
+    TransportPolicy,
 };
 use leveler_protocol::{AnthropicMessagesAdapter, OpenAiChatAdapter};
 
@@ -453,8 +454,22 @@ impl ModelRuntime for ProviderRegistry {
                 .extend(encoded.headers.iter().cloned());
             let url = Self::endpoint(&context.base_url, &encoded.path);
 
+            // A non-streaming request on a route that may reason produces no
+            // bytes while the model thinks, so the read-idle watchdog would
+            // read thinking as a dead connection. Use the patient client
+            // unless the caller already chose a transport or thinking is off;
+            // the caller's deadline or the configured request timeout bounds
+            // it. Streaming keeps its idle watchdog.
+            let transport = if request.transport == TransportPolicy::Default
+                && entry.profile.effective_route_capabilities().reasoning
+                && !request.thinking_disabled
+            {
+                TransportPolicy::LongThinkingNonStreaming
+            } else {
+                request.transport
+            };
             let response = send_once(
-                provider.client_for(request.transport),
+                provider.client_for(transport),
                 &url,
                 &encoded.body,
                 &context,

@@ -279,6 +279,19 @@ const OFFICIAL_FACTS: &[OfficialFacts] = &[
         provider_default_effort: Some("high"),
         compat: None,
     },
+    // Compatibility preset kept for login/F0-F8 official acceptance; pinned so
+    // its documented facts cannot drift while it is outside `recommended`.
+    OfficialFacts {
+        model_id: "deepseek-v4-pro",
+        provider: "deepseek",
+        lifecycle: "active",
+        context_window: 1_048_576,
+        max_input_tokens: None,
+        max_output_tokens: 393_216,
+        supported_efforts: THREE_EFFORTS,
+        provider_default_effort: Some("high"),
+        compat: None,
+    },
     OfficialFacts {
         model_id: "glm-5.4",
         provider: "bigmodel",
@@ -342,6 +355,21 @@ mod tests {
                 official_model_facts(facts.model_id).unwrap().model_id,
                 facts.model_id
             );
+        }
+    }
+
+    #[test]
+    fn deepseek_official_facts_pin_flash_and_pro() {
+        for model_id in ["deepseek-flash", "deepseek-v4-pro"] {
+            let facts = official_model_facts(model_id)
+                .unwrap_or_else(|| panic!("{model_id}: official facts must be pinned"));
+            assert_eq!(facts.provider, "deepseek");
+            assert_eq!(facts.lifecycle, "active");
+            assert_eq!(facts.context_window, 1_048_576);
+            assert_eq!(facts.max_input_tokens, None);
+            assert_eq!(facts.max_output_tokens, 393_216);
+            assert_eq!(facts.supported_efforts, &["low", "high", "max"]);
+            assert_eq!(facts.provider_default_effort, Some("high"));
         }
     }
 }

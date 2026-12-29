@@ -42,7 +42,7 @@ use leveler_model::{
     ContentPart, FinishReason, Message, ModelError, ModelEvent, ModelEventStream, ModelProfile,
     ModelRef, ModelRequest, ModelResponse, ModelRuntime, Role, TokenUsage, ToolCall, ToolChoice,
 };
-use leveler_storage::Database;
+use leveler_storage::{Database, GoalStore};
 use leveler_tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 // ---------------------------------------------------------------------------
@@ -246,6 +246,23 @@ fn assistant_text(text: &str) -> ModelResponse {
         finish_reason: FinishReason::Stop,
         usage: TokenUsage::default(),
     }
+}
+
+/// A single response carrying several tool calls (used for same-round cancel
+/// tests where one completed call precedes a call cancelled before it runs).
+fn assistant_batch(calls: &[(&str, &str, serde_json::Value)]) -> ModelResponse {
+    assistant_parts(
+        calls
+            .iter()
+            .map(|(id, name, args)| ContentPart::ToolCall {
+                call: ToolCall {
+                    id: ToolCallId::new(*id),
+                    name: (*name).to_string(),
+                    arguments: args.clone(),
+                },
+            })
+            .collect(),
+    )
 }
 
 struct Fixture {
@@ -1391,6 +1408,375 @@ async fn p29_two_sessions_on_one_runtime_keep_progress_state_per_drive() {
 }
 
 // ---------------------------------------------------------------------------
+// P31: user cancel — no fabricated completion, no progress fact on the
+// cancelled call, no state leaking into the next drive.
+// ---------------------------------------------------------------------------
+
+/// P31: the user cancels after the first read returns. The completed call's
+/// result is a normal baseline (no progress note); the next identical call is
+/// paired as "cancelled by the user before this call ran" and is never
+/// observed, so it cannot invent a repeat fact. The turn ends `Err(Cancelled)`
+/// (never a fabricated completion), the scripted final answer is never
+/// delivered, and a fresh drive on the same workspace starts from its own
+/// baseline — no progress state leaks across the cancel boundary.
+#[tokio::test]
+async fn p31_user_cancel_stops_before_the_repeated_call_and_never_fabricates_completion() {
+    let fixture = Fixture::new(&[("a.txt", "alpha\n")]);
+    let read = serde_json::json!({"path": "a.txt"});
+    let write = serde_json::json!({"path": "a.txt", "content": "beta\n"});
+    // One round: a serial write (completes) then a read; the user cancels as
+    // the write result arrives, so the read is paired cancelled before it runs.
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_batch(&[("w1", "write", write), ("c2", "read", read.clone())]),
+        assistant_text("must not be delivered"),
+    ]));
+    let cancel_executor = executor(runtime.clone(), fixture.context(), 10);
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let mut events = Vec::new();
+    let mut observer = |event: AgentEvent| {
+        if let AgentEvent::ToolResult { id, .. } = &event
+            && id == "w1"
+        {
+            // The user cancels as the completed call's result arrives.
+            cancel.cancel();
+        }
+        events.push(event);
+    };
+    let error = cancel_executor
+        .run("write then read a.txt", &mut observer, &mut NoopSink, token)
+        .await
+        .expect_err("a cancelled turn is an error, never a completion");
+    assert!(
+        matches!(error, AgentError::Cancelled),
+        "existing cancel semantics: the turn ends Cancelled: {error:?}"
+    );
+
+    // The completed call's side effect is kept and its result is a normal
+    // baseline (no progress note). The cancelled call is paired once with the
+    // existing cancellation result and is never observed as a progress fact.
+    let w1_results = find_events(&events, |event| match event {
+        AgentEvent::ToolResult {
+            id,
+            name,
+            preview,
+            is_error,
+            ..
+        } if id == "w1" && name == "write" => Some((*is_error, preview.clone())),
+        _ => None,
+    });
+    assert_eq!(w1_results.len(), 1, "w1 is paired once: {w1_results:?}");
+    let (w1_error, w1_preview) = &w1_results[0];
+    assert!(!*w1_error, "w1 completed before the cancel: {w1_preview}");
+    assert!(
+        !w1_preview.contains("[progress]"),
+        "the first executed call is a baseline, with no fabricated note: {w1_preview}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+        "beta\n",
+        "the completed call's side effect is kept (existing cancel semantics)"
+    );
+
+    let c2_results = find_events(&events, |event| match event {
+        AgentEvent::ToolResult {
+            id,
+            name,
+            preview,
+            is_error,
+            ..
+        } if id == "c2" && name == "read" => Some((*is_error, preview.clone())),
+        _ => None,
+    });
+    assert_eq!(c2_results.len(), 1, "c2 is paired once: {c2_results:?}");
+    let (c2_error, c2_preview) = &c2_results[0];
+    assert!(
+        *c2_error,
+        "the cancelled call is reported as not run: {c2_preview}"
+    );
+    assert!(
+        c2_preview.contains("cancelled by the user before this call ran"),
+        "c2 carries the existing cancellation result: {c2_preview}"
+    );
+    assert!(
+        !c2_preview.contains("alpha")
+            && !c2_preview.contains("beta")
+            && !c2_preview.contains("[progress]"),
+        "c2 never executed and is not observed as a progress fact: {c2_preview}"
+    );
+
+    // No fabricated completion: only the first model round was requested, the
+    // scripted final answer was never consumed, and no assistant completion
+    // claim entered the transcript.
+    let requests = runtime.recorded_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "no further model round follows the cancel: {requests:?}"
+    );
+    assert_eq!(
+        runtime.remaining(),
+        1,
+        "the scripted final answer was never consumed"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.messages.iter().any(|message| {
+                message.role == Role::Assistant
+                    && message.text_content().contains("must not be delivered")
+            })),
+        "no completion claim entered the transcript"
+    );
+
+    // No progress state leaked past the cancel boundary: a fresh drive on the
+    // same workspace starts with its own baseline and attempt #2.
+    let runtime2 = Arc::new(MockRuntime::new(vec![
+        assistant_tool_call("d1", "read", read.clone()),
+        assistant_tool_call("d2", "read", read),
+        assistant_text("done"),
+    ]));
+    let executor2 = executor(runtime2.clone(), fixture.context(), 10);
+    let (outcome2, _) = run_executor(&executor2, "read a.txt twice again").await;
+    let outcome2 = outcome2.expect("a fresh drive after the cancel runs normally");
+    assert_eq!(outcome2.stop_reason, StopReason::Answered);
+    let results2 = results_by_call(&runtime2.recorded_requests());
+    assert!(
+        results2["d1"].contains("beta") && !results2["d1"].contains("[progress]"),
+        "post-cancel first read is a fresh baseline: {}",
+        results2["d1"]
+    );
+    assert!(
+        results2["d2"].contains("No new information")
+            && results2["d2"].contains("unchanged attempt #2"),
+        "post-cancel second read is attempt #2 of its own drive: {}",
+        results2["d2"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// P32: pause — the user's boundary parks an unresolved goal, progress facts
+// do not fabricate completion, and the released continuation starts fresh.
+// ---------------------------------------------------------------------------
+
+const PAUSE_MESSAGE: &str = "Create stage-1.txt with one line: stage 1. Read it back twice to \
+    confirm. Then stop after stage 1 and wait for my confirmation before creating stage-2.txt.";
+const PAUSE_QUOTE: &str = "stop after stage 1 and wait for my confirmation";
+
+fn plan_with(stage_1: &str, stage_2: &str) -> serde_json::Value {
+    serde_json::json!({
+        "plan": [
+            {"id": "stage-1", "step": "create stage-1.txt", "status": stage_1},
+            {"id": "stage-2", "step": "create stage-2.txt", "status": stage_2}
+        ]
+    })
+}
+
+/// P32: the model declares the user's after-step pause boundary in its own
+/// plan, does real work and two identical reads (attempt #2 carries the
+/// progress fact), then the plan reaches the boundary. The turn parks the goal
+/// paused: `Answered` with the user-pause detail, the goal stays Running with
+/// `user_paused_at`, stage 2 stays withheld and no completion is claimed. The
+/// release turn (`declare_intent continue_task`) is a new drive: its first
+/// identical read is a baseline and the second is attempt #2, so progress
+/// state did not leak across the pause boundary.
+#[tokio::test]
+async fn p32_user_pause_holds_unfinished_goal_and_progress_does_not_leak_after_release() {
+    let h = engine_harness(
+        vec![
+            assistant_tool_call("plan1", "update_plan", plan_with("in_progress", "pending")),
+            assistant_tool_call(
+                "intent1",
+                "declare_intent",
+                serde_json::json!({
+                    "source_quote": PAUSE_QUOTE,
+                    "operations": [{
+                        "kind": "set_pause_boundary",
+                        "boundary": {
+                            "kind": "after_step",
+                            "step": {"step_id": "stage-1"}
+                        }
+                    }]
+                }),
+            ),
+            assistant_tool_call(
+                "w1",
+                "write",
+                serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
+            ),
+            assistant_tool_call("p1", "read", serde_json::json!({"path": "stage-1.txt"})),
+            assistant_tool_call("p2", "read", serde_json::json!({"path": "stage-1.txt"})),
+            assistant_tool_call("plan2", "update_plan", plan_with("completed", "pending")),
+            assistant_text("stage 1 delivered; waiting for your confirmation"),
+        ],
+        &[],
+    )
+    .await;
+    let spec = goal_spec_for(&h, PAUSE_MESSAGE, ContinuationPolicy::bounded(12));
+    let session = h.engine.create_task(&spec).await.unwrap();
+    let mut first_events = Vec::new();
+    let first = h
+        .engine
+        .run(
+            &session,
+            &spec,
+            &mut |event| first_events.push(event),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("a pause is a normal report");
+
+    // Existing pause semantics: the turn is delivered as an answer (TaskReport
+    // outcome Completed = answer delivered, not goal completed); the pause fact
+    // is the stop detail and the durable goal state checked below.
+    assert_eq!(
+        first.stop_reason,
+        StopReason::Answered,
+        "the user's own pause ends the turn as an answer: {first:?}"
+    );
+    assert!(
+        first
+            .stop_detail
+            .as_deref()
+            .is_some_and(leveler_agent::closeout::is_user_pause_detail),
+        "the stop detail names the user pause: {:?}",
+        first.stop_detail
+    );
+    let goals = GoalStore::unfinished(&h.db).await.unwrap();
+    assert_eq!(goals.len(), 1, "the paused goal is still owed: {goals:?}");
+    assert!(
+        goals[0].user_paused_at.is_some(),
+        "the pause is durable on the goal: {:?}",
+        goals[0]
+    );
+    assert!(
+        !h.dir.path().join("stage-2.txt").exists(),
+        "the withheld stage stayed withheld"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.path().join("stage-1.txt")).unwrap(),
+        "stage 1\n"
+    );
+
+    // The progress fact on the second read is real and model-visible, and it
+    // did not fabricate completion: no update_goal result claims completion.
+    let results = results_by_call(&h.runtime.recorded_requests());
+    assert!(!results["p1"].contains("[progress]"), "{}", results["p1"]);
+    assert!(
+        results["p2"].contains("[progress] No new information")
+            && results["p2"].contains("unchanged attempt #2"),
+        "the repeated read carries the fact: {}",
+        results["p2"]
+    );
+    assert!(
+        find_engine_events(&first_events, |event| match event {
+            EngineEvent::ToolCallFinished {
+                name,
+                is_error: false,
+                preview,
+                ..
+            } if name == "update_goal" && preview.contains("Goal completed") => Some(()),
+            _ => None,
+        })
+        .is_empty(),
+        "no completion claim was emitted on the paused turn"
+    );
+    assert_eq!(
+        h.runtime.main_requests().len(),
+        7,
+        "the pause boundary ends the window with no extra model request"
+    );
+
+    // Turn 2: the user releases the pause. The model states that through
+    // `declare_intent continue_task`, then does the withheld work and settles
+    // the goal only after the real deliverable exists.
+    h.runtime.push(vec![
+        assistant_tool_call(
+            "intent2",
+            "declare_intent",
+            serde_json::json!({
+                "source_quote": "continue with stage 2",
+                "operations": [{"kind": "continue_task"}]
+            }),
+        ),
+        assistant_tool_call("q1", "read", serde_json::json!({"path": "stage-1.txt"})),
+        assistant_tool_call("q2", "read", serde_json::json!({"path": "stage-1.txt"})),
+        assistant_tool_call(
+            "w2",
+            "write",
+            serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
+        ),
+        assistant_tool_call("plan3", "update_plan", plan_with("completed", "completed")),
+        assistant_tool_call(
+            "goal",
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "both stages delivered",
+                "verification": {
+                    "status": "not_applicable",
+                    "detail": "fixture: file deliverables"
+                }
+            }),
+        ),
+        assistant_text("both stages delivered"),
+    ]);
+    let mut resumed_events = Vec::new();
+    let resumed = h
+        .engine
+        .resume_with_instruction(
+            &session,
+            &spec,
+            Message::user_input("Confirm, continue with stage 2"),
+            &mut |event| resumed_events.push(event),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("releasing the pause is a normal resumed turn");
+    assert_eq!(
+        resumed.outcome,
+        leveler_engine::TaskOutcome::Completed,
+        "the released goal completes truthfully: {resumed:?}"
+    );
+    assert!(
+        GoalStore::unfinished(&h.db).await.unwrap().is_empty(),
+        "the goal settled after the real deliverable existed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.dir.path().join("stage-2.txt")).unwrap(),
+        "stage 2\n"
+    );
+    assert!(
+        resumed_events.iter().any(|event| matches!(
+            event,
+            EngineEvent::ToolCallFinished {
+                name,
+                is_error: false,
+                ..
+            } if name == "write"
+        )),
+        "the withheld stage was actually written in the resumed window"
+    );
+
+    // The release turn is a new drive: progress numbering starts over and the
+    // paused turn's #2 is not continued.
+    let results2 = results_by_call(&h.runtime.recorded_requests());
+    assert!(
+        !results2["q1"].contains("[progress]"),
+        "the first read after pause release is a fresh baseline: {}",
+        results2["q1"]
+    );
+    assert!(
+        results2["q2"].contains("No new information")
+            && results2["q2"].contains("unchanged attempt #2")
+            && !results2["q2"].contains("attempt #3")
+            && !results2["q2"].contains("attempt #4"),
+        "the second read after release is attempt #2 of its own drive: {}",
+        results2["q2"]
+    );
+}
+
+// ---------------------------------------------------------------------------
 // P33: permission narrowing — every call refused, existing all-refused bound.
 // ---------------------------------------------------------------------------
 
@@ -1970,6 +2356,7 @@ async fn p27_host_restart_does_not_carry_progress_state() {
 
 struct EngineHarness {
     engine: CodingRuntime,
+    db: Database,
     dir: tempfile::TempDir,
     runtime: Arc<MockRuntime>,
 }
@@ -2034,6 +2421,7 @@ async fn engine_harness(responses: Vec<ModelResponse>, files: &[(&str, &str)]) -
     let engine = coding_runtime(&db, runtime.clone(), dir.path());
     EngineHarness {
         engine,
+        db,
         dir,
         runtime,
     }

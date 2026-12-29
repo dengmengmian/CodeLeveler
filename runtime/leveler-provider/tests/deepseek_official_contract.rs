@@ -338,26 +338,14 @@ fn shipped_deepseek_assets_resolve_to_the_official_route_and_replay_contract() {
                 ReasoningEffort::Max
             ]
         );
-        if profile.model_id == FLASH {
-            assert_eq!(
-                profile
-                    .reasoning
-                    .provider_default_effort
-                    .map(|e| e.as_wire()),
-                Some("high"),
-                "official docs: thinking default enabled, effort high"
-            );
-        } else {
-            // Catalog gap (audit D13): the Pro YAML comment says "default
-            // high" but the asset omits `provider_default_effort`, so
-            // `models show` reports "not documented" and the official-facts
-            // conflict gate (which has no Pro entry either) cannot catch it.
-            // The wire is unaffected: the provider's real default is high.
-            assert_eq!(
-                profile.reasoning.provider_default_effort, None,
-                "Pro asset currently omits the documented provider default; update this assertion when the asset is fixed"
-            );
-        }
+        assert_eq!(
+            profile
+                .reasoning
+                .provider_default_effort
+                .map(|e| e.as_wire()),
+            Some("high"),
+            "official docs: thinking default enabled, effort high"
+        );
         assert_eq!(
             profile.reasoning.default_effort,
             Some(ReasoningEffort::Max),

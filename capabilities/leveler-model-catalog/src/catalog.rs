@@ -890,6 +890,32 @@ limits:
         let pro = builtin_model_profile("deepseek", "deepseek-v4-pro")
             .unwrap()
             .expect("deepseek-v4-pro must stay embedded for login compatibility");
+        assert_eq!(pro.model_id, "deepseek-v4-pro");
+        assert!(!pro.capabilities.vision);
+        assert!(pro.capabilities.parallel_tool_calls);
+        assert_eq!(pro.limits.context_window, 1_048_576);
+        assert_eq!(pro.limits.max_output_tokens, 393_216);
+        assert_eq!(pro.reasoning.style, ReasoningStyle::ThinkingFlag);
+        assert_eq!(
+            pro.reasoning.supported_efforts,
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max
+            ]
+        );
+        assert_eq!(pro.reasoning.default_effort, Some(ReasoningEffort::Max));
+        assert_eq!(
+            pro.reasoning.provider_default_effort.map(|e| e.as_wire()),
+            Some("high"),
+            "official docs: thinking default enabled, effort high"
+        );
+        assert!(!pro.compatibility.thinking_supports_forced_tool_choice);
+        let pro_replay = leveler_model::ReasoningReplayContract::for_route(&pro);
+        assert_eq!(pro_replay.arm_name(), "when_tools+empty");
+        assert!(pro_replay.replays_captured(true));
+        assert!(!pro_replay.replays_captured(false));
+        assert!(pro_replay.requires_empty_key(true));
         assert!(
             pro.pricing.is_none(),
             "dynamic peak/off-peak pricing must not be guessed"

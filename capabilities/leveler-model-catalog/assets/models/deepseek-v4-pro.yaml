@@ -23,6 +23,7 @@ reasoning:
   style: thinking_flag
   supported_efforts: [low, high, max]
   default_effort: max
+  provider_default_effort: high
 limits:
   context_window: 1048576
   reliable_context: 786432
