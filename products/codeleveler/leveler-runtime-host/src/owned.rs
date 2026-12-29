@@ -224,10 +224,11 @@ pub async fn connect_owned_runtime(
 mod tests {
     use super::*;
 
-    fn sleeping_child() -> Child {
-        Command::new("sh")
-            .arg("-c")
-            .arg("sleep 2")
+    fn waiting_child() -> Child {
+        // Keep the child alive until the test closes its pipe, even under load.
+        Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .unwrap()
@@ -256,7 +257,7 @@ mod tests {
     async fn ready_file_reports_socket_and_rejects_invalid_contract() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ready.json");
-        let mut child = sleeping_child();
+        let mut child = waiting_child();
         std::fs::write(&path, br#"{"socket":"/tmp/codeleveler.sock"}"#).unwrap();
         assert_eq!(
             wait_for_owned_runtime(&path, &mut child).await.unwrap(),
@@ -272,14 +273,14 @@ mod tests {
             wait_for_owned_runtime(&path, &mut child).await,
             Err(OwnedRuntimeError::MissingSocket)
         ));
-        let _ = child.start_kill();
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[tokio::test]
     async fn an_empty_ready_file_is_not_a_finished_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ready.json");
-        let mut child = sleeping_child();
+        let mut child = waiting_child();
         // The ready file is created before its JSON is written. A poll that
         // lands in that window reads zero bytes; that is "not ready yet", not
         // a broken contract. The observed launch failure was exactly this EOF.
@@ -294,7 +295,7 @@ mod tests {
             PathBuf::from("/tmp/codeleveler.sock")
         );
         writer.join().unwrap();
-        let _ = child.start_kill();
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[tokio::test]

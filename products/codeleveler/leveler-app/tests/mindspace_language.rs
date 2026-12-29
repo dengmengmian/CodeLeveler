@@ -454,14 +454,11 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
                 "00000000-0000-0000-0000-000000000000",
                 &third.as_str().to_ascii_lowercase(),
             );
+    let statement = "The watcher uses debounce for file events.";
     harness.server.push(text_response("Done.")).await;
     harness
         .server
-        .push(capture_response(
-            "The watcher uses debounce for file events.",
-            "Watcher",
-            &["watcher"],
-        ))
+        .push(capture_response(statement, "Watcher", &["watcher"]))
         .await;
     harness
         .server
@@ -471,7 +468,7 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
                 "category": "knowledge",
                 "title": "Watcher debounce",
                 "filename": "watcher-debounce",
-                "content": "The watcher uses debounce for file events.",
+                "content": statement,
                 "evidence": [third_evidence]
             }]),
             1_200,
@@ -484,7 +481,14 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
     // Wait until the delayed Dream request is in flight, then change config.
     let request_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        if harness.server.request_bodies().await.len() >= requests_before_third + 3 {
+        // Other background requests can reach the shared server. Only this
+        // observation in an organizer request proves Dream took its snapshot.
+        let requests = harness.server.request_bodies().await;
+        if requests.len() >= requests_before_third + 3
+            && requests[requests_before_third..]
+                .iter()
+                .any(|body| body.contains("record_mindspace_proposals") && body.contains(statement))
+        {
             break;
         }
         assert!(

@@ -1719,6 +1719,35 @@ async fn worker_continue_reuses_the_session_and_is_idempotent() {
     assert_eq!(second.result.as_ref().unwrap().attempt, 2);
     assert!(workspace.join("two.txt").exists());
     assert_eq!(worker_server.request_count(), 6);
+    // A scripted provider can emit unadvertised tools. Check the actual
+    // opening request of each attempt, not just the resulting file.
+    let bodies = worker_server.request_bodies().await;
+    for (attempt, body) in [(1, &bodies[0]), (2, &bodies[3])] {
+        let request: serde_json::Value = serde_json::from_str(body).unwrap();
+        let names = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect::<Vec<_>>();
+        for required in ["declare_scope", "update_goal"] {
+            assert!(
+                names.contains(&required),
+                "attempt {attempt} missing {required}: {names:?}"
+            );
+        }
+        assert!(!names.contains(&"worker_create"));
+        assert!(!names.contains(&"task_manage"));
+        assert!(!names.contains(&"worker_control"));
+    }
+    let verification = second
+        .result
+        .as_ref()
+        .unwrap()
+        .verification
+        .as_ref()
+        .unwrap();
+    assert_ne!(verification["status"], "verified", "{verification}");
     // Same request identity replays without a third attempt.
     let replay = expect_worker(
         ask_bots(
@@ -1772,6 +1801,36 @@ async fn worker_continue_reuses_the_session_and_is_idempotent() {
     );
     assert_eq!(code, "conflict", "{message}");
     assert_eq!(worker_server.request_count(), 6);
+
+    // A declaration can outlive its submitter. Even a matching attempt
+    // header cannot authorize a different pending objective.
+    let sessions = rusqlite::Connection::open(h._home.path().join("state/sessions.db")).unwrap();
+    let pending = format!("[worker-attempt:{}-a3]\nAnother objective.", worker.id);
+    assert_eq!(
+        sessions
+            .execute(
+                "UPDATE sessions SET collaboration='goal', pending_goal=?1 WHERE id=?2",
+                rusqlite::params![pending, session.as_str()],
+            )
+            .unwrap(),
+        1
+    );
+    expect_worker(ask_bots(&h.client, resume(CommandId::generate(), "New task.")).await);
+    let refused = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Failed).await;
+    assert_eq!(refused.attempt, 3);
+    let result = refused.result.unwrap();
+    assert_eq!(result.outcome, "rejected");
+    assert!(result.error.unwrap().contains("pending declaration"));
+    assert!(result.verification.is_none());
+    assert_eq!(worker_server.request_count(), 6);
+    let preserved: String = sessions
+        .query_row(
+            "SELECT pending_goal FROM sessions WHERE id=?1",
+            [session.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(preserved, pending);
 }
 
 #[tokio::test]
@@ -6083,8 +6142,24 @@ async fn group_duration_budget_excludes_real_human_approval_wait_without_active_
 
 #[tokio::test]
 async fn verification_passed_uses_runtime_verified_records_without_generated_files() {
+    Box::pin(check_worker_verification(false)).await;
+}
+
+#[tokio::test]
+async fn worker_continue_requires_fresh_runtime_verification() {
+    Box::pin(check_worker_verification(true)).await;
+}
+
+async fn check_worker_verification(continue_after_completion: bool) {
     let _guard = ENV_LOCK.lock().await;
-    let worker_server = MockServer::start(vec![
+    let mut replies = Vec::new();
+    if continue_after_completion {
+        replies.push(goal_complete_response("No checks performed yet."));
+        replies.push(text_response(
+            "Ready for a separate verification assignment.",
+        ));
+    }
+    replies.extend([
         tool_call_response(
             "v-scope",
             "declare_scope",
@@ -6120,8 +6195,8 @@ async fn verification_passed_uses_runtime_verified_records_without_generated_fil
             }),
         ),
         text_response("Verified."),
-    ])
-    .await;
+    ]);
+    let worker_server = MockServer::start(replies).await;
     let main_server = MockServer::start(vec![]).await;
     let h = harness_with_workspace(
         tempfile::tempdir().unwrap(),
@@ -6138,7 +6213,11 @@ async fn verification_passed_uses_runtime_verified_records_without_generated_fil
             &bot_id,
             &task.id,
             "Run verifier",
-            "Run the verifier.",
+            if continue_after_completion {
+                "Acknowledge the assignment without running any checks."
+            } else {
+                "Run the verifier."
+            },
             Some(CommandId::generate()),
             Some(ModelRef::parse("mockw/m2").unwrap()),
             BotWorkerWorkspaceRequest::Default,
@@ -6146,7 +6225,39 @@ async fn verification_passed_uses_runtime_verified_records_without_generated_fil
         )
         .await,
     );
-    let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let done = if continue_after_completion {
+        let initial = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+        assert_eq!(initial.attempt, 1);
+        assert_eq!(worker_server.request_count(), 2);
+        let first = initial
+            .result
+            .as_ref()
+            .unwrap()
+            .verification
+            .as_ref()
+            .unwrap();
+        assert_ne!(first["status"], "verified", "{first}");
+        expect_worker(
+            ask_bots(
+                &h.client,
+                BotRequest::WorkerContinue {
+                    bot_ref: bot_id.clone(),
+                    worker_id: worker.id.clone(),
+                    request_id: Some(CommandId::generate()),
+                    content: "Run the verifier.".into(),
+                },
+            )
+            .await,
+        );
+        let done = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+        assert_eq!(done.session_id, initial.session_id);
+        assert_eq!(done.attempt, 2);
+        assert_eq!(done.result.as_ref().unwrap().attempt, 2);
+        assert_eq!(worker_server.request_count(), 6);
+        done
+    } else {
+        wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await
+    };
     let verification = done
         .result
         .as_ref()

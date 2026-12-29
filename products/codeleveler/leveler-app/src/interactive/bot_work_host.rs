@@ -5044,8 +5044,51 @@ impl InProcessRuntimeClient {
             attempt.instruction.as_deref(),
         );
         let command_id = CommandId::new(attempt.request_id.clone());
-        let delivered = self
-            .handle_submit_message(
+        // A settled Goal returns its session to Chat. A new assignment
+        // needs its own Goal, but a paused/running Goal still owns its
+        // scope and the ordinary continuation route must resolve it.
+        let pending = if attempt.attempt > 1 {
+            SessionRepository::new(&db)
+                .pending_goal(&session)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?
+        } else {
+            None
+        };
+        // A crash between declaration and admission leaves the projected
+        // objective in the session. Only its exact owner may bind it.
+        let delivered = if pending.as_ref().is_some_and(|goal| {
+            let (clean, _) = leveler_core::sanitize_model_visible(content.trim());
+            leveler_core::scrub_registered_secrets(session.as_str(), &clean) != *goal
+        }) {
+            Err(ClientError::Rejected(
+                "Worker session has a pending declaration for a different assignment".into(),
+            ))
+        } else if attempt.attempt > 1
+            && rtc.collaboration == leveler_coding_workflow::CollaborationMode::Chat.as_str()
+            && self
+                .owed_goals(&session)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?
+                .is_empty()
+        {
+            // As with submit, check the Bot again after parent admission.
+            // Never join an unrelated turn during the handoff.
+            if let Some(reason) = self.app.bot_submission_blocker(&session).await {
+                Err(ClientError::Runtime(reason))
+            } else {
+                self.run_goal_turn(
+                    session.clone(),
+                    content,
+                    Vec::new(),
+                    true,
+                    Vec::new(),
+                    false,
+                )
+                .await
+            }
+        } else {
+            self.handle_submit_message(
                 session.clone(),
                 content,
                 Vec::new(),
@@ -5054,7 +5097,8 @@ impl InProcessRuntimeClient {
                 Vec::new(),
                 false,
             )
-            .await;
+            .await
+        };
         drop(admission);
         let latest = {
             let facts = db

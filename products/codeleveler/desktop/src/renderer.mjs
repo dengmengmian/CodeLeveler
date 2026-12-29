@@ -8152,9 +8152,8 @@ async function createTaskInWorkspace(path) {
   await createTask();
 }
 
-async function openTask(task, { restoring = false } = {}) {
+async function openTask(task, { restoring = false, executionKind = null } = {}) {
   if (uploadPending()) throw new Error('附件处理尚未完成，请先处理当前上传');
-  currentExecutionKind = null;
   dismissPage();
   closeFind();
   stashDraft();
@@ -8180,6 +8179,7 @@ async function openTask(task, { restoring = false } = {}) {
     pendingSubmit = false;
     if (!restoring) revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
+    currentExecutionKind = executionKind;
     if (priorSession && priorSession.session?.id !== result.session.id) suspendRunningState(priorSession);
     const replayed = projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded });
     const suspended = suspendedSessions.get(result.session.id);
@@ -15533,9 +15533,8 @@ async function openBotSession(sessionId, workspace, route) {
     botReturn = { sessionId, source, label: route.label, view: route.view, parent, origin: origin && {
       id: origin.id, source_id: origin.source, primary_workspace: origin.workspace, scroll: origin.scroll, rightbarOpen: origin.rightbarOpen,
     } };
-    await openTask(task);
+    await openTask(task, { executionKind: route.kind || (workspace ? 'project' : null) });
     if (!selectedTask(task)) return;
-    currentExecutionKind = route.kind || (workspace ? 'project' : null);
     renderComposerMeta();
     if (origin && current.session.repository === origin.workspace) appendBotDraft(origin.text);
     if (route.preview) openPreviewForPath(route.preview);

@@ -220,8 +220,17 @@ try {
   list = await query({ type: 'list' });
   Object.assign(bot, list.bots.find(item => item.id === bot.id));
   assert.equal(bot.sessions.length, 3, JSON.stringify(bot.sessions));
-  assert.ok(bot.sessions.some(s => s.workspace_kind === 'managed'));
-  assert.match(await title.textContent(), /^(Session folder|会话工作目录)$/);
+  const managed = bot.sessions.find(s => s.workspace_kind === 'managed');
+  assert.ok(managed?.session_id);
+  const checkManaged = async () => {
+    // The picker can update before the selected session has finished rendering.
+    await page.locator('#bot-controls:not([inert])').waitFor();
+    await page.waitForFunction(id => document.querySelector('.bot-welcome')?.dataset.session === id, managed.session_id);
+    const welcome = page.locator('.bot-welcome');
+    assert.match(await title.textContent(), /^(Session folder|会话工作目录)$/);
+    assert.equal(await welcome.locator('.bot-muted').innerText(), await title.textContent());
+  };
+  await checkManaged();
   assert.ok(existsSync(path.join(home, 'bots/bots.db')));
   await page.screenshot({ scale: 'css', path: path.join(out, 'managed-session.png') });
   await record('BWD desktop created an explicit managed session folder distinct from projects');
@@ -237,6 +246,7 @@ try {
   list = await query({ type: 'list' });
   const finalBot = list.bots.find(item => item.id === bot.id);
   assert.equal(finalBot.config.default_workspace ?? null, null);
+  await checkManaged();
   await record('BWD desktop clicking the Bot restored the client recent managed conversation');
 
   assert.deepEqual(evidence.pageErrors, []);
