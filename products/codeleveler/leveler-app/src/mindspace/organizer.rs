@@ -1775,11 +1775,19 @@ mod tests {
             "content": "A durable statement that will be rejected.",
             "evidence": [evidence]
         }));
-        let first = normalize(
+        // Host-owned creation timestamps differ between Dream batches. Pin the
+        // two plan timestamps one second apart so the rejection fingerprint is
+        // tested across the batch boundary rather than within one wall-clock
+        // second.
+        let first = normalize_plan(
             &service,
-            std::slice::from_ref(&claimed),
+            "batch-op",
+            &SessionId::new("s-dream"),
+            &ModelRef::new("mock", "m"),
             create,
+            std::slice::from_ref(&claimed),
             Language::En,
+            "2026-01-01T00:00:00Z",
         )
         .unwrap();
         let applied = apply_stored_plan(&service, &first, &now_utc_rfc3339()).unwrap();
@@ -1815,7 +1823,7 @@ mod tests {
             second,
             std::slice::from_ref(&claimed),
             Language::En,
-            &now_utc_rfc3339(),
+            "2026-01-01T00:00:01Z",
         )
         .unwrap();
         let outcome = apply_stored_plan(&service, &plan, &now_utc_rfc3339()).unwrap();

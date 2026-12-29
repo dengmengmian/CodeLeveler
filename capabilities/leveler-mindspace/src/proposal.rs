@@ -123,6 +123,32 @@ fn canonical_evidence_fingerprint(
     Ok(blake3::hash(&encoded).to_hex().to_string())
 }
 
+/// Hash the part of a rendered node that defines the user-visible change for
+/// rejection suppression. The host writes `mkp_created`/`mkp_updated` from the
+/// batch clock, so a later Dream batch re-rendering the same rejected change
+/// would otherwise get a fresh fingerprint and slip past the rejection.
+fn suppression_content_hash(content: &str) -> String {
+    let mut stable = String::with_capacity(content.len());
+    let mut in_frontmatter = false;
+    for (index, line) in content.split_inclusive('\n').enumerate() {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        if index == 0 {
+            stable.push_str(line);
+            in_frontmatter = bare == "---";
+            continue;
+        }
+        if in_frontmatter {
+            if bare == "---" {
+                in_frontmatter = false;
+            } else if bare.starts_with("mkp_created:") || bare.starts_with("mkp_updated:") {
+                continue;
+            }
+        }
+        stable.push_str(line);
+    }
+    hash_bytes(stable.as_bytes())
+}
+
 fn normalized_change_for_suppression(change: &Change) -> serde_json::Value {
     match change {
         Change::WriteNode {
@@ -133,7 +159,7 @@ fn normalized_change_for_suppression(change: &Change) -> serde_json::Value {
         } => serde_json::json!({
             "op": "write_node",
             "path": path,
-            "content_hash": hash_bytes(content.as_bytes()),
+            "content_hash": suppression_content_hash(content),
             "base_hash": base_hash,
         }),
         Change::PatchNode {
@@ -3061,5 +3087,89 @@ mod crash_recovery_tests {
         );
         assert!(!prepared.temp_path.exists());
         let _ = setup.dir;
+    }
+}
+
+#[cfg(test)]
+mod suppression_key_tests {
+    use super::*;
+
+    fn rendered(created: &str, updated: &str, body: &str) -> String {
+        format!(
+            "---\nmkp_version: 1\nmkp_space: sp_test\nmkp_node: nd_test\nmkp_type: note\n\
+             mkp_title: Rejected topic\nmkp_status: draft\nmkp_created: {created}\n\
+             mkp_updated: {updated}\n---\n# Rejected topic\n\n{body}\n"
+        )
+    }
+
+    fn create_draft(content: &str) -> ProposalDraft {
+        ProposalDraft {
+            kind: ProposalKind::CreateNode,
+            origin: ProposalOrigin {
+                actor: "dream".to_owned(),
+                operation_id: None,
+                session_id: None,
+                model: None,
+            },
+            risk: ProposalRisk::RequiresApproval,
+            base_targets: vec![BaseTarget {
+                node_id: Some("nd_test".to_owned()),
+                path: Some("03-\u{77e5}\u{8bc6}/rejected-topic.md".to_owned()),
+                base_revision_id: None,
+                base_content_hash: None,
+            }],
+            changes: vec![Change::WriteNode {
+                node_id: Some("nd_test".to_owned()),
+                path: "03-\u{77e5}\u{8bc6}/rejected-topic.md".to_owned(),
+                content: content.to_owned(),
+                base_hash: None,
+            }],
+            evidence_observation_ids: vec!["obs_test".to_owned()],
+            source_ids: Vec::new(),
+            supersedes: None,
+        }
+    }
+
+    #[test]
+    fn create_node_suppression_key_ignores_host_owned_timestamps() {
+        let first = create_draft(&rendered(
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00Z",
+            "A durable statement.",
+        ));
+        let later = create_draft(&rendered(
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:00:02Z",
+            "A durable statement.",
+        ));
+        assert_eq!(
+            compute_suppression_key("sp_test", &first).unwrap(),
+            compute_suppression_key("sp_test", &later).unwrap(),
+            "host timestamps must not change the rejected-change fingerprint"
+        );
+
+        let edited = create_draft(&rendered(
+            "2026-01-01T00:00:01Z",
+            "2026-01-01T00:00:01Z",
+            "A different statement.",
+        ));
+        assert_ne!(
+            compute_suppression_key("sp_test", &first).unwrap(),
+            compute_suppression_key("sp_test", &edited).unwrap(),
+            "content changes must still change the fingerprint"
+        );
+        let other_meta = create_draft(
+            &rendered(
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                "A durable statement.",
+            )
+            .replace("mkp_status: draft", "mkp_status: active"),
+        );
+        assert_ne!(
+            compute_suppression_key("sp_test", &first).unwrap(),
+            compute_suppression_key("sp_test", &other_meta).unwrap(),
+            "non-timestamp frontmatter must remain significant"
+        );
     }
 }
