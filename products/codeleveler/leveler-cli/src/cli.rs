@@ -1901,6 +1901,22 @@ pub enum MemoryCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Preview, apply or roll back migration of legacy `<home>/memory/` data
+    /// into Vault Markdown (`06-Memory/`). Legacy files are never modified.
+    Migrate {
+        /// Read-only discovery and duplicate/conflict report.
+        #[arg(long)]
+        preview: bool,
+        /// Write deterministic Vault memory notes (idempotent).
+        #[arg(long)]
+        apply: bool,
+        /// Forget unchanged notes created by the last migration.
+        #[arg(long)]
+        rollback: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -359,3 +359,167 @@ fn forget_is_bound_to_the_previewed_hash_and_removes_the_vault_note() {
         "{listed}"
     );
 }
+
+#[test]
+fn legacy_memory_preview_apply_idempotency_and_rollback() {
+    let root = scratch("migrate");
+    let home = root.join("home/leveler");
+    let legacy = home.join("memory");
+    let observation = legacy.join("global/observations/_inbox/obs-legacy.md");
+    std::fs::create_dir_all(observation.parent().unwrap()).unwrap();
+    let observation_text = r#"---
+schema_version: 2
+type: user
+topic_hint: Preferences
+keywords: [rust]
+aliases: []
+session_id: session-x
+from_turn: 1
+through_turn: 1
+extraction_model: mock/m
+prompt_version: memory-v2-capture-1
+created_at: 1700000000
+job_id: job-x
+observation_ordinal: 0
+observation_count: 1
+---
+
+# Legacy prefers Rust
+
+Legacy observation body detail.
+"#;
+    std::fs::write(&observation, observation_text).unwrap();
+    let topic = legacy.join("workspaces/repo-abc/topics/tooling.md");
+    std::fs::create_dir_all(topic.parent().unwrap()).unwrap();
+    let topic_text = "# Tooling conventions\n\nAlways run cargo fmt before commit.\n";
+    std::fs::write(&topic, topic_text).unwrap();
+
+    // Preview is read-only and works before the Space is initialized.
+    let preview = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(preview["present"], true, "{preview}");
+    assert_eq!(preview["observations"], 1, "{preview}");
+    assert_eq!(preview["topics"], 1, "{preview}");
+    assert_eq!(preview["ready"], 2, "{preview}");
+    assert!(!vault_root(&root).exists(), "preview creates nothing");
+
+    // Bootstrap the Vault, then apply the additive migration.
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap user note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(applied["applied"], 2, "{applied}");
+    assert_eq!(applied["skipped"], 0, "{applied}");
+    let journal = std::path::Path::new(applied["journal_path"].as_str().unwrap());
+    assert!(journal.is_file());
+
+    let list = json(&leveler(&root, &["memory", "list", "--json"]));
+    let entries = list.as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{list}");
+    let legacy_note = entries
+        .iter()
+        .find(|entry| entry["title"] == "Legacy prefers Rust")
+        .expect("legacy observation note");
+    assert_eq!(legacy_note["scope"], "global");
+    assert_eq!(legacy_note["category"], "preferences");
+    let legacy_path = legacy_note["path"].as_str().unwrap().to_owned();
+    let shown = json(&leveler(&root, &["memory", "show", &legacy_path, "--json"]));
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .contains("Legacy observation body detail.")
+    );
+    let inspected = json(&leveler(
+        &root,
+        &["memory", "inspect", &legacy_path, "--json"],
+    ));
+    assert!(
+        !inspected["sources"].as_array().unwrap().is_empty(),
+        "legacy provenance is preserved: {inspected}"
+    );
+    // The workspace-scoped topic lands under its original project key and is
+    // outside this process workspace's own listing scope.
+    let project_path = walk_memory_files(&vault_root(&root))
+        .into_iter()
+        .find(|(_, content)| content.contains("Always run cargo fmt before commit."))
+        .map(|(path, _)| path)
+        .expect("legacy topic note file");
+    assert!(
+        project_path.starts_with("06-Memory/Projects/repo-abc/"),
+        "{project_path}"
+    );
+
+    // Legacy files are untouched.
+    assert_eq!(
+        std::fs::read_to_string(&observation).unwrap(),
+        observation_text
+    );
+    assert_eq!(std::fs::read_to_string(&topic).unwrap(), topic_text);
+
+    // Idempotent: preview shows already migrated, apply writes nothing new.
+    let after = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(after["already_migrated"], 2, "{after}");
+    assert_eq!(after["ready"], 0, "{after}");
+    let again = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(again["applied"], 0, "{again}");
+    assert_eq!(again["skipped"], 2, "{again}");
+    let list_again = json(&leveler(&root, &["memory", "list", "--json"]));
+    assert_eq!(list_again.as_array().unwrap().len(), 2, "{list_again}");
+
+    // Rollback removes only unchanged notes created by migration.
+    let rolled = json(&leveler(
+        &root,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(rolled["removed"], 2, "{rolled}");
+    assert_eq!(rolled["skipped_edited"], 0, "{rolled}");
+    assert!(!vault_root(&root).join(legacy_path).exists());
+    assert!(!vault_root(&root).join(project_path).exists());
+    let remaining = json(&leveler(&root, &["memory", "list", "--json"]));
+    assert_eq!(remaining.as_array().unwrap().len(), 1, "{remaining}");
+    assert_eq!(remaining[0]["title"], "Bootstrap user note");
+    assert_eq!(
+        std::fs::read_to_string(&observation).unwrap(),
+        observation_text
+    );
+    assert_eq!(std::fs::read_to_string(&topic).unwrap(), topic_text);
+}
+
+fn walk_memory_files(vault: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut stack = vec![vault.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .strip_prefix(vault)
+                .ok()
+                .is_some_and(|rel| rel.to_string_lossy().starts_with("06-Memory/"))
+                && path.extension().is_some_and(|ext| ext == "md")
+            {
+                files.push((
+                    path.strip_prefix(vault)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    std::fs::read_to_string(&path).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    files.sort();
+    files
+}

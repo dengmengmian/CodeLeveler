@@ -39,6 +39,9 @@ use leveler_memory::{MemoryAccessResource, MemoryStorage};
 use crate::config_manager::ConfigManager;
 
 pub use crate::mindspace::memory::{MemoryListEntry, MemorySearchHit};
+pub use crate::mindspace::memory_migrate::{
+    LegacyMigrationPreview, LegacyMigrationResult, LegacyMigrationRollback,
+};
 pub use status::{MemoryActivity, MemoryActivityKind};
 
 /// Per-process memory owner.
@@ -673,6 +676,22 @@ impl MemoryRuntime {
     /// Run one manual incremental memory Dream pass (CLI).
     pub async fn dream_memory(&self) -> Result<(bool, String), String> {
         self.mindspace_runtime().dream_memory_cli().await
+    }
+
+    /// Preview legacy `<home>/memory/` content for migration into Vault
+    /// Markdown. Read-only: creates nothing and leaves legacy files untouched.
+    pub async fn legacy_migration_preview(&self) -> Result<LegacyMigrationPreview, String> {
+        self.mindspace_runtime().legacy_migration_preview().await
+    }
+
+    /// Apply the additive legacy migration idempotently.
+    pub async fn apply_legacy_migration(&self) -> Result<LegacyMigrationResult, String> {
+        self.mindspace_runtime().apply_legacy_migration().await
+    }
+
+    /// Roll back notes created by the last legacy migration.
+    pub async fn rollback_legacy_migration(&self) -> Result<LegacyMigrationRollback, String> {
+        self.mindspace_runtime().rollback_legacy_migration().await
     }
 
     /// Explicit remember for a Bot identity (no session): writes the Bot's

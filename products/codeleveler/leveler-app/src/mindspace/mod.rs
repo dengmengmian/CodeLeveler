@@ -16,6 +16,7 @@ mod initialization;
 pub(crate) mod maintenance;
 pub(crate) mod memory;
 mod memory_dream;
+pub(crate) mod memory_migrate;
 mod observation;
 mod organizer;
 #[cfg(test)]
