@@ -369,7 +369,7 @@ impl Harness {
         session: &SessionId,
         predicate: impl Fn(&leveler_app::memory::MemoryActivity) -> bool,
     ) -> leveler_app::memory::MemoryActivity {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
         loop {
             let activity = self.app.memory().activity(session.as_str());
             if predicate(&activity) {
@@ -399,7 +399,7 @@ impl Harness {
     }
 
     async fn wait_for_capture_of(&self, session: &SessionId) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
         loop {
             let activity = self.app.memory().activity(session.as_str());
             if activity.last_captured_range.is_some() && !activity.active {
@@ -667,6 +667,109 @@ async fn a_quick_burst_of_settled_turns_is_captured_in_one_model_request() {
     );
 }
 
+/// F2: settled turns more than ten seconds apart still accumulate in the
+/// durable queue and cost one extraction request once the quiet boundary
+/// elapses after the latest turn (Candidate E's 3 s window paid one per turn).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turns_more_than_ten_seconds_apart_accumulate_into_one_extraction() {
+    let harness = harness(vec![
+        text_response("first answer"),
+        text_response("second answer"),
+        noop_capture(),
+    ])
+    .await;
+    harness
+        .submit("remember that we use Rust for the build tool")
+        .await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    harness.submit("and the toolchain is pinned to 1.90").await;
+    harness
+        .wait_for_capture_range(&harness.session, (1, 2))
+        .await;
+
+    let bodies = harness.capture_bodies().await;
+    assert_eq!(
+        bodies.len(),
+        1,
+        "two turns eleven seconds apart cost one extraction request"
+    );
+    let body = bodies[0].to_string();
+    assert!(
+        body.contains("from_turn=1") && body.contains("through_turn=2"),
+        "the extraction covers both settled turns: {body}"
+    );
+}
+
+/// F2: four settled turns trigger extraction as a full batch without waiting
+/// for the quiet boundary, so a continuous conversation costs at most one
+/// extraction request per batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn four_settled_turns_extract_as_one_batch_before_the_quiet_boundary() {
+    let harness = harness(vec![
+        text_response("answer one"),
+        text_response("answer two"),
+        text_response("answer three"),
+        text_response("answer four"),
+        noop_capture(),
+    ])
+    .await;
+    harness.submit("first question").await;
+    harness.submit("second question").await;
+    harness.submit("third question").await;
+    let started = tokio::time::Instant::now();
+    harness.submit("fourth question").await;
+    harness
+        .wait_for_capture_range(&harness.session, (1, 4))
+        .await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the full batch extracts before the quiet window: {elapsed:?}"
+    );
+
+    let bodies = harness.capture_bodies().await;
+    assert_eq!(bodies.len(), 1, "four turns cost one extraction request");
+    let body = bodies[0].to_string();
+    assert!(
+        body.contains("from_turn=1") && body.contains("through_turn=4"),
+        "the single extraction covers the full batch: {body}"
+    );
+}
+
+/// F2: explicit `/flush` is timely: it wakes an automatic worker that is only
+/// waiting for its boundary and returns that worker's real drain outcome
+/// instead of reporting busy or waiting out the quiet window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flush_drains_a_pending_turn_before_the_quiet_boundary() {
+    let harness = harness(vec![text_response("first answer"), noop_capture()]).await;
+    harness.submit("remember that we do not auto-commit").await;
+    let started = tokio::time::Instant::now();
+    let flush = harness
+        .action(ClientCommand::FlushMemory {
+            session_id: harness.session.clone(),
+            query_id: None,
+        })
+        .await;
+    let elapsed = started.elapsed();
+    assert!(flush.ok, "{flush:?}");
+    assert!(flush.message.contains("Capture queue drained"), "{flush:?}");
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "flush drained before the automatic quiet boundary: {elapsed:?}"
+    );
+    let bodies = harness.capture_bodies().await;
+    assert_eq!(bodies.len(), 1, "flush made exactly one extraction request");
+    let body = bodies[0].to_string();
+    assert!(
+        body.contains("from_turn=1") && body.contains("through_turn=1"),
+        "{body}"
+    );
+    // The automatic worker was woken, not duplicated: nothing is left pending.
+    let work = capture_work_state(&harness).await;
+    assert_eq!(work.pending, 0, "{work:?}");
+    assert_eq!(work.running, 0, "{work:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_seeded_topic_is_listed_and_readable_by_the_model() {
     let harness = harness(vec![]).await;
@@ -931,7 +1034,7 @@ async fn batch_dream_settles_each_note_with_typed_edits() {
 
 /// Poll until the path exists (an automatic Dream runs off the turn path).
 async fn wait_for_file(path: &Path) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     while !path.exists() {
         if tokio::time::Instant::now() >= deadline {
             panic!("{} was never created", path.display());
@@ -1139,7 +1242,7 @@ async fn a_corrupt_memory_database_degrades_the_agent_without_breaking_it() {
     );
     // Memory runs after the turn's terminal event; wait for its settled
     // activity instead of assuming it already recorded the failure.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let activity = harness.app.memory().activity(harness.session.as_str());
         if activity.kind == leveler_app::memory::MemoryActivityKind::Failed && !activity.active {
@@ -1347,7 +1450,7 @@ async fn a_restarted_runtime_resumes_the_capture_cursor_without_recapturing() {
         "the resumed session runs: {terminal:?}"
     );
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let activity = app.memory().activity(session.as_str());
         if activity.last_captured_range == Some((2, 2)) && !activity.active {
@@ -1416,7 +1519,7 @@ async fn a_capture_interrupted_by_restart_is_recovered_from_its_durable_job() {
     // runtime sees a live lease and legitimately waits for it to expire.
     let storage =
         leveler_app::memory::workspace::for_workspace(root.path(), &root.path().join("memory"));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let store = CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace).unwrap();
         let work = store.work_state(session.as_str(), 1).unwrap();
@@ -1457,7 +1560,7 @@ async fn a_capture_interrupted_by_restart_is_recovered_from_its_durable_job() {
         "{terminal:?}"
     );
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let activity = app.memory().activity(session.as_str());
         let work = {
@@ -1662,7 +1765,7 @@ async fn an_interrupted_turn_settles_its_capture_range_without_inventing_memory(
         .unwrap();
     {
         let db = harness.app.open_database().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
         loop {
             let turns = leveler_storage::TurnRepository::new(&db)
                 .list(&harness.session)
@@ -2067,7 +2170,7 @@ async fn quitting_releases_the_capture_lease_this_process_owns() {
     let harness = harness(vec![text_response("first"), MockResponse::NeverResponds]).await;
     harness.submit("first turn").await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let store = CaptureStore::open(harness.workspace_memory(), MemoryScope::Workspace).unwrap();
         if store
@@ -2143,7 +2246,7 @@ async fn a_restarted_process_resumes_the_cancelled_capture_without_a_new_turn() 
     // call, so quitting on the claim alone can cancel the request before it is
     // sent, leaving the `NeverResponds` unclaimed and shifting the script: the
     // recovered attempt would then hold forever instead of completing.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let store = CaptureStore::open(harness.workspace_memory(), MemoryScope::Workspace).unwrap();
         if store
@@ -2219,7 +2322,7 @@ async fn normal_quits_do_not_exhaust_the_capture_retry_budget() {
         // attempt would then block on it instead of running the scripted
         // success. The turn itself is request 1, so cycle N's extraction is
         // request N + 1.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let store =
                 CaptureStore::open(harness.workspace_memory(), MemoryScope::Workspace).unwrap();
@@ -2294,7 +2397,7 @@ async fn capture_work_state(harness: &Harness) -> leveler_memory::CaptureWorkSta
 
 /// Wait until the worker has settled one failed job and released the slot.
 async fn wait_for_capture_failure(harness: &Harness) -> leveler_memory::CaptureWorkState {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let state = capture_work_state(harness).await;
         if state.failed >= 1 && state.running == 0 && state.pending == 0 {
@@ -2791,7 +2894,7 @@ async fn forget_is_refused_while_a_dream_holds_the_lease() {
         })
         .await
         .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let status = correlated_status(
             &harness.client,

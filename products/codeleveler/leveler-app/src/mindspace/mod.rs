@@ -1120,7 +1120,14 @@ impl MindSpaceRuntime {
                 return;
             }
         }
-        self.kick_capture_worker(binding, db.clone(), session_id.clone(), model.clone());
+        self.memory.note_capture_activity(session_id.as_str());
+        self.kick_capture_worker(
+            binding,
+            db.clone(),
+            session_id.clone(),
+            model.clone(),
+            crate::memory::capture::CaptureTrigger::Automatic,
+        );
     }
 
     fn kick_capture_worker(
@@ -1129,6 +1136,7 @@ impl MindSpaceRuntime {
         db: Database,
         session_id: SessionId,
         model: ModelRef,
+        trigger: crate::memory::capture::CaptureTrigger,
     ) {
         let key = session_id.as_str().to_owned();
         let Some(cancel) = self.try_begin_capture_worker(&key) else {
@@ -1140,7 +1148,7 @@ impl MindSpaceRuntime {
             let mut produced = false;
             loop {
                 produced |= runtime
-                    .run_capture_worker(&binding, &db, &session_id, &model, &cancel)
+                    .run_capture_worker(&binding, &db, &session_id, &model, &cancel, trigger)
                     .await;
                 match runtime.finish_or_rerun_capture_worker(&key) {
                     Some(next) => cancel = next,
@@ -1162,6 +1170,7 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
         cancel: &CancellationToken,
+        trigger: crate::memory::capture::CaptureTrigger,
     ) -> bool {
         let scope = session_id.as_str().to_owned();
         let store = match Self::open_capture_store(&binding.capture_layout) {
@@ -1180,32 +1189,48 @@ impl MindSpaceRuntime {
         };
         let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
         let mut produced = false;
+        let mut batch_wait_since: Option<tokio::time::Instant> = None;
         loop {
             if cancel.is_cancelled() {
                 break;
             }
-            // Coalesce a burst of settled turns into one extraction request:
-            // pending jobs are durable, and a quiet wait lets neighbours merge.
-            if tokio::time::timeout(
-                crate::memory::capture::CAPTURE_COALESCE_WINDOW,
-                cancel.cancelled(),
-            )
-            .await
-            .is_ok()
-            {
-                break;
-            }
-            let merge_store = store.clone();
-            let merge_scope = scope.clone();
-            match tokio::task::spawn_blocking(move || {
-                merge_store.merge_adjacent_pending_jobs(&merge_scope)
-            })
-            .await
-            {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "MindSpace capture queue coalesce failed"),
-                Err(error) => {
-                    tracing::warn!(%error, "MindSpace capture queue coalesce task failed")
+            if trigger != crate::memory::capture::CaptureTrigger::Flush {
+                match crate::memory::capture::wait_for_capture_boundary(
+                    &self.memory,
+                    &store,
+                    &scope,
+                    cancel,
+                    trigger,
+                    &mut batch_wait_since,
+                )
+                .await
+                {
+                    crate::memory::capture::BoundaryWait::Cancelled => break,
+                    crate::memory::capture::BoundaryWait::Ready => {}
+                }
+                if matches!(
+                    trigger,
+                    crate::memory::capture::CaptureTrigger::Automatic
+                        | crate::memory::capture::CaptureTrigger::Recovery
+                ) {
+                    let merge_store = store.clone();
+                    let merge_scope = scope.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        merge_store.merge_adjacent_pending_jobs(&merge_scope)
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "MindSpace capture queue coalesce failed")
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                "MindSpace capture queue coalesce task failed"
+                            )
+                        }
+                    }
                 }
             }
             let claim_store = store.clone();
@@ -1242,6 +1267,7 @@ impl MindSpaceRuntime {
                     ..Default::default()
                 },
             );
+            batch_wait_since = None;
             let range = lease.job.range;
             let outcome = crate::memory::capture::extract_range(
                 &self.memory,
@@ -1994,6 +2020,7 @@ impl MindSpaceRuntime {
                             db.clone(),
                             SessionId::new(session),
                             model.clone(),
+                            crate::memory::capture::CaptureTrigger::Recovery,
                         );
                     }
                 }

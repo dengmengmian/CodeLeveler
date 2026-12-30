@@ -1894,3 +1894,41 @@ fn merge_adjacent_pending_jobs_coalesces_untouched_neighbours_only() {
     assert_eq!(running.job.range, range(1, 1));
     assert_eq!(store.merge_adjacent_pending_jobs("s-split").unwrap(), 0);
 }
+
+#[test]
+fn pending_batch_stats_summarize_adjacent_pending_and_retryable_work() {
+    let (_temp, store) = setup();
+    let empty = store.pending_batch_stats("s-batch").unwrap();
+    assert_eq!(
+        empty,
+        PendingBatchStats {
+            pending_jobs: 0,
+            pending_turns: 0,
+            retryable: 0,
+        }
+    );
+    for index in 1..=3u32 {
+        store
+            .enqueue_for_prompt("s-batch", range(index, index), index - 1)
+            .unwrap();
+    }
+    let pending = store.pending_batch_stats("s-batch").unwrap();
+    assert_eq!(pending.pending_jobs, 3);
+    assert_eq!(pending.pending_turns, 3);
+    assert_eq!(pending.retryable, 0);
+
+    let claimed = claim(&store, "owner", 100);
+    store
+        .fail_retryable(&claimed, 101, "malformed structured output")
+        .unwrap();
+    let retryable = store.pending_batch_stats("s-batch").unwrap();
+    assert_eq!(retryable.pending_jobs, 2);
+    assert_eq!(retryable.pending_turns, 2);
+    assert_eq!(retryable.retryable, 1);
+
+    assert_eq!(store.merge_adjacent_pending_jobs("s-batch").unwrap(), 1);
+    let merged = store.pending_batch_stats("s-batch").unwrap();
+    assert_eq!(merged.pending_jobs, 1);
+    assert_eq!(merged.pending_turns, 2, "merged range covers both turns");
+    assert_eq!(merged.retryable, 1);
+}

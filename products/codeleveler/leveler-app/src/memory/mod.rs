@@ -90,6 +90,30 @@ pub struct MemoryRuntime {
     /// When this process started. A turn that finished earlier has no capture
     /// decision from this process, so it is not backfilled.
     process_started: leveler_core::Timestamp,
+    /// Per-session capture trigger state: when the latest settled turn was
+    /// enqueued (quiet-window boundary) and a generation counter so a running
+    /// worker sees new activity without polling the database.
+    capture_trigger: Arc<Mutex<HashMap<String, CaptureTriggerState>>>,
+    /// Per-session explicit flush wake/result handshake: `/flush` asks a
+    /// worker that is only waiting for its automatic boundary to drain now and
+    /// returns that worker's real outcome instead of reporting busy.
+    capture_flush: Arc<Mutex<HashMap<String, CaptureFlushSlot>>>,
+}
+
+/// Trigger bookkeeping for one session's automatic capture queue.
+#[derive(Debug, Clone)]
+pub(crate) struct CaptureTriggerState {
+    /// Incremented on every settled eligible turn.
+    pub(crate) generation: u64,
+    /// Monotonic instant of the latest settled eligible turn.
+    pub(crate) last_activity: tokio::time::Instant,
+}
+
+/// Explicit `/flush` handshake with a running capture worker.
+pub(crate) struct CaptureFlushSlot {
+    pub(crate) requested: bool,
+    pub(crate) outcome: Option<crate::memory::capture::FlushOutcome>,
+    pub(crate) notify: Arc<tokio::sync::Notify>,
 }
 
 impl MemoryRuntime {
@@ -117,7 +141,129 @@ impl MemoryRuntime {
             index_cache: Arc::new(Mutex::new(HashMap::new())),
             paused_sessions: Arc::new(Mutex::new(HashSet::new())),
             process_started: leveler_core::now(),
+            capture_trigger: Arc::new(Mutex::new(HashMap::new())),
+            capture_flush: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Record that a settled eligible turn entered this session's capture
+    /// queue. A running capture worker resets its quiet boundary and may keep
+    /// accumulating turns until the batch boundary.
+    pub(crate) fn note_capture_activity(&self, session_scope: &str) {
+        let mut state = self
+            .capture_trigger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.len() >= 256 && !state.contains_key(session_scope) {
+            state.clear();
+        }
+        let entry = state
+            .entry(session_scope.to_owned())
+            .or_insert_with(|| CaptureTriggerState {
+                generation: 0,
+                last_activity: tokio::time::Instant::now(),
+            });
+        entry.generation = entry.generation.wrapping_add(1);
+        entry.last_activity = tokio::time::Instant::now();
+    }
+
+    /// Ask a running capture worker to skip its automatic boundary wait and
+    /// drain now. Returns the notification fired when the worker reports its
+    /// outcome.
+    pub(crate) fn request_capture_flush(&self, session_scope: &str) -> Arc<tokio::sync::Notify> {
+        let mut state = self
+            .capture_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = state
+            .entry(session_scope.to_owned())
+            .or_insert_with(|| CaptureFlushSlot {
+                requested: false,
+                outcome: None,
+                notify: Arc::new(tokio::sync::Notify::new()),
+            });
+        slot.requested = true;
+        slot.outcome = None;
+        slot.notify.clone()
+    }
+
+    /// Whether an explicit flush is waiting for the running worker.
+    pub(crate) fn capture_flush_requested(&self, session_scope: &str) -> bool {
+        self.capture_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_scope)
+            .is_some_and(|slot| slot.requested)
+    }
+
+    /// Clear a flush request when this caller took the worker slot directly.
+    pub(crate) fn clear_capture_flush_request(&self, session_scope: &str) {
+        if let Some(slot) = self
+            .capture_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session_scope)
+        {
+            slot.requested = false;
+            slot.outcome = None;
+        }
+    }
+
+    /// Publish the running worker's outcome to the waiting `/flush`.
+    pub(crate) fn complete_capture_flush(
+        &self,
+        session_scope: &str,
+        outcome: crate::memory::capture::FlushOutcome,
+    ) {
+        if let Some(slot) = self
+            .capture_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session_scope)
+            && slot.requested
+        {
+            slot.requested = false;
+            slot.outcome = Some(outcome);
+            slot.notify.notify_waiters();
+        }
+    }
+
+    /// Take a published flush outcome, if any.
+    pub(crate) fn take_capture_flush_outcome(
+        &self,
+        session_scope: &str,
+    ) -> Option<crate::memory::capture::FlushOutcome> {
+        self.capture_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session_scope)
+            .and_then(|slot| slot.outcome.take())
+    }
+
+    /// Whether a capture worker currently owns the session's slot.
+    pub(crate) fn capture_worker_running(&self, session_scope: &str) -> bool {
+        self.capture_workers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(session_scope)
+    }
+
+    /// Latest capture trigger state for a session. A session with no recorded
+    /// activity in this process (for example recovery after restart) is
+    /// already past any quiet boundary.
+    pub(crate) fn capture_trigger_state(&self, session_scope: &str) -> CaptureTriggerState {
+        let state = self
+            .capture_trigger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .get(session_scope)
+            .cloned()
+            .unwrap_or(CaptureTriggerState {
+                generation: 0,
+                last_activity: tokio::time::Instant::now()
+                    - crate::memory::capture::CAPTURE_COALESCE_WINDOW,
+            })
     }
 
     /// The memory configuration of the current generation.

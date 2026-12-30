@@ -56,11 +56,34 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
 /// Matches the reference lease: long enough for a large transcript, short
 /// enough that a crashed worker's job is reclaimable in one sitting.
 pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
-/// Quiet window a background capture worker waits before claiming queued
-/// turns, so a short burst of settled turns coalesces into one extraction
-/// request. Jobs are enqueued durably before the wait, so a crash loses
-/// nothing; `/flush` skips it and drains immediately.
-pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(3);
+/// Quiet window a background capture worker waits after the latest settled
+/// turn before claiming queued turns, so a conversation whose turns arrive
+/// within this window (including model latency between settles) accumulates
+/// into fewer extraction requests instead of one per turn. Jobs are enqueued
+/// durably before the wait, so a crash loses nothing; `/flush` skips it and
+/// drains immediately.
+pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(15);
+/// Pending adjacent turns that trigger extraction immediately without waiting
+/// for the quiet or delay boundary: a long conversation costs at most one
+/// extraction request per this many settled turns.
+pub(crate) const CAPTURE_BATCH_TURNS: u32 = 4;
+/// Maximum delay from the first pending turn before extraction runs even when
+/// the session is not quiet and the batch is not full. Bounds how long a short
+/// important preference can wait for a boundary.
+pub(crate) const CAPTURE_MAX_DELAY: Duration = Duration::from_secs(60);
+
+/// What started a capture worker pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureTrigger {
+    /// A settled eligible turn. Pending turns accumulate until the batch,
+    /// quiet, or maximum-delay boundary.
+    Automatic,
+    /// Explicit `/flush`: merge nothing new, drain the queue immediately.
+    Flush,
+    /// Startup recovery of a previous process's queue: the restart is itself
+    /// the boundary, so pending adjacent turns merge and drain immediately.
+    Recovery,
+}
 pub(crate) const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 pub(crate) const EXTRACTION_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
 /// Bounded retries. A terminal failure advances the captured cursor so one
@@ -178,11 +201,13 @@ impl crate::Application {
                 return;
             }
         }
+        runtime.note_capture_activity(session_id.as_str());
         runtime.kick_capture_worker(
             db,
             session_id.clone(),
             model.clone(),
             self.mindspace.clone(),
+            CaptureTrigger::Automatic,
         );
     }
 
@@ -264,6 +289,7 @@ impl crate::Application {
                 SessionId::new(session),
                 model.clone(),
                 self.mindspace.clone(),
+                CaptureTrigger::Recovery,
             );
         }
     }
@@ -365,6 +391,7 @@ impl MemoryRuntime {
         session_id: SessionId,
         model: ModelRef,
         mindspace: MindSpaceRuntime,
+        trigger: CaptureTrigger,
     ) {
         // TEST-ONLY, debug builds: hold the automatic worker so a real runtime
         // can be driven to `/flush` a genuinely non-empty queue. The queue is
@@ -388,11 +415,15 @@ impl MemoryRuntime {
                 &session_id,
                 &model,
                 cancel.clone(),
-                true,
+                trigger,
             )
             .await;
             let produced = report.produced;
+            let flush_requested = runtime.capture_flush_requested(&key);
             runtime.finish_capture_worker(&key);
+            if flush_requested {
+                runtime.complete_capture_flush(&key, flush_outcome_for_report(&report));
+            }
             // A pause or global disable that landed while this job was in
             // flight must not start another automatic model call. The job
             // already claimed is allowed to finish; Dream waits until capture
@@ -408,9 +439,9 @@ impl MemoryRuntime {
 
     /// Run this session's capture queue to completion now (`/flush`).
     ///
-    /// A background worker for the same session owns the slot: two workers on
-    /// one cursor would fight over the same job, so the command reports busy
-    /// instead of waiting for a queue it cannot observe.
+    /// When an automatic worker is only holding the slot for its boundary
+    /// wait, `/flush` wakes it to drain immediately and returns that worker's
+    /// real outcome; otherwise this call runs the drain itself.
     pub(crate) async fn flush_capture(
         &self,
         mindspace: &MindSpaceRuntime,
@@ -425,45 +456,62 @@ impl MemoryRuntime {
             return FlushOutcome::WorkspaceEphemeral;
         }
         let key = session_id.as_str().to_owned();
-        let Some(cancel) = self.try_begin_capture_worker(&key) else {
-            return FlushOutcome::Busy;
-        };
-        if let Err(error) = self.enqueue_missing(db, session_id).await {
-            self.finish_capture_worker(&key);
-            return FlushOutcome::Failed(error);
-        }
-        let report = run_capture_worker(
-            self,
-            mindspace,
-            db,
-            session_id,
-            model,
-            cancel.clone(),
-            false,
-        )
-        .await;
-        self.finish_capture_worker(&key);
-        if !cancel.is_cancelled() && self.config_for(Some(session_id.as_str())).can_capture() {
-            self.run_capture_followups(&self.config, db, session_id, model, report.produced)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        loop {
+            if let Some(cancel) = self.try_begin_capture_worker(&key) {
+                self.clear_capture_flush_request(&key);
+                if let Err(error) = self.enqueue_missing(db, session_id).await {
+                    self.finish_capture_worker(&key);
+                    return FlushOutcome::Failed(error);
+                }
+                let report = run_capture_worker(
+                    self,
+                    mindspace,
+                    db,
+                    session_id,
+                    model,
+                    cancel.clone(),
+                    CaptureTrigger::Flush,
+                )
                 .await;
-        }
-        match report.drain {
-            CaptureDrain::Drained => FlushOutcome::Flushed {
-                produced: report.produced,
-                warning: None,
-            },
-            CaptureDrain::Cancelled if report.produced => FlushOutcome::Flushed {
-                produced: true,
-                warning: Some("capture was interrupted before the queue drained".to_owned()),
-            },
-            CaptureDrain::Cancelled => {
-                FlushOutcome::Failed("memory capture was interrupted".to_owned())
+                self.finish_capture_worker(&key);
+                if !cancel.is_cancelled()
+                    && self.config_for(Some(session_id.as_str())).can_capture()
+                {
+                    self.run_capture_followups(
+                        &self.config,
+                        db,
+                        session_id,
+                        model,
+                        report.produced,
+                    )
+                    .await;
+                }
+                return flush_outcome_for_report(&report);
             }
-            CaptureDrain::Failed { detail, .. } if report.produced => FlushOutcome::Flushed {
-                produced: true,
-                warning: Some(detail),
-            },
-            CaptureDrain::Failed { detail, .. } => FlushOutcome::Failed(detail),
+            // A worker holds the slot: wake it out of its boundary wait and
+            // collect the outcome it reports for this flush.
+            let notify = self.request_capture_flush(&key);
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(outcome) = self.take_capture_flush_outcome(&key) {
+                return outcome;
+            }
+            if !self.capture_worker_running(&key) {
+                // The worker released the slot between the two checks; retry
+                // taking it directly.
+                continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return FlushOutcome::Failed(
+                    "timed out waiting for the capture worker to drain".to_owned(),
+                );
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(250), notified.as_mut()).await;
+            if let Some(outcome) = self.take_capture_flush_outcome(&key) {
+                return outcome;
+            }
         }
     }
 
@@ -545,7 +593,6 @@ impl MemoryRuntime {
 pub(crate) enum FlushOutcome {
     Disabled,
     WorkspaceEphemeral,
-    Busy,
     Flushed {
         produced: bool,
         warning: Option<String>,
@@ -562,7 +609,6 @@ impl FlushOutcome {
         match self {
             Self::Disabled => "Memory capture is disabled by the current configuration.".to_owned(),
             Self::WorkspaceEphemeral => super::WORKSPACE_EPHEMERAL_MESSAGE.to_owned(),
-            Self::Busy => "This session's memory capture worker is already running.".to_owned(),
             Self::Flushed {
                 produced: true,
                 warning: None,
@@ -670,6 +716,132 @@ pub(crate) struct CaptureWorkerReport {
     pub drain: CaptureDrain,
 }
 
+/// Outcome of waiting for the automatic capture boundary.
+pub(crate) enum BoundaryWait {
+    Ready,
+    Cancelled,
+}
+
+/// Project a finished capture pass into the `/flush` result.
+fn flush_outcome_for_report(report: &CaptureWorkerReport) -> FlushOutcome {
+    match &report.drain {
+        CaptureDrain::Drained => FlushOutcome::Flushed {
+            produced: report.produced,
+            warning: None,
+        },
+        CaptureDrain::Cancelled if report.produced => FlushOutcome::Flushed {
+            produced: true,
+            warning: Some("capture was interrupted before the queue drained".to_owned()),
+        },
+        CaptureDrain::Cancelled => {
+            FlushOutcome::Failed("memory capture was interrupted".to_owned())
+        }
+        CaptureDrain::Failed { detail, .. } if report.produced => FlushOutcome::Flushed {
+            produced: true,
+            warning: Some(detail.clone()),
+        },
+        CaptureDrain::Failed { detail, .. } => FlushOutcome::Failed(detail.clone()),
+    }
+}
+
+/// Whether the pending capture batch is due for extraction: a full batch, a
+/// retryable job, the quiet boundary after the latest settled turn, or the
+/// maximum delay from when this batch started waiting. Content-independent:
+/// no turn is dropped, only extraction timing is batched.
+pub(crate) fn capture_batch_due(
+    pending_jobs: u32,
+    pending_turns: u32,
+    retryable: u32,
+    quiet_elapsed: Duration,
+    waited: Duration,
+) -> bool {
+    if pending_jobs == 0 {
+        return retryable > 0;
+    }
+    pending_turns >= CAPTURE_BATCH_TURNS
+        || retryable > 0
+        || quiet_elapsed >= CAPTURE_COALESCE_WINDOW
+        || waited >= CAPTURE_MAX_DELAY
+}
+
+/// Wait until this session's pending capture batch is due: the batch reached
+/// [`CAPTURE_BATCH_TURNS`] adjacent settled turns, the quiet window elapsed
+/// since the latest settled turn, the maximum delay elapsed, or retryable work
+/// exists. A restart recovery is itself a boundary. Cancellation interrupts
+/// the wait; the durable jobs stay claimable.
+pub(crate) async fn wait_for_capture_boundary(
+    runtime: &MemoryRuntime,
+    store: &CaptureStore,
+    scope: &str,
+    cancel: &CancellationToken,
+    trigger: CaptureTrigger,
+    batch_wait_since: &mut Option<tokio::time::Instant>,
+) -> BoundaryWait {
+    if trigger == CaptureTrigger::Recovery {
+        return BoundaryWait::Ready;
+    }
+    loop {
+        if cancel.is_cancelled() {
+            return BoundaryWait::Cancelled;
+        }
+        if !runtime.config_for(Some(scope)).can_capture() {
+            return BoundaryWait::Cancelled;
+        }
+        if runtime.capture_flush_requested(scope) {
+            *batch_wait_since = None;
+            return BoundaryWait::Ready;
+        }
+        let stats = {
+            let store = store.clone();
+            let scope = scope.to_owned();
+            tokio::task::spawn_blocking(move || store.pending_batch_stats(&scope)).await
+        };
+        let stats = match stats {
+            Ok(Ok(stats)) => stats,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "memory capture batch stats failed");
+                return BoundaryWait::Ready;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "memory capture batch stats task failed");
+                return BoundaryWait::Ready;
+            }
+        };
+        if stats.pending_jobs == 0 {
+            // Nothing unclaimed: a retryable job (previous failure or expired
+            // lease) is claimed now; otherwise the claim ends the pass.
+            *batch_wait_since = None;
+            return BoundaryWait::Ready;
+        }
+        let now = tokio::time::Instant::now();
+        let started = *batch_wait_since.get_or_insert(now);
+        let quiet_elapsed =
+            now.saturating_duration_since(runtime.capture_trigger_state(scope).last_activity);
+        let waited = now.saturating_duration_since(started);
+        if capture_batch_due(
+            stats.pending_jobs,
+            stats.pending_turns,
+            stats.retryable,
+            quiet_elapsed,
+            waited,
+        ) {
+            return BoundaryWait::Ready;
+        }
+        let quiet_left = CAPTURE_COALESCE_WINDOW.saturating_sub(quiet_elapsed);
+        let max_left = CAPTURE_MAX_DELAY.saturating_sub(waited);
+        let sleep_for = quiet_left
+            .min(max_left)
+            .min(Duration::from_millis(500))
+            .max(Duration::from_millis(1));
+        if tokio::time::timeout(sleep_for, cancel.cancelled())
+            .await
+            .is_ok()
+        {
+            return BoundaryWait::Cancelled;
+        }
+    }
+}
+
 /// Drain this session's claimable capture jobs.
 ///
 /// A retryable failure ends the pass instead of re-claiming the same job
@@ -683,7 +855,7 @@ async fn run_capture_worker(
     session_id: &SessionId,
     model: &ModelRef,
     cancel: CancellationToken,
-    coalesce: bool,
+    trigger: CaptureTrigger,
 ) -> CaptureWorkerReport {
     let stopped = |detail: String, terminal: bool| CaptureWorkerReport {
         produced: false,
@@ -737,6 +909,7 @@ async fn run_capture_worker(
     // failure is not overwritten by a clean claim boundary after it.
     let mut failure: Option<(String, bool)> = None;
     let mut interrupted = false;
+    let mut batch_wait_since: Option<tokio::time::Instant> = None;
     loop {
         if cancel.is_cancelled() {
             interrupted = true;
@@ -749,27 +922,45 @@ async fn run_capture_worker(
             interrupted = true;
             break;
         }
-        if coalesce {
-            // Wait out the quiet window, then merge adjacent pending jobs so
-            // a burst of turns is extracted in one model request. Cancellation
-            // interrupts the wait; the durable jobs stay claimable.
-            if tokio::time::timeout(CAPTURE_COALESCE_WINDOW, cancel.cancelled())
-                .await
-                .is_ok()
-            {
-                interrupted = true;
-                break;
-            }
-            let merge_store = store.clone();
-            let merge_scope = scope.clone();
-            match tokio::task::spawn_blocking(move || {
-                merge_store.merge_adjacent_pending_jobs(&merge_scope)
-            })
+        if trigger != CaptureTrigger::Flush {
+            match wait_for_capture_boundary(
+                runtime,
+                &store,
+                &scope,
+                &cancel,
+                trigger,
+                &mut batch_wait_since,
+            )
             .await
             {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "memory capture queue coalesce failed"),
-                Err(error) => tracing::warn!(%error, "memory capture queue coalesce task failed"),
+                BoundaryWait::Cancelled => {
+                    interrupted = true;
+                    break;
+                }
+                BoundaryWait::Ready => {}
+            }
+            // Automatic and recovery passes merge adjacent pending turns into
+            // one range so they cost one extraction request. Cancellation
+            // interrupts the wait above; the durable jobs stay claimable.
+            if matches!(
+                trigger,
+                CaptureTrigger::Automatic | CaptureTrigger::Recovery
+            ) {
+                let merge_store = store.clone();
+                let merge_scope = scope.clone();
+                match tokio::task::spawn_blocking(move || {
+                    merge_store.merge_adjacent_pending_jobs(&merge_scope)
+                })
+                .await
+                {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "memory capture queue coalesce failed")
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "memory capture queue coalesce task failed")
+                    }
+                }
             }
         }
         let claim_store = store.clone();
@@ -809,6 +1000,7 @@ async fn run_capture_worker(
                 ..Default::default()
             },
         );
+        batch_wait_since = None;
         let range = lease.job.range;
         let outcome = extract_range(
             runtime,
@@ -1296,8 +1488,44 @@ pub(crate) fn sanitize_capture_outcome(
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_capture_outcome, turn_finished_during_process};
+    use super::{
+        CAPTURE_BATCH_TURNS, CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY, capture_batch_due,
+        sanitize_capture_outcome, turn_finished_during_process,
+    };
     use leveler_memory::{CaptureOutcomeDraft, ObservationDraft, ObservationType};
+
+    #[test]
+    fn capture_boundary_waits_for_batch_quiet_or_max_delay() {
+        use std::time::Duration;
+        let short = Duration::from_secs(1);
+        // One pending turn and a fresh quiet window: keep accumulating.
+        assert!(!capture_batch_due(1, 1, 0, short, short));
+        // Two adjacent turns inside the quiet window still accumulate.
+        assert!(!capture_batch_due(2, 2, 0, short, short));
+        // A full batch extracts without waiting for quiet.
+        assert!(capture_batch_due(
+            CAPTURE_BATCH_TURNS,
+            CAPTURE_BATCH_TURNS,
+            0,
+            Duration::ZERO,
+            Duration::ZERO
+        ));
+        // Quiet boundary after the latest settled turn extracts a smaller batch.
+        assert!(capture_batch_due(
+            1,
+            1,
+            0,
+            CAPTURE_COALESCE_WINDOW,
+            Duration::ZERO
+        ));
+        // Maximum delay bounds how long a short important turn can wait.
+        assert!(capture_batch_due(1, 1, 0, short, CAPTURE_MAX_DELAY));
+        // Retryable work is due on the next trigger without waiting.
+        assert!(capture_batch_due(1, 1, 1, Duration::ZERO, Duration::ZERO));
+        assert!(capture_batch_due(0, 0, 1, Duration::ZERO, Duration::ZERO));
+        // An empty queue is never a due batch.
+        assert!(!capture_batch_due(0, 0, 0, Duration::ZERO, Duration::ZERO));
+    }
 
     #[test]
     fn capture_outcomes_do_not_persist_a_bare_key_handoff() {

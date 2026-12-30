@@ -241,6 +241,21 @@ pub struct CaptureWorkState {
     pub last_error: Option<String>,
 }
 
+/// Content-free summary of a session's unclaimed batch, used by the capture
+/// trigger policy to decide whether enough adjacent turns wait for one
+/// extraction request. Retryable jobs (previously attempted failures or an
+/// expired lease) are reported separately: they are due on the next trigger
+/// without waiting for a batch boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingBatchStats {
+    /// Unclaimed first-attempt pending jobs.
+    pub pending_jobs: u32,
+    /// Total settled turns covered by those pending jobs.
+    pub pending_turns: u32,
+    /// Retryable jobs (failed with budget left, or expired running leases).
+    pub retryable: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitResult {
     pub outcome_hash: String,
@@ -1307,6 +1322,46 @@ impl CaptureStore {
             )
             .optional()?
             .ok_or_else(|| CaptureError::Invalid("unknown capture session".to_owned()))
+    }
+
+    /// Content-free summary of a session's pending batch and retryable work.
+    pub fn pending_batch_stats(&self, session_id: &str) -> Result<PendingBatchStats> {
+        validate_session_id(session_id)?;
+        let connection = self.open_state()?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0);
+        let (pending_jobs, pending_turns, retryable) = connection.query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN status = 'pending' AND attempt = 0
+                    AND lease_owner IS NULL THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status = 'pending' AND attempt = 0
+                    AND lease_owner IS NULL
+                    THEN through_turn - from_turn + 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN
+                    (status = 'failed' AND NOT EXISTS (
+                        SELECT 1 FROM memory_v2_terminal_capture_failures t
+                        WHERE t.job_id = capture_jobs.job_id
+                    ))
+                    OR (status = 'running' AND lease_expires_at <= ?2)
+                    THEN 1 ELSE 0 END), 0)
+             FROM capture_jobs
+             WHERE session_id = ?1",
+            params![session_id, now],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        Ok(PendingBatchStats {
+            pending_jobs: u32::try_from(pending_jobs.max(0)).unwrap_or(u32::MAX),
+            pending_turns: u32::try_from(pending_turns.max(0)).unwrap_or(u32::MAX),
+            retryable: u32::try_from(retryable.max(0)).unwrap_or(u32::MAX),
+        })
     }
 
     /// Content-free job state through a frozen target cursor.
