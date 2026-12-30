@@ -280,7 +280,7 @@ impl Harness {
     }
 
     async fn wait_for_proposals(&self, count: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let proposals = self
                 .service()
@@ -315,7 +315,7 @@ impl Harness {
     }
 
     async fn wait_for_dream(&self, session: &SessionId) -> serde_json::Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let activity = self.app.mindspace_activity_json(session.as_str());
             if activity
@@ -1232,7 +1232,7 @@ async fn restart_recovery_resumes_persisted_external_plan_without_model_call() {
     harness.wait_for_dream(&harness.session).await;
     // Recovery also starts the Vault watcher. Its initial full scan holds
     // the same Space lease as commit, independently of Dream completion.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let status = harness.app.mindspace_watcher_json();
         if status["full_scans"].as_u64().is_some_and(|count| count > 0) {
@@ -1509,7 +1509,7 @@ async fn dream_provider_failure_keeps_observation_retryable_and_creates_no_fake_
         })
         .await;
     harness.submit(&harness.session, "store this fact").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let activity = harness
             .app

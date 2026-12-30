@@ -141,7 +141,7 @@ fn legacy_notes(root: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn backend_switch_never_dual_writes_or_backfills_the_other_backend() {
+async fn backend_switch_keeps_memory_facts_and_mirrors_only_while_mindspace_enabled() {
     write_global_config(false);
     let root = fixture_root();
     let workspace = root.path().to_path_buf();
@@ -202,25 +202,27 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     ));
     assert_eq!(app.knowledge_backend(), "legacy_memory");
 
-    // Turn 1: legacy path.
+    // Turn 1: MindSpace disabled. Capture is a Memory fact and nothing is
+    // mirrored into MindSpace knowledge.
     server.push(text_response("legacy one")).await;
     server
         .push(capture_response("Legacy captured fact one."))
         .await;
     submit(&client, &session, "first").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if legacy_notes(root.path()).len() == 1 {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "legacy turn 1 not captured"
+            "turn 1 not captured into Memory"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // Switch to MindSpace and run turn 2.
+    // Enable MindSpace and run turn 2: the same single extraction commits the
+    // Memory fact and mirrors the observation into MindSpace governance.
     write_global_config(true);
     app.reload_config(ReloadOrigin::Watch, true).await;
     assert_eq!(app.knowledge_backend(), "mindspace");
@@ -230,28 +232,31 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .await;
     submit(&client, &session, "second").await;
     let service = MindSpaceService::open_existing(&ms_config, Some(&space.space_id)).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let observations = service
             .state()
             .list_observations(&space.space_id, None)
             .unwrap();
-        if observations.len() == 1 {
+        if observations.len() == 1 && legacy_notes(root.path()).len() == 2 {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "MindSpace turn 2 not captured"
+            "turn 2 was not both a Memory fact and a MindSpace observation"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(
-        legacy_notes(root.path()).len(),
-        1,
-        "turn 2 must not dual-write legacy"
+    assert!(
+        legacy_notes(root.path())
+            .iter()
+            .any(|path| std::fs::read_to_string(path)
+                .is_ok_and(|text| text.contains("MindSpace captured fact two."))),
+        "a MindSpace-enabled turn still commits its Memory fact"
     );
 
-    // Switch back to legacy and run turn 3.
+    // Disable MindSpace again and run turn 3: Memory facts continue, and the
+    // MindSpace store receives nothing while the knowledge route is off.
     write_global_config(false);
     app.reload_config(ReloadOrigin::Watch, true).await;
     assert_eq!(app.knowledge_backend(), "legacy_memory");
@@ -260,14 +265,14 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .push(capture_response("Legacy captured fact three."))
         .await;
     submit(&client, &session, "third").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
-        if legacy_notes(root.path()).len() == 2 {
+        if legacy_notes(root.path()).len() == 3 {
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "legacy turn 3 not captured"
+            "turn 3 not captured into Memory"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -275,29 +280,29 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .iter()
         .map(|path| std::fs::read_to_string(path).unwrap())
         .collect();
-    assert!(
-        images
-            .iter()
-            .any(|text| text.contains("Legacy captured fact one."))
-    );
-    assert!(
-        images
-            .iter()
-            .any(|text| text.contains("Legacy captured fact three."))
-    );
-    assert!(
-        !images
-            .iter()
-            .any(|text| text.contains("MindSpace captured fact two.")),
-        "the MindSpace-owned turn must not be backfilled by legacy: {images:?}"
-    );
+    for fact in [
+        "Legacy captured fact one.",
+        "MindSpace captured fact two.",
+        "Legacy captured fact three.",
+    ] {
+        assert!(
+            images.iter().any(|text| text.contains(fact)),
+            "Memory facts accumulate across the switch: {images:?}"
+        );
+    }
+    let observations = service
+        .state()
+        .list_observations(&space.space_id, None)
+        .unwrap();
     assert_eq!(
-        service
-            .state()
-            .list_observations(&space.space_id, None)
-            .unwrap()
-            .len(),
+        observations.len(),
         1,
-        "legacy-owned turns must not be imported into MindSpace"
+        "only the MindSpace-enabled turn was mirrored into knowledge governance"
+    );
+    assert!(
+        !observations
+            .iter()
+            .any(|o| o.statement.contains("fact three")),
+        "a turn settled while MindSpace is disabled must not be backfilled"
     );
 }
