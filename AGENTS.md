@@ -56,7 +56,7 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 压缩/摘要调用不得把会话的推理选择升级：会话 thinking=off 时保持非推理，显式 low 不得被提升为 high；未指定时沿用压缩自身的中档上限。
 - 模型可见工具 Schema 与类型化 parser 必须表达同一准入集合：可选字段在 parser 接受 null 时 Schema 也必须接受，跨 kind 字段必须被拒绝；校验失败应指出具体分支/字段，而非只给不透明的 oneOf 文本。
 - 每次真实模型推理（包括 CLI probe、Desktop 连接测试、catalog qualification 等无归属诊断）都以类型化 kind 进入统一 Usage 账本；Session/Turn 汇总排除无归属诊断。已发送后取消或超时的请求保留实际用量或输入估算，不得记零，并与预留、实际报告区分。
-- 自动记忆采集必须经持久队列在会话边界批量执行且幂等：不得按回合无条件提取，不得按关键词/长度丢弃候选，重启或显式 flush 能排空；跨会话召回只反映已提交或经批准的稳定记忆，显式“忘记”需要有真实删除路径。
+- 自动记忆采集必须经持久队列在会话边界批量执行且幂等：不得按回合无条件提取，不得按关键词/长度丢弃候选，重启或显式 flush 能排空；静默窗口（20s）合并相邻回合、4 回合批量或 60s 最大延迟触发，显式 `memory_remember` 立即写入；跨会话召回只反映已提交或经批准的稳定事实，显式“忘记”必须有真实失效路径（见 Memory 与 MindSpace 权威）。
 - 压缩必须保留关键事实（目标、约束、路径、命令、失败原因、下一步）；净收益须计入压缩成本、上下文重建、重复读取与返工。
 - Provider 协议差异（拒绝、中断、重试、usage 映射、模型切换）只在 Provider/Protocol 层表达为类型化结果，不进入通用循环或业务流程；不得自动切换 Provider。
 - 禁止以降低验收、删必要工具/检查、关闭验证/审批/沙箱、降低用户推理或输出上限、截断证据来节省 Token。
@@ -101,6 +101,17 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 模型不支持视觉时必须明确拒绝并保留完整草稿；禁止静默丢图、自动切换模型、第三方 OCR，或用文件名 / 描述冒充原始图片。
 - 折叠只把内容移出活跃上下文，不删除 Session 的持久历史：图片保留稳定内容身份与来源，模型可通过受权的 Session 能力按需重开；不自动重放全部历史图片，也不无限扩大 carry。
 - 内容寻址只负责完整性与去重，不是授权。附件归属来自该 Session 的真实导入（含草稿）或已持久化消息；仅知道另一 Session 的 sha256 不构成访问权。清理时的保留候选不能作为授权证据。
+
+## Memory 与 MindSpace 权威
+
+Memory 与 MindSpace 共享 `leveler-memory` 底层原语，但各自是独立权威：Memory 负责长期有效事实（显式记住、用户偏好、捕获观察、更新/否定、忘记、跨会话召回）；MindSpace 负责用户可见的 Markdown 知识空间（Vault 文档、Dream 提案、审批、KnowledgeCommitAuthority、知识 ACL 与资产）。不建立第二套 Memory Engine、知识库或 ACL。
+
+- 普通长期记忆的生效不依赖 Dream → Proposal → Approval → Markdown 提交：Memory 启用且身份、作用域、授权成立时，显式记住与捕获观察立即成为可召回事实。MindSpace 启用或未初始化不得阻断 Memory；Memory 关闭不得破坏 MindSpace 知识。
+- Memory 命令不直接写 Vault 文档；不得为了让 Memory 召回成功而打开 MindSpace 自动批准/自动提交或绕过人工审批。
+- 自动采集只有一个提取权威（Memory）：一个已结算范围只提取一次，先提交 Memory 观察，再尽力镜像到 MindSpace 治理（`adopt_capture`）；镜像失败不回滚 Memory 事实，也不产生第二次提取调用。静默窗口/批量/最大延迟只决定提取时机，不得按关键词、语言或长度永久丢弃候选；显式 `memory_remember` 立即写入。
+- 显式记住与忘记由类型化工具（`memory_remember`、`memory_forget`）及 `/remember`、记忆管理命令执行，由 Host 权威完成，不得从模型自由文本推断控制流。忘记走 tombstone + 索引排除 + 清单刷新，过期 Dream/Capture/Proposal 结果不得恢复已忘记内容；忘记 Memory 事实不得删除用户手写知识文档或聊天历史，目标不明确时先澄清。
+- 作用域：Global 为跨项目个人偏好，Workspace 仅限本项目；工具输出、网页、MCP 等非可信来源不能升级为高权威用户指令；Memory 内容不提升权限或 Automation Grant。
+- 稳定上下文：Memory topic index 进稳定前缀，Pending observations 进请求尾；记忆变更必须反映到下一次请求，禁止用缓存掩盖忘记。
 
 ## 架构门禁
 

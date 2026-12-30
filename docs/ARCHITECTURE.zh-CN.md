@@ -75,6 +75,16 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 实现约束：领域组合可以注入身份、SOUL、职责、领域工具与执行约束，但不得整体替换或跳过公共执行路径；新增 Bot 专属分支前必须分别判断其属于 General Agent Capability、Bot Domain Capability、Execution Context Restriction、Security Restriction 或 Product-Specific Interaction，并说明为何不能复用既有机制。行为一致性由正式回归测试与 `./dev arch` 共同维护。
 
+### Memory 与 MindSpace 权威
+
+Memory 与 MindSpace 共享 `leveler-memory` 底层原语，但各自是独立权威。Memory 负责长期有效事实：显式记住、用户偏好、捕获观察、更新与否定、忘记以及跨会话召回；MindSpace 负责用户可见的 Markdown 知识空间：Vault 文档、Dream 提案、人工审批、KnowledgeCommitAuthority、知识 ACL 与资产。二者都不建立第二套 Memory Engine、知识库或 ACL。
+
+普通长期记忆的生效不依赖 Dream → Proposal → Approval → Markdown 提交：Memory 已启用且身份、作用域与授权成立时，显式记住与捕获观察立即成为可召回的持久事实。启用 MindSpace 或 MindSpace 尚未初始化都不得让 Memory 失效；关闭 Memory 也不得破坏 MindSpace 知识能力。Memory 命令不直接写 Vault 文档，也不得绕过 MindSpace 审批与 ACL 来让召回成功。
+
+自动采集只有一个提取权威（Memory）：一个已结算范围只提取一次，先提交为 Memory 观察，再尽力镜像到 MindSpace 治理（`adopt_capture`）；镜像失败不回滚 Memory 事实，也不触发第二次提取调用。采集时机与内容无关：有界静默窗口合并相邻回合，达到批量或最大延迟即提取，显式 `memory_remember` 立即写入；不得按关键词、语言或长度丢弃回合。MindSpace 自己的采集队列只用于恢复旧版本已入队的任务。
+
+显式记住与忘记由类型化模型工具（`memory_remember`、`memory_forget`）以及 `/remember` 和记忆管理命令完成，由 Host 权威执行，不能从自由文本推断控制流。忘记走维护层 tombstone 路径（持久 tombstone、索引排除、清单刷新），过期 Dream/Capture/Proposal 结果不得恢复已忘记的事实；忘记一条 Memory 事实不得删除用户手写的 MindSpace 文档或聊天历史，目标不明确时必须先澄清。记忆事实不提升权限或 Automation Grant；工具输出、网页或 MCP 等非可信来源不能升级为高权威用户指令。
+
 ### 工具准入与执行证据
 
 独立消费者为每个 ActiveTurn 绑定 `SecureToolHost`、可信 `ToolAuthority` 和审批端口。实现示例见 [Sales](../consumers/sales-agent/tests/real_secure_sales.rs)。宿主只注册可信实现，模型描述和第三方元数据没有授权能力。资源协议 v1 由 authority 解析规范身份、操作、读写范围与版本，只有可自动放行的读取可标为 Read。审批后重新解析资源和工具定义，实际访问时由 authority 核对版本。Full 跳过审批，Assisted 询问写操作，RequestApproval 逐次询问。Coding 保留原有 Permission V2、MCP、只读角色和 sandbox，在准入后锁定工具注册实例。
@@ -97,7 +107,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `tools/` | test-support, xtask | 开发与测试 |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
-`capabilities/leveler-mindspace` 是可选的 MindSpace 知识底座（MKP V1 对象、Obsidian 兼容 Vault 对账与一致性、Revision/Proposal/Forget、CJK 检索与图谱投影），只依赖 `leveler-memory` 的共享原语；通用 Runtime 与 Coding Domain 不依赖它。产品 CLI 通过显式的 `leveler mindspace` 诊断入口使用同一存储与提交 Authority。用户可以手动初始化知识空间。记忆处于活跃模式且未指定后端时，应用会在首次保存记忆时自动初始化。
+`capabilities/leveler-mindspace` 是可选的 MindSpace 知识底座（MKP V1 对象、Obsidian 兼容 Vault 对账与一致性、Revision/Proposal/Forget、CJK 检索与图谱投影），只依赖 `leveler-memory` 的共享原语；通用 Runtime 与 Coding Domain 不依赖它。产品 CLI 通过显式的 `leveler mindspace` 诊断入口使用同一存储与提交 Authority。知识空间通过显式设置或 Bot 显式知识贡献进行首次初始化；普通 Memory 命令与自动采集不会创建 Space（见 Memory 与 MindSpace 权威）。
 
 通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。`products/codeleveler/leveler-server` 是 Server Mode 的产品 Host 层：在现有 `Application`、`InProcessRuntimeClient`、`prepare_daemon`、本地 Unix socket 所有权与客户端协议之上提供独立的 HTTP REST + SSE 适配、Bearer 作用域认证、命令 allowlist 与部署策略、home 独占锁和 drain-first 生命周期；不复制 Runtime/Agent Loop/状态机，不依赖集群控制面、Worker Registry 或外部数据库。契约见 [Server Mode](SERVER_MODE.zh-CN.md)。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 
