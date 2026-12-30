@@ -5,9 +5,10 @@
 //! other. A new turn drops a recap that has not arrived yet. Typing does not:
 //! the row is about the turn that just finished, not about the draft.
 
-use leveler_client_protocol::ClientCommand;
+use leveler_client_protocol::{ClientCommand, RuntimeStatus};
 
 use crate::action::Effect;
+use crate::screen::Screen;
 use crate::state::AppState;
 
 /// Ask for a recap of the conversation now on screen.
@@ -40,6 +41,27 @@ pub fn request(state: &mut AppState) -> Option<Effect> {
     Some(Effect::Send(ClientCommand::RequestAwaySummary {
         session_id: state.session_id.clone(),
     }))
+}
+
+/// Ask for a recap that became due while the conversation view was hidden.
+/// The user is looking at the conversation again, it is idle, and the last
+/// settled turn is a successful one; a structured recap or durable replayed
+/// recap already covers it.
+pub fn pending_request(state: &mut AppState) -> Option<Effect> {
+    if state.active_screen != Screen::Conversation
+        || state.status != RuntimeStatus::Idle
+        || state.is_busy()
+    {
+        return None;
+    }
+    if !state
+        .transcript
+        .last_turn_end()
+        .is_some_and(|turn| crate::reducer::terminal_allows_generated_recap(turn.status))
+    {
+        return None;
+    }
+    request(state)
 }
 
 pub fn cancel(state: &mut AppState) {

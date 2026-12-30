@@ -103,9 +103,38 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     if grouped {
         state.composer.begin_edit_group();
     }
+    let busy_before = state.is_busy();
+    let session_before = state.session_id.clone();
     let mut effects = reduce_action(state, action);
     if grouped {
         state.composer.end_edit_group();
+    }
+    // Away-summary bookkeeping: the recap is for work that finished while
+    // the user was not looking at the conversation. Staying on the
+    // conversation view through a turn needs no separate recap request.
+    if state.session_id != session_before {
+        state.away_during_turn = false;
+        state.recap_pending_until_visible = false;
+        if busy_before {
+            state.left_busy_session = Some(session_before);
+        }
+    } else if !busy_before && state.is_busy() {
+        // A new turn owns the conversation again; an older unseen recap is
+        // superseded.
+        state.away_during_turn = false;
+        state.recap_pending_until_visible = false;
+    }
+    if state.is_busy() && state.active_screen != Screen::Conversation {
+        state.away_during_turn = true;
+    }
+    if state.recap_pending_until_visible
+        && state.active_screen == Screen::Conversation
+        && !state.is_busy()
+    {
+        state.recap_pending_until_visible = false;
+        if let Some(effect) = crate::away_summary::pending_request(state) {
+            effects.push(effect);
+        }
     }
     crate::pending_steer::reconcile(state);
     if !effects.contains(&Effect::Quit)
@@ -209,6 +238,7 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if usage_dirty {
                 state.usage.track.mark_dirty();
             }
+            let was_viewing = state.active_screen == Screen::Conversation;
             let opened = matches!(event, RuntimeEvent::SessionOpened { .. });
             let session_updated = matches!(&event, RuntimeEvent::SessionUpdated { .. });
             let restored_history = matches!(
@@ -360,6 +390,7 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             if restored_history
                 && !bot_session
                 && state.status == RuntimeStatus::Idle
+                && state.active_screen == Screen::Conversation
                 && state.prompt_suggestion_allowed
                 && state.composer.is_empty()
                 && state.pending_attachments.is_empty()
@@ -376,6 +407,8 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                     .is_some_and(|turn| terminal_allows_generated_recap(turn.status));
             if successful_turn
                 && !bot_session
+                && state.status == RuntimeStatus::Idle
+                && state.active_screen == Screen::Conversation
                 && state.composer.is_empty()
                 && state.prompt_suggestion.is_none()
             {
@@ -383,25 +416,38 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
                     session_id: state.session_id.clone(),
                 }));
             }
-            // The recap is a transcript row, not composer text, so a draft does
-            // not suppress it. A turn that already has one is skipped by the
-            // identity-based check inside `request`.
-            //
-            // A restored history may only fill in a review the live turn could
-            // also have requested. A yield, failure, cancellation or incomplete
-            // turn never had one, so reopening must not invent it.
-            let recap_eligible = successful_turn
-                || (restored_history
-                    && state
-                        .transcript
-                        .last_turn_end()
-                        .is_some_and(|turn| terminal_allows_generated_recap(turn.status)));
-            if recap_eligible
-                && state.status == RuntimeStatus::Idle
-                && !state.transcript.is_empty()
-                && let Some(effect) = crate::away_summary::request(state)
-            {
-                effects.push(effect);
+            // Away recap: a turn the user watched in the conversation view
+            // needs no separate summary request; a turn that settled while the
+            // user was on another screen or in another session (or after the
+            // user left this conversation while it ran) owes one recap when
+            // the conversation is visible and idle again. The recap is a
+            // transcript row, not composer text, so a draft does not suppress
+            // it. A turn that already has one is skipped by the identity-based
+            // check inside `request`; the runtime replays a durable recap
+            // without a model call.
+            let returning_to_left_busy = restored_history
+                && state.left_busy_session.as_ref() == Some(&state.session_id)
+                && state
+                    .transcript
+                    .last_turn_end()
+                    .is_some_and(|turn| terminal_allows_generated_recap(turn.status));
+            if returning_to_left_busy {
+                state.left_busy_session = None;
+            }
+            let away_due_now = (successful_turn && (state.away_during_turn || !was_viewing))
+                || returning_to_left_busy;
+            if away_due_now {
+                state.away_during_turn = false;
+                let visible = state.active_screen == Screen::Conversation
+                    && state.status == RuntimeStatus::Idle
+                    && !state.transcript.is_empty();
+                if visible {
+                    if let Some(effect) = crate::away_summary::request(state) {
+                        effects.push(effect);
+                    }
+                } else {
+                    state.recap_pending_until_visible = true;
+                }
             }
             // The tail query for an open page: only when nothing is in flight.
             // A page that is not on screen owes nothing.
@@ -5078,7 +5124,7 @@ mod final_nav_tests {
 /// This is the same set the turn-end trigger uses. A reopened session must use
 /// it too: otherwise a yield/failure/cancellation would gain a review on the
 /// next open that the live turn never showed.
-fn terminal_allows_generated_recap(status: crate::transcript::TurnEndStatus) -> bool {
+pub(crate) fn terminal_allows_generated_recap(status: crate::transcript::TurnEndStatus) -> bool {
     matches!(
         status,
         crate::transcript::TurnEndStatus::Completed

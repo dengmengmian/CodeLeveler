@@ -387,6 +387,25 @@ fn spawn_auxiliary_assist(
             assists.finish(&session_id, kind, generation);
             return;
         }
+        // A suggestion describes one conversation state. Reopening or
+        // restoring the same unchanged conversation replays the cached text
+        // without another model call.
+        let suggestion_key = if matches!(kind, AssistKind::PromptSuggestion) {
+            prompt_assist::conversation_state_key(&app, &session_id, &model).await
+        } else {
+            None
+        };
+        if let Some(key) = suggestion_key
+            && let Some(text) = assists.cached_suggestion(&session_id, key)
+        {
+            let publish = assists.is_current(&session_id, kind, generation)
+                && !active.is_running(&session_id);
+            assists.finish(&session_id, kind, generation);
+            if publish {
+                let _ = events.send(RuntimeEvent::PromptSuggestion { text });
+            }
+            return;
+        }
         // A review belongs to the turn it describes. Read the settled turn
         // BEFORE the model call so a turn that starts later cannot be credited
         // with this text; the `active.is_running` guard below already refuses
@@ -424,6 +443,9 @@ fn spawn_auxiliary_assist(
         {
             assists.finish(&session_id, kind, generation);
             return;
+        }
+        if let Some(key) = suggestion_key {
+            assists.cache_suggestion(&session_id, key, generated.text.clone());
         }
         let event = match kind {
             AssistKind::PromptSuggestion => RuntimeEvent::PromptSuggestion {
@@ -981,9 +1003,38 @@ pub(crate) type LiveReviews =
 struct AuxiliaryAssists {
     next_generation: std::sync::atomic::AtomicU64,
     active: Mutex<HashMap<(SessionId, AssistKind), (u64, CancellationToken)>>,
+    /// Last generated prompt suggestion per session, keyed by the
+    /// conversation-state hash it was generated for. Reopening or restoring
+    /// the unchanged conversation replays this text without a model call.
+    suggestions: Mutex<HashMap<SessionId, CachedSuggestion>>,
+}
+
+#[derive(Clone)]
+struct CachedSuggestion {
+    state_key: u64,
+    text: String,
 }
 
 impl AuxiliaryAssists {
+    fn cached_suggestion(&self, session_id: &SessionId, state_key: u64) -> Option<String> {
+        self.suggestions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .filter(|cached| cached.state_key == state_key)
+            .map(|cached| cached.text.clone())
+    }
+
+    fn cache_suggestion(&self, session_id: &SessionId, state_key: u64, text: String) {
+        let mut cache = self
+            .suggestions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= 128 && !cache.contains_key(session_id) {
+            cache.clear();
+        }
+        cache.insert(session_id.clone(), CachedSuggestion { state_key, text });
+    }
     fn begin(&self, session_id: &SessionId, kind: AssistKind) -> (u64, CancellationToken) {
         let generation = self
             .next_generation

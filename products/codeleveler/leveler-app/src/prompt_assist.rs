@@ -111,6 +111,36 @@ pub(crate) async fn generate(
     })
 }
 
+/// Stable identity of the conversation state a prompt suggestion describes:
+/// the stored message count plus every message's role and text, and the
+/// model route. Reopening the same unchanged conversation reuses the cached
+/// suggestion instead of paying another model request.
+pub(crate) async fn conversation_state_key(
+    app: &Application,
+    session_id: &SessionId,
+    model: &ModelRef,
+) -> Option<u64> {
+    let db = app.open_database().await.ok()?;
+    let raw = leveler_engine::RawTranscript::load_lossy(&db, session_id)
+        .await
+        .ok()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(format!("{}|{}|{}", model.provider, model.model, raw.stored_len()).as_bytes());
+    for message in &raw.messages {
+        let role = match message.role {
+            Role::User => b'u',
+            Role::Assistant => b'a',
+            Role::System => b's',
+            Role::Tool => b't',
+        };
+        hasher.update(&[role]);
+        hasher.update(message.text_content().as_bytes());
+    }
+    let hash = hasher.finalize();
+    let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
 pub(crate) async fn transcript_len(app: &Application, session_id: &SessionId) -> Option<u64> {
     let db = app.open_database().await.ok()?;
     leveler_engine::RawTranscript::load_lossy(&db, session_id)

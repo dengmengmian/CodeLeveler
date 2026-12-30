@@ -519,6 +519,17 @@ pub struct AppState {
     /// A recap request has fired and its response may still be displayed.
     /// A new turn closes this acceptance window. Typing does not.
     pub away_summary_pending: bool,
+    /// The user left the conversation view (or the app's current session)
+    /// while a turn was running. A turn that settles after this owes one
+    /// recap when the user is looking at the conversation again.
+    pub away_during_turn: bool,
+    /// A turn settled while its conversation view was not visible (or the
+    /// session was left mid-turn); the recap is requested when the user
+    /// returns to the conversation instead of while the row is hidden.
+    pub recap_pending_until_visible: bool,
+    /// Session left while its turn was still running. Returning to it asks
+    /// for one recap of the work that finished while the user was away.
+    pub left_busy_session: Option<leveler_client_protocol::SessionId>,
     pub theme: Theme,
     /// Terminal size (cols, rows).
     pub size: (u16, u16),
@@ -1160,6 +1171,9 @@ impl AppState {
             prompt_suggestion: None,
             prompt_suggestion_allowed: true,
             away_summary_pending: false,
+            away_during_turn: false,
+            recap_pending_until_visible: false,
+            left_busy_session: None,
             theme,
             size: (80, 24),
             active_screen: Screen::default(),

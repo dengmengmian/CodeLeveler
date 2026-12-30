@@ -226,15 +226,17 @@ fn history_response(s: &AppState, empty: bool) -> RuntimeEvent {
 }
 
 #[test]
-fn restored_history_requests_a_prediction_and_recaps_only_a_settled_turn() {
+fn restored_history_requests_a_prediction_and_never_invents_a_recap() {
     for empty in [false, true] {
         let mut s = reopened_with_history();
         let response = history_response(&s, empty);
         let effects = reduce(&mut s, Action::Runtime(response.clone()));
         assert_eq!(prediction_requests(&effects), 1, "empty={empty}");
-        // No durable turn means no turn to attach or replay a review to.
-        let expected_recaps = usize::from(!empty);
-        assert_eq!(recap_requests(&effects), expected_recaps, "empty={empty}");
+        assert_eq!(
+            recap_requests(&effects),
+            0,
+            "empty={empty}: reopening a conversation the user is looking at does not invent a recap"
+        );
         assert!(s.composer.is_empty());
         let again = reduce(&mut s, Action::Runtime(response));
         assert_eq!(prediction_requests(&again), 0);
@@ -597,7 +599,7 @@ fn recap_requests(effects: &[Effect]) -> usize {
 }
 
 #[test]
-fn a_finished_answer_requests_a_recap_and_a_suggestion_together() {
+fn a_finished_answer_requests_only_a_suggestion_when_the_user_is_still_viewing() {
     let mut s = opened();
     s.transcript.push_user("清理 .gitignore".into());
     let id = MessageId::new("m-both");
@@ -622,9 +624,121 @@ fn a_finished_answer_requests_a_recap_and_a_suggestion_together() {
     let effects = reduce(&mut s, Action::Runtime(RuntimeEvent::TurnAnswered));
 
     assert_eq!(prediction_requests(&effects), 1);
+    assert_eq!(
+        recap_requests(&effects),
+        0,
+        "a user who watched the turn on screen needs no separate recap request"
+    );
+    assert!(!s.away_summary_pending);
+    assert!(s.composer.is_empty());
+}
+
+fn finished_prose_turn(s: &mut AppState, text: &str) -> Vec<Effect> {
+    let id = MessageId::new("m-away");
+    reduce(
+        s,
+        Action::Runtime(RuntimeEvent::AssistantMessageStarted {
+            message_id: id.clone(),
+        }),
+    );
+    reduce(
+        s,
+        Action::Runtime(RuntimeEvent::AssistantTextDelta {
+            message_id: id.clone(),
+            delta: text.into(),
+        }),
+    );
+    reduce(
+        s,
+        Action::Runtime(RuntimeEvent::AssistantMessageCompleted { message_id: id }),
+    );
+    reduce(s, Action::Runtime(RuntimeEvent::TurnCompleted))
+}
+
+fn ctrl_key(ch: char) -> Action {
+    Action::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+#[test]
+fn leaving_the_conversation_during_a_turn_requests_one_recap_on_return() {
+    let mut s = opened();
+    reduce(&mut s, Action::Runtime(busy()));
+    // Ctrl+T opens the Tools page while the turn is running.
+    let effects = reduce(&mut s, ctrl_key('t'));
+    assert!(effects.is_empty());
+    assert_eq!(s.active_screen, Screen::Tools);
+    assert!(s.away_during_turn, "the user left while the turn ran");
+
+    // The turn finishes while the recap row would be hidden: no suggestion
+    // (not on the conversation page), no recap call yet.
+    let effects = finished_prose_turn(&mut s, "后台构建已经完成。");
+    assert_eq!(prediction_requests(&effects), 0);
+    assert_eq!(recap_requests(&effects), 0);
+    assert!(s.recap_pending_until_visible);
+    assert!(!s.away_summary_pending);
+
+    // Returning to the conversation asks for the recap now.
+    let effects = reduce(&mut s, ctrl_key('t'));
+    assert_eq!(s.active_screen, Screen::Conversation);
     assert_eq!(recap_requests(&effects), 1);
     assert!(s.away_summary_pending);
-    assert!(s.composer.is_empty());
+    assert!(!s.recap_pending_until_visible);
+
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AwaySummary {
+            text: "AWAY-RECAP 后台构建已完成".into(),
+        }),
+    );
+    assert!(s.transcript.items().iter().any(|item| {
+        matches!(item, TranscriptItem::AwaySummary(text) if text.contains("AWAY-RECAP"))
+    }));
+
+    // Leaving and coming back with nothing new does not request again.
+    reduce(&mut s, ctrl_key('t'));
+    let effects = reduce(&mut s, ctrl_key('t'));
+    assert_eq!(recap_requests(&effects), 0);
+}
+
+#[test]
+fn returning_to_a_session_left_busy_requests_one_recap_of_its_finished_work() {
+    let mut s = opened();
+    reduce(&mut s, Action::Runtime(busy()));
+    let mut other = snapshot();
+    other.id = SessionId::new("s2");
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionOpened { session: other }),
+    );
+    assert_eq!(
+        s.left_busy_session.as_ref().map(SessionId::as_str),
+        Some("s1"),
+        "leaving a running session records that its work may finish unseen"
+    );
+    // Returning to s1 opens its history; the last settled turn is a recap
+    // candidate the user did not watch.
+    let mut back = snapshot();
+    back.messages.push(leveler_client_protocol::UiMessage {
+        id: MessageId::new("previous-answer"),
+        role: leveler_client_protocol::UiRole::Assistant,
+        text: "已完成。".into(),
+        ordinal: None,
+        kind: None,
+        images: 0,
+        image_refs: Vec::new(),
+    });
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionOpened { session: back }),
+    );
+    let response = history_response(&s, false);
+    let effects = reduce(&mut s, Action::Runtime(response));
+    assert_eq!(
+        recap_requests(&effects),
+        1,
+        "returning to the session whose turn ran while away owes one recap"
+    );
+    assert!(s.left_busy_session.is_none());
 }
 
 #[test]
@@ -754,6 +868,9 @@ fn a_late_command_confirmation_cannot_reopen_a_settled_turn() {
         &mut s,
         Action::Runtime(RuntimeEvent::AssistantMessageCompleted { message_id }),
     );
+    // The user left the conversation while the turn ran and came back for
+    // its end: that turn owes a recap.
+    s.away_during_turn = true;
     let effects = reduce(&mut s, Action::Runtime(RuntimeEvent::TurnAnswered));
     assert_eq!(recap_requests(&effects), 1);
     assert!(s.away_summary_pending);
