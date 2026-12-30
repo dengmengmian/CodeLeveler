@@ -4746,6 +4746,8 @@ function renderConversation() {
     const status = el('div', 'conversation-loading', `正在加载 ${openingTask.title || '会话'}…`);
     status.setAttribute('role', 'status');
     list.replaceChildren(status);
+    hideTurnRail();
+    updateScrollBottom();
     return;
   }
   if (current?.historyPending) {
@@ -4753,6 +4755,8 @@ function renderConversation() {
     const status = el('div', 'conversation-loading', `正在加载 ${botSessionTitle(current.session.title) || '会话'}…`);
     status.setAttribute('role', 'status');
     list.replaceChildren(status);
+    hideTurnRail();
+    updateScrollBottom();
     return;
   }
   const drilldown = !!(agentDrilldown && current && agentDrilldown.parentSessionId === current.session.id);
@@ -4762,16 +4766,22 @@ function renderConversation() {
       const status = el('div', 'conversation-loading child-history-notice', `子 Agent 历史加载失败：${agentDrilldown.historyError}`);
       status.setAttribute('role', 'alert');
       list.replaceChildren(status);
+      hideTurnRail();
+      updateScrollBottom();
       return;
     }
     if (!agentDrilldown.historyLoaded) {
       const status = el('div', 'conversation-loading', '正在读取子 Agent 独立会话历史…');
       status.setAttribute('role', 'status');
       list.replaceChildren(status);
+      hideTurnRail();
+      updateScrollBottom();
       return;
     }
     if (!agentDrilldown.history.length) {
       list.replaceChildren(el('div', 'conversation-loading', '该子 Agent 尚无持久化对话历史。'));
+      hideTurnRail();
+      updateScrollBottom();
       return;
     }
   }
@@ -4783,6 +4793,8 @@ function renderConversation() {
     runStartedAt = null;
     document.body.classList.toggle('home', true);
     document.body.classList.toggle('blank-session', true);
+    hideTurnRail();
+    updateScrollBottom();
     return;
   }
   const home = isHome();
@@ -4813,11 +4825,18 @@ function renderConversation() {
   let hasLiveTool = false;
   let hasInlineToolStatus = false;
   let showsCommandProgress = false;
+  const turnEntries = [];
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     if (item.kind === 'thought') continue;
     if (binding && item.message) appendPeers(Date.parse(messageTime(item.message)) || Infinity);
     if (item.kind === 'user') {
+      turnEntries.push({
+        id: String(item.message.id ?? ''),
+        question: String(item.message.text ?? ''),
+        finalText: '',
+        narrationText: '',
+      });
       const node = userMessageNode(existing, item.message);
       const bubble = node.querySelector('.bubble');
       if (binding) bubble.dataset.recipient = '@' + botNav.memberName(binding.member);
@@ -4827,6 +4846,11 @@ function renderConversation() {
     } else if (item.kind === 'clarification_answer') {
       nodes.push(clarificationAnswerNode(existing, item));
     } else if (item.kind === 'narration' || item.kind === 'final') {
+      if (turnEntries.length) {
+        const turn = turnEntries.at(-1);
+        if (item.kind === 'final') turn.finalText = String(item.text ?? '');
+        else turn.narrationText = String(item.text ?? '');
+      }
       if (binding) nodes.push(el('div', 'group-speaker', botNav.memberName(binding.member)));
       const node = assistantTextNode(existing, item);
       node.classList.add('flow-response');
@@ -4916,7 +4940,7 @@ function renderConversation() {
     pendingReturnScroll = null;
   } else if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
   if (!$('find-bar').hidden) updateFind();
-  renderTurnRail();
+  renderTurnRail(turnEntries);
   updateScrollBottom();
 }
 
@@ -5931,23 +5955,167 @@ function userShellNode(shell) {
   return row;
 }
 
-function renderTurnRail() {
+let turnRailSignature = '';
+let turnRailTurns = [];
+let turnRailAnchors = [];
+let turnRailActive = -1;
+
+function hideTurnRail() {
+  turnRailSignature = '';
+  turnRailTurns = [];
+  turnRailAnchors = [];
+  turnRailActive = -1;
+  const rail = $('turn-rail');
+  if (!rail) return;
+  rail.hidden = true;
+  const list = rail.querySelector('.turn-rail-list');
+  if (list) {
+    list.replaceChildren();
+    list.scrollTop = 0;
+  }
+  const question = rail.querySelector('.turn-rail-preview-question');
+  const reply = rail.querySelector('.turn-rail-preview-reply');
+  if (question) question.textContent = '';
+  if (reply) {
+    reply.textContent = '';
+    reply.hidden = true;
+  }
+}
+
+function turnPreviewQuestion(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function turnPreviewExcerpt(text) {
+  return String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>)\s+/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+function setActiveTurnRail(index) {
+  const rail = $('turn-rail');
+  if (!rail || turnRailActive === index) return;
+  turnRailActive = index;
+  let activeButton = null;
+  rail.querySelectorAll('.turn-rail-dot').forEach((button, at) => {
+    if (at === index) {
+      button.setAttribute('aria-current', 'true');
+      activeButton = button;
+    } else button.removeAttribute('aria-current');
+  });
+  const list = rail.querySelector('.turn-rail-list');
+  if (!list || !activeButton) return;
+  const listRect = list.getBoundingClientRect();
+  const buttonRect = activeButton.getBoundingClientRect();
+  // Only the rail list scrolls: never scroll ancestors or the conversation body.
+  if (buttonRect.top < listRect.top) list.scrollTop -= listRect.top - buttonRect.top;
+  else if (buttonRect.bottom > listRect.bottom) list.scrollTop += buttonRect.bottom - listRect.bottom;
+}
+
+function updateTurnRailActive() {
+  const rail = $('turn-rail');
+  if (!rail || rail.hidden || !turnRailAnchors.length) return;
+  const scroller = $('conversation-scroll');
+  if (!scroller) return;
+  const rect = scroller.getBoundingClientRect();
+  const line = rect.top + Math.min(48, rect.height * 0.2);
+  let active = 0;
+  for (let index = 0; index < turnRailAnchors.length; index += 1) {
+    const node = turnRailAnchors[index];
+    if (!node?.isConnected) continue;
+    if (node.getBoundingClientRect().top <= line) active = index;
+    else break;
+  }
+  if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) active = turnRailAnchors.length - 1;
+  setActiveTurnRail(active);
+}
+
+function positionTurnRailPreview(button) {
+  const rail = $('turn-rail');
+  const preview = rail?.querySelector('.turn-rail-preview');
+  const viewport = $('conversation-viewport');
+  if (!rail || !preview || !viewport || !button) return;
+  const railRect = rail.getBoundingClientRect();
+  const dotRect = button.getBoundingClientRect();
+  const viewportRect = viewport.getBoundingClientRect();
+  const height = preview.offsetHeight;
+  const margin = 12;
+  const minCenter = viewportRect.top + margin + height / 2;
+  const maxCenter = viewportRect.bottom - margin - height / 2;
+  const dotCenter = dotRect.top + dotRect.height / 2;
+  const center = minCenter <= maxCenter
+    ? Math.min(Math.max(dotCenter, minCenter), maxCenter)
+    : (viewportRect.top + viewportRect.bottom) / 2;
+  preview.style.top = `${center - railRect.top}px`;
+}
+
+function showTurnRailPreview(index, button) {
+  const rail = $('turn-rail');
+  const preview = rail?.querySelector('.turn-rail-preview');
+  const turn = turnRailTurns[index];
+  if (!preview || !turn) return;
+  const question = preview.querySelector('.turn-rail-preview-question');
+  const reply = preview.querySelector('.turn-rail-preview-reply');
+  if (question) question.textContent = turn.question || `第 ${index + 1} 轮`;
+  if (reply) {
+    reply.textContent = turn.reply || '';
+    reply.hidden = !turn.reply;
+  }
+  positionTurnRailPreview(button);
+}
+
+function renderTurnRail(turnEntries = []) {
   const rail = $('turn-rail');
   if (!rail) return;
   const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'chat' && !agentDrilldown;
-  if (!active) { rail.hidden = true; return; }
-  const turns = [...$('conversation').querySelectorAll('.message.user[data-message-id]')];
-  if (turns.length < 2) { rail.hidden = true; return; }
-  rail.replaceChildren();
-  turns.forEach((node, index) => {
-    const button = el('button', 'turn-rail-dot');
-    button.type = 'button';
-    button.setAttribute('aria-label', `跳转到第 ${index + 1} 轮`);
-    button.dataset.tooltip = `第 ${index + 1} 轮`;
-    button.addEventListener('click', () => node.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-    rail.append(button);
-  });
+  if (!active) { hideTurnRail(); return; }
+  const anchors = new Map([...$('conversation').querySelectorAll('.message.user[data-message-id]')]
+    .map(node => [node.dataset.messageId, node]));
+  const turns = [];
+  for (const entry of turnEntries) {
+    const node = anchors.get(entry.id);
+    if (!node) continue;
+    turns.push({
+      id: entry.id,
+      question: turnPreviewQuestion(entry.question),
+      reply: turnPreviewExcerpt(entry.finalText || entry.narrationText),
+      node,
+    });
+  }
+  if (turns.length < 2) { hideTurnRail(); return; }
+  const list = rail.querySelector('.turn-rail-list');
+  if (!list) { hideTurnRail(); return; }
+  turnRailAnchors = turns.map(turn => turn.node);
+  const signature = turns.map(turn => `${turn.id}\u0000${turn.question}`).join('\u0001');
+  if (signature !== turnRailSignature || list.children.length !== turns.length) {
+    list.replaceChildren();
+    turns.forEach((turn, index) => {
+      const button = el('button', 'turn-rail-dot');
+      button.type = 'button';
+      button.setAttribute('aria-label', `跳转到第 ${index + 1} 轮：${turn.question || `第 ${index + 1} 轮`}`);
+      button.addEventListener('click', () => {
+        setActiveTurnRail(index);
+        turnRailAnchors[index]?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      });
+      const show = () => showTurnRailPreview(index, button);
+      button.addEventListener('pointerenter', show);
+      button.addEventListener('focus', show);
+      list.append(button);
+    });
+    turnRailSignature = signature;
+    turnRailActive = -1;
+  }
+  turnRailTurns = turns;
   rail.hidden = false;
+  updateTurnRailActive();
 }
 
 function updateScrollBottom() {
@@ -5958,6 +6126,13 @@ function updateScrollBottom() {
   const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   button.hidden = !active || distance < 160;
 }
+
+function updateConversationScrollChrome() {
+  updateScrollBottom();
+  updateTurnRailActive();
+}
+
+const scrollBottomObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(updateConversationScrollChrome) : null;
 
 /* ------------------------------------------------------------- trajectory */
 
@@ -19841,8 +20016,13 @@ function boot() {
   $('review-entry').append(iconNode('review', { size: 16 }));
   $('settings-close').append(iconNode('close', { size: 16 }));
   $('scroll-bottom').append(iconNode('arrowDown', { size: 16 }));
-  $('conversation-scroll').addEventListener('scroll', updateScrollBottom, { passive: true });
-  $('scroll-bottom').addEventListener('click', () => $('conversation-scroll').scrollTo({ top: $('conversation-scroll').scrollHeight, behavior: 'smooth' }));
+  $('conversation-scroll').addEventListener('scroll', updateConversationScrollChrome, { passive: true });
+  $('scroll-bottom').addEventListener('click', () => {
+    const scroller = $('conversation-scroll');
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+  });
+  scrollBottomObserver?.observe($('conversation-scroll'));
+  scrollBottomObserver?.observe($('conversation'));
   ensureHeaderActions();
   applyTheme();
   applyContentFont();

@@ -126,9 +126,15 @@
       <div id="conversation-scroll" class="conversation-scroll">
         <div id="conversation" class="conversation" aria-label="对话"></div>
       </div>
+      <button id="scroll-bottom" class="scroll-bottom" type="button" aria-label="回到底部" data-tooltip="回到底部" hidden></button>
+      <div id="turn-rail" class="turn-rail" role="navigation" aria-label="轮次导航" hidden>
+        <div class="turn-rail-list"></div>
+        <div class="turn-rail-preview" role="tooltip">
+          <div class="turn-rail-preview-question"></div>
+          <div class="turn-rail-preview-reply"></div>
+        </div>
+      </div>
     </div>
-    <div id="turn-rail" class="turn-rail" role="navigation" aria-label="轮次导航" hidden></div>
-    <button id="scroll-bottom" class="scroll-bottom" type="button" aria-label="回到底部" data-tooltip="回到底部" hidden></button>
 
     <div id="trajectory-root" class="trajectory-root" aria-label="轨迹" hidden></div>
 

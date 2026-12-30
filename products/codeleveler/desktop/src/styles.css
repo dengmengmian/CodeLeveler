@@ -616,7 +616,7 @@ body.home .conversation-viewport { display: none; }
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px var(--conversation-inline-padding);
+  padding: 16px max(var(--conversation-inline-padding), 28px);
   scrollbar-gutter: stable;
   scroll-behavior: auto;
 }
@@ -2816,10 +2816,21 @@ body.blank-session .view-tabs, body.home .view-tabs { display: none; }
 .user-shell-output { border-top: .5px solid var(--border-l1); padding: 6px 10px; color: var(--text-secondary); font-size: 12px; }
 .user-shell-output pre { margin: 6px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; font-family: var(--font-code); font-size: 11px; line-height: 16px; }
 .user-shell-truncated { margin: 4px 0 0; color: var(--text-caption); font-size: 11px; }
-.turn-rail { position: absolute; right: 8px; top: 50%; z-index: 4; display: flex; flex-direction: column; gap: 8px; transform: translateY(-50%); }
-.turn-rail-dot { width: 10px; height: 2px; border-radius: 2px; background: var(--border-l4); }
-.turn-rail-dot:hover { background: var(--text-secondary); }
-.scroll-bottom { position: absolute; right: 20px; bottom: 150px; z-index: 6; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: .5px solid var(--border-l3); border-radius: 999px; background: var(--bg-layer-1); color: var(--text-secondary); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.turn-rail { position: absolute; left: 4px; top: 50%; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; transform: translateY(-50%); }
+.turn-rail[hidden] { display: none; }
+.turn-rail-list { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-height: 70vh; max-height: calc(100cqh - 32px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.turn-rail-list::-webkit-scrollbar { display: none; }
+.turn-rail-dot { display: flex; flex: none; align-items: center; justify-content: flex-start; width: 18px; height: 12px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.turn-rail-dot::before { content: ""; display: block; width: 10px; height: 2px; border-radius: 999px; background: var(--border-l4); transition: width 120ms var(--ease), height 120ms var(--ease), background-color 120ms var(--ease); }
+.turn-rail-dot:hover::before, .turn-rail-dot:focus-visible::before { background: var(--text-secondary); }
+.turn-rail-dot[aria-current="true"]::before { width: 16px; height: 3px; background: var(--text-primary); }
+.turn-rail-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.turn-rail-preview { position: absolute; left: calc(100% + 8px); top: 50%; z-index: 8; width: min(288px, calc(100cqw - 44px)); max-height: calc(100cqh - 24px); overflow: hidden; padding: 10px 12px; border: .5px solid var(--border-l2); border-radius: 12px; background: var(--bg-layer-1); box-shadow: 0 8px 24px rgba(0, 0, 0, .16); transform: translateY(-50%); pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 100ms var(--ease), visibility 100ms var(--ease); }
+.turn-rail:has(.turn-rail-dot:hover, .turn-rail-dot:focus-visible) .turn-rail-preview { opacity: 1; visibility: visible; }
+.turn-rail-preview-question { color: var(--text-primary); font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.turn-rail-preview-reply { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin-top: 4px; color: var(--text-tertiary); font-size: 12px; line-height: 17px; overflow: hidden; overflow-wrap: anywhere; }
+.turn-rail-preview-reply[hidden] { display: none; }
+.scroll-bottom { position: absolute; left: 50%; transform: translateX(-50%); bottom: 16px; z-index: 6; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: .5px solid var(--border-l3); border-radius: 999px; background: var(--bg-layer-1); color: var(--text-secondary); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
 .scroll-bottom:hover { color: var(--text-primary); background: var(--bg-module); }
 .token-stats-dialog {
   width: min(400px, calc(100vw - 32px));
@@ -4525,6 +4536,8 @@ details[open] > .tool-summary, details[open] > .execution-summary { color: var(-
 /* user turn: hover actions float under the bubble instead of reserving a row */
 .message.user { position: relative; }
 .message.user .message-actions { position: absolute; top: 100%; right: 0; margin-top: 2px; z-index: 1; }
+/* receipts sit below the floated 26px action row (2px offset) with an 8px gap */
+.conversation > .message.user:has(> .message-actions) + .turn-receipt { margin-top: 36px; }
 /* collapsed sidebar: the sheet keeps an even gap on all four sides (beats the darwin margin rule) */
 :root body.sidebar-collapsed .main, :root[data-platform="darwin"] body.sidebar-collapsed .main { margin-left: var(--sheet-gap); }
 
