@@ -576,7 +576,7 @@ mod tests {
         .await;
         let settled = project_children(&db, &sid, false).await.unwrap();
         assert_eq!(settled[0].state, UiChildState::Settled);
-        assert_eq!(settled[0].ok, false);
+        assert!(!settled[0].ok);
         assert_eq!(settled[0].summary.as_deref(), Some("follow-up failed"));
         // The original delegation terminal is still the only one in the log.
         let finished = db

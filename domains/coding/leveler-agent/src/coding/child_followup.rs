@@ -36,6 +36,9 @@ pub struct ChildFollowupOutcome {
     pub stop: Option<ChildStop>,
 }
 
+// The follow-up channel carries one `EngineEvent` per activation; indirection
+// would add an allocation on the hot path for a single long-lived queue.
+#[allow(clippy::large_enum_variant)]
 enum FollowupItem {
     Event {
         event: EngineEvent,
