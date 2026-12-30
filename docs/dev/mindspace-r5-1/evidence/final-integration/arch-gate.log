@@ -1,7 +1,0 @@
-$ ./dev arch
-arch: PASS
-packages: 50
-rules: 64
-ratchet entries: 0
-ratcheted exceptions observed: 0
-ARCH_EXIT=0
