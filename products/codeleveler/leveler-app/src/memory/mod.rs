@@ -989,8 +989,14 @@ mod prompt_index_tests {
             .expect("index")
             .stable;
         assert!(
-            manual.contains("To remember something durable, write a Markdown file under the scope root's `topics/` directory"),
-            "with capture off the model is the writer: {manual}"
+            manual.contains(
+                "When the user explicitly asks you to remember a fact now, call `memory_remember`"
+            ),
+            "with capture off the model stores explicit facts through the typed memory tool: {manual}"
+        );
+        assert!(
+            manual.contains("`topics/`"),
+            "with capture off curation still uses the writable topic directory: {manual}"
         );
 
         let ephemeral = leveler_memory::MemoryStorage::scoped(
@@ -1003,8 +1009,10 @@ mod prompt_index_tests {
             .expect("index")
             .stable;
         assert!(
-            ephemeral_text.contains("To remember something durable, write a"),
-            "a temporary cwd never auto-captures, so the manual path stays: {ephemeral_text}"
+            ephemeral_text.contains(
+                "When the user explicitly asks you to remember a fact now, call `memory_remember`"
+            ),
+            "a temporary cwd never auto-captures, so the explicit-tool path stays: {ephemeral_text}"
         );
     }
 }

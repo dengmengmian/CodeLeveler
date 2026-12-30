@@ -991,7 +991,7 @@ fn public_label(text: &str) -> String {
     }
 }
 
-const CAPABILITY_LIMIT: usize = 32;
+const CAPABILITY_LIMIT: usize = 48;
 
 fn public_capabilities(names: &[String]) -> Vec<String> {
     names

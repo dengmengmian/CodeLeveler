@@ -1961,6 +1961,17 @@ impl MindSpaceRuntime {
         }
     }
 
+    /// Record a settled turn for MindSpace scheduling without running a
+    /// MindSpace capture extraction: Memory owns capture, and this keeps the
+    /// activity clock and idle/Dream scheduler alive while MindSpace is on.
+    pub(crate) fn note_turn_activity(&self) {
+        *self
+            .last_activity_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = leveler_core::now().timestamp();
+        self.spawn_scheduler();
+    }
+
     fn spawn_scheduler(&self) {
         if self.scheduler_started.swap(true, Ordering::SeqCst) {
             return;

@@ -265,7 +265,7 @@ async fn idle_scheduler_triggers_dream_below_count_threshold() {
     wait_turn(&mut rx).await;
 
     // Capture must complete while the count threshold (99) is still unmet.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let activity = harness
             .app
@@ -294,7 +294,7 @@ async fn idle_scheduler_triggers_dream_below_count_threshold() {
     );
 
     // The background scheduler ticks at ~1s. Wait for its idle Dream.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let proposals = service
             .state()

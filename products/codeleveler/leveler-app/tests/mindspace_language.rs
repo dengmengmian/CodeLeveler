@@ -250,7 +250,7 @@ impl Harness {
         }
     }
     async fn wait_for_dream(&self) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let activity = self.app.mindspace_activity_json(self.session.as_str());
             if activity.get("last_dream_at").is_some_and(|v| !v.is_null()) {
@@ -398,7 +398,7 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
         ))
         .await;
     harness.submit(&second, "What stores durable state?").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let proposals = service
             .state()
@@ -479,7 +479,8 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
         .submit(&third, "How does the watcher coalesce events?")
         .await;
     // Wait until the delayed Dream request is in flight, then change config.
-    let request_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // Capture waits for the 25s quiet window before Dream can start.
+    let request_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         // Other background requests can reach the shared server. Only this
         // observation in an organizer request proves Dream took its snapshot.
@@ -504,7 +505,7 @@ async fn language_snapshot_zh_en_env_override_and_existing_notes_stable() {
         leveler_app::config_manager::ReloadOutcome::Applied(_)
     ));
     assert_eq!(harness.app.knowledge_output_language(), "zh");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let proposals = service
             .state()

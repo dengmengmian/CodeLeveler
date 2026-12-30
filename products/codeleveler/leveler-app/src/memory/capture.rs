@@ -187,6 +187,11 @@ impl crate::Application {
             }
         }
         runtime.note_capture_activity(session_id.as_str());
+        if self.mindspace.enabled() {
+            // Memory owns the extraction; MindSpace only keeps its activity
+            // clock and idle/Dream scheduler alive for knowledge governance.
+            self.mindspace.note_turn_activity();
+        }
         runtime.kick_capture_worker(
             db,
             session_id.clone(),
