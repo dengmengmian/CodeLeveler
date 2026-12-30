@@ -12,8 +12,8 @@ use leveler_mindspace::user::{
 };
 use leveler_mindspace::{MindSpaceService, StateStore};
 
+use super::MindSpaceRuntime;
 use super::projection;
-use super::{Language, MindSpaceRuntime};
 
 pub(crate) struct OpenedSpace {
     pub service: MindSpaceService,
@@ -1176,89 +1176,6 @@ pub(crate) fn issue_reassessment_result(
             ..UiMindSpaceActionResult::default()
         },
     }
-}
-
-pub(crate) fn remember_title_and_filename(
-    body: &str,
-    language: Language,
-    now_rfc3339: &str,
-) -> (String, String) {
-    let first_line = body
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("Remembered");
-    let title = first_line
-        .trim_start_matches(|character: char| {
-            matches!(character, '#' | '>' | '-' | '*' | ' ' | '\t')
-        })
-        .trim();
-    let mut title: String = if title.is_empty() {
-        "Remembered".to_owned()
-    } else {
-        title.chars().take(60).collect()
-    };
-    if title.chars().all(|character| character.is_whitespace()) {
-        title = "Remembered".to_owned();
-    }
-    let sanitized = sanitize_filename_text(&title);
-    let has_han = sanitized.chars().any(is_han);
-    let has_latin = sanitized
-        .chars()
-        .any(|character| character.is_ascii_alphabetic());
-    let stamp = now_rfc3339
-        .chars()
-        .filter(|character| character.is_ascii_digit())
-        .take(14)
-        .collect::<String>();
-    let fallback = match language {
-        Language::Zh => format!("记忆-{stamp}"),
-        Language::En => format!("remember-{stamp}"),
-    };
-    let stem = match language {
-        Language::Zh if has_han => sanitized,
-        Language::En if has_latin && !has_han => sanitized,
-        _ => fallback,
-    };
-    (title, stem)
-}
-
-fn sanitize_filename_text(text: &str) -> String {
-    let mut out = String::new();
-    let mut last_space = false;
-    for character in text.chars() {
-        let illegal = character.is_control()
-            || matches!(
-                character,
-                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '.'
-            );
-        if illegal || character.is_whitespace() {
-            if !last_space && !out.is_empty() {
-                out.push(' ');
-                last_space = true;
-            }
-        } else {
-            out.push(character);
-            last_space = false;
-        }
-    }
-    let trimmed = out
-        .trim_matches([' ', '.'])
-        .chars()
-        .take(60)
-        .collect::<String>();
-    if trimmed.is_empty() {
-        "note".to_owned()
-    } else {
-        trimmed
-    }
-}
-
-fn is_han(character: char) -> bool {
-    matches!(
-        character as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
-    )
 }
 
 fn file_outcome_action(

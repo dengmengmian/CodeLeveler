@@ -15,6 +15,7 @@ use leveler_client_protocol::{
 use leveler_core::SessionId;
 use leveler_memory::config::MemoryRollout;
 use leveler_memory::{CaptureStore, MemoryScope as LegacyMemoryScope};
+use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::forget::{ForgetOutcome, ForgetReason};
 use leveler_mindspace::ids::deterministic_id;
 use leveler_mindspace::memory::{
@@ -25,7 +26,6 @@ use leveler_mindspace::memory::{
 use leveler_mindspace::model::{
     EvidenceLevel, Node, NodeStatus, NodeTrust, Source, SourceKind, SourceStatus, now_utc_rfc3339,
 };
-use leveler_mindspace::{MindSpaceService, StateStore};
 use leveler_storage::{Database, SessionRepository};
 
 use super::{KnowledgeBackend, MindSpaceRuntime, ResolvedBinding};
@@ -51,27 +51,6 @@ pub(crate) struct MemorySessionContext {
 }
 
 impl MemorySessionContext {
-    pub(crate) fn from_parts(
-        session_id: Option<String>,
-        repository: Option<&std::path::Path>,
-        bot_id: Option<String>,
-    ) -> Self {
-        let mut context = Self {
-            session_id,
-            project_key: None,
-            bot_id,
-            project_ephemeral: false,
-        };
-        if let Some(repository) = repository {
-            if is_ephemeral_cwd(repository) {
-                context.project_ephemeral = true;
-            } else {
-                context.project_key = Some(workspace_dir_name(repository));
-            }
-        }
-        context
-    }
-
     pub(crate) fn actor(&self) -> String {
         match &self.bot_id {
             Some(id) => format!("bot:{id}"),
@@ -590,17 +569,6 @@ fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> MemoryExcerpt
     MemoryExcerpt { title, statement }
 }
 
-/// Unified recall brief: memory notes of this identity/project plus
-/// MindSpace knowledge, filtered before any text is rendered.
-impl MindSpaceRuntime {
-    pub(crate) async fn memory_scopes_for_recall(
-        &self,
-        session_scope: Option<&str>,
-    ) -> Vec<MemoryScope> {
-        self.memory_context(session_scope).await.recall_scopes()
-    }
-}
-
 /// Materialize committed capture observations into Vault memory notes.
 ///
 /// `files` are scope-relative paths returned by `CaptureStore::commit` (or
@@ -848,10 +816,10 @@ fn materialize_one_observation(
 }
 
 fn capture_category(observation: &super::observation::ParsedCaptureObservation) -> MemoryCategory {
-    if let Some(category) = observation.category.as_deref() {
-        if let Ok(parsed) = MemoryCategory::parse(category) {
-            return parsed;
-        }
+    if let Some(category) = observation.category.as_deref()
+        && let Ok(parsed) = MemoryCategory::parse(category)
+    {
+        return parsed;
     }
     match observation.observation_kind {
         leveler_mindspace::model::ObservationKind::User
@@ -898,10 +866,8 @@ fn capture_target(
         observation.observation_kind,
         leveler_mindspace::model::ObservationKind::Project
     );
-    if project_fact {
-        if let Some(scope) = context.project_scope() {
-            return (scope, status, trust);
-        }
+    if project_fact && let Some(scope) = context.project_scope() {
+        return (scope, status, trust);
     }
     (MemoryScope::Global, status, trust)
 }

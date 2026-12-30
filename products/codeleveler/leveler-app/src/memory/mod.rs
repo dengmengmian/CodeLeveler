@@ -13,17 +13,12 @@
 //! The one exception is a user's explicit `/remember`: it writes the requested
 //! note so it survives a later re-enable.
 
-mod batch;
 pub(crate) mod capture;
-mod dream;
 mod status;
 pub(crate) mod tools;
 mod transcript;
 mod ui;
 pub mod workspace;
-
-pub(crate) use batch::run as run_batch_dream;
-pub(crate) use dream::run_manual as run_manual_dream;
 
 /// The one explanation every surface gives when automatic workspace memory is
 /// asked for in a temporary working directory.
@@ -67,9 +62,6 @@ pub struct MemoryRuntime {
     config: Arc<ConfigManager>,
     /// Sessions whose capture worker is currently running.
     capture_workers: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
-    /// The automatic Dream worker, shared by the whole process: Dream is a
-    /// scope-wide operation and two sessions must not plan it at once.
-    dream_worker: Arc<tokio::sync::Mutex<Option<tokio_util::sync::CancellationToken>>>,
     /// Content-free activity for the UI, keyed by session scope.
     activity: Arc<Mutex<HashMap<String, MemoryActivity>>>,
     /// Last manifest text handed to each session's prompt, so a turn that
@@ -132,7 +124,6 @@ impl MemoryRuntime {
             storage,
             config,
             capture_workers: Arc::new(Mutex::new(HashMap::new())),
-            dream_worker: Arc::new(tokio::sync::Mutex::new(None)),
             activity: Arc::new(Mutex::new(HashMap::new())),
             index_cache: Arc::new(Mutex::new(HashMap::new())),
             paused_sessions: Arc::new(Mutex::new(HashSet::new())),
@@ -496,20 +487,6 @@ impl MemoryRuntime {
             .remove(session_scope);
     }
 
-    pub(crate) async fn acquire_dream_worker(&self) -> Option<tokio_util::sync::CancellationToken> {
-        let mut slot = self.dream_worker.lock().await;
-        if slot.is_some() {
-            return None;
-        }
-        let token = tokio_util::sync::CancellationToken::new();
-        *slot = Some(token.clone());
-        Some(token)
-    }
-
-    pub(crate) async fn release_dream_worker(&self) {
-        *self.dream_worker.lock().await = None;
-    }
-
     /// Ask every background worker to stop. The slot stays occupied until that
     /// worker releases its own lease and leaves, so a second worker cannot
     /// claim the same job while the first is still winding down.
@@ -522,11 +499,6 @@ impl MemoryRuntime {
             token.cancel();
         }
         drop(workers);
-        if let Ok(slot) = self.dream_worker.try_lock()
-            && let Some(token) = slot.as_ref()
-        {
-            token.cancel();
-        }
     }
 
     /// Cancel workers and wait until they drop the slots they own.
@@ -547,17 +519,12 @@ impl MemoryRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .len();
-            let dream_left = match self.dream_worker.try_lock() {
-                Ok(slot) => slot.is_some(),
-                Err(_) => true,
-            };
-            if captures_left == 0 && !dream_left {
+            if captures_left == 0 {
                 return;
             }
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
                     captures_left,
-                    dream_left,
                     "memory workers did not release their leases before shutdown"
                 );
                 return;

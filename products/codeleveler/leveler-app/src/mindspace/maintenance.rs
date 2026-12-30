@@ -252,14 +252,27 @@ impl MindSpaceRuntime {
         self.resolved_config(&settings)
     }
 
-    /// The first write must use exactly the same defaults as the setup UI.
+    /// The first write must use the same defaults as the setup UI. When the
+    /// process runs with an explicit isolated `LEVELER_HOME`, the default
+    /// Vault stays inside that home instead of writing to the user's real
+    /// Documents folder; the documented product default remains
+    /// `~/Documents/leveler-mindspace` for a normal installation.
     pub(super) fn setup_defaults(&self, settings: &mut super::MindSpaceSettings) {
-        settings
-            .vault_path
-            .get_or_insert_with(leveler_mindspace::config::default_vault_path);
-        settings
-            .state_path
-            .get_or_insert_with(|| self.home_root.join("mindspace"));
+        let isolated = std::env::var_os("LEVELER_HOME").is_some();
+        settings.vault_path.get_or_insert_with(|| {
+            if isolated {
+                self.home_root.join("mindspace").join("vault")
+            } else {
+                leveler_mindspace::config::default_vault_path()
+            }
+        });
+        settings.state_path.get_or_insert_with(|| {
+            if isolated {
+                self.home_root.join("mindspace").join("state")
+            } else {
+                self.home_root.join("mindspace")
+            }
+        });
     }
 
     pub(super) fn setup_paths(&self) -> (String, String) {
@@ -780,11 +793,15 @@ mod setup_tests {
         let damaged = format!("{initial}enabled=true\nspace_id='missing'\n");
         std::fs::write(&config, &damaged).unwrap();
         let bound = runtime(root);
-        assert!(bound.ensure_for_write("chat", false).await.unwrap());
+        // MSM: an explicit space_id that cannot be resolved fails closed instead
+        // of creating a different Space or falling back to another store.
+        assert!(!bound.ensure_for_write("chat", false).await.unwrap());
+        let context = crate::mindspace::memory::MemorySessionContext::default();
         assert!(
-            !bound
-                .remember_note_as_principal("test-principal", Some("chat"), "do not recreate")
-                .ok
+            bound
+                .remember_memory(&context, "global", None, "do not recreate", None, true)
+                .await
+                .is_err()
         );
         assert_eq!(std::fs::read_to_string(&config).unwrap(), damaged);
         assert!(!root.join("db").exists() && !root.join("notes").exists());
@@ -813,10 +830,11 @@ mod setup_tests {
             host.resolve_binding().is_err(),
             "a missing Vault is not a writable Space"
         );
+        let context = crate::mindspace::memory::MemorySessionContext::default();
         assert!(
-            !host
-                .remember_note_as_principal("test-principal", Some("chat"), "do not recreate")
-                .ok
+            host.remember_memory(&context, "global", None, "do not recreate", None, true)
+                .await
+                .is_err()
         );
         assert!(!vault.exists());
         assert_eq!(std::fs::read(&config).unwrap(), original);

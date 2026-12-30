@@ -39,9 +39,7 @@ use leveler_memory::config::MemoryRollout;
 use leveler_memory::consolidation::{
     ConsolidationLease, ConsolidationStore, DreamClaimRequest, DreamEligibilityConfig,
 };
-use leveler_memory::{
-    CaptureScopeLayout, CaptureStore, ClaimRequest, MemoryScope, ObservationFormat,
-};
+use leveler_memory::{CaptureScopeLayout, MemoryScope, ObservationFormat};
 use leveler_mindspace::config::MindSpaceConfig;
 use leveler_mindspace::model::{ObservationStatus, now_utc_rfc3339};
 use leveler_mindspace::{MindSpaceService, StateStore};
@@ -79,8 +77,6 @@ impl std::fmt::Display for MindSpaceSetupError {
     }
 }
 
-const CAPTURE_RECOVERY_SESSION_LIMIT: usize = 16;
-const DECISION_LEASE: Duration = Duration::from_secs(5 * 60);
 const DREAM_LEASE: Duration = Duration::from_secs(6 * 60 * 60);
 const DREAM_MAX_PENDING_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const DAILY_SECS: i64 = 24 * 60 * 60;
@@ -156,46 +152,6 @@ pub(crate) struct ResolvedBinding {
     capture_layout: CaptureScopeLayout,
 }
 
-/// One in-process capture worker slot. `rerun` closes the claim-empty ->
-/// slot-release race: a kick that sees an active worker marks it for another
-/// drain instead of returning and stranding the newly queued turn.
-struct CaptureWorkerSlot {
-    token: CancellationToken,
-    rerun: bool,
-}
-
-fn begin_capture_worker(
-    workers: &mut HashMap<String, CaptureWorkerSlot>,
-    session_scope: &str,
-) -> Option<CancellationToken> {
-    if let Some(slot) = workers.get_mut(session_scope) {
-        slot.rerun = true;
-        return None;
-    }
-    let token = CancellationToken::new();
-    workers.insert(
-        session_scope.to_owned(),
-        CaptureWorkerSlot {
-            token: token.clone(),
-            rerun: false,
-        },
-    );
-    Some(token)
-}
-
-fn finish_or_rerun_capture_worker(
-    workers: &mut HashMap<String, CaptureWorkerSlot>,
-    session_scope: &str,
-) -> Option<CancellationToken> {
-    let slot = workers.get_mut(session_scope)?;
-    if slot.rerun && !slot.token.is_cancelled() {
-        slot.rerun = false;
-        return Some(slot.token.clone());
-    }
-    workers.remove(session_scope);
-    None
-}
-
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub(crate) struct MindSpaceActivity {
     pub kind: String,
@@ -244,7 +200,6 @@ pub(crate) struct MindSpaceRuntime {
     config: Arc<ConfigManager>,
     memory: MemoryRuntime,
     database_path: PathBuf,
-    capture_workers: Arc<Mutex<HashMap<String, CaptureWorkerSlot>>>,
     dream_worker: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_token: Arc<tokio::sync::Mutex<Option<CancellationToken>>>,
     scheduler_started: Arc<AtomicBool>,
@@ -289,7 +244,6 @@ impl MindSpaceRuntime {
             config,
             memory,
             database_path,
-            capture_workers: Arc::new(Mutex::new(HashMap::new())),
             dream_worker: Arc::new(tokio::sync::Mutex::new(None)),
             scheduler_token: Arc::new(tokio::sync::Mutex::new(None)),
             scheduler_started: Arc::new(AtomicBool::new(false)),
@@ -706,24 +660,6 @@ impl MindSpaceRuntime {
             .merge(update);
     }
 
-    fn try_begin_capture_worker(&self, session_scope: &str) -> Option<CancellationToken> {
-        let mut workers = self
-            .capture_workers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        begin_capture_worker(&mut workers, session_scope)
-    }
-
-    /// Release the slot unless a kick arrived after the worker's last claim;
-    /// in that case keep the slot and return the token for another drain pass.
-    fn finish_or_rerun_capture_worker(&self, session_scope: &str) -> Option<CancellationToken> {
-        let mut workers = self
-            .capture_workers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        finish_or_rerun_capture_worker(&mut workers, session_scope)
-    }
-
     async fn acquire_dream_worker(&self) -> Option<CancellationToken> {
         let mut slot = self.dream_worker.lock().await;
         if slot.is_some() {
@@ -755,14 +691,6 @@ impl MindSpaceRuntime {
     }
 
     pub(crate) fn cancel_workers(&self) {
-        let workers = self
-            .capture_workers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for slot in workers.values() {
-            slot.token.cancel();
-        }
-        drop(workers);
         if let Ok(slot) = self.dream_worker.try_lock()
             && let Some(token) = slot.as_ref()
         {
@@ -846,21 +774,15 @@ impl MindSpaceRuntime {
         self.cancel_workers();
         let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT;
         loop {
-            let captures_left = self
-                .capture_workers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len();
             let dream_left = match self.dream_worker.try_lock() {
                 Ok(slot) => slot.is_some(),
                 Err(_) => true,
             };
-            if captures_left == 0 && !dream_left {
+            if !dream_left {
                 return;
             }
             if tokio::time::Instant::now() >= deadline {
                 tracing::warn!(
-                    captures_left,
                     dream_left,
                     "MindSpace workers did not release their slots before shutdown"
                 );
@@ -868,11 +790,6 @@ impl MindSpaceRuntime {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-
-    fn open_capture_store(layout: &CaptureScopeLayout) -> Result<CaptureStore, String> {
-        CaptureStore::open_with_layout(layout.clone(), MemoryScope::Workspace)
-            .map_err(|error| error.to_string())
     }
 
     fn open_consolidation(root: &Path) -> Result<Arc<ConsolidationStore>, String> {
@@ -927,449 +844,6 @@ impl MindSpaceRuntime {
         Ok((imported, existing, errors))
     }
 
-    pub(crate) async fn adopt_capture(
-        &self,
-        job: &leveler_memory::CaptureJob,
-        outcome: &leveler_memory::CaptureOutcomeDraft,
-        db: &Database,
-        session_id: &SessionId,
-        model: &ModelRef,
-        capture_target: &MindSpaceSettings,
-    ) -> Result<bool, String> {
-        if !self.ensure_for_write(session_id.as_str(), true).await? {
-            return Ok(false);
-        }
-        let runtime = self.clone();
-        let job = job.clone();
-        let range = job.range;
-        let outcome = outcome.clone();
-        let mut expected = capture_target.clone();
-        let (binding, imported) = tokio::task::spawn_blocking(move || {
-            let binding = runtime
-                .resolve_binding()?
-                .ok_or("MindSpace was disabled during capture")?;
-            // An in-flight extraction must not follow a manual Space switch.
-            let memory = runtime.memory.config_for(Some(&job.session_id));
-            runtime.setup_defaults(&mut expected);
-            let target = runtime.resolved_config(&expected)?;
-            // The Space is already enabled and bound here (resolve_binding
-            // succeeded), so adoption depends on the capture policy, not on
-            // first-write initialization: an explicitly enabled Space keeps
-            // its `initialize_on_write = false` yet still receives mirrored
-            // observations while automatic capture is on.
-            let capture_policy = memory.rollout == leveler_memory::config::MemoryRollout::Active
-                && memory.can_capture()
-                && expected.auto_capture;
-            if !capture_policy
-                || !runtime.settings().auto_capture
-                || target.vault_path != binding.config.vault_path
-                || target.state_path != binding.config.state_path
-            {
-                return Err("MindSpace target or capture policy changed during extraction".into());
-            }
-            let store = Self::open_capture_store(&binding.capture_layout)?;
-            let session = &job.session_id;
-            store.ensure_session(session).map_err(|e| e.to_string())?;
-            let cursor = store.cursors(session).map_err(|e| e.to_string())?;
-            if cursor.requested.saturating_add(1) < range.start_turn() {
-                let skip = leveler_memory::CaptureRange::try_new(
-                    cursor.requested + 1,
-                    range.start_turn() - 1,
-                )
-                .map_err(|e| e.to_string())?;
-                store
-                    .record_skipped_range(session, skip)
-                    .map_err(|e| e.to_string())?;
-            }
-            store
-                .enqueue_for_prompt(session, range, job.source_prompt_index)
-                .map_err(|e| e.to_string())?;
-            let request = ClaimRequest {
-                owner: leveler_core::new_uuid_string(),
-                now: leveler_core::now().timestamp(),
-                duration: DECISION_LEASE,
-            };
-            let lease = store
-                .claim_for_session(session, &request)
-                .map_err(|e| e.to_string())?
-                .ok_or("MindSpace capture is already claimed")?;
-            if lease.job.job_id != job.job_id {
-                store
-                    .release_cancelled(&lease, "different capture range")
-                    .map_err(|e| e.to_string())?;
-                return Err("Another MindSpace capture is pending for this session".to_owned());
-            }
-            let now = leveler_core::now().timestamp();
-            if let Err(error) = store.commit(&lease, &outcome, now) {
-                store
-                    .fail_retryable(&lease, now, &error.to_string())
-                    .map_err(|e| e.to_string())?;
-                return Err(error.to_string());
-            }
-            let (imported, _, errors) = Self::import_inbox_blocking(&binding)?;
-            if !errors.is_empty() {
-                return Err(errors.join("; "));
-            }
-            Ok((binding, imported))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        self.record_activity(
-            session_id.as_str(),
-            MindSpaceActivity {
-                kind: "capturing".into(),
-                last_captured_range: Some((range.start_turn(), range.through_turn())),
-                last_imported_observations: imported,
-                ..Default::default()
-            },
-        );
-        // Adoption only runs for outcomes with observations; kick automatic
-        // Dream on the same eligibility gate the MindSpace capture worker used,
-        // even if the inbox import found the observation already present.
-        self.kick_automatic_dream(
-            binding,
-            db.clone(),
-            session_id.clone(),
-            model.clone(),
-            false,
-            "capture",
-        )
-        .await;
-        Ok(true)
-    }
-
-    fn kick_capture_worker(
-        &self,
-        binding: ResolvedBinding,
-        db: Database,
-        session_id: SessionId,
-        model: ModelRef,
-        trigger: crate::memory::capture::CaptureTrigger,
-    ) {
-        let key = session_id.as_str().to_owned();
-        let Some(cancel) = self.try_begin_capture_worker(&key) else {
-            return;
-        };
-        let runtime = self.clone();
-        tokio::spawn(async move {
-            let mut cancel = cancel;
-            let mut produced = false;
-            loop {
-                produced |= runtime
-                    .run_capture_worker(&binding, &db, &session_id, &model, &cancel, trigger)
-                    .await;
-                match runtime.finish_or_rerun_capture_worker(&key) {
-                    Some(next) => cancel = next,
-                    None => break,
-                }
-            }
-            if !cancel.is_cancelled() && runtime.settings().auto_dream && produced {
-                runtime
-                    .kick_automatic_dream(binding, db, session_id, model, false, "capture")
-                    .await;
-            }
-        });
-    }
-
-    async fn run_capture_worker(
-        &self,
-        binding: &ResolvedBinding,
-        db: &Database,
-        session_id: &SessionId,
-        model: &ModelRef,
-        cancel: &CancellationToken,
-        trigger: crate::memory::capture::CaptureTrigger,
-    ) -> bool {
-        let scope = session_id.as_str().to_owned();
-        let store = match Self::open_capture_store(&binding.capture_layout) {
-            Ok(store) => store,
-            Err(error) => {
-                self.record_activity(
-                    &scope,
-                    MindSpaceActivity {
-                        kind: "failed".into(),
-                        last_error: Some(error),
-                        ..Default::default()
-                    },
-                );
-                return false;
-            }
-        };
-        let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
-        let mut produced = false;
-        let mut batch_wait_since: Option<tokio::time::Instant> = None;
-        loop {
-            if cancel.is_cancelled() {
-                break;
-            }
-            if trigger != crate::memory::capture::CaptureTrigger::Flush {
-                match crate::memory::capture::wait_for_capture_boundary(
-                    &self.memory,
-                    &store,
-                    &scope,
-                    cancel,
-                    trigger,
-                    &mut batch_wait_since,
-                )
-                .await
-                {
-                    crate::memory::capture::BoundaryWait::Cancelled => break,
-                    crate::memory::capture::BoundaryWait::Ready => {}
-                }
-                if matches!(
-                    trigger,
-                    crate::memory::capture::CaptureTrigger::Automatic
-                        | crate::memory::capture::CaptureTrigger::Recovery
-                ) {
-                    let merge_store = store.clone();
-                    let merge_scope = scope.clone();
-                    match tokio::task::spawn_blocking(move || {
-                        merge_store.merge_adjacent_pending_jobs(&merge_scope)
-                    })
-                    .await
-                    {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(error)) => {
-                            tracing::warn!(%error, "MindSpace capture queue coalesce failed")
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                "MindSpace capture queue coalesce task failed"
-                            )
-                        }
-                    }
-                }
-            }
-            let claim_store = store.clone();
-            let session_key = scope.clone();
-            let owner_clone = owner.clone();
-            let claimed = tokio::task::spawn_blocking(move || {
-                claim_store.claim_for_session(
-                    &session_key,
-                    &ClaimRequest {
-                        owner: owner_clone,
-                        now: leveler_core::now().timestamp(),
-                        duration: DECISION_LEASE,
-                    },
-                )
-            })
-            .await;
-            let lease = match claimed {
-                Ok(Ok(Some(lease))) => lease,
-                Ok(Ok(None)) => break,
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "MindSpace capture claim failed");
-                    break;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "MindSpace capture claim task failed");
-                    break;
-                }
-            };
-            self.record_activity(
-                &scope,
-                MindSpaceActivity {
-                    kind: "capturing".into(),
-                    active: true,
-                    ..Default::default()
-                },
-            );
-            batch_wait_since = None;
-            let range = lease.job.range;
-            let outcome = crate::memory::capture::extract_range(
-                &self.memory,
-                &self.config,
-                db,
-                session_id,
-                model,
-                &lease.job,
-                cancel,
-            )
-            .await;
-            match outcome {
-                Ok(outcome) => {
-                    let outcome = crate::memory::capture::sanitize_capture_outcome(
-                        session_id.as_str(),
-                        outcome,
-                    );
-                    let is_observations = matches!(
-                        outcome,
-                        leveler_memory::CaptureOutcomeDraft::Observations(_)
-                    );
-                    let commit_store = store.clone();
-                    let commit_lease = lease.clone();
-                    let now = leveler_core::now().timestamp();
-                    let committed = tokio::task::spawn_blocking(move || {
-                        commit_store.commit(&commit_lease, &outcome, now)
-                    })
-                    .await;
-                    match committed {
-                        Ok(Ok(result)) => {
-                            produced |= is_observations;
-                            let relative_files: Vec<String> = result
-                                .files
-                                .iter()
-                                .map(|path| path.to_string_lossy().replace('\\', "/"))
-                                .collect();
-                            let binding_clone = binding.clone();
-                            let files_for_import = result.files.clone();
-                            let imported = tokio::task::spawn_blocking(move || {
-                                let service = MindSpaceService::open_existing(
-                                    &binding_clone.config,
-                                    Some(&binding_clone.space_id),
-                                )
-                                .map_err(|error| error.to_string())?;
-                                let mut imported = 0usize;
-                                let mut errors = Vec::new();
-                                for path in files_for_import {
-                                    let absolute = binding_clone.capture_root.join(&path);
-                                    let relative = path.to_string_lossy().replace('\\', "/");
-                                    match observation::import_capture_observation(
-                                        &service, &absolute, &relative,
-                                    ) {
-                                        Ok(ImportOutcome::Imported { .. }) => imported += 1,
-                                        Ok(ImportOutcome::Existing { .. })
-                                        | Ok(ImportOutcome::SkippedSuppressed)
-                                        | Ok(ImportOutcome::SkippedSecret) => {}
-                                        Err(error) => {
-                                            errors.push(format!("{relative}: {error}"));
-                                        }
-                                    }
-                                }
-                                Ok::<_, String>((imported, errors))
-                            })
-                            .await;
-                            let (imported_count, import_errors) = match imported {
-                                Ok(Ok(value)) => value,
-                                Ok(Err(error)) => (0, vec![error]),
-                                Err(error) => (0, vec![format!("import task failed: {error}")]),
-                            };
-                            for error in &import_errors {
-                                tracing::warn!(%error, "MindSpace capture observation import failed");
-                            }
-                            self.record_activity(
-                                &scope,
-                                MindSpaceActivity {
-                                    kind: "capturing".into(),
-                                    active: false,
-                                    last_captured_range: Some((
-                                        range.start_turn(),
-                                        range.through_turn(),
-                                    )),
-                                    last_imported_observations: imported_count,
-                                    last_error: import_errors.first().cloned(),
-                                    ..Default::default()
-                                },
-                            );
-                            tracing::info!(
-                                from_turn = range.start_turn(),
-                                through_turn = range.through_turn(),
-                                files = %relative_files.join(","),
-                                imported = imported_count,
-                                "MindSpace capture committed"
-                            );
-                        }
-                        Ok(Err(error)) => {
-                            let detail = error.to_string();
-                            crate::memory::capture::fail_lease(&store, &lease, &detail, false)
-                                .await;
-                            self.record_activity(
-                                &scope,
-                                MindSpaceActivity {
-                                    kind: "failed".into(),
-                                    active: false,
-                                    last_error: Some(detail),
-                                    ..Default::default()
-                                },
-                            );
-                            break;
-                        }
-                        Err(error) => {
-                            let detail = format!("MindSpace capture commit task failed: {error}");
-                            crate::memory::capture::fail_lease(&store, &lease, &detail, false)
-                                .await;
-                            self.record_activity(
-                                &scope,
-                                MindSpaceActivity {
-                                    kind: "failed".into(),
-                                    active: false,
-                                    last_error: Some(detail),
-                                    ..Default::default()
-                                },
-                            );
-                            break;
-                        }
-                    }
-                }
-                Err(crate::memory::capture::ExtractionError::Cancelled) => {
-                    crate::memory::capture::release_cancelled(&store, &lease).await;
-                    break;
-                }
-                Err(crate::memory::capture::ExtractionError::Failure(failure)) => {
-                    crate::memory::capture::fail_lease(
-                        &store,
-                        &lease,
-                        &failure.detail,
-                        failure.terminal,
-                    )
-                    .await;
-                    self.record_activity(
-                        &scope,
-                        MindSpaceActivity {
-                            kind: "failed".into(),
-                            active: false,
-                            last_error: Some(failure.detail),
-                            ..Default::default()
-                        },
-                    );
-                    if failure.terminal
-                        || lease.job.attempt >= crate::memory::capture::MAX_CAPTURE_ATTEMPTS
-                    {
-                        break;
-                    }
-                    break;
-                }
-            }
-        }
-        self.record_activity(
-            &scope,
-            MindSpaceActivity {
-                kind: "capturing".into(),
-                active: false,
-                ..Default::default()
-            },
-        );
-        // Complete any commit/import window left by a crash or failed import.
-        let binding_clone = binding.clone();
-        match tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_clone)).await
-        {
-            Ok(Ok((imported, _, errors))) => {
-                if imported > 0 {
-                    produced = true;
-                    self.record_activity(
-                        &scope,
-                        MindSpaceActivity {
-                            last_imported_observations: imported,
-                            ..Default::default()
-                        },
-                    );
-                }
-                for error in errors {
-                    tracing::warn!(%error, "MindSpace inbox import recovery failed");
-                }
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "MindSpace inbox import recovery failed");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "MindSpace inbox import recovery task failed");
-            }
-        }
-        produced
-    }
-
-    /// Evaluate eligibility and start one automatic Dream worker.
     pub(crate) async fn kick_automatic_dream(
         &self,
         binding: ResolvedBinding,
@@ -1910,34 +1384,10 @@ impl MindSpaceRuntime {
                 return;
             }
         };
-        if self.settings().auto_capture {
-            let binding_scan = binding.clone();
-            let now = leveler_core::now().timestamp();
-            let sessions = tokio::task::spawn_blocking(move || {
-                let store = Self::open_capture_store(&binding_scan.capture_layout)?;
-                store
-                    .sessions_with_claimable_jobs(now, CAPTURE_RECOVERY_SESSION_LIMIT)
-                    .map_err(|error| error.to_string())
-            })
-            .await;
-            match sessions {
-                Ok(Ok(sessions)) => {
-                    for session in sessions {
-                        self.kick_capture_worker(
-                            binding.clone(),
-                            db.clone(),
-                            SessionId::new(session),
-                            model.clone(),
-                            crate::memory::capture::CaptureTrigger::Recovery,
-                        );
-                    }
-                }
-                Ok(Err(error)) => tracing::warn!(%error, "MindSpace capture recovery scan failed"),
-                Err(error) => {
-                    tracing::warn!(%error, "MindSpace capture recovery scan task failed")
-                }
-            }
-        }
+        // MindSpace's own capture extraction is retired: the Memory capture
+        // authority extracts once and materializes straight into Vault memory
+        // notes (`recover_capture_materialization`). Legacy MindSpace capture
+        // jobs are not re-extracted here, so a range cannot be extracted twice.
         // Resume any durable external plan or due automatic Dream.
         let binding_dream = binding.clone();
         let pending_hint = tokio::task::spawn_blocking(move || {
@@ -2279,44 +1729,6 @@ impl MindSpaceRuntime {
         .ok()?
         .ok()?
     }
-
-    /// Remember a note on behalf of a Bot principal through the ordinary
-    /// user-note authority: authorization inherits the Space owner's access
-    /// (what an ordinary Agent has in this workspace) while the revision
-    /// provenance keeps `bot:<id>`.
-    pub(crate) fn remember_note_as_principal(
-        &self,
-        principal_id: &str,
-        session_id: Option<&str>,
-        content: &str,
-    ) -> leveler_client_protocol::UiMindSpaceActionResult {
-        let body = content.trim();
-        if body.is_empty() {
-            return projection::action_failed("remember_note", "note is empty");
-        }
-        let opened = match self.open_service_for_space(None) {
-            Ok(opened) => opened,
-            Err(error) => return projection::action_failed("remember_note", error),
-        };
-        let now = now_utc_rfc3339();
-        let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
-        let (title, filename) = r3::remember_title_and_filename(body, language, &now);
-        match leveler_mindspace::user::create_user_note_as(
-            &opened.service,
-            leveler_mindspace::user::UserNoteDraft {
-                directory: None,
-                filename: Some(filename),
-                title,
-                content: body.to_owned(),
-            },
-            principal_id,
-            session_id,
-            &now,
-        ) {
-            Ok(outcome) => r3::user_outcome_action("remember_note", outcome),
-            Err(error) => projection::action_failed_error("remember_note", &error),
-        }
-    }
 }
 
 impl crate::Application {
@@ -2391,42 +1803,5 @@ impl crate::Application {
                 .clone(),
         )
         .unwrap_or_else(|_| serde_json::json!({}))
-    }
-}
-
-#[cfg(test)]
-mod capture_worker_slot_tests {
-    use super::*;
-
-    #[test]
-    fn a_kick_during_worker_exit_requests_another_drain_instead_of_stranding_work() {
-        let mut workers = HashMap::new();
-        let first = begin_capture_worker(&mut workers, "session-1").expect("first worker");
-        // A turn queues while the worker is still draining: kick must mark it
-        // for another pass rather than returning and dropping the wake-up.
-        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
-        let rerun = finish_or_rerun_capture_worker(&mut workers, "session-1")
-            .expect("rerun keeps the slot and token");
-        assert!(!rerun.is_cancelled());
-        first.cancel();
-        assert!(
-            rerun.is_cancelled(),
-            "rerun must reuse the same worker token"
-        );
-        // The rerun pass owns the slot but no second kick is pending yet.
-        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
-        assert!(workers.is_empty());
-        // Once the slot is gone, a new kick starts a fresh worker.
-        assert!(begin_capture_worker(&mut workers, "session-1").is_some());
-    }
-
-    #[test]
-    fn a_cancelled_worker_never_reruns_even_if_a_kick_landed() {
-        let mut workers = HashMap::new();
-        let token = begin_capture_worker(&mut workers, "session-1").expect("first worker");
-        assert!(begin_capture_worker(&mut workers, "session-1").is_none());
-        token.cancel();
-        assert!(finish_or_rerun_capture_worker(&mut workers, "session-1").is_none());
-        assert!(workers.is_empty());
     }
 }

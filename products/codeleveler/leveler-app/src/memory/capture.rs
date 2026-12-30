@@ -554,40 +554,6 @@ impl MemoryRuntime {
         }
         let _ = config;
     }
-
-    /// Delete observations and job metadata past their retention windows.
-    /// Failures are logged, never surfaced as a turn failure.
-    async fn run_maintenance(&self, config: leveler_memory::config::MemoryConfig) {
-        let storage = self.storage.clone();
-        let retention = leveler_memory::RetentionPolicy {
-            archived_observation_days: config.archived_retention_days,
-            terminal_job_days: config.job_retention_days,
-        };
-        let result = tokio::task::spawn_blocking(move || {
-            let store = leveler_memory::MaintenanceStore::open(
-                storage.workspace_dir(),
-                MemoryScope::Workspace,
-                storage.global_dir(),
-                storage.workspace_dir(),
-            )
-            .map_err(|error| error.to_string())?;
-            store.gc_now(retention).map_err(|error| error.to_string())
-        })
-        .await;
-        match result {
-            Ok(Ok(removed)) => {
-                if removed.archived_observations_removed > 0 || removed.terminal_jobs_removed > 0 {
-                    tracing::info!(
-                        archived_observations = removed.archived_observations_removed,
-                        terminal_jobs = removed.terminal_jobs_removed,
-                        "memory retention gc completed"
-                    );
-                }
-            }
-            Ok(Err(error)) => tracing::warn!(%error, "memory retention gc failed"),
-            Err(error) => tracing::warn!(%error, "memory retention gc task failed"),
-        }
-    }
 }
 
 /// What `/flush` did.

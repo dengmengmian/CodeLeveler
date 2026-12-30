@@ -156,8 +156,6 @@ fn last_key(space_id: &str) -> String {
 }
 
 struct DreamInput {
-    binding_config: leveler_mindspace::MindSpaceConfig,
-    space_id: String,
     notes: Vec<DreamInputNote>,
     paths_in_scope: BTreeSet<String>,
     cursor_after: String,
@@ -256,8 +254,6 @@ fn collect_input(
         return Ok(None);
     }
     Ok(Some(DreamInput {
-        binding_config: binding.config.clone(),
-        space_id,
         notes,
         paths_in_scope,
         cursor_after,
@@ -373,7 +369,7 @@ fn apply_plan(
         reason: String::new(),
         ..Default::default()
     };
-    let mut verified = |reference: &str| -> Result<
+    let verified = |reference: &str| -> Result<
         (leveler_mindspace::model::Node, MemoryScope, MemoryCategory),
         String,
     > {
