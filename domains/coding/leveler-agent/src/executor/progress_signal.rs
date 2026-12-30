@@ -490,7 +490,7 @@ impl ProgressSignal {
         // A repeated identical failure output does not tell the model anything
         // new even after the workspace moved; an actual state change by this
         // call is still operation progress.
-        let new_fact = !unchanged_repeat && !(failure_persisted && !raw_changed) && !redundant_read;
+        let new_fact = !unchanged_repeat && (!failure_persisted || raw_changed) && !redundant_read;
 
         // Per-step summary for containment.
         self.step_seen = true;
@@ -2449,7 +2449,7 @@ mod tests {
                 }
                 let notice = s.persisted_failure_containment(step).expect("notice");
                 assert_eq!(notice.total, step - 1);
-                let expected_after = if step - 1 <= 8 { 0 } else { step - 1 - 8 };
+                let expected_after = (step.saturating_sub(1)).saturating_sub(8);
                 assert_eq!(notice.after_guidance, expected_after, "step {step}");
             }
         }

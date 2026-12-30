@@ -2874,23 +2874,22 @@ async fn run_check_with(repo: &Path, offline: bool, options: CheckOptions) -> Ca
         {
             let route = leveler_model::ModelRef::new(provider.id.clone(), model_file.id.clone());
             let mut outcome = runtime_probe(provider_config, &key, model_file, &route).await;
-            if let Some(db_path) = options.ledger_db.as_deref() {
-                if let Err(error) = record_qualification_probe_usage(
+            if let Some(db_path) = options.ledger_db.as_deref()
+                && let Err(error) = record_qualification_probe_usage(
                     db_path,
                     &route,
                     &model_file.profile,
                     &outcome.attempts,
                 )
                 .await
-                {
-                    outcome.steps.insert(
-                        "usage_ledger".into(),
-                        json!({
-                            "ok": false,
-                            "error": sanitize_probe_text(&error),
-                        }),
-                    );
-                }
+            {
+                outcome.steps.insert(
+                    "usage_ledger".into(),
+                    json!({
+                        "ok": false,
+                        "error": sanitize_probe_text(&error),
+                    }),
+                );
             }
             let evidence = write_probe_evidence(
                 repo,
