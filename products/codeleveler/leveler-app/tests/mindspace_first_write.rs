@@ -177,7 +177,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     async fn turn(&self, turn: u32, text: &str, outcome: serde_json::Value) {
         self.start_turn(text, outcome, 0).await;
         let scope = self.session.as_str();
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let old = self.app.memory().activity(scope);
                 let active = self.app.mindspace_activity_json(scope);
@@ -273,7 +273,8 @@ async fn switching_space_during_first_extraction_does_not_redirect_observations(
     let fixture = Fixture::new().await;
     let fact = "Keep this fact in the original space.";
     fixture.start_turn(fact, observation(fact), 1500).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    // The automatic capture waits for the quiet boundary before extracting.
+    tokio::time::timeout(Duration::from_secs(25), async {
         while fixture.server.request_bodies().await.len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

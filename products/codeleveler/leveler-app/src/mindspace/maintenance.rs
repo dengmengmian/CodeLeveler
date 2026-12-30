@@ -1366,6 +1366,17 @@ mod setup_tests {
             .unwrap();
         let config_before = std::fs::read(root.join("config.toml")).unwrap();
         let state_bytes = std::fs::read(state.join("state.sqlite")).unwrap();
+        // Configuring starts the watcher, whose startup full reconcile takes the
+        // scope lease; wait until that observable reconcile completes so the
+        // duplicate-configure check below runs on an idle Space.
+        let watcher_status = host.watcher_status_arc();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while watcher_status.lock().unwrap().reconciles == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("initial watcher reconcile did not finish");
         let error = host
             .configure_space_detailed(
                 true,
