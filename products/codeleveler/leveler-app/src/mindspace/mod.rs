@@ -1572,25 +1572,34 @@ impl MindSpaceRuntime {
             })
             .await
             .map_err(|error| format!("MindSpace scheduler inbox task failed: {error}"))??;
-            if let Some(session_id) = hint {
-                let db = Database::connect(&self.database_path)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let model = self.default_model_for_scheduler(&db).await?;
-                let memory_report = self
-                    .run_memory_dream(
-                        &db,
-                        &SessionId::new(session_id.clone()),
-                        &model,
-                        false,
-                        true,
-                    )
-                    .await;
-                if memory_report.ran {
-                    actions.push("memory-dream");
+            let db = Database::connect(&self.database_path)
+                .await
+                .map_err(|error| error.to_string())?;
+            // A settled capture consumes its inbox observation, so the hint is
+            // usually gone by the next idle tick. Fall back to the newest
+            // session (or the workspace context) so incremental Dream still
+            // sees notes materialized since the last cursor position.
+            let hint = match hint {
+                Some(session_id) => session_id,
+                None => {
+                    let sessions = leveler_storage::SessionRepository::new(&db)
+                        .list()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    sessions
+                        .first()
+                        .map(|session| session.id.clone())
+                        .unwrap_or_else(|| memory_dream::MEMORY_DREAM_CLI_SESSION.to_owned())
                 }
-                let _ = (binding, db, session_id, model);
+            };
+            let model = self.default_model_for_scheduler(&db).await?;
+            let memory_report = self
+                .run_memory_dream(&db, &SessionId::new(hint), &model, false, true)
+                .await;
+            if memory_report.ran {
+                actions.push("memory-dream");
             }
+            let _ = (binding, db, model);
         }
         Ok(actions)
     }
