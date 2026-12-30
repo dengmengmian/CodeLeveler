@@ -9760,6 +9760,79 @@ impl InProcessRuntimeClient {
 }
 
 impl InProcessRuntimeClient {
+    // A status read must never hydrate a session, register a subscriber or
+    // resume an answered clarification as opening a snapshot can do.
+    async fn read_local_task_statuses(
+        &self,
+        ids: &[SessionId],
+    ) -> Result<
+        Vec<(SessionId, leveler_client_protocol::UiTaskStatus)>,
+        (leveler_client_protocol::UiGlobalTaskSourceErrorKind, String),
+    > {
+        use leveler_client_protocol::UiGlobalTaskSourceErrorKind;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = Database::connect_read_only(&self.app.layout.database_path())
+            .await
+            .map_err(|error| (UiGlobalTaskSourceErrorKind::Storage, error.to_string()))?;
+        let probe = crate::runtime_boot::StateDirBootLiveness::new(&self.app.layout.state_dir);
+        // Use one summary snapshot for the batch instead of probing the
+        // schema and re-reading directory facts once per row.
+        let facts = if let [id] = ids {
+            db.session_facts_for(id)
+                .await
+                .map(|row| row.into_iter().collect())
+        } else {
+            db.session_facts(true).await
+        }
+        .map_err(|error| (UiGlobalTaskSourceErrorKind::Storage, error.to_string()))?;
+        let mut by_id: HashMap<_, _> = facts
+            .into_iter()
+            .map(|row| (row.session.id.clone(), row))
+            .collect();
+        let mut statuses = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(facts) = by_id.remove(id.as_str()) else {
+                continue;
+            };
+            let live = self.active.is_running(id);
+            let live_waiter = self
+                .pending
+                .lock()
+                .unwrap()
+                .values()
+                .any(|waiter| waiter.binding.session_id == *id)
+                || self
+                    .pending_clarify
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|waiter| waiter.binding.session_id == *id)
+                || self
+                    .pending_trust
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .values()
+                    .any(|waiter| waiter.session_id == *id);
+            // As in a snapshot, a live turn can only accept input through
+            // its registered waiter. Recover durable questions after it exits.
+            let waiting = live_waiter
+                || (!live
+                    && leveler_engine::EventLog::new(&db, id.clone())
+                        .pending_clarifications()
+                        .await
+                        .map_err(|error| (UiGlobalTaskSourceErrorKind::Storage, error.to_string()))?
+                        .into_iter()
+                        .any(|request| request.is_actionable()));
+            let status = crate::session_projection::project_task(&facts, &probe, live, waiting)
+                .map_err(|error| (UiGlobalTaskSourceErrorKind::Projection, error.to_string()))?
+                .0;
+            statuses.push((id.clone(), status));
+        }
+        Ok(statuses)
+    }
+
     async fn handle_submit_child_message(
         &self,
         session_id: SessionId,
@@ -10538,73 +10611,28 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 {
                     use leveler_client_protocol::UiGlobalTaskSourceErrorKind;
                     let enrichment = async {
-                        let db = leveler_storage::Database::connect_read_only(
-                            &self.app.layout.database_path(),
-                        )
-                        .await
-                        .map_err(|error| {
-                            (UiGlobalTaskSourceErrorKind::Storage, error.to_string())
-                        })?;
-                        let probe = crate::runtime_boot::StateDirBootLiveness::new(
-                            &self.app.layout.state_dir,
-                        );
-                        let stores = leveler_storage::EngineStores::from_database(&db);
+                        let ids: Vec<_> = index
+                            .tasks
+                            .iter()
+                            .filter(|task| task.source_id == local_source)
+                            .map(|task| task.id.clone())
+                            .collect();
+                        let mut statuses: HashMap<_, _> = self
+                            .read_local_task_statuses(&ids)
+                            .await?
+                            .into_iter()
+                            .collect();
                         for task in index
                             .tasks
                             .iter_mut()
                             .filter(|task| task.source_id == local_source)
                         {
-                            let facts = db
-                                .session_facts_for(&task.id)
-                                .await
-                                .map_err(|error| {
-                                    (UiGlobalTaskSourceErrorKind::Storage, error.to_string())
-                                })?
-                                .ok_or_else(|| {
-                                    (
-                                        UiGlobalTaskSourceErrorKind::Storage,
-                                        format!("session {} disappeared during discovery", task.id),
-                                    )
-                                })?;
-                            let live = self.active.is_running(&task.id);
-                            let live_waiter = self
-                                .pending
-                                .lock()
-                                .unwrap()
-                                .values()
-                                .any(|waiter| waiter.binding.session_id == task.id)
-                                || self
-                                    .pending_clarify
-                                    .lock()
-                                    .unwrap()
-                                    .values()
-                                    .any(|waiter| waiter.binding.session_id == task.id);
-                            // A question outlives the process that asked it.
-                            // The list must agree with the session snapshot
-                            // this client would open: a durable, answerable
-                            // clarification is still WaitingUser.
-                            let waiting = if live_waiter {
-                                true
-                            } else {
-                                leveler_engine::EventLog::new(
-                                    stores.events.as_ref(),
-                                    task.id.clone(),
+                            task.status = statuses.remove(&task.id).ok_or_else(|| {
+                                (
+                                    UiGlobalTaskSourceErrorKind::Storage,
+                                    format!("session {} disappeared during discovery", task.id),
                                 )
-                                .pending_clarifications()
-                                .await
-                                .map_err(|error| {
-                                    (UiGlobalTaskSourceErrorKind::Storage, error.to_string())
-                                })?
-                                .into_iter()
-                                .any(|request| request.is_actionable())
-                            };
-                            task.status = crate::session_projection::project_task(
-                                &facts, &probe, live, waiting,
-                            )
-                            .map_err(|error| {
-                                (UiGlobalTaskSourceErrorKind::Projection, error.to_string())
-                            })?
-                            .0;
+                            })?;
                         }
                         Ok::<(), (UiGlobalTaskSourceErrorKind, String)>(())
                     }
@@ -11754,110 +11782,26 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
-                // A Bot session keeps its identity-scoped knowledge note path:
-                // an explicit Bot remember carries the Bot's persistent
-                // principal and audit trail into the shared MindSpace. An
-                // ordinary Agent stores a Memory fact: Memory is authoritative
-                // whether or not MindSpace knowledge governance is enabled, and
-                // never writes Vault documents directly.
-                let bot_principal = self
+                // MSM: explicit remember writes the unified MindSpace memory
+                // note for this identity (ordinary Agent: global; Bot: its
+                // private Bot scope). It needs no knowledge approval and never
+                // writes Vault documents outside `06-Memory/`.
+                let result = match self
                     .app
-                    .session_bot_record(&session_id)
+                    .memory()
+                    .remember_in_scope_for_session(
+                        Some(session_id.as_str()),
+                        "default",
+                        None,
+                        &content,
+                        None,
+                    )
                     .await
-                    .ok()
-                    .flatten()
-                    .map(|record| {
-                        (
-                            record.id.clone(),
-                            crate::bot::policy::BotRuntimeContext::principal_id(&record),
-                        )
-                    });
-                if let Some((bot_id, principal)) = bot_principal {
-                    let target = if content.trim().is_empty() {
-                        Ok(self.app.mindspace().enabled())
-                    } else {
-                        self.app
-                            .mindspace()
-                            .ensure_for_write(session_id.as_str(), false)
-                            .await
-                    };
-                    if !matches!(target, Ok(false)) {
-                        let mindspace_result = match target {
-                            Err(error) => mindspace_failed_action("remember_note", &error),
-                            Ok(_) => {
-                                let app = self.app.clone();
-                                let task_session = session_id.clone();
-                                let principal_for_write = principal.clone();
-                                let result = tokio::task::spawn_blocking(move || {
-                                    app.mindspace().remember_note_as_principal(
-                                        &principal_for_write,
-                                        Some(task_session.as_str()),
-                                        &content,
-                                    )
-                                })
-                                .await
-                                .unwrap_or_else(|error| {
-                                    mindspace_failed_action(
-                                        "remember_note",
-                                        &format!("MindSpace remember task failed: {error}"),
-                                    )
-                                });
-                                if result.ok
-                                    && let Ok(store) = self.app.bot_store()
-                                {
-                                    let _ = store.audit(
-                                        &bot_id,
-                                        &principal,
-                                        "knowledge_remember",
-                                        serde_json::json!({
-                                            "ok": result.ok,
-                                            "status": result.status,
-                                            "path": result.path,
-                                            "node_id": result.node_id,
-                                        }),
-                                    );
-                                }
-                                result
-                            }
-                        };
-                        let memory_result = UiMemoryActionResult {
-                            action: "remember".to_owned(),
-                            ok: mindspace_result.ok,
-                            message: if mindspace_result.ok {
-                                format!(
-                                    "Saved to MindSpace: {}",
-                                    mindspace_result.path.as_deref().unwrap_or("")
-                                )
-                            } else {
-                                mindspace_result.message.clone()
-                            },
-                        };
-                        let _ = self.events_for(&session_id).send(
-                            RuntimeEvent::MindSpaceActionFinished {
-                                query_id: query_id.clone(),
-                                action: mindspace_result.action.clone(),
-                                result: Box::new(mindspace_result),
-                            },
-                        );
-                        let _ =
-                            self.events_for(&session_id)
-                                .send(RuntimeEvent::MemoryActionFinished {
-                                    query_id,
-                                    result: memory_result,
-                                });
-                        return Ok(());
-                    }
-                }
-                let result = match self.app.memory().remember(&content).await {
+                {
                     Ok(Some(path)) => UiMemoryActionResult {
                         action: "remember".to_owned(),
                         ok: true,
-                        message: format!(
-                            "Saved to global memory: {}",
-                            path.file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                                .unwrap_or_default()
-                        ),
+                        message: format!("Saved to memory: {}", path.display()),
                     },
                     Ok(None) => UiMemoryActionResult {
                         action: "remember".to_owned(),
@@ -16045,6 +15989,17 @@ impl InProcessRuntimeClient {
 
 #[async_trait]
 impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
+    async fn task_statuses(
+        &self,
+        session_ids: &[SessionId],
+    ) -> Result<Vec<(SessionId, leveler_client_protocol::UiTaskStatus)>, ClientError> {
+        self.read_local_task_statuses(session_ids)
+            .await
+            .map_err(|(kind, _)| {
+                ClientError::Runtime(format!("task status lookup failed: {kind:?}"))
+            })
+    }
+
     fn supports_terminal(&self) -> bool {
         cfg!(unix) && self.app.layout.primary_workspace().is_some()
     }
@@ -19246,6 +19201,67 @@ mod session_stream_tests {
             .unwrap();
         assert!(token.is_cancelled());
         assert!(runtime.send(cancel(session, "recording-1")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn live_clarification_waits_for_registration_before_showing_as_actionable() {
+        use leveler_client_protocol::UiTaskStatus;
+        use leveler_local_transport::LocalRuntimeService;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = runtime(tmp.path());
+        let db = runtime.app.open_database().await.unwrap();
+        let row = leveler_storage::SessionRecord::new(
+            tmp.path().display().to_string(),
+            "clarify",
+            "unused/m",
+            leveler_core::now(),
+        );
+        SessionRepository::new(&db).create(&row).await.unwrap();
+        let session = SessionId::new(row.id);
+        let lease = runtime.active.admit(&session).unwrap();
+        let turn = leveler_storage::TurnRepository::new(&db)
+            .start(&session, "chat", None, leveler_core::now())
+            .await
+            .unwrap();
+        let (kind, payload) = leveler_engine::EngineEvent::ClarificationRequested {
+            id: leveler_core::ClarificationId::new("choice"),
+            question: "Which ledger?".into(),
+            options: vec!["A".into(), "B".into()],
+            call_id: "call-1".into(),
+            tool: "request_user_input".into(),
+            questions: vec![],
+        }
+        .to_row()
+        .unwrap();
+        leveler_storage::EventRepository::new(&db)
+            .append(
+                &session,
+                Some(&leveler_core::TurnId::new(turn.id)),
+                &kind,
+                &payload,
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+
+        // The request has committed, but the live waiter is not registered yet.
+        let ids = std::slice::from_ref(&session);
+        let active = runtime.snapshot(&session).await.unwrap();
+        assert!(active.pending_interactions.is_empty());
+        assert_eq!(active.task_status, Some(UiTaskStatus::Running));
+        let active_rows = runtime.task_statuses(ids).await.unwrap();
+        runtime.active.finish(&lease);
+
+        // Without a live turn, the same durable request is recoverable.
+        let restored = runtime.snapshot(&session).await.unwrap();
+        assert_eq!(restored.pending_interactions.len(), 1);
+        assert_eq!(restored.task_status, Some(UiTaskStatus::WaitingUser));
+        assert_eq!(
+            runtime.task_statuses(ids).await.unwrap(),
+            vec![(session.clone(), restored.task_status.unwrap())]
+        );
+        assert_eq!(active_rows, vec![(session, active.task_status.unwrap())]);
     }
 
     #[tokio::test]

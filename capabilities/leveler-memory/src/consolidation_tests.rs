@@ -72,6 +72,8 @@ impl Fixture {
                 &lease,
                 &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                     observation_type: ObservationType::Project,
+                    category: crate::capture_store::ObservationCategory::Decisions,
+                    basis: crate::capture_store::ObservationBasis::Stated,
                     topic_hint: Some("dream".to_owned()),
                     statement: statement.to_owned(),
                     keywords: vec!["durable".to_owned()],
@@ -1778,6 +1780,8 @@ fn external_proposal_plan_reuses_claim_lease_and_archives_observations() {
             &capture_lease,
             &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                 observation_type: ObservationType::Project,
+                category: crate::capture_store::ObservationCategory::Decisions,
+                basis: crate::capture_store::ObservationBasis::Stated,
                 topic_hint: Some("结算".to_owned()),
                 statement: "项目按订单结算规则生成账单。".to_owned(),
                 keywords: vec!["结算".to_owned()],

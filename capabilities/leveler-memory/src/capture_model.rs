@@ -13,7 +13,8 @@ use serde::Deserialize;
 
 use crate::capture_store::{
     CaptureOutcomeDraft, MAX_ALIASES, MAX_BODY_BYTES, MAX_KEYWORDS, MAX_OBSERVATIONS,
-    MAX_STATEMENT_BYTES, MAX_TERM_BYTES, MAX_TOPIC_BYTES, ObservationDraft, ObservationType,
+    MAX_STATEMENT_BYTES, MAX_TERM_BYTES, MAX_TOPIC_BYTES, ObservationBasis, ObservationCategory,
+    ObservationDraft, ObservationType,
 };
 
 /// Version recorded on every observation this contract produces.
@@ -22,7 +23,7 @@ use crate::capture_store::{
 /// forbids recording inference-only mechanisms, environment/clock assumptions
 /// and unscoped sandbox facts. Bump so a later audit can tell which contract
 /// produced an observation.
-pub const CAPTURE_PROMPT_VERSION: &str = "memory-v2-capture-2";
+pub const CAPTURE_PROMPT_VERSION: &str = "memory-v3-capture-1";
 
 /// Name of the forced tool call the model must answer with.
 pub const CAPTURE_TOOL_NAME: &str = "record_memory_observations";
@@ -72,6 +73,10 @@ enum ModelOutcomeKind {
 struct ModelObservation {
     #[serde(rename = "type")]
     observation_type: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    basis: Option<String>,
     topic_hint: Option<String>,
     statement: String,
     #[serde(default)]
@@ -120,9 +125,24 @@ pub fn parse_model_outcome(
                         "malformed extraction output: statement exceeds byte limit".to_owned()
                     );
                 }
+                let observation_type = ObservationType::parse(&observation.observation_type)
+                    .map_err(|error| error.to_string())?;
+                let category = match observation.category.as_deref() {
+                    Some(value) => {
+                        ObservationCategory::parse(value).map_err(|error| error.to_string())?
+                    }
+                    None => default_category(observation_type),
+                };
+                let basis = match observation.basis.as_deref() {
+                    Some(value) => {
+                        ObservationBasis::parse(value).map_err(|error| error.to_string())?
+                    }
+                    None => ObservationBasis::Stated,
+                };
                 Ok(ObservationDraft {
-                    observation_type: ObservationType::parse(&observation.observation_type)
-                        .map_err(|error| error.to_string())?,
+                    observation_type,
+                    category,
+                    basis,
                     topic_hint: observation
                         .topic_hint
                         .as_deref()
@@ -157,6 +177,8 @@ pub fn extraction_schema() -> serde_json::Value {
                     "required": ["type", "topic_hint", "statement", "keywords", "aliases", "body"],
                     "properties": {
                         "type": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
+                        "category": { "type": ["string", "null"], "enum": [null, "profile", "preferences", "relationships", "experiences", "decisions", "daily", "general"] },
+                        "basis": { "type": ["string", "null"], "enum": [null, "stated", "inferred"] },
                         "topic_hint": { "type": ["string", "null"] },
                         "statement": { "type": "string", "minLength": 1, "maxLength": MAX_STATEMENT_BYTES },
                         "keywords": { "type": "array", "items": { "type": "string" } },
@@ -167,6 +189,14 @@ pub fn extraction_schema() -> serde_json::Value {
             }
         }
     })
+}
+
+fn default_category(observation_type: ObservationType) -> ObservationCategory {
+    match observation_type {
+        ObservationType::User | ObservationType::Feedback => ObservationCategory::Preferences,
+        ObservationType::Project => ObservationCategory::Decisions,
+        ObservationType::Reference => ObservationCategory::General,
+    }
 }
 
 fn normalize_terms(terms: Vec<String>, max_terms: usize) -> Vec<String> {

@@ -19,7 +19,8 @@ use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
 use leveler_memory::{
     CaptureOutcomeDraft, CaptureRange, CaptureStore, ClaimRequest, ManifestBudget, MemoryScope,
-    MemoryStorage, ObservationDraft, ObservationType, regenerate_scope_manifest,
+    MemoryStorage, ObservationBasis, ObservationCategory, ObservationDraft, ObservationType,
+    regenerate_scope_manifest,
 };
 use leveler_model::ModelRef;
 use leveler_project::Layout;
@@ -576,6 +577,8 @@ fn seed_observation(
             &lease,
             &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                 observation_type: ObservationType::Project,
+                category: ObservationCategory::Decisions,
+                basis: ObservationBasis::Stated,
                 topic_hint: Some("Testing".to_owned()),
                 statement: statement.to_owned(),
                 keywords: vec!["fixture".to_owned()],
@@ -1072,6 +1075,8 @@ async fn an_automatic_dream_runs_when_the_oldest_pending_observation_is_old() {
             &lease,
             &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                 observation_type: ObservationType::Project,
+                category: ObservationCategory::Decisions,
+                basis: ObservationBasis::Stated,
                 topic_hint: Some("Testing".to_owned()),
                 statement: "An older note about the fixture.".to_owned(),
                 keywords: vec!["older".to_owned()],

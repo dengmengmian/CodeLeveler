@@ -1741,7 +1741,9 @@ impl Application {
         let native = Arc::new(leveler_native::NativeActions::new());
         let has_workspace = layout.primary_workspace().is_some();
         let memory = memory::MemoryRuntime::new(&layout, config.clone());
-        let mindspace = mindspace::MindSpaceRuntime::new(&layout, config.clone(), memory.clone());
+        let mindspace =
+            mindspace::MindSpaceRuntime::new(&layout, config.clone(), memory.detached_clone());
+        memory.attach_mindspace(mindspace.clone());
         Ok(Self {
             runtime: leveler_engine::RuntimeBuilder::new(&layout.state_dir),
             layout,
@@ -2964,14 +2966,14 @@ impl Application {
                 tool_context = tool_context.with_admission_gate(std::sync::Arc::new(gate));
             }
         }
-        // Memory facts and MindSpace knowledge are independent authorities:
-        // the Memory index/pending sections and file policy are injected
-        // whenever memory is active, whether or not MindSpace is enabled.
-        // MindSpace adds its recall brief and Vault policy on top. Ordinary
-        // Agents and Bots share this path; a Bot keeps its workspace and
-        // Vault file boundary through the same access policy.
+        // MSM: MindSpace Vault Markdown is the only long-term memory and
+        // knowledge authority. The stable core memory block and the unified
+        // recall brief both come from MindSpace; the Vault is write-protected
+        // for model file tools. Ordinary Agents and Bots share this path; a
+        // Bot keeps its workspace and Vault file boundary through the same
+        // access policy. When MindSpace is disabled there is no hidden memory
+        // fallback store and no memory context is injected.
         let mindspace_enabled = self.mindspace.enabled();
-        let memory_resource = self.memory.access_resource(session_scope).await;
         let memory_indexes = self.memory.prompt_index(session_scope).await;
         let mut tool_context = tool_context;
         if let Some(indexes) = memory_indexes {
@@ -2991,19 +2993,13 @@ impl Application {
                     self.memory.root().to_path_buf(),
                 ]);
             }
-            let knowledge = match memory_resource {
-                Some(memory) => crate::memory::layered_memory_access(memory, resource),
-                None => resource,
-            };
             let memory = match bot_context {
                 Some(bot) => crate::bot::access::BotFileAccess::resource(
                     bot.execution_root.clone(),
-                    knowledge,
+                    resource,
                 ),
-                None => knowledge,
+                None => resource,
             };
-            tool_context = tool_context.with_memory(memory);
-        } else if let Some(memory) = memory_resource {
             tool_context = tool_context.with_memory(memory);
         }
         if mindspace_enabled
@@ -3042,10 +3038,13 @@ impl Application {
                 "scheduled-automation tools are unavailable in this process"
             ),
         }
-        // Memory fact tools: explicit remember/forget act on the Memory store
-        // directly and are available whenever the active rollout exposes
-        // memory, whether or not MindSpace knowledge governance is enabled.
-        if self.memory.config().rollout == leveler_memory::config::MemoryRollout::Active {
+        // Memory fact tools: explicit remember/forget write MindSpace memory
+        // notes through Host authority. They stay available whenever memory is
+        // not configured `off` and MindSpace is enabled, independent of
+        // whether automatic capture (auto-learning) is on.
+        if self.memory.config().rollout != leveler_memory::config::MemoryRollout::Off
+            && self.mindspace.enabled()
+        {
             registry.register(Arc::new(crate::memory::tools::MemoryRememberTool::new(
                 self.memory.clone(),
             )));

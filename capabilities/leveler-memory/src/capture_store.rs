@@ -144,9 +144,84 @@ impl ObservationType {
     }
 }
 
+/// Semantic memory category chosen by the extraction contract. The product's
+/// MindSpace memory layer maps it to the Vault `06-Memory/<Category>/` area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationCategory {
+    Profile,
+    Preferences,
+    Relationships,
+    Experiences,
+    Decisions,
+    Daily,
+    General,
+}
+
+impl ObservationCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Profile,
+        Self::Preferences,
+        Self::Relationships,
+        Self::Experiences,
+        Self::Decisions,
+        Self::Daily,
+        Self::General,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Preferences => "preferences",
+            Self::Relationships => "relationships",
+            Self::Experiences => "experiences",
+            Self::Decisions => "decisions",
+            Self::Daily => "daily",
+            Self::General => "general",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|category| category.as_str() == value)
+            .ok_or_else(|| CaptureError::Invalid(format!("unknown observation category {value:?}")))
+    }
+}
+
+/// Whether an observation is a fact the user/evidence stated directly
+/// (`Stated`, applied as active memory) or a model inference (`Inferred`,
+/// stored as a candidate that needs confirmation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObservationBasis {
+    #[default]
+    Stated,
+    Inferred,
+}
+
+impl ObservationBasis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stated => "stated",
+            Self::Inferred => "inferred",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "stated" => Ok(Self::Stated),
+            "inferred" => Ok(Self::Inferred),
+            _ => Err(CaptureError::Invalid(format!(
+                "unknown observation basis {value:?}"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationDraft {
     pub observation_type: ObservationType,
+    pub category: ObservationCategory,
+    pub basis: ObservationBasis,
     pub topic_hint: Option<String>,
     pub statement: String,
     pub keywords: Vec<String>,
@@ -2036,12 +2111,14 @@ fn render_observation(
             observation.statement
         ),
         ObservationFormat::MkpV1 { space_id } => format!(
-            "---\nmkp_version: 1\nmkp_space: {}\ncapture_format: \"mkp-observation-1\"\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
+            "---\nmkp_version: 1\nmkp_space: {}\ncapture_format: \"mkp-observation-1\"\nschema_version: 2\ntype: {}\ncategory: {}\nbasis: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
              aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
              extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
              observation_ordinal: {ordinal}\nobservation_count: {count}\nstatement: {statement}\nbody: {body}\n---\n\n# {}\n",
             json(space_id)?,
             observation.observation_type.as_str(),
+            observation.category.as_str(),
+            observation.basis.as_str(),
             json(&job.session_id)?,
             job.range.from_turn,
             job.range.through_turn,
@@ -2435,6 +2512,8 @@ mod r2_layout_tests {
             .expect("claim");
         let outcome = CaptureOutcomeDraft::Observations(vec![ObservationDraft {
             observation_type: ObservationType::User,
+            category: ObservationCategory::Preferences,
+            basis: ObservationBasis::Stated,
             topic_hint: Some("architecture".to_owned()),
             statement: "用户确认项目使用独立知识空间。".to_owned(),
             keywords: vec!["知识空间".to_owned()],

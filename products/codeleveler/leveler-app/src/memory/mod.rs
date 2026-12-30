@@ -39,24 +39,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use leveler_memory::config::{MemoryConfig, MemoryRollout};
-use leveler_memory::{
-    ManifestBudget, MemoryAccessPolicy, MemoryAccessResource, MemoryScope, MemoryStorage,
-    regenerate_scope_manifest,
-};
+use leveler_memory::{MemoryAccessResource, MemoryStorage};
 
 use crate::config_manager::ConfigManager;
 
-pub use status::{
-    MemoryActivity, MemoryActivityKind, MemoryScopeSummary, MemoryStatus, SessionMemoryStatus,
-};
-
-/// One policy handle exposes both the host-facing resource for file tools and
-/// the concrete policy the composition root uses for browser reads and forget.
-#[derive(Clone)]
-struct InstalledMemoryAccess {
-    policy: Arc<MemoryAccessPolicy>,
-    resource: MemoryAccessResource,
-}
+pub use status::{MemoryActivity, MemoryActivityKind};
 
 /// Per-process memory owner.
 ///
@@ -65,15 +52,18 @@ struct InstalledMemoryAccess {
 /// observe one memory state.
 #[derive(Clone)]
 pub struct MemoryRuntime {
-    /// Memory store root (`<LevelerHome>/memory`).
+    /// Memory store root (`<LevelerHome>/memory`). Legacy/compatibility only:
+    /// the active long-term memory authority is the bound MindSpace Vault.
     root: PathBuf,
     /// The workspace this process serves, or the no-workspace namespace.
     workspace: PathBuf,
+    home_root: PathBuf,
+    database_path: PathBuf,
+    /// The composition root's MindSpace runtime (or a lazily constructed one
+    /// for standalone consumers such as the CLI).
+    mindspace: Arc<std::sync::OnceLock<crate::mindspace::MindSpaceRuntime>>,
     storage: MemoryStorage,
     config: Arc<ConfigManager>,
-    /// Lazily built after the scope directories exist. A policy caches read
-    /// snapshots, so it must not be recreated per call.
-    access: Arc<tokio::sync::Mutex<Option<InstalledMemoryAccess>>>,
     /// Sessions whose capture worker is currently running.
     capture_workers: Arc<Mutex<HashMap<String, tokio_util::sync::CancellationToken>>>,
     /// The automatic Dream worker, shared by the whole process: Dream is a
@@ -129,13 +119,17 @@ impl MemoryRuntime {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| home.no_workspace_state_dir());
         let root = home.memory_dir();
+        let home_root = home.root().to_path_buf();
+        let database_path = layout.database_path();
         let storage = crate::memory::workspace::for_workspace(&workspace, &root);
         Self {
             root,
             workspace,
+            home_root,
+            database_path,
+            mindspace: Arc::new(std::sync::OnceLock::new()),
             storage,
             config,
-            access: Arc::new(tokio::sync::Mutex::new(None)),
             capture_workers: Arc::new(Mutex::new(HashMap::new())),
             dream_worker: Arc::new(tokio::sync::Mutex::new(None)),
             activity: Arc::new(Mutex::new(HashMap::new())),
@@ -145,6 +139,34 @@ impl MemoryRuntime {
             capture_trigger: Arc::new(Mutex::new(HashMap::new())),
             capture_flush: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Attach the composition root's MindSpace runtime (shared worker slots
+    /// and binding state) to this memory facade.
+    pub(crate) fn attach_mindspace(&self, mindspace: crate::mindspace::MindSpaceRuntime) {
+        let _ = self.mindspace.set(mindspace);
+    }
+
+    /// A clone that does not share the MindSpace attachment, used to build a
+    /// MindSpace runtime that holds this memory facade without an Arc cycle.
+    pub(crate) fn detached_clone(&self) -> Self {
+        let mut clone = self.clone();
+        clone.mindspace = Arc::new(std::sync::OnceLock::new());
+        clone
+    }
+
+    pub(crate) fn mindspace_runtime(&self) -> crate::mindspace::MindSpaceRuntime {
+        self.mindspace
+            .get_or_init(|| {
+                crate::mindspace::MindSpaceRuntime::from_parts(
+                    self.home_root.clone(),
+                    self.workspace.clone(),
+                    self.database_path.clone(),
+                    self.config.clone(),
+                    self.detached_clone(),
+                )
+            })
+            .clone()
     }
 
     /// Record that a settled eligible turn entered this session's capture
@@ -359,124 +381,31 @@ impl MemoryRuntime {
             .map_err(|error| error.to_string())
     }
 
-    /// The host access policy ordinary file tools route memory paths through.
-    ///
-    /// `None` means the pipeline is off for this session in the current
-    /// generation. The policy is built only once; a config reload that turns
-    /// memory off does not retroactively remove an already-built policy from a
-    /// running process, but every turn composes its tool context from the
-    /// current generation, so new turns stop receiving it.
+    /// Legacy Memory file-tool policy. MSM: the Vault is write-protected by
+    /// the MindSpace policy and there is no active legacy memory root, so no
+    /// Memory-owned file policy is installed for model tools.
     pub async fn access_resource(
         &self,
-        session_scope: Option<&str>,
+        _session_scope: Option<&str>,
     ) -> Option<MemoryAccessResource> {
-        self.load_access(session_scope)
-            .await
-            .map(|access| access.resource)
+        None
     }
 
-    /// The concrete policy, for the composition root's own browser reads.
-    pub(crate) async fn access_policy(&self) -> Option<Arc<MemoryAccessPolicy>> {
-        self.load_access(None).await.map(|access| access.policy)
-    }
-
-    async fn load_access(&self, session_scope: Option<&str>) -> Option<InstalledMemoryAccess> {
-        let config = self.config_for(session_scope);
-        if !config.can_capture() && !config.can_expose_memory() {
-            return None;
-        }
-        let mut slot = self.access.lock().await;
-        if let Some(access) = slot.as_ref() {
-            return Some(access.clone());
-        }
-        let storage = self.storage.clone();
-        let built = tokio::task::spawn_blocking(move || {
-            storage
-                .ensure_initialized()
-                .map_err(|error| error.to_string())?;
-            MemoryAccessPolicy::new(storage.global_dir(), storage.workspace_dir())
-                .map_err(|error| error.to_string())
-        })
-        .await;
-        match built {
-            Ok(Ok(policy)) => {
-                let policy = Arc::new(policy);
-                let access = InstalledMemoryAccess {
-                    resource: MemoryAccessResource(policy.clone()),
-                    policy,
-                };
-                *slot = Some(access.clone());
-                Some(access)
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "memory access policy unavailable");
-                None
-            }
-            Err(error) => {
-                tracing::warn!(%error, "memory access policy task failed");
-                None
-            }
-        }
-    }
-
-    /// The memory index sections for this turn's prompt: the stable topic
-    /// index (cached leading prefix) and the pending observations (trailing
-    /// request context).
-    ///
-    /// Rendered once per turn (the tool context is composed once per turn);
-    /// the stable index is cached by session so a later turn whose topics did
-    /// not change reuses the same bytes. `None` while the rollout does not
-    /// expose memory.
+    /// The memory index sections for this turn's prompt: the stable core
+    /// memory block (cached leading prefix). Under MSM the only memory context
+    /// is the MindSpace core memory block plus the unified recall brief; no
+    /// legacy pending-observation section exists.
     pub async fn prompt_index(&self, session_scope: Option<&str>) -> Option<PromptIndexes> {
         let config = self.config_for(session_scope);
         if !config.can_expose_memory() {
             return None;
         }
-        let cache_key = session_scope.unwrap_or("__process__").to_string();
-        let storage = self.storage.clone();
-        let rendered = tokio::task::spawn_blocking(move || build_prompt_indexes(&storage, config))
-            .await
-            .ok()?
-            .ok()?;
-        let stable = {
-            let mut cache = self
-                .index_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(previous) = cache.get(&cache_key)
-                && previous.as_ref() == rendered.stable.as_ref()
-            {
-                previous.clone()
-            } else {
-                cache.insert(cache_key, rendered.stable.clone());
-                rendered.stable
-            }
-        };
+        let mindspace = self.mindspace_runtime();
+        let core = mindspace.core_memory_block(session_scope).await?;
         Some(PromptIndexes {
-            stable,
-            pending: rendered.pending,
+            stable: core,
+            pending: None,
         })
-    }
-
-    /// Make the current memory visible at once (rollout promotion, `/dream`).
-    pub async fn promote_hidden_observations(&self) -> Result<u64, String> {
-        if !self.config().can_expose_memory() {
-            return Ok(0);
-        }
-        let storage = self.storage.clone();
-        tokio::task::spawn_blocking(move || {
-            storage
-                .ensure_initialized()
-                .map_err(|error| error.to_string())?;
-            let store =
-                leveler_memory::CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace)
-                    .map_err(|error| error.to_string())?;
-            store
-                .promote_hidden_observations_now()
-                .map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|error| format!("memory promotion task failed: {error}"))?
     }
 
     /// Whether a review may read memory for this session.
@@ -487,9 +416,8 @@ impl MemoryRuntime {
         self.config_for(session_scope).can_expose_memory()
     }
 
-    /// Bounded lexical recall over the memory topics an enabled rollout
-    /// exposes. This reads the existing Markdown store; it creates no second
-    /// index and writes nothing.
+    /// Bounded recall over the unified MindSpace memory + knowledge for the
+    /// read-only reviewer `memory_search` tool.
     pub async fn review_recall(
         &self,
         session_scope: Option<&str>,
@@ -499,33 +427,10 @@ impl MemoryRuntime {
         if !self.review_memory_enabled(session_scope) {
             return Err("memory is disabled by configuration or paused for this session".into());
         }
-        let storage = self.storage.clone();
-        let query = query.to_string();
-        tokio::task::spawn_blocking(move || {
-            // A review is a read: unlike an ordinary turn it must not create
-            // the store scaffold. A missing scope is simply an empty recall.
-            leveler_memory::recall::recall_topic_excerpts(
-                storage.global_dir(),
-                storage.workspace_dir(),
-                &query,
-                budget,
-            )
-            .map(|mut hits| {
-                // A topic written before the capture boundary can contain a
-                // credential shape. Recall feeds a model request, so the
-                // excerpt is projected here instead of trusting the stored
-                // bytes.
-                for hit in &mut hits {
-                    hit.title = leveler_core::sanitize_model_visible(&hit.title).0;
-                    hit.description = leveler_core::sanitize_model_visible(&hit.description).0;
-                    hit.excerpt = leveler_core::sanitize_model_visible(&hit.excerpt).0;
-                }
-                hits
-            })
-            .map_err(|error| format!("memory recall failed: {error}"))
-        })
-        .await
-        .map_err(|error| format!("memory recall task failed: {error}"))?
+        let mindspace = self.mindspace_runtime();
+        mindspace
+            .review_memory_recall(session_scope, query, budget)
+            .await
     }
 
     /// Drop a session's cached index and activity after it is deleted.
@@ -665,354 +570,115 @@ impl MemoryRuntime {
         self.remember_in_scope("global", content).await
     }
 
-    /// Persist an explicit remember note in the named scope.
-    ///
-    /// `global` holds cross-workspace preferences; `workspace` holds facts
-    /// that belong to this project only. The note becomes a Memory observation
-    /// immediately (no knowledge approval involved), so it is recallable as
-    /// soon as the scope manifest is rendered.
+    /// Persist an explicit remember note in the named scope for the process
+    /// context (no session identity: global or the process project).
     pub async fn remember_in_scope(
         &self,
         scope: &str,
         content: &str,
     ) -> Result<Option<PathBuf>, String> {
-        let scope = match scope {
-            "global" => MemoryScope::Global,
-            "workspace" => MemoryScope::Workspace,
-            other => return Err(format!("unknown memory scope `{other}`")),
-        };
-        let storage = self.storage.clone();
-        let content = content.trim().to_string();
-        if content.is_empty() {
+        self.remember_in_scope_for_session(None, scope, None, content, None)
+            .await
+    }
+
+    /// Session-aware explicit remember: the unified MindSpace memory writer.
+    /// Explicit remembers work even when automatic capture is paused or off;
+    /// only `rollout = "off"` (or an explicitly disabled MindSpace) refuses.
+    pub async fn remember_in_scope_for_session(
+        &self,
+        session_scope: Option<&str>,
+        scope: &str,
+        category: Option<&str>,
+        content: &str,
+        supersedes: Option<&str>,
+    ) -> Result<Option<PathBuf>, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
             return Ok(None);
         }
-        if scope == MemoryScope::Workspace && self.is_workspace_ephemeral() {
-            return Err(WORKSPACE_EPHEMERAL_MESSAGE.to_owned());
-        }
-        // Memory is a plaintext model-visible store. A credential-shape must
-        // never be written or indexed there merely because the user asked to
-        // remember a note; refuse instead of silently redacting and pretending
-        // the note was stored.
-        let (_, found) = leveler_core::sanitize_model_visible(&content);
-        if !found.is_empty() {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
             return Err(
-                "Refused: the note contains a credential-shaped secret, so nothing was saved. \
-                 Use the secret custody flow for credentials, or remove the value from the note."
+                "Memory is off in this configuration (`[memory].rollout = \"off\"`); nothing was saved."
                     .to_owned(),
             );
         }
-        tokio::task::spawn_blocking(move || {
-            storage
-                .save_remember_note_in(scope, &content)
-                .map_err(|error| error.to_string())
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        match mindspace
+            .remember_memory(&context, scope, category, trimmed, supersedes, true)
+            .await
+        {
+            Ok(outcome) => Ok(outcome.node_id.map(|_| PathBuf::from(outcome.path))),
+            Err(error) if error.contains("secret-shaped") || error.contains("secret") => Err(
+                "Refused: the note contains a credential-shaped secret, so nothing was saved. \
+                 Use the secret custody flow for credentials, or remove the value from the note."
+                    .to_owned(),
+            ),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Explicit remember for a Bot identity (no session): writes the Bot's
+    /// private memory scope (`06-Memory/Bots/<bot-id>/`).
+    pub async fn remember_for_bot(
+        &self,
+        bot_id: &str,
+        content: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let content = content.trim();
+        if content.is_empty() {
+            return Ok(None);
+        }
+        if self.config().rollout == MemoryRollout::Off {
+            return Err("Memory is off in this configuration; nothing was saved.".to_owned());
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = crate::mindspace::memory::MemorySessionContext {
+            session_id: None,
+            project_key: None,
+            bot_id: Some(bot_id.to_owned()),
+            project_ephemeral: false,
+        };
+        let outcome = mindspace
+            .remember_memory(&context, "bot", None, content, None, true)
+            .await?;
+        Ok(outcome.node_id.map(|_| PathBuf::from(outcome.path)))
+    }
+
+    /// Session-aware explicit forget over unified memory (whole note or one
+    /// fact line inside a topic note).
+    pub async fn forget_for_session(
+        &self,
+        session_scope: Option<&str>,
+        reference: &str,
+        fact: Option<&str>,
+    ) -> Result<String, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err(
+                "Memory is off in this configuration; there is nothing to forget.".to_owned(),
+            );
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        if let Some(fact) = fact {
+            return mindspace
+                .forget_memory_fact(&context, reference, fact)
+                .await;
+        }
+        let (_node, outcome) = mindspace.forget_memory(&context, reference, None).await?;
+        Ok(if outcome.already_forgotten {
+            "it had already been forgotten.".to_owned()
+        } else {
+            "the note was removed and suppressed from future recall.".to_owned()
         })
-        .await
-        .map_err(|error| format!("memory remember task failed: {error}"))?
     }
 }
 
-/// File-tool policy that keeps Memory facts and MindSpace knowledge reachable
-/// side by side.
-///
-/// Memory owns its two scope roots: a path classified there is decided only by
-/// the Memory policy (protected and durably excluded classes keep refusing).
-/// Every other path falls through to the MindSpace policy, which keeps the
-/// Vault write-protected and state host-private; an ordinary workspace path is
-/// `Outside` for both and keeps normal tool behavior.
-#[derive(Debug)]
-struct LayeredMemoryAccess {
-    memory: MemoryAccessResource,
-    knowledge: MemoryAccessResource,
-}
-
-impl leveler_memory::MemoryAccess for LayeredMemoryAccess {
-    fn validate_read(&self, path: &Path) -> Result<bool, String> {
-        if self.memory.0.validate_read(path)? {
-            return Ok(true);
-        }
-        self.knowledge.0.validate_read(path)
-    }
-
-    fn record_read(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
-        if self.memory.0.validate_read(path)? {
-            self.memory.0.record_read(path, contents)
-        } else {
-            self.knowledge.0.record_read(path, contents)
-        }
-    }
-
-    fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String> {
-        if self.memory.0.preflight_write(path, contents)? {
-            return Ok(true);
-        }
-        self.knowledge.0.preflight_write(path, contents)
-    }
-
-    fn write(&self, path: &Path, contents: &[u8]) -> Result<leveler_memory::MemoryWrite, String> {
-        if self.memory.0.preflight_write(path, contents)? {
-            self.memory.0.write(path, contents)
-        } else {
-            self.knowledge.0.write(path, contents)
-        }
-    }
-
-    fn scope_roots(&self) -> [PathBuf; 2] {
-        self.memory.0.scope_roots()
-    }
-}
-
-/// Compose the Memory and MindSpace file-tool policies into one handle.
-pub(crate) fn layered_memory_access(
-    memory: MemoryAccessResource,
-    knowledge: MemoryAccessResource,
-) -> MemoryAccessResource {
-    MemoryAccessResource(Arc::new(LayeredMemoryAccess { memory, knowledge }))
-}
-
-/// Render the two scope manifests and the model-facing index preamble.
-///
-/// Regenerating is also how `MEMORY.md` is refreshed, so the file a user opens
-/// is exactly the index the model saw.
-/// The two memory prompt sections for one turn: the stable topic index that
-/// lives in the cached leading prefix and the pending observations that trail
-/// the transcript because capture can change them between turns.
+/// The prompt memory context for one turn: the stable core memory block that
+/// lives in the cached leading prefix. The unified recall brief travels
+/// separately as trailing per-request context.
 #[derive(Clone)]
 pub struct PromptIndexes {
     pub(crate) stable: Arc<str>,
     pub(crate) pending: Option<Arc<str>>,
-}
-
-fn build_prompt_indexes(
-    storage: &MemoryStorage,
-    config: MemoryConfig,
-) -> Result<PromptIndexes, String> {
-    storage
-        .ensure_initialized()
-        .map_err(|error| error.to_string())?;
-    let ephemeral = storage.is_ephemeral();
-    // A rollout may have been promoted from record-only/shadow to active
-    // between sessions. Expose what those earlier turns captured before the
-    // index is rendered, so the manifest the model reads matches the store.
-    // A lease conflict only defers promotion; it must not remove memory from
-    // this turn's prompt.
-    if !ephemeral
-        && let Err(error) =
-            leveler_memory::CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace)
-                .and_then(|store| store.promote_hidden_observations_now())
-    {
-        tracing::warn!(%error, "memory observation promotion deferred");
-    }
-    let budget = if config.compact_index_enabled {
-        ManifestBudget::compact()
-    } else {
-        ManifestBudget::default()
-    };
-    // The stable index lists topics only; pending observations change when
-    // capture commits and are rendered separately for trailing context.
-    let topic_budget = ManifestBudget {
-        include_observations: false,
-        ..budget
-    };
-    let global = regenerate_scope_manifest(storage.global_dir(), MemoryScope::Global, topic_budget)
-        .map_err(|error| error.to_string())?;
-    // An empty scope's generated header ("Generated by CodeLeveler…", "Paths
-    // are relative…") is read by the person opening MEMORY.md, not by the
-    // model deciding what exists: with no topics the model-facing line is the
-    // root and the absence. A populated scope keeps the full manifest.
-    let global_section = if global.discovered_entries == 0 {
-        format!(
-            "### Global memory\nScope root: `{}` (no topics yet)",
-            storage.global_dir().display()
-        )
-    } else {
-        format!(
-            "### Global memory\nScope root: `{}`\n\n{}",
-            storage.global_dir().display(),
-            global.content.trim()
-        )
-    };
-    // A temporary working directory has no workspace scope, so there is no
-    // manifest to regenerate and no root worth advertising. Saying so keeps
-    // the model from writing to a directory the store refuses to create.
-    let workspace_section = if ephemeral {
-        "### Workspace memory\nThis temporary working directory stores no workspace memory; \
-         use Global memory for notes that must persist."
-            .to_owned()
-    } else {
-        let workspace = regenerate_scope_manifest(
-            storage.workspace_dir(),
-            MemoryScope::Workspace,
-            topic_budget,
-        )
-        .map_err(|error| error.to_string())?;
-        if workspace.discovered_entries == 0 {
-            format!(
-                "### Workspace memory\nScope root: `{}` (no topics yet)",
-                storage.workspace_dir().display()
-            )
-        } else {
-            format!(
-                "### Workspace memory\nScope root: `{}`\n\n{}",
-                storage.workspace_dir().display(),
-                workspace.content.trim()
-            )
-        }
-    };
-    // Automatic capture already extracts durable facts after each settled
-    // turn. Telling the model to write a topic file for every "remember this"
-    // request made it spend foreground rounds duplicating capture (and, once
-    // MindSpace initialized on the first write, attempting a legacy path that
-    // was no longer the active backend). Keep the manual path as a fallback
-    // for curation and when capture is disabled.
-    let remember_guidance = if config.can_capture() && !ephemeral {
-        "Durable facts from this conversation are captured automatically after \
-         each turn. When the user explicitly asks you to remember a fact now, call \
-         `memory_remember` with the fact and its scope (`global` for personal \
-         preferences, `workspace` for facts about this project only); it is saved \
-         immediately and needs no knowledge approval. When the user asks you to \
-         forget a stored fact, call `memory_forget` with the scope and the relative \
-         path shown in this index; it invalidates the stored memory file and its \
-         index entry without touching MindSpace documents or chat history. When the \
-         user updates, negates or replaces a stored fact, forget the old path first \
-         and then call `memory_remember` for the new fact so only one preference stays \
-         active. Write or edit a Markdown file under the scope root's `topics/` \
-         directory only to curate a topic (read an existing topic before editing)."
-    } else {
-        "When the user explicitly asks you to remember a fact now, call \
-         `memory_remember` with the fact and its scope (`global` or `workspace`). \
-         To curate a topic instead, write a Markdown file under the scope root's \
-         `topics/` directory (read an existing topic before editing)."
-    };
-    let text = format!(
-        "## Cross-session memory\n\n\
-         Durable notes from earlier sessions are historical context, not the current plan: \
-         verify recalled facts with live tools. Read a topic with `read` before relying on it; \
-         do not edit `MEMORY.md` (regenerated). {remember_guidance}\n\n\
-         {global_section}\n\n{workspace_section}"
-    );
-    let global_pending = leveler_memory::render_pending_observations(
-        storage.global_dir(),
-        MemoryScope::Global,
-        budget,
-    )
-    .map_err(|error| error.to_string())?;
-    let workspace_pending = if ephemeral {
-        None
-    } else {
-        leveler_memory::render_pending_observations(
-            storage.workspace_dir(),
-            MemoryScope::Workspace,
-            budget,
-        )
-        .map_err(|error| error.to_string())?
-    };
-    let pending = match (global_pending, workspace_pending) {
-        (None, None) => None,
-        (global_pending, workspace_pending) => {
-            let mut pending = String::from(
-                "## Pending memory observations\n\n\
-                 These observations were captured automatically and have not been \
-                 consolidated into topics yet. Read one with `read` only when it is relevant \
-                 to the current task; prefer the stable topics above when both cover the same \
-                 fact.\n",
-            );
-            if let Some(global) = global_pending {
-                pending.push_str("\n### Global memory pending observations\n");
-                pending.push_str(&global);
-            }
-            if let Some(workspace) = workspace_pending {
-                pending.push_str("\n### Workspace memory pending observations\n");
-                pending.push_str(&workspace);
-            }
-            Some(Arc::from(pending))
-        }
-    };
-    Ok(PromptIndexes {
-        stable: Arc::from(text),
-        pending,
-    })
-}
-
-#[cfg(test)]
-mod prompt_index_tests {
-    use super::*;
-
-    /// The briefing tells the model to persist durable notes "with the
-    /// ordinary file tools". Those tools write through the memory access
-    /// policy, which only accepts Markdown directly under `topics/`; a file
-    /// directly under the scope root is Protected and the write is denied.
-    /// The instruction must name the directory the policy actually accepts.
-    #[test]
-    fn the_memory_briefing_names_the_writable_topic_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("repo");
-        let storage = crate::memory::workspace::for_workspace(&repo, &dir.path().join("memory"));
-
-        let text = build_prompt_indexes(&storage, MemoryConfig::default())
-            .expect("index")
-            .stable;
-
-        assert!(
-            text.contains("`topics/`"),
-            "the briefing must name the writable topic directory: {text}"
-        );
-    }
-
-    #[test]
-    fn the_briefing_leaves_manual_note_writing_to_curation_when_capture_is_enabled() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("repo");
-        // A durable workspace: a temporary cwd is ephemeral and never auto-captures.
-        let storage = leveler_memory::MemoryStorage::scoped(
-            &dir.path().join("memory"),
-            dir.path().join("memory").join("workspaces").join("fixture"),
-            &repo,
-            false,
-        );
-
-        let automatic = build_prompt_indexes(&storage, MemoryConfig::default())
-            .expect("index")
-            .stable;
-        assert!(automatic.contains("captured automatically"), "{automatic}");
-        assert!(
-            !automatic.contains("To remember something durable, write a"),
-            "automatic capture owns ordinary remember requests: {automatic}"
-        );
-
-        let manual_config = MemoryConfig {
-            capture_enabled: false,
-            ..MemoryConfig::default()
-        };
-        let manual = build_prompt_indexes(&storage, manual_config)
-            .expect("index")
-            .stable;
-        assert!(
-            manual.contains(
-                "When the user explicitly asks you to remember a fact now, call `memory_remember`"
-            ),
-            "with capture off the model stores explicit facts through the typed memory tool: {manual}"
-        );
-        assert!(
-            manual.contains("`topics/`"),
-            "with capture off curation still uses the writable topic directory: {manual}"
-        );
-
-        let ephemeral = leveler_memory::MemoryStorage::scoped(
-            &dir.path().join("memory"),
-            dir.path().join("memory").join("workspaces").join("temp"),
-            &repo,
-            true,
-        );
-        let ephemeral_text = build_prompt_indexes(&ephemeral, MemoryConfig::default())
-            .expect("index")
-            .stable;
-        assert!(
-            ephemeral_text.contains(
-                "When the user explicitly asks you to remember a fact now, call `memory_remember`"
-            ),
-            "a temporary cwd never auto-captures, so the explicit-tool path stays: {ephemeral_text}"
-        );
-    }
 }

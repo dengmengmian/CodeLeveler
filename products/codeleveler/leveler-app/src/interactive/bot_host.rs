@@ -833,47 +833,33 @@ impl InProcessRuntimeClient {
                 // Bot principal stays the audit source recorded below.
                 store.read_soul(&record)?;
                 let principal = BotRuntimeContext::principal_id(&record);
-                let result = if self.app.mindspace().enabled() {
-                    let result = self
-                        .app
-                        .mindspace()
-                        .remember_note_as_principal(&principal, None, &content);
-                    BotMemoryResult {
-                        ok: result.ok,
-                        message: result.message,
-                        path: result.path,
-                        node_id: result.node_id,
-                        revision_id: result.revision_id,
-                    }
-                } else {
-                    match self.app.memory().remember(&content).await {
-                        Ok(Some(path)) => BotMemoryResult {
-                            ok: true,
-                            message: format!(
-                                "Saved to global memory: {}",
-                                path.file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_default()
-                            ),
-                            path: Some(path.display().to_string()),
-                            node_id: None,
-                            revision_id: None,
-                        },
-                        Ok(None) => BotMemoryResult {
-                            ok: false,
-                            message: "Nothing to remember: the note was empty.".to_owned(),
-                            path: None,
-                            node_id: None,
-                            revision_id: None,
-                        },
-                        Err(error) => BotMemoryResult {
-                            ok: false,
-                            message: format!("Could not save the note: {error}"),
-                            path: None,
-                            node_id: None,
-                            revision_id: None,
-                        },
-                    }
+                let result = match self
+                    .app
+                    .memory()
+                    .remember_for_bot(record.id.as_str(), &content)
+                    .await
+                {
+                    Ok(Some(path)) => BotMemoryResult {
+                        ok: true,
+                        message: format!("Saved to Bot memory: {}", path.display()),
+                        path: Some(path.display().to_string()),
+                        node_id: None,
+                        revision_id: None,
+                    },
+                    Ok(None) => BotMemoryResult {
+                        ok: false,
+                        message: "Nothing to remember: the note was empty.".to_owned(),
+                        path: None,
+                        node_id: None,
+                        revision_id: None,
+                    },
+                    Err(error) => BotMemoryResult {
+                        ok: false,
+                        message: format!("Could not save the note: {error}"),
+                        path: None,
+                        node_id: None,
+                        revision_id: None,
+                    },
                 };
                 store.audit(
                     &record.id,

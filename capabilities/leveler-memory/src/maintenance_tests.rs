@@ -58,6 +58,8 @@ fn capture_one_with_visibility(workspace: &Path, session: &str, is_exposed: bool
             &lease,
             &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                 observation_type: ObservationType::Project,
+                category: crate::capture_store::ObservationCategory::Decisions,
+                basis: crate::capture_store::ObservationBasis::Stated,
                 topic_hint: Some("build".to_owned()),
                 statement: "Use deterministic fixtures".to_owned(),
                 keywords: vec!["fixtures".to_owned()],

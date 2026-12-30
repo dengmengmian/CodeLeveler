@@ -143,17 +143,17 @@ impl crate::Application {
         if !behavior.memory_capture {
             return;
         }
-        // Memory facts are the single capture authority regardless of whether
-        // MindSpace knowledge governance is enabled. The capture worker mirrors
-        // each extracted observation into MindSpace after the Memory commit,
-        // so there is still exactly one extraction call per settled range.
+        // MSM: one extraction authority. MindSpace Vault Markdown is the only
+        // long-term memory authority, so the capture worker writes extracted
+        // observations directly into `06-Memory/` memory notes. A disabled
+        // MindSpace captures nothing (no hidden fallback store exists).
         let runtime = self.memory.clone();
-        // A temporary workspace and a paused or globally disabled session do
-        // not capture. The session row still records that decision so a later
-        // enable cannot backfill the turn. That write stays on the session
-        // database and does not create a memory store.
+        let mindspace = self.mindspace.clone();
+        let context = mindspace.memory_context(Some(session_id.as_str())).await;
         let capture_allowed = runtime.config_for(Some(session_id.as_str())).can_capture()
-            && !runtime.is_workspace_ephemeral();
+            && !context.project_ephemeral
+            && !runtime.is_workspace_ephemeral()
+            && mindspace.enabled();
         let db = match self.open_database().await {
             Ok(db) => db,
             Err(error) => {
@@ -171,10 +171,23 @@ impl crate::Application {
         if !capture_allowed {
             return;
         }
-        match runtime.enqueue_missing(&db, session_id).await {
-            Ok(_) => {}
+        match mindspace.ensure_for_write(session_id.as_str(), true).await {
+            Ok(true) => {}
+            Ok(false) => {
+                runtime.record_activity(
+                    session_id.as_str(),
+                    MemoryActivity {
+                        kind: MemoryActivityKind::Failed,
+                        last_error: Some(
+                            "MindSpace is not initialized; nothing was captured".to_owned(),
+                        ),
+                        ..Default::default()
+                    },
+                );
+                return;
+            }
             Err(error) => {
-                tracing::warn!(%error, "memory capture could not queue the settled turn");
+                tracing::warn!(%error, "memory capture could not initialize MindSpace");
                 runtime.record_activity(
                     session_id.as_str(),
                     MemoryActivity {
@@ -186,17 +199,25 @@ impl crate::Application {
                 return;
             }
         }
-        runtime.note_capture_activity(session_id.as_str());
-        if self.mindspace.enabled() {
-            // Memory owns the extraction; MindSpace only keeps its activity
-            // clock and idle/Dream scheduler alive for knowledge governance.
-            self.mindspace.note_turn_activity();
+        if let Err(error) = runtime.enqueue_missing(&db, session_id).await {
+            tracing::warn!(%error, "memory capture could not queue the settled turn");
+            runtime.record_activity(
+                session_id.as_str(),
+                MemoryActivity {
+                    kind: MemoryActivityKind::Failed,
+                    last_error: Some(error),
+                    ..Default::default()
+                },
+            );
+            return;
         }
+        runtime.note_capture_activity(session_id.as_str());
+        mindspace.note_turn_activity();
         runtime.kick_capture_worker(
             db,
             session_id.clone(),
             model.clone(),
-            self.mindspace.clone(),
+            mindspace,
             CaptureTrigger::Automatic,
         );
     }
@@ -227,22 +248,26 @@ impl crate::Application {
         {
             self.mindspace.recover(model).await;
             crate::mindspace::visual::recover_on_startup(self, model).await;
+            // Capture committed but not yet materialized into Markdown notes
+            // (crash between capture commit and note creation) is repaired
+            // idempotently from the deterministic observation files.
+            self.mindspace.recover_capture_materialization().await;
         }
         let runtime = &self.memory;
-        if !runtime.config().can_capture() || runtime.is_workspace_ephemeral() {
+        if !runtime.config().can_capture() {
             return;
         }
-        let state_path = runtime
-            .storage()
-            .workspace_dir()
-            .join("memory_state.sqlite");
-        if !state_path.is_file() {
-            return;
-        }
-        let scope_dir = runtime.storage().workspace_dir().to_path_buf();
+        let layout = match self.mindspace.capture_layout() {
+            Ok(Some(layout)) => layout,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "memory capture recovery could not resolve MindSpace");
+                return;
+            }
+        };
         let now = leveler_core::now().timestamp();
         let scanned = tokio::task::spawn_blocking(move || {
-            CaptureStore::open(&scope_dir, MemoryScope::Workspace)
+            CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
                 .and_then(|store| store.sessions_with_claimable_jobs(now, RECOVERY_SESSION_LIMIT))
                 .map_err(|error| error.to_string())
         })
@@ -366,10 +391,14 @@ impl MemoryRuntime {
             admissions.push(admission);
         }
         let exposes = config.rollout.exposes_memory();
-        let storage = self.storage.clone();
+        let layout = self
+            .mindspace_runtime()
+            .capture_layout()
+            .map_err(|error| format!("memory capture queue unavailable: {error}"))?
+            .ok_or_else(|| "MindSpace is not initialized; nothing was queued".to_owned())?;
         let session_id = session_id.as_str().to_owned();
         tokio::task::spawn_blocking(move || {
-            apply_capture_plan(&storage, &session_id, &admissions, exposes)
+            apply_capture_plan(layout, &session_id, &admissions, exposes)
         })
         .await
         .map_err(|error| format!("memory capture enqueue task failed: {error}"))?
@@ -517,25 +546,13 @@ impl MemoryRuntime {
         model: &ModelRef,
         produced: bool,
     ) {
-        if config.mindspace_enabled() {
-            return;
-        }
-        let memory_config = self.config_for(Some(session_id.as_str()));
-        if memory_config.can_expose_memory() {
-            match self.promote_hidden_observations().await {
-                Ok(0) => {}
-                Ok(count) => tracing::info!(count, "memory promoted hidden observations"),
-                Err(error) => {
-                    tracing::warn!(%error, "memory observation promotion failed")
-                }
-            }
-        }
-        if memory_config.can_run_maintenance() {
-            self.run_maintenance(memory_config).await;
-        }
         if produced {
-            super::dream::after_capture(self, config, db, session_id, model).await;
+            let mindspace = self.mindspace_runtime();
+            mindspace
+                .memory_dream_after_capture(db, session_id, model)
+                .await;
         }
+        let _ = config;
     }
 
     /// Delete observations and job metadata past their retention windows.
@@ -642,15 +659,12 @@ pub(crate) fn turn_finished_during_process(
 }
 
 fn apply_capture_plan(
-    storage: &leveler_memory::MemoryStorage,
+    layout: leveler_memory::CaptureScopeLayout,
     session_id: &str,
     admissions: &[CaptureAdmission],
     exposes: bool,
 ) -> Result<Option<CaptureRange>, String> {
-    storage
-        .ensure_initialized()
-        .map_err(|error| error.to_string())?;
-    let store = CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace)
+    let store = CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
         .map_err(|error| error.to_string())?;
     store
         .ensure_session(session_id)
@@ -858,17 +872,37 @@ async fn run_capture_worker(
             drain: CaptureDrain::Cancelled,
         };
     }
-    let capture_target = mindspace.settings();
-    let storage = runtime.storage.clone();
     let scope = session_id.as_str().to_owned();
     let store = {
-        let storage = storage.clone();
-        let scope = scope.clone();
+        let layout = match mindspace.capture_layout() {
+            Ok(Some(layout)) => layout,
+            Ok(None) => {
+                let detail = "MindSpace is not initialized; nothing is captured".to_owned();
+                runtime.record_activity(
+                    &scope,
+                    MemoryActivity {
+                        kind: MemoryActivityKind::Failed,
+                        last_error: Some(detail.clone()),
+                        ..Default::default()
+                    },
+                );
+                return stopped(detail, false);
+            }
+            Err(error) => {
+                let detail = format!("memory capture store unavailable: {error}");
+                runtime.record_activity(
+                    &scope,
+                    MemoryActivity {
+                        kind: MemoryActivityKind::Failed,
+                        last_error: Some(detail.clone()),
+                        ..Default::default()
+                    },
+                );
+                return stopped(detail, false);
+            }
+        };
         match tokio::task::spawn_blocking(move || {
-            storage
-                .ensure_initialized()
-                .map_err(|error| error.to_string())?;
-            CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace)
+            CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
                 .map_err(|error| error.to_string())
         })
         .await
@@ -1026,33 +1060,35 @@ async fn run_capture_worker(
                 })
                 .await;
                 match committed {
-                    Ok(Ok(_)) => {
+                    Ok(Ok(commit_result)) => {
                         produced |= is_observations;
-                        // Mirror the same observations into MindSpace knowledge
-                        // governance. Best effort: the Memory fact commit above
-                        // is the authority and never depends on this path.
-                        if observations > 0
-                            && mindspace.enabled()
-                            && mindspace.route(Some(session_id.as_str())).backend
-                                == crate::mindspace::KnowledgeBackend::MindSpace
-                            && mindspace.settings().auto_capture
-                        {
+                        // Materialize the committed observations into Vault
+                        // memory notes (`06-Memory/`). Idempotent deterministic
+                        // node ids: a crash before this step is repaired by the
+                        // startup inbox scan.
+                        let mut materialized = 0usize;
+                        if observations > 0 {
                             match mindspace
-                                .adopt_capture(
-                                    &lease.job,
-                                    &outcome,
-                                    db,
-                                    session_id,
-                                    model,
-                                    &capture_target,
-                                )
+                                .materialize_capture_files_for_session(&commit_result.files)
                                 .await
                             {
-                                Ok(_) => {}
-                                Err(detail) => tracing::warn!(
-                                    %detail,
-                                    "MindSpace knowledge mirror deferred; Memory fact remains committed"
-                                ),
+                                Ok(count) => materialized = count,
+                                Err(detail) => {
+                                    tracing::warn!(
+                                        %detail,
+                                        "capture observations could not be materialized into memory notes"
+                                    );
+                                    runtime.record_activity(
+                                        &scope,
+                                        MemoryActivity {
+                                            kind: MemoryActivityKind::Failed,
+                                            active: false,
+                                            last_error: Some(detail.clone()),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    failure.get_or_insert((detail, false));
+                                }
                             }
                         }
                         runtime.record_activity(
@@ -1071,6 +1107,7 @@ async fn run_capture_worker(
                             from_turn = range.start_turn(),
                             through_turn = range.through_turn(),
                             observations,
+                            materialized,
                             "memory capture committed"
                         );
                     }
@@ -1486,7 +1523,10 @@ mod tests {
         CAPTURE_BATCH_TURNS, CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY, capture_batch_due,
         sanitize_capture_outcome, turn_finished_during_process,
     };
-    use leveler_memory::{CaptureOutcomeDraft, ObservationDraft, ObservationType};
+    use leveler_memory::{
+        CaptureOutcomeDraft, ObservationBasis, ObservationCategory, ObservationDraft,
+        ObservationType,
+    };
 
     #[test]
     fn capture_boundary_waits_for_batch_quiet_or_max_delay() {
@@ -1546,6 +1586,8 @@ mod tests {
         leveler_core::clear_session_secrets(session);
         let outcome = CaptureOutcomeDraft::Observations(vec![ObservationDraft {
             observation_type: ObservationType::User,
+            category: ObservationCategory::Preferences,
+            basis: ObservationBasis::Stated,
             topic_hint: Some(format!("key:{canary}")),
             statement: format!("用户给了 key:{canary}"),
             keywords: vec![format!("key:{canary}")],

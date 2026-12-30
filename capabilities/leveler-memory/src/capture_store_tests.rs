@@ -31,6 +31,8 @@ fn claim(store: &CaptureStore, owner: &str, now: i64) -> CaptureLease {
 fn observation(statement: &str) -> ObservationDraft {
     ObservationDraft {
         observation_type: ObservationType::Project,
+        category: ObservationCategory::Decisions,
+        basis: ObservationBasis::Stated,
         topic_hint: Some("capture".to_owned()),
         statement: statement.to_owned(),
         keywords: vec!["durable".to_owned(), "sqlite".to_owned()],

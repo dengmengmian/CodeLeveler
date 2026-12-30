@@ -127,7 +127,7 @@ pub fn slugify(input: &str, max_len: usize) -> String {
 }
 
 /// True when `cwd` resides under a system temp directory.
-fn is_ephemeral_cwd(cwd: &Path) -> bool {
+pub(crate) fn is_ephemeral_cwd(cwd: &Path) -> bool {
     let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let canonical_text = canonical.to_string_lossy();
     let raw_text = cwd.to_string_lossy();

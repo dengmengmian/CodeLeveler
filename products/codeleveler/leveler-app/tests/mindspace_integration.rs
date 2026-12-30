@@ -988,7 +988,7 @@ fn seed_committed_mkp_capture(
 ) -> (String, String) {
     use leveler_memory::{
         CaptureOutcomeDraft, CaptureRange, CaptureScopeLayout, CaptureStore, ClaimRequest,
-        MemoryScope, ObservationDraft, ObservationType,
+        MemoryScope, ObservationBasis, ObservationCategory, ObservationDraft, ObservationType,
     };
     let root = harness
         .root
@@ -1017,6 +1017,8 @@ fn seed_committed_mkp_capture(
             &lease,
             &CaptureOutcomeDraft::Observations(vec![ObservationDraft {
                 observation_type: ObservationType::Project,
+                category: ObservationCategory::Decisions,
+                basis: ObservationBasis::Stated,
                 topic_hint: Some("Recovery".into()),
                 statement: statement.into(),
                 keywords: vec!["recovery".into()],

@@ -1,11 +1,10 @@
 //! Model-facing Memory fact tools.
 //!
-//! `memory_remember` records an explicit remember request immediately as a
-//! Memory observation in the chosen scope; `memory_forget` invalidates one
-//! stored Memory fact through the same tombstone path the UI uses. Both tools
-//! belong to Memory, which is authoritative regardless of whether MindSpace
-//! knowledge governance is enabled; neither tool writes or deletes MindSpace
-//! Vault documents.
+//! MSM: MindSpace Vault Markdown (`06-Memory/`) is the only long-term memory
+//! authority. `memory_remember` creates or corrects a memory note immediately
+//! through the Host commit authority; `memory_forget` removes a memory note
+//! (or one fact inside a topic note) through the same tombstone path the UI
+//! uses. Neither tool writes knowledge documents outside `06-Memory/`.
 
 use async_trait::async_trait;
 use leveler_execution::RiskLevel;
@@ -15,20 +14,50 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{MemoryRuntime, WORKSPACE_EPHEMERAL_MESSAGE};
+use super::MemoryRuntime;
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum MemoryScopeArg {
     Global,
-    Workspace,
+    Project,
+    Bot,
+    BotProject,
 }
 
 impl MemoryScopeArg {
     fn as_str(self) -> &'static str {
         match self {
             Self::Global => "global",
-            Self::Workspace => "workspace",
+            Self::Project => "project",
+            Self::Bot => "bot",
+            Self::BotProject => "bot_project",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum MemoryCategoryArg {
+    Profile,
+    Preferences,
+    Relationships,
+    Experiences,
+    Decisions,
+    Daily,
+    General,
+}
+
+impl MemoryCategoryArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Preferences => "preferences",
+            Self::Relationships => "relationships",
+            Self::Experiences => "experiences",
+            Self::Decisions => "decisions",
+            Self::Daily => "daily",
+            Self::General => "general",
         }
     }
 }
@@ -38,12 +67,20 @@ impl MemoryScopeArg {
 struct RememberInput {
     /// The durable fact or preference to store, stated as one concise sentence.
     content: String,
-    /// Where the fact applies: `global` for cross-project personal preferences,
-    /// `workspace` for facts that belong to this project only.
+    /// Where the fact applies: `global` for cross-project personal facts,
+    /// `project` for facts about this project only, `bot` for this Bot's
+    /// private memory, `bot_project` for this Bot's memory in this project.
     scope: MemoryScopeArg,
+    /// Optional memory category; defaults to `preferences`.
+    #[serde(default)]
+    category: Option<MemoryCategoryArg>,
+    /// Optional Vault path (or node id) of the memory note this fact replaces.
+    /// The old note is marked `superseded` and stays as dated history.
+    #[serde(default)]
+    supersedes: Option<String>,
 }
 
-/// Store one explicit Memory fact immediately.
+/// Store one explicit Memory fact immediately in MindSpace Markdown.
 pub(crate) struct MemoryRememberTool {
     memory: MemoryRuntime,
 }
@@ -61,17 +98,17 @@ impl Tool for MemoryRememberTool {
     }
 
     fn description(&self) -> &str {
-        "Store one explicit long-term memory fact or preference that the user asked you to \
-         remember now. It is saved immediately as a Memory observation in `global` scope \
-         (personal preferences that follow the user across projects) or `workspace` scope \
-         (facts that belong to this project only) and becomes recallable in later sessions \
-         without any knowledge-document approval. When the user updates, negates or replaces \
-         an already remembered fact, first invalidate the old fact with `memory_forget` \
-         (using the scope and relative path shown in the Cross-session memory index or \
-         Pending memory observations) and then store the new fact, so conflicting preferences \
-         never stay active together. Do not call it for facts the user did not ask to \
-         remember; automatic capture handles ordinary conversation. To curate an existing \
-         Markdown topic instead, read and edit the topic file directly."
+        "Store one explicit long-term memory fact or preference the user asked you to remember \
+         now. It is saved immediately as a Markdown memory note under `06-Memory/` in the \
+         MindSpace Vault and is recallable in later sessions without any knowledge-document \
+         approval. Choose `scope`: `global` for personal facts that follow the user across \
+         projects, `project` for facts about this project only (an ordinary Agent cannot write \
+         Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). Choose `category` \
+         (profile, preferences, relationships, experiences, decisions, daily, general). When \
+         the user corrects or replaces a stored fact, pass the old note's Vault path as \
+         `supersedes` so the previous note becomes superseded history instead of staying \
+         active. Do not call it for facts the user did not ask to remember; automatic capture \
+         handles ordinary conversation."
     }
 
     fn requires_workspace(&self) -> bool {
@@ -102,20 +139,22 @@ impl Tool for MemoryRememberTool {
                 "Memory is off in this configuration; nothing was saved.",
             ));
         }
-        if !config.can_capture() {
-            return Ok(ToolOutput::error(
-                "Memory capture is paused for this session; nothing was saved.",
-            ));
-        }
         let scope = input.scope.as_str();
-        match self.memory.remember_in_scope(scope, &input.content).await {
+        match self
+            .memory
+            .remember_in_scope_for_session(
+                session,
+                scope,
+                input.category.map(MemoryCategoryArg::as_str),
+                &input.content,
+                input.supersedes.as_deref(),
+            )
+            .await
+        {
             Ok(Some(path)) => {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let path = path.to_string_lossy().into_owned();
                 Ok(ToolOutput::ok(format!(
-                    "Saved to {scope} memory: {name}. This fact is now recallable in matching sessions."
+                    "Saved to {scope} memory: {path}. This fact is now recallable in matching sessions."
                 )))
             }
             Ok(None) => Ok(ToolOutput::error("Nothing was saved: the note is empty.")),
@@ -127,14 +166,16 @@ impl Tool for MemoryRememberTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ForgetInput {
-    /// Which Memory scope the stored fact lives in.
-    scope: MemoryScopeArg,
-    /// The relative path exactly as shown in the Cross-session memory index,
-    /// for example `topics/preferences.md` or `observations/_inbox/<file>.md`.
+    /// The Vault path (for example `06-Memory/Preferences/rust.md`) or node id
+    /// of the stored memory note, as shown by recall or the memory list.
     path: String,
+    /// Optional: forget only this fact line inside a topic note, keeping the
+    /// rest of the note. When omitted the whole memory note is forgotten.
+    #[serde(default)]
+    fact: Option<String>,
 }
 
-/// Invalidate one stored Memory fact or topic.
+/// Invalidate one stored Memory fact or note.
 pub(crate) struct MemoryForgetTool {
     memory: MemoryRuntime,
 }
@@ -152,12 +193,15 @@ impl Tool for MemoryForgetTool {
     }
 
     fn description(&self) -> &str {
-        "Invalidate (forget) one stored Memory fact or curated topic that the user asked you \
-         to forget. Use the scope and relative path shown in the Cross-session memory index \
-         or Pending memory observations section. The Memory file is tombstoned and removed \
-         from the index, so later sessions no longer recall it. It never deletes MindSpace \
-         knowledge documents, other memory files, or chat history. If the user's request \
-         does not identify one stored item, ask which one they mean instead of guessing."
+        "Invalidate (forget) one stored long-term memory note or a single fact inside a memory \
+         topic document that the user asked you to forget. Pass the Vault path or node id shown \
+         in the long-term memory section or the memory list (for example \
+         `06-Memory/Preferences/rust.md`). The note is tombstoned, removed from the Vault and \
+         index, and its text stays suppressed so later capture or Dream cannot resurrect it. \
+         When a topic note holds several facts, pass the exact `fact` line to forget only that \
+         one. It never deletes knowledge documents outside `06-Memory/`, other memory notes or \
+         chat history. If the request does not identify one stored item, ask which one instead \
+         of guessing."
     }
 
     fn requires_workspace(&self) -> bool {
@@ -167,6 +211,9 @@ impl Tool for MemoryForgetTool {
     fn input_schema(&self) -> serde_json::Value {
         let mut schema = leveler_tools::tools::schema_of::<ForgetInput>();
         schema["properties"]["path"]["minLength"] = serde_json::json!(1);
+        if let Some(fact) = schema["properties"].get_mut("fact") {
+            fact["minLength"] = serde_json::json!(1);
+        }
         schema
     }
 
@@ -188,30 +235,16 @@ impl Tool for MemoryForgetTool {
                 "Memory is off in this configuration; there is nothing to forget.",
             ));
         }
-        let scope = input.scope.as_str();
-        if scope == "workspace" && self.memory.is_workspace_ephemeral() {
-            return Ok(ToolOutput::error(WORKSPACE_EPHEMERAL_MESSAGE));
-        }
-        let preview = self.memory.read_ui_file(scope, &input.path).await;
-        if let Some(error) = preview.error.as_deref() {
-            return Ok(ToolOutput::error(format!("Could not forget: {error}")));
-        }
-        if preview.content_hash.is_empty() {
-            return Ok(ToolOutput::error(
-                "Could not forget: the stored file is too large to bind a deletion to.",
-            ));
-        }
-        let result = self
+        match self
             .memory
-            .forget_ui_file(scope, &input.path, &preview.content_hash)
-            .await;
-        if result.ok {
-            Ok(ToolOutput::ok(format!(
-                "Forgot {scope}/{}: {} Later sessions will not recall it.",
-                input.path, result.message
-            )))
-        } else {
-            Ok(ToolOutput::error(result.message))
+            .forget_for_session(session, &input.path, input.fact.as_deref())
+            .await
+        {
+            Ok(message) => Ok(ToolOutput::ok(format!(
+                "Forgot memory {}: {message} Later sessions will not recall it.",
+                input.path
+            ))),
+            Err(error) => Ok(ToolOutput::error(format!("Could not forget: {error}"))),
         }
     }
 }

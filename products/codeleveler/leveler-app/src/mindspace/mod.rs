@@ -14,6 +14,7 @@ pub mod cutover;
 mod dream;
 mod initialization;
 pub(crate) mod maintenance;
+pub(crate) mod memory;
 mod observation;
 mod organizer;
 #[cfg(test)]
@@ -104,7 +105,10 @@ pub(crate) struct MindSpaceSettings {
 impl Default for MindSpaceSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            // MSM: MindSpace is the only long-term memory and knowledge
+            // authority, so the unified product default is enabled. Explicit
+            // `[mindspace] enabled = false` stays sticky and disables it.
+            enabled: true,
             initialize_on_write: true,
             vault_path: None,
             state_path: None,
@@ -252,6 +256,8 @@ pub(crate) struct MindSpaceRuntime {
     visual_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
     last_activity_at: Arc<Mutex<i64>>,
+    /// Stable-prefix core memory block cache: session key -> (signature, text).
+    memory_context_cache: Arc<Mutex<HashMap<String, (String, Arc<str>)>>>,
 }
 
 impl MindSpaceRuntime {
@@ -260,9 +266,22 @@ impl MindSpaceRuntime {
         config: Arc<ConfigManager>,
         memory: MemoryRuntime,
     ) -> Self {
-        let home_root = layout.home().root().to_path_buf();
-        let workspace = memory.workspace().to_path_buf();
-        let database_path = layout.database_path();
+        Self::from_parts(
+            layout.home().root().to_path_buf(),
+            memory.workspace().to_path_buf(),
+            layout.database_path(),
+            config,
+            memory,
+        )
+    }
+
+    pub(crate) fn from_parts(
+        home_root: PathBuf,
+        workspace: PathBuf,
+        database_path: PathBuf,
+        config: Arc<ConfigManager>,
+        memory: MemoryRuntime,
+    ) -> Self {
         Self {
             home_root,
             workspace,
@@ -282,6 +301,7 @@ impl MindSpaceRuntime {
             visual_cancels: Arc::new(Mutex::new(HashMap::new())),
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
+            memory_context_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -2207,6 +2227,10 @@ impl MindSpaceRuntime {
             query = recall::latest_user_query(&db, &session_id).await;
         }
         let query = query?;
+        let memory_scopes = self
+            .memory_context(Some(session_scope))
+            .await
+            .recall_scopes();
         let session_for_blocking = session_scope.to_owned();
         tokio::task::spawn_blocking(move || {
             let service = MindSpaceService::open_existing_as(
@@ -2222,6 +2246,7 @@ impl MindSpaceRuntime {
                 settings.recall_limit,
                 settings.recall_max_bytes,
                 prefixes.as_deref(),
+                &memory_scopes,
             ) {
                 Ok(brief) => Ok(brief),
                 Err(first_error) if first_error.contains("index") => {
@@ -2237,6 +2262,7 @@ impl MindSpaceRuntime {
                         settings.recall_limit,
                         settings.recall_max_bytes,
                         prefixes.as_deref(),
+                        &memory_scopes,
                     )
                 }
                 Err(error) => Err(error),

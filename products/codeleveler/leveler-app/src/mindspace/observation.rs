@@ -33,6 +33,8 @@ pub(crate) struct ParsedCaptureObservation {
     pub prompt_version: String,
     pub created_at: i64,
     pub observation_kind: ObservationKind,
+    pub category: Option<String>,
+    pub basis: Option<String>,
     pub topic_hint: Option<String>,
     pub keywords: Vec<String>,
     pub aliases: Vec<String>,
@@ -51,6 +53,10 @@ struct CaptureFrontmatter {
     schema_version: u32,
     #[serde(rename = "type")]
     observation_type: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    basis: Option<String>,
     #[serde(default)]
     topic_hint: Option<String>,
     #[serde(default)]
@@ -178,6 +184,8 @@ pub(crate) fn parse_capture_observation(
         prompt_version: frontmatter.prompt_version,
         created_at: frontmatter.created_at,
         observation_kind,
+        category: frontmatter.category,
+        basis: frontmatter.basis,
         topic_hint: frontmatter.topic_hint,
         keywords: frontmatter.keywords,
         aliases: frontmatter.aliases,

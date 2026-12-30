@@ -338,6 +338,30 @@ pub fn create_proposal(
     now: &str,
     user_override: bool,
 ) -> MindSpaceResult<Proposal> {
+    create_proposal_inner(state, space_id, draft, now, user_override, false)
+}
+
+/// Create a proposal on the explicit user re-provide path: the user may ask
+/// to remember text an earlier forget suppressed. Automatic capture/Dream
+/// callers never pass this gate.
+pub fn create_proposal_allowing_resupply(
+    state: &StateStore,
+    space_id: &str,
+    draft: ProposalDraft,
+    now: &str,
+    user_override: bool,
+) -> MindSpaceResult<Proposal> {
+    create_proposal_inner(state, space_id, draft, now, user_override, true)
+}
+
+fn create_proposal_inner(
+    state: &StateStore,
+    space_id: &str,
+    draft: ProposalDraft,
+    now: &str,
+    user_override: bool,
+    allow_text_resupply: bool,
+) -> MindSpaceResult<Proposal> {
     let space = state
         .get_space(space_id)?
         .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
@@ -364,21 +388,23 @@ pub fn create_proposal(
             }
         }
     }
-    for change in &draft.changes {
-        let texts: Vec<&str> = match change {
-            Change::WriteNode { content, .. } => std::iter::once(content.as_str())
-                .chain(content.lines())
-                .collect(),
-            Change::PatchNode { new_text, .. } => std::iter::once(new_text.as_str())
-                .chain(new_text.lines())
-                .collect(),
-            _ => Vec::new(),
-        };
-        for text in texts {
-            if crate::forget::is_text_suppressed(state, space_id, text)? {
-                return Err(MindSpaceError::Forbidden(
-                    "proposed content matches a forgotten knowledge fingerprint".to_owned(),
-                ));
+    if !allow_text_resupply {
+        for change in &draft.changes {
+            let texts: Vec<&str> = match change {
+                Change::WriteNode { content, .. } => std::iter::once(content.as_str())
+                    .chain(content.lines())
+                    .collect(),
+                Change::PatchNode { new_text, .. } => std::iter::once(new_text.as_str())
+                    .chain(new_text.lines())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for text in texts {
+                if crate::forget::is_text_suppressed(state, space_id, text)? {
+                    return Err(MindSpaceError::Forbidden(
+                        "proposed content matches a forgotten knowledge fingerprint".to_owned(),
+                    ));
+                }
             }
         }
     }

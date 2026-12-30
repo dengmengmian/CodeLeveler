@@ -1064,10 +1064,23 @@ fn adopt_new_file(
         .title
         .clone()
         .unwrap_or_else(|| extract_title(&file.body, &path_stem(&file.path)));
+    // Notes adopted under the unified memory tree become memory notes unless
+    // the author explicitly chose another type in frontmatter.
+    let inferred_type = if file.mkp.node_id.is_none()
+        && crate::memory::is_memory_tree(&file.path)
+        && !file
+            .document
+            .mapping
+            .contains_key(serde_yaml::Value::String("mkp_type".to_owned()))
+    {
+        "memory".to_owned()
+    } else {
+        file.mkp.node_type.clone()
+    };
     let mut fields = minimal_frontmatter_fields(
         &space.space_id,
         &node_id,
-        &file.mkp.node_type,
+        &inferred_type,
         &title,
         file.mkp.status,
         file.mkp.created_at.as_deref().unwrap_or(now),

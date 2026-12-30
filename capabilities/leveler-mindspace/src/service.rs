@@ -774,6 +774,20 @@ impl MindSpaceService {
         max_item_bytes: usize,
         max_total_bytes: usize,
     ) -> MindSpaceResult<RecallResult> {
+        self.recall_filtered(query, limit, max_item_bytes, max_total_bytes, &|_| true)
+    }
+
+    /// Bounded recall with an additional caller-supplied node filter (for
+    /// example unified memory scope authorization). Authorization is checked
+    /// before any excerpt or source leaves the service.
+    pub fn recall_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<RecallResult> {
         let mut result = RecallResult {
             query: query.to_owned(),
             items: Vec::new(),
@@ -785,6 +799,7 @@ impl MindSpaceService {
         }
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
         let statuses = [NodeStatus::Active, NodeStatus::Draft];
+        let now = now_utc_rfc3339();
         let search = index.search(
             &self.space.space_id,
             query,
@@ -804,6 +819,8 @@ impl MindSpaceService {
             if node.content_hash != hit.content_hash
                 || !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
                 || !self.access_allowed("read", Some(&node.path))
+                || !accept(&node)
+                || !node_within_validity(&node, &now)
             {
                 continue;
             }
@@ -1104,6 +1121,24 @@ impl MindSpaceService {
     pub fn scope_key(&self) -> String {
         scope_key(&self.space.space_id)
     }
+}
+
+/// Temporal validity: RFC 3339 UTC timestamps compare lexicographically. An
+/// empty/invalid boundary is treated as unbounded for that side only.
+fn node_within_validity(node: &Node, now: &str) -> bool {
+    if let Some(from) = node.valid_from.as_deref()
+        && !from.trim().is_empty()
+        && now < from
+    {
+        return false;
+    }
+    if let Some(until) = node.valid_until.as_deref()
+        && !until.trim().is_empty()
+        && now >= until
+    {
+        return false;
+    }
+    true
 }
 
 fn bounded_excerpt(text: &str, max_bytes: usize) -> String {

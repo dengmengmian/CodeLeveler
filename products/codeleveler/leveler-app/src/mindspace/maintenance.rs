@@ -288,6 +288,11 @@ impl MindSpaceRuntime {
 
     /// Called only for a non-empty note or an accepted capture, never a query.
     /// An explicit route stays authoritative even when its files are missing.
+    ///
+    /// MSM: MindSpace is the only memory authority and is enabled by default,
+    /// so the first real memory write initializes the default Space when the
+    /// user has not pinned an explicit `space_id` (fail closed otherwise). A
+    /// disabled MindSpace returns `false`: there is no hidden fallback store.
     pub(crate) async fn ensure_for_write(
         &self,
         session_id: &str,
@@ -295,20 +300,27 @@ impl MindSpaceRuntime {
     ) -> Result<bool, String> {
         let settings = self.settings();
         if !settings.enabled {
-            let memory = self.memory.config_for(Some(session_id));
-            if !settings.can_initialize(memory, automatic) || !self.config.reads_layout_config() {
-                return Ok(false);
-            }
-            self.apply_setup(cutover::Setup::FirstWrite {
-                session_id: session_id.to_owned(),
-                automatic,
-            })
-            .await
-            .map_err(|error| error.message)?;
+            return Ok(false);
         }
-        // The write itself verifies the binding. A missing Vault must never
-        // turn into permission to write to Legacy Memory.
-        Ok(self.enabled())
+        if self.resolve_binding().ok().flatten().is_some() {
+            return Ok(true);
+        }
+        let memory = self.memory.config_for(Some(session_id));
+        if !settings.can_initialize(memory, automatic) || !self.config.reads_layout_config() {
+            return Ok(false);
+        }
+        if settings.space_id.is_some() {
+            // An explicit Space binding that cannot be resolved is a real
+            // failure, not permission to create a different Space.
+            return Ok(false);
+        }
+        self.apply_setup(cutover::Setup::FirstWrite {
+            session_id: session_id.to_owned(),
+            automatic,
+        })
+        .await
+        .map_err(|error| error.message)?;
+        Ok(self.enabled() && self.resolve_binding().ok().flatten().is_some())
     }
 
     #[cfg(test)]

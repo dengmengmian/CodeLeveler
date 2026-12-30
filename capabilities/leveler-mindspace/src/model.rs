@@ -188,6 +188,8 @@ pub enum NodeStatus {
     Draft,
     Archived,
     Superseded,
+    Expired,
+    Rejected,
     Deleted,
 }
 
@@ -198,6 +200,8 @@ impl NodeStatus {
             Self::Draft => "draft",
             Self::Archived => "archived",
             Self::Superseded => "superseded",
+            Self::Expired => "expired",
+            Self::Rejected => "rejected",
             Self::Deleted => "deleted",
         }
     }
@@ -208,6 +212,8 @@ impl NodeStatus {
             "draft" => Ok(Self::Draft),
             "archived" => Ok(Self::Archived),
             "superseded" => Ok(Self::Superseded),
+            "expired" => Ok(Self::Expired),
+            "rejected" => Ok(Self::Rejected),
             "deleted" => Ok(Self::Deleted),
             other => Err(MindSpaceError::InvalidModel(format!(
                 "unknown node status: {other}"
