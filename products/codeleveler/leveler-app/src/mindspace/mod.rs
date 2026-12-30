@@ -252,7 +252,6 @@ pub(crate) struct MindSpaceRuntime {
     visual_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     activity: Arc<Mutex<HashMap<String, MindSpaceActivity>>>,
     last_activity_at: Arc<Mutex<i64>>,
-    process_started: leveler_core::Timestamp,
 }
 
 impl MindSpaceRuntime {
@@ -283,7 +282,6 @@ impl MindSpaceRuntime {
             visual_cancels: Arc::new(Mutex::new(HashMap::new())),
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
-            process_started: leveler_core::now(),
         }
     }
 
@@ -908,62 +906,6 @@ impl MindSpaceRuntime {
         Ok((imported, existing, errors))
     }
 
-    fn enqueue_turn_blocking(
-        binding: &ResolvedBinding,
-        session_id: &str,
-        turns: &[leveler_storage::TurnRecord],
-        process_started: leveler_core::Timestamp,
-    ) -> Result<Option<(u32, u32)>, String> {
-        let store = Self::open_capture_store(&binding.capture_layout)?;
-        store
-            .ensure_session(session_id)
-            .map_err(|error| error.to_string())?;
-        let eligible: Vec<_> = turns
-            .iter()
-            .filter(|turn| crate::memory::capture::is_capture_eligible(turn))
-            .collect();
-        if eligible.is_empty() {
-            return Ok(None);
-        }
-        let latest = eligible.last().expect("non-empty eligible");
-        if !crate::memory::capture::turn_finished_during_process(
-            latest.finished_at.as_deref(),
-            process_started,
-        ) {
-            return Ok(None);
-        }
-        // Capture indexes eligible turns from 1. On first use of this session's
-        // MindSpace cursor, skip historical turns and capture only the latest.
-        let eligible_len = u32::try_from(eligible.len())
-            .map_err(|_| "session has too many eligible turns".to_owned())?;
-        let requested = store
-            .cursors(session_id)
-            .map_err(|error| error.to_string())?
-            .requested;
-        if requested == 0 && eligible_len > 1 {
-            store
-                .record_skipped_range(
-                    session_id,
-                    leveler_memory::CaptureRange::try_new(1, eligible_len - 1)
-                        .map_err(|error| error.to_string())?,
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        let from = requested.saturating_add(1);
-        if from > eligible_len {
-            return Ok(None);
-        }
-        let range = leveler_memory::CaptureRange::try_new(from, eligible_len)
-            .map_err(|error| error.to_string())?;
-        store
-            .enqueue_for_prompt(session_id, range, eligible_len.saturating_sub(1))
-            .map_err(|error| error.to_string())?;
-        Ok(Some((range.start_turn(), range.through_turn())))
-    }
-
-    /// A first extraction was already leased in the previous queue. Commit
-    /// it with the original range and prompt index, without asking the model
-    /// for a second extraction or copying any earlier memory.
     pub(crate) async fn adopt_capture(
         &self,
         job: &leveler_memory::CaptureJob,
@@ -989,7 +931,15 @@ impl MindSpaceRuntime {
             let memory = runtime.memory.config_for(Some(&job.session_id));
             runtime.setup_defaults(&mut expected);
             let target = runtime.resolved_config(&expected)?;
-            if !expected.can_initialize(memory, true)
+            // The Space is already enabled and bound here (resolve_binding
+            // succeeded), so adoption depends on the capture policy, not on
+            // first-write initialization: an explicitly enabled Space keeps
+            // its `initialize_on_write = false` yet still receives mirrored
+            // observations while automatic capture is on.
+            let capture_policy = memory.rollout == leveler_memory::config::MemoryRollout::Active
+                && memory.can_capture()
+                && expected.auto_capture;
+            if !capture_policy
                 || !runtime.settings().auto_capture
                 || target.vault_path != binding.config.vault_path
                 || target.state_path != binding.config.state_path
@@ -1052,82 +1002,19 @@ impl MindSpaceRuntime {
                 ..Default::default()
             },
         );
-        if imported > 0 {
-            self.kick_automatic_dream(
-                binding,
-                db.clone(),
-                session_id.clone(),
-                model.clone(),
-                false,
-                "capture",
-            )
-            .await;
-        }
-        Ok(true)
-    }
-
-    /// Route one settled turn into MindSpace capture and schedule its worker.
-    pub(crate) async fn after_turn(&self, db: &Database, session_id: &SessionId, model: &ModelRef) {
-        *self
-            .last_activity_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = leveler_core::now().timestamp();
-        let binding = match self.resolve_binding() {
-            Ok(Some(binding)) => binding,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%error, "MindSpace capture skipped: backend unavailable");
-                return;
-            }
-        };
-        self.spawn_scheduler();
-        if !self.settings().auto_capture {
-            return;
-        }
-        let turns = match leveler_storage::TurnRepository::new(db)
-            .list(session_id)
-            .await
-        {
-            Ok(turns) => turns,
-            Err(error) => {
-                tracing::warn!(%error, "MindSpace capture could not list durable turns");
-                return;
-            }
-        };
-        let binding_clone = binding.clone();
-        let session_text = session_id.as_str().to_owned();
-        let started = self.process_started;
-        let queued = tokio::task::spawn_blocking(move || {
-            Self::enqueue_turn_blocking(&binding_clone, &session_text, &turns, started)
-        })
-        .await;
-        match queued {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "MindSpace capture could not queue the settled turn");
-                self.record_activity(
-                    session_id.as_str(),
-                    MindSpaceActivity {
-                        kind: "failed".into(),
-                        last_error: Some(error),
-                        ..Default::default()
-                    },
-                );
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "MindSpace capture enqueue task failed");
-                return;
-            }
-        }
-        self.memory.note_capture_activity(session_id.as_str());
-        self.kick_capture_worker(
+        // Adoption only runs for outcomes with observations; kick automatic
+        // Dream on the same eligibility gate the MindSpace capture worker used,
+        // even if the inbox import found the observation already present.
+        self.kick_automatic_dream(
             binding,
             db.clone(),
             session_id.clone(),
             model.clone(),
-            crate::memory::capture::CaptureTrigger::Automatic,
-        );
+            false,
+            "capture",
+        )
+        .await;
+        Ok(true)
     }
 
     fn kick_capture_worker(

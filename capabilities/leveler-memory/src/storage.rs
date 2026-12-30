@@ -106,6 +106,29 @@ impl MemoryStorage {
     /// observation heading), initialized lazily so `/remember` works in a fresh
     /// installation, and rejected before any write when it exceeds the limit.
     pub fn save_remember_note(&self, content: &str) -> Result<Option<PathBuf>, MemoryScopeError> {
+        self.save_remember_note_in(MemoryScope::Global, content)
+    }
+
+    /// Publish a user-authored explicit remember note into the named scope.
+    ///
+    /// Global notes are shared across workspaces; workspace notes belong to
+    /// this project. A temporary working directory never receives workspace
+    /// memory, so asking for the workspace scope there is refused explicitly.
+    pub fn save_remember_note_in(
+        &self,
+        scope: MemoryScope,
+        content: &str,
+    ) -> Result<Option<PathBuf>, MemoryScopeError> {
+        if scope == MemoryScope::Workspace && self.ephemeral {
+            return Err(MemoryScopeError::Io {
+                operation: "save workspace memory note",
+                path: self.workspace_dir.clone(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "this temporary working directory stores no workspace memory",
+                ),
+            });
+        }
         let normalized = normalize_memory_content(content);
         if normalized.is_empty() {
             return Ok(None);
@@ -116,8 +139,15 @@ impl MemoryStorage {
                 limit_bytes: crate::scope::MAX_MANUAL_OBSERVATION_BYTES,
             });
         }
-        ensure_scope_initialized(self.storage_root(), &self.global_dir, MemoryScope::Global)?;
-        scope::persist_observation(&self.global_dir, &normalized).map(Some)
+        // Initialize both scopes, matching the read path: the access policy
+        // canonicalizes both roots, so a later maintenance open (forget) must
+        // not fail because the other scope directory was never created.
+        self.ensure_initialized()?;
+        let scope_dir = match scope {
+            MemoryScope::Global => &self.global_dir,
+            MemoryScope::Workspace => &self.workspace_dir,
+        };
+        scope::persist_observation(scope_dir, &normalized).map(Some)
     }
 
     pub fn global_memory_file(&self) -> PathBuf {

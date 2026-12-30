@@ -1,5 +1,11 @@
-//! R5 Final single-route contract: enabling MindSpace owns every memory
-//! command and fail-closed states never fall back to Legacy Memory writes.
+//! Memory facts stay active while MindSpace knowledge governance is enabled.
+//!
+//! The former exclusive single-route contract was superseded by the product
+//! decision that Memory owns durable facts (remember/forget/recall) and
+//! MindSpace owns user-visible Markdown knowledge. This test pins the new
+//! contract through the real in-process runtime: memory commands always act
+//! on the Memory store, an uninitialized MindSpace space is never created by
+//! memory commands, and the MindSpace backend still reports its own route.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -110,7 +116,7 @@ async fn memory_action(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mindspace_owns_memory_commands_and_fails_closed_without_legacy_fallback() {
+async fn memory_commands_act_on_memory_while_mindspace_enabled_and_uninitialized() {
     config_home();
     let root = fixture_root();
     let workspace = root.path().to_path_buf();
@@ -157,10 +163,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         false,
     ));
 
-    // --- Enabled but uninitialized: fail closed, never touch Legacy Memory.
+    // --- Enabled but uninitialized: the MindSpace knowledge route is still
+    // disabled, but Memory facts remain fully available and never create a
+    // MindSpace Space by themselves.
     assert_eq!(app.knowledge_backend(), "disabled");
     let legacy_dir = root.path().join("memory");
-    assert!(!legacy_dir.exists());
+    let mindspace_dir = root.path().join("mindspace");
 
     let query_id = CommandId::generate();
     let mut rx = client.subscribe();
@@ -182,88 +190,37 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         unreachable!()
     };
     let status: UiMemoryStatus = *status;
-    assert_eq!(status.rollout, "mindspace", "{status:?}");
-    assert!(!status.enabled && !status.capture_enabled, "{status:?}");
-    assert!(
-        !legacy_dir.exists(),
-        "status projection must not open the legacy store"
-    );
+    assert_eq!(status.rollout, "active", "{status:?}");
+    assert!(status.enabled && status.capture_enabled, "{status:?}");
 
     let remembered = memory_action(
         &client,
         ClientCommand::RememberMemory {
             session_id: session.clone(),
             query_id: Some(CommandId::generate()),
-            content: "Must not write legacy while MindSpace is enabled but unavailable.".to_owned(),
+            content: "The deploy uses blue-green switches.".to_owned(),
         },
     )
     .await;
+    assert!(remembered.ok, "remember failed: {remembered:?}");
     assert!(
-        !remembered.ok && remembered.message.contains("MindSpace"),
-        "'/remember' must fail closed instead of writing legacy: {remembered:?}"
+        remembered.message.contains("Saved to global memory"),
+        "{remembered:?}"
     );
     assert!(
-        !legacy_dir.exists(),
-        "fail-closed /remember must not create Legacy Memory"
+        !mindspace_dir.exists(),
+        "remembering a Memory fact must not initialize a MindSpace Space"
     );
-    assert!(
-        !root.path().join("mindspace").exists(),
-        "fail-closed /remember must not create MindSpace state"
-    );
+    let global_inbox = legacy_dir.join("global/observations/_inbox");
+    let notes: Vec<_> = std::fs::read_dir(&global_inbox)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(notes.len(), 1, "one explicit Memory observation");
+    let note_text = std::fs::read_to_string(&notes[0]).unwrap();
+    assert!(note_text.contains("The deploy uses blue-green switches."));
 
-    let dream = memory_action(
-        &client,
-        ClientCommand::RunMemoryDream {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            batch: false,
-        },
-    )
-    .await;
-    assert!(
-        !dream.ok && dream.message.contains("MindSpace"),
-        "legacy dream must be rejected: {dream:?}"
-    );
-    let flush = memory_action(
-        &client,
-        ClientCommand::FlushMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-        },
-    )
-    .await;
-    assert!(
-        !flush.ok && flush.message.contains("MindSpace"),
-        "legacy flush must be rejected: {flush:?}"
-    );
-    let toggle = memory_action(
-        &client,
-        ClientCommand::ToggleMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            enabled: true,
-        },
-    )
-    .await;
-    assert!(
-        !toggle.ok && toggle.message.contains("MindSpace"),
-        "legacy toggle must be rejected: {toggle:?}"
-    );
-    let forget = memory_action(
-        &client,
-        ClientCommand::ForgetMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            scope: "global".to_owned(),
-            path: "topics/sentinel.md".to_owned(),
-            content_hash: "0".repeat(64),
-        },
-    )
-    .await;
-    assert!(
-        !forget.ok && forget.message.contains("MindSpace"),
-        "legacy forget must be rejected: {forget:?}"
-    );
+    // Read and forget target the Memory store even with MindSpace enabled.
     let read_id = CommandId::generate();
     let mut rx = client.subscribe();
     client
@@ -271,7 +228,11 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             session_id: session.clone(),
             query_id: Some(read_id.clone()),
             scope: "global".to_owned(),
-            path: "topics/sentinel.md".to_owned(),
+            path: notes[0]
+                .strip_prefix(legacy_dir.join("global"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/"),
         })
         .await
         .unwrap();
@@ -286,16 +247,71 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         unreachable!()
     };
     let file: UiMemoryFileContent = file;
+    assert!(file.error.is_none(), "{file:?}");
     assert!(
-        file.error
-            .as_deref()
-            .is_some_and(|error| error.contains("MindSpace")),
-        "legacy read must be rejected: {file:?}"
+        file.content
+            .contains("The deploy uses blue-green switches.")
     );
-    assert!(file.content.is_empty());
-    assert!(!legacy_dir.exists());
 
-    // --- Initialize the Space and bind this workspace: MindSpace owns writes.
+    let relative = notes[0]
+        .strip_prefix(legacy_dir.join("global"))
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let forgotten = memory_action(
+        &client,
+        ClientCommand::ForgetMemory {
+            session_id: session.clone(),
+            query_id: Some(CommandId::generate()),
+            scope: "global".to_owned(),
+            path: relative,
+            content_hash: file.content_hash.clone(),
+        },
+    )
+    .await;
+    assert!(forgotten.ok, "forget failed: {forgotten:?}");
+    assert!(!notes[0].exists(), "the forgotten Memory file is gone");
+
+    // Robotic maintenance commands are Memory operations, not MindSpace ones.
+    let dream = memory_action(
+        &client,
+        ClientCommand::RunMemoryDream {
+            session_id: session.clone(),
+            query_id: Some(CommandId::generate()),
+            batch: false,
+        },
+    )
+    .await;
+    assert!(
+        dream.ok,
+        "manual dream with nothing pending is a clean no-op: {dream:?}"
+    );
+    let flush = memory_action(
+        &client,
+        ClientCommand::FlushMemory {
+            session_id: session.clone(),
+            query_id: Some(CommandId::generate()),
+        },
+    )
+    .await;
+    assert!(flush.ok, "flush of an empty queue drains: {flush:?}");
+    let toggle = memory_action(
+        &client,
+        ClientCommand::ToggleMemory {
+            session_id: session.clone(),
+            query_id: Some(CommandId::generate()),
+            enabled: false,
+        },
+    )
+    .await;
+    assert!(toggle.ok, "toggle is a session preference: {toggle:?}");
+    assert!(
+        !mindspace_dir.exists(),
+        "no memory command may create MindSpace state"
+    );
+
+    // --- Initialize the Space and bind this workspace: MindSpace knowledge
+    // route activates, while the same Memory facts keep working.
     let ms_config = MindSpaceConfig::for_paths(
         root.path().join("mindspace/vault"),
         root.path().join("mindspace/state"),
@@ -315,103 +331,39 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap();
     assert_eq!(app.knowledge_backend(), "mindspace");
 
-    // Pre-existing legacy bytes must stay untouched by every command.
-    let sentinel = legacy_dir.join("global/topics/sentinel.md");
-    std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
-    let sentinel_bytes = b"LEGACY_SENTINEL_MUST_SURVIVE";
-    std::fs::write(&sentinel, sentinel_bytes).unwrap();
-    let sentinel_hash = blake3::hash(sentinel_bytes).to_hex().to_string();
-
+    let vault_before: Vec<_> = std::fs::read_dir(&ms_config.vault_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     let remembered = memory_action(
         &client,
         ClientCommand::RememberMemory {
             session_id: session.clone(),
             query_id: Some(CommandId::generate()),
-            content: "Route this explicit note into the MindSpace inbox.".to_owned(),
+            content: "Remember that the deploy uses blue-green switches.".to_owned(),
         },
     )
     .await;
+    assert!(remembered.ok, "{remembered:?}");
     assert!(
-        remembered.ok && remembered.message.contains("MindSpace"),
-        "'/remember' must route to MindSpace: {remembered:?}"
+        remembered.message.contains("Saved to global memory"),
+        "remember stays a Memory fact: {remembered:?}"
     );
-    let inbox_notes: Vec<_> = std::fs::read_dir(ms_config.vault_path.join("00-Inbox"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        inbox_notes
-            .iter()
-            .any(|path| std::fs::read_to_string(path)
-                .is_ok_and(|text| text.contains("MindSpace inbox"))),
-        "MindSpace inbox note missing: {inbox_notes:?}"
-    );
-
-    for command in [
-        ClientCommand::RunMemoryDream {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            batch: false,
-        },
-        ClientCommand::FlushMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-        },
-        ClientCommand::ToggleMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            enabled: false,
-        },
-        ClientCommand::ForgetMemory {
-            session_id: session.clone(),
-            query_id: Some(CommandId::generate()),
-            scope: "global".to_owned(),
-            path: "topics/sentinel.md".to_owned(),
-            content_hash: sentinel_hash,
-        },
-    ] {
-        let result = memory_action(&client, command).await;
-        assert!(
-            !result.ok && result.message.contains("MindSpace"),
-            "legacy command must be rejected while MindSpace is active: {result:?}"
-        );
-    }
+    let vault_after: Vec<_> = std::fs::read_dir(&ms_config.vault_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let mut before = vault_before;
+    let mut after = vault_after;
+    before.sort();
+    after.sort();
     assert_eq!(
-        std::fs::read(&sentinel).unwrap(),
-        sentinel_bytes,
-        "legacy bytes must not be modified or deleted while MindSpace is active"
+        before, after,
+        "remembering a Memory fact must not create a Vault note"
     );
-    let read_id = CommandId::generate();
-    let mut rx = client.subscribe();
-    client
-        .send(ClientCommand::ReadMemoryFile {
-            session_id: session.clone(),
-            query_id: Some(read_id.clone()),
-            scope: "global".to_owned(),
-            path: "topics/sentinel.md".to_owned(),
-        })
-        .await
-        .unwrap();
-    let event = wait_event(&mut rx, |event| {
-        matches!(
-            event,
-            RuntimeEvent::MemoryFileLoaded { query_id: Some(id), .. } if id == &read_id
-        )
-    })
-    .await;
-    let RuntimeEvent::MemoryFileLoaded { file, .. } = event else {
-        unreachable!()
-    };
-    assert!(
-        file.error
-            .as_deref()
-            .is_some_and(|error| error.contains("MindSpace")),
-        "legacy file content must not be projected while MindSpace is active: {file:?}"
+    assert_eq!(
+        server.request_count(),
+        0,
+        "memory commands never spend a model call on their own"
     );
-    assert_eq!(server.request_count(), 0, "no legacy model call may run");
 }

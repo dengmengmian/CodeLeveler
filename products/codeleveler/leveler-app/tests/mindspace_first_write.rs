@@ -95,23 +95,6 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         assert!(self.config()["mindspace"].get("enabled").is_none());
     }
 
-    fn activated_space_id(&self) -> String {
-        assert_eq!(
-            self.app.knowledge_backend(),
-            "mindspace",
-            "{:?}",
-            self.app.knowledge_route_detail()
-        );
-        let config = self.config();
-        let route = &config["mindspace"];
-        assert_eq!(route["enabled"].as_bool(), Some(true));
-        assert_eq!(route["vault_path"].as_str(), self.paths.vault_path.to_str());
-        assert_eq!(route["state_path"].as_str(), self.paths.state_path.to_str());
-        assert!(self.paths.vault_path.join("Home.md").is_file());
-        assert!(self.paths.state_db_path().is_file());
-        route["space_id"].as_str().unwrap().to_owned()
-    }
-
     async fn remember(&self, content: &str) -> bool {
         let mut events = self.client.subscribe();
         self.client
@@ -177,7 +160,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     async fn turn(&self, turn: u32, text: &str, outcome: serde_json::Value) {
         self.start_turn(text, outcome, 0).await;
         let scope = self.session.as_str();
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(45), async {
             loop {
                 let old = self.app.memory().activity(scope);
                 let active = self.app.mindspace_activity_json(scope);
@@ -202,26 +185,23 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 }
 
 #[tokio::test]
-async fn explicit_remember_creates_on_first_nonempty_note() {
+async fn explicit_remember_is_a_memory_fact_and_never_initializes_mindspace() {
     let fixture = Fixture::new().await;
     assert!(!fixture.remember("  ").await);
     fixture.assert_uninitialized();
     let text = "Use stable identifiers for fixtures.";
     assert!(fixture.remember(text).await);
-    fixture.activated_space_id();
-    let inbox = fixture.paths.vault_path.join("00-Inbox");
+    // A Memory fact is saved in the Memory store; MindSpace knowledge stays
+    // uninitialized because a memory command never creates a Space.
+    fixture.assert_uninitialized();
+    let home = fixture.root.path();
+    let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
+    let inbox = legacy.global_dir().join("observations/_inbox");
     assert!(fs::read_dir(inbox).unwrap().any(|entry| {
         fs::read_to_string(entry.unwrap().path())
             .unwrap()
             .contains(text)
     }));
-    assert!(
-        !fixture
-            .root
-            .path()
-            .join("memory/global/observations/_inbox")
-            .exists()
-    );
     fixture.app.stop_mindspace_watcher().await;
 }
 
@@ -234,11 +214,8 @@ async fn first_observation_is_recorded_once_and_noop_does_not_initialize() {
     fixture.assert_uninitialized();
     let fact = "The fixture verifies with cargo test.";
     fixture.turn(2, fact, observation(fact)).await;
-    let id = fixture.activated_space_id();
-    let state = StateStore::open_existing(&fixture.paths.state_db_path()).unwrap();
-    let observations = state.list_observations(&id, None).unwrap();
-    assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].statement, fact);
+    // Capture is a Memory fact; it never auto-initializes a MindSpace Space.
+    fixture.assert_uninitialized();
     let requests = fixture.server.request_bodies().await;
     assert_eq!(
         requests
@@ -250,7 +227,20 @@ async fn first_observation_is_recorded_once_and_noop_does_not_initialize() {
     let home = fixture.root.path();
     let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
     let inbox = legacy.workspace_dir().join("observations/_inbox");
-    assert!(!inbox.exists() || fs::read_dir(inbox).unwrap().next().is_none());
+    let notes: Vec<_> = fs::read_dir(&inbox)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(
+        notes.len(),
+        1,
+        "one Memory observation committed: {notes:?}"
+    );
+    assert!(
+        fs::read_to_string(&notes[0]).unwrap().contains(fact),
+        "the Memory observation carries the fact"
+    );
     fixture.app.stop_mindspace_watcher().await;
 }
 
@@ -269,12 +259,12 @@ fn observation(fact: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn switching_space_during_first_extraction_does_not_redirect_observations() {
+async fn switching_space_during_first_extraction_keeps_the_memory_fact_and_defers_the_mirror() {
     let fixture = Fixture::new().await;
     let fact = "Keep this fact in the original space.";
     fixture.start_turn(fact, observation(fact), 1500).await;
     // The automatic capture waits for the quiet boundary before extracting.
-    tokio::time::timeout(Duration::from_secs(25), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while fixture.server.request_bodies().await.len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -300,15 +290,32 @@ async fn switching_space_during_first_extraction_does_not_redirect_observations(
         .unwrap()
         .to_owned();
     let activity = || fixture.app.memory().activity(fixture.session.as_str());
-    tokio::time::timeout(Duration::from_secs(6), async {
-        while activity().last_error.is_none() && activity().last_captured_range.is_none() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while activity().last_captured_range.is_none()
+            && activity().kind != leveler_app::memory::MemoryActivityKind::Failed
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
+    // The Memory fact commits to the Memory store regardless of the switch.
+    let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
+    let inbox = legacy.workspace_dir().join("observations/_inbox");
+    let notes: Vec<_> = fs::read_dir(&inbox)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(fact))),
+        "the Memory fact survived the Space switch: {notes:?}"
+    );
+    assert_eq!(activity().last_captured_range, Some((1, 1)));
+    // The knowledge mirror must not redirect observations into the new Space.
     let state = StateStore::open_existing(&target.state_db_path()).unwrap();
     assert!(state.list_observations(&id, None).unwrap().is_empty());
-    assert!(activity().last_error.is_some());
     fixture.app.stop_mindspace_watcher().await;
 }

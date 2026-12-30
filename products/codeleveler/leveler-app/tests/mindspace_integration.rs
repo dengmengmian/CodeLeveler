@@ -332,20 +332,19 @@ impl Harness {
         }
     }
 
+    /// Capture is owned by Memory now; MindSpace receives mirrored
+    /// observations after the Memory commit. Wait for the authoritative
+    /// Memory capture pass to settle.
     async fn wait_for_capture(&self, session: &SessionId) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         loop {
-            let activity = self.app.mindspace_activity_json(session.as_str());
-            if activity
-                .get("last_captured_range")
-                .is_some_and(|value| !value.is_null())
-                && activity.get("active").and_then(|value| value.as_bool()) == Some(false)
-            {
+            let activity = self.app.memory().activity(session.as_str());
+            if activity.last_captured_range.is_some() && !activity.active {
                 return;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "MindSpace capture never finished: {activity:?}"
+                "Memory capture never finished: {activity:?}"
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -475,8 +474,22 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
         leveler_mindspace::model::NodeTrust::Claimed
     );
 
-    // Legacy memory must not be created or injected while MindSpace owns the route.
-    assert!(!harness.root.path().join("memory").exists());
+    // Memory facts and MindSpace knowledge are independent authorities: the
+    // same capture committed a durable Memory observation AND mirrored it
+    // into MindSpace knowledge governance.
+    let legacy = leveler_app::memory::workspace::for_workspace(
+        harness.root.path(),
+        &harness.root.path().join("memory"),
+    );
+    let legacy_inbox = legacy.workspace_dir().join("observations/_inbox");
+    let legacy_notes: Vec<_> = std::fs::read_dir(&legacy_inbox)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(
+        legacy_notes.iter().any(|path| std::fs::read_to_string(path)
+            .is_ok_and(|text| text.contains("The fixture verifies with cargo test."))),
+        "the Memory fact is durable: {legacy_notes:?}"
+    );
     let capture_files: Vec<_> = std::fs::read_dir(harness.capture_inbox())
         .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
         .unwrap_or_default();
@@ -514,9 +527,19 @@ async fn capture_dream_proposal_commit_and_cross_session_recall_closed_loop() {
         "stable Source ref is included: {brief}"
     );
     assert!(brief.contains("evidence"), "{brief}");
+    let with_memory = harness
+        .request_bodies_containing("Cross-session memory")
+        .await;
     assert!(
-        !brief.contains("Cross-session memory"),
-        "legacy memory index must not be injected alongside MindSpace"
+        !with_memory.is_empty(),
+        "the Memory index is injected alongside the MindSpace brief"
+    );
+    assert!(
+        with_memory
+            .last()
+            .unwrap()
+            .contains("The fixture verifies with cargo test."),
+        "the Memory fact is pending recall in the new session"
     );
 }
 
@@ -1719,7 +1742,9 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
     assert_eq!(result.status, "applied", "{result:?}");
     assert_eq!(std::fs::read_to_string(&absolute).unwrap(), first_content);
 
-    // Manual `/remember` routes to MindSpace Inbox, never Legacy memory.
+    // Manual `/remember` stores a Memory fact: Memory stays authoritative
+    // while MindSpace knowledge governance is enabled, and the command does
+    // not write a Vault document.
     let query_id = leveler_client_protocol::CommandId::generate();
     harness
         .client
@@ -1730,42 +1755,55 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
         })
         .await
         .unwrap();
-    let mut saw_mindspace = false;
-    let mut saw_memory = false;
-    for _ in 0..20 {
-        let event = next_event_matching(&mut rx, |event| {
-            matches!(
-                event,
-                RuntimeEvent::MindSpaceActionFinished { query_id: Some(id), .. }
-                    | RuntimeEvent::MemoryActionFinished { query_id: Some(id), .. }
-                    if id == &query_id
-            )
-        })
-        .await;
-        match event {
-            RuntimeEvent::MindSpaceActionFinished { result, .. } => {
-                assert_eq!(result.action, "remember_note");
-                assert_eq!(result.status, "applied", "{result:?}");
-                let path = result.path.expect("remember path");
-                assert!(path.starts_with("00-Inbox/"), "{path}");
-                let body = std::fs::read_to_string(harness.vault_file(&path)).unwrap();
-                assert!(body.contains("blue-green switches"));
-                saw_mindspace = true;
+    let event = next_event_matching(&mut rx, |event| {
+        matches!(
+            event,
+            RuntimeEvent::MemoryActionFinished { query_id: Some(id), .. } if id == &query_id
+        )
+    })
+    .await;
+    let RuntimeEvent::MemoryActionFinished { result, .. } = event else {
+        unreachable!()
+    };
+    assert!(result.ok, "{result:?}");
+    assert!(
+        result.message.contains("Saved to global memory"),
+        "remember is a Memory fact: {result:?}"
+    );
+    let global_inbox = harness
+        .root
+        .path()
+        .join("memory/global/observations/_inbox");
+    let global_notes: Vec<_> = std::fs::read_dir(&global_inbox)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert!(
+        global_notes.iter().any(|path| std::fs::read_to_string(path)
+            .is_ok_and(|text| text.contains("blue-green switches"))),
+        "the fact lives in the Memory store: {global_notes:?}"
+    );
+    let mut vault_walk = vec![harness.vault_file("00-Inbox")];
+    while let Some(dir) = vault_walk.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                vault_walk.push(entry.path());
+            } else {
+                assert!(
+                    !std::fs::read_to_string(entry.path())
+                        .is_ok_and(|text| text.contains("blue-green switches")),
+                    "a memory command must not write a Vault note: {}",
+                    entry.path().display()
+                );
             }
-            RuntimeEvent::MemoryActionFinished { result, .. } => {
-                assert!(result.ok, "{result:?}");
-                assert!(result.message.contains("MindSpace"), "{result:?}");
-                saw_memory = true;
-            }
-            _ => {}
-        }
-        if saw_mindspace && saw_memory {
-            break;
         }
     }
-    assert!(saw_mindspace && saw_memory);
 
-    // `/memory` discovery reports MindSpace mode and opens no legacy store.
+    // `/memory` discovery reports the Memory store's own status.
     let query_id = leveler_client_protocol::CommandId::generate();
     harness
         .client
@@ -1782,7 +1820,7 @@ async fn r3_typed_user_note_edit_restore_read_remember_and_attention_roundtrip()
     let RuntimeEvent::MemoryLoaded { status, .. } = event else {
         unreachable!()
     };
-    assert_eq!(status.rollout, "mindspace");
+    assert_eq!(status.rollout, "active");
 
     // Persisted attention item: list, detail, decide at exact revision.
     let service = harness.service();

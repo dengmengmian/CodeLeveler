@@ -58,11 +58,13 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
 pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
 /// Quiet window a background capture worker waits after the latest settled
 /// turn before claiming queued turns, so a conversation whose turns arrive
-/// within this window (including model latency between settles) accumulates
-/// into fewer extraction requests instead of one per turn. Jobs are enqueued
-/// durably before the wait, so a crash loses nothing; `/flush` skips it and
-/// drains immediately.
-pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(15);
+/// within this window (including model latency between settles and short
+/// natural pauses) accumulates into fewer extraction requests instead of one
+/// per turn. Jobs are enqueued durably before the wait, so a crash loses
+/// nothing; `/flush` and explicit `memory_remember` skip it. A lone turn still
+/// extracts after this window, so a short important preference is never held
+/// for the full maximum delay.
+pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(20);
 /// Pending adjacent turns that trigger extraction immediately without waiting
 /// for the quiet or delay boundary: a long conversation costs at most one
 /// extraction request per this many settled turns.
@@ -136,32 +138,10 @@ impl crate::Application {
         if !behavior.memory_capture {
             return;
         }
-        if self.mindspace.enabled() {
-            let route = self.mindspace.route(Some(session_id.as_str()));
-            if route.backend == crate::mindspace::KnowledgeBackend::MindSpace {
-                let db = match self.open_database().await {
-                    Ok(db) => db,
-                    Err(error) => {
-                        tracing::warn!(%error, "MindSpace capture could not open the session database");
-                        return;
-                    }
-                };
-                self.mindspace.after_turn(&db, session_id, model).await;
-            } else {
-                if let Some(reason) = route.reason {
-                    tracing::warn!(%reason, "MindSpace backend unavailable; memory capture skipped");
-                }
-                // Fail closed: neither backend captures this turn, and a
-                // missing admission row never becomes eligible later.
-                if let Ok(db) = self.open_database().await {
-                    let runtime = self.memory.clone();
-                    let _ = runtime
-                        .freeze_latest_capture_admission(&db, session_id, false)
-                        .await;
-                }
-            }
-            return;
-        }
+        // Memory facts are the single capture authority regardless of whether
+        // MindSpace knowledge governance is enabled. The capture worker mirrors
+        // each extracted observation into MindSpace after the Memory commit,
+        // so there is still exactly one extraction call per settled range.
         let runtime = self.memory.clone();
         // A temporary workspace and a paused or globally disabled session do
         // not capture. The session row still records that decision so a later
@@ -230,12 +210,13 @@ impl crate::Application {
     /// one would be an opt-in the user did not make. Failures are logged; a
     /// memory problem must not block startup.
     pub async fn recover_memory_captures(&self, model: &ModelRef) {
-        if self.mindspace.enabled() {
-            if self.mindspace.route(None).backend == crate::mindspace::KnowledgeBackend::MindSpace {
-                self.mindspace.recover(model).await;
-                crate::mindspace::visual::recover_on_startup(self, model).await;
-            }
-            return;
+        // MindSpace knowledge recovery (proposals, reassessments, mirror
+        // inbox) is independent from Memory fact recovery: run both.
+        if self.mindspace.enabled()
+            && self.mindspace.route(None).backend == crate::mindspace::KnowledgeBackend::MindSpace
+        {
+            self.mindspace.recover(model).await;
+            crate::mindspace::visual::recover_on_startup(self, model).await;
         }
         let runtime = &self.memory;
         if !runtime.config().can_capture() || runtime.is_workspace_ephemeral() {
@@ -1026,41 +1007,44 @@ async fn run_capture_worker(
                 };
                 // A no-op must not create a Space. Once an extraction has real
                 // content, send those exact observations to the new backend.
-                let outcome = if observations > 0 {
-                    match mindspace
-                        .adopt_capture(&lease.job, &outcome, db, session_id, model, &capture_target)
-                        .await
-                    {
-                        Ok(true) => CaptureOutcomeDraft::Noop,
-                        Ok(false) => outcome,
-                        Err(detail) => {
-                            tracing::warn!(%detail, "could not persist first MindSpace capture");
-                            fail_lease(&store, &lease, &detail, false).await;
-                            runtime.record_activity(
-                                &scope,
-                                MemoryActivity {
-                                    kind: MemoryActivityKind::Failed,
-                                    last_error: Some(detail.clone()),
-                                    ..Default::default()
-                                },
-                            );
-                            failure.get_or_insert((detail, false));
-                            break;
-                        }
-                    }
-                } else {
-                    outcome
-                };
                 let commit_store = store.clone();
                 let commit_lease = lease.clone();
+                let commit_outcome = outcome.clone();
                 let now = leveler_core::now().timestamp();
                 let committed = tokio::task::spawn_blocking(move || {
-                    commit_store.commit(&commit_lease, &outcome, now)
+                    commit_store.commit(&commit_lease, &commit_outcome, now)
                 })
                 .await;
                 match committed {
                     Ok(Ok(_)) => {
                         produced |= is_observations;
+                        // Mirror the same observations into MindSpace knowledge
+                        // governance. Best effort: the Memory fact commit above
+                        // is the authority and never depends on this path.
+                        if observations > 0
+                            && mindspace.enabled()
+                            && mindspace.route(Some(session_id.as_str())).backend
+                                == crate::mindspace::KnowledgeBackend::MindSpace
+                            && mindspace.settings().auto_capture
+                        {
+                            match mindspace
+                                .adopt_capture(
+                                    &lease.job,
+                                    &outcome,
+                                    db,
+                                    session_id,
+                                    model,
+                                    &capture_target,
+                                )
+                                .await
+                            {
+                                Ok(_) => {}
+                                Err(detail) => tracing::warn!(
+                                    %detail,
+                                    "MindSpace knowledge mirror deferred; Memory fact remains committed"
+                                ),
+                            }
+                        }
                         runtime.record_activity(
                             &scope,
                             MemoryActivity {
@@ -1510,12 +1494,22 @@ mod tests {
             Duration::ZERO,
             Duration::ZERO
         ));
-        // Quiet boundary after the latest settled turn extracts a smaller batch.
+        // Quiet boundary after the latest settled turn extracts a smaller
+        // batch, including a lone important turn.
         assert!(capture_batch_due(
             1,
             1,
             0,
             CAPTURE_COALESCE_WINDOW,
+            Duration::ZERO
+        ));
+        // A pause shorter than the quiet window keeps accumulating, so turns
+        // arriving a few seconds apart batch into one extraction.
+        assert!(!capture_batch_due(
+            1,
+            1,
+            0,
+            CAPTURE_COALESCE_WINDOW - Duration::from_millis(1),
             Duration::ZERO
         ));
         // Maximum delay bounds how long a short important turn can wait.

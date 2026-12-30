@@ -17,7 +17,6 @@ pub async fn cmd_memory(
     command: MemoryCommand,
 ) -> anyhow::Result<std::process::ExitCode> {
     let config = leveler_app::ConfigManager::load(layout.clone())?;
-    let mindspace_enabled = config.mindspace_enabled();
     let runtime = MemoryRuntime::new(&layout, config);
     match command {
         MemoryCommand::Status { json } => {
@@ -53,12 +52,8 @@ pub async fn cmd_memory(
             }
         }
         MemoryCommand::Remember { text } => {
-            if mindspace_enabled {
-                anyhow::bail!(
-                    "MindSpace is enabled for this home; Legacy Memory writes are inactive. \
-                     Use `leveler mindspace notes ...` or roll back to Legacy Memory first."
-                );
-            }
+            // `/remember` writes a Memory fact; MindSpace knowledge governance
+            // is a separate authority and does not disable Memory writes.
             let saved = runtime.remember(&text).await.map_err(anyhow::Error::msg)?;
             match saved {
                 Some(path) => println!("Saved to global memory: {}", path.display()),
@@ -70,12 +65,6 @@ pub async fn cmd_memory(
             path,
             content_hash,
         } => {
-            if mindspace_enabled {
-                anyhow::bail!(
-                    "MindSpace is enabled for this home; Legacy Memory writes are inactive. \
-                     Roll back to Legacy Memory before forgetting legacy files."
-                );
-            }
             let result = runtime.forget_ui_file(&scope, &path, &content_hash).await;
             if !result.ok {
                 anyhow::bail!("{}", result.message);

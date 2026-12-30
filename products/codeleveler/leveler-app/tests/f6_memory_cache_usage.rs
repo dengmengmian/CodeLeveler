@@ -206,7 +206,8 @@ impl Harness {
     }
 
     async fn wait_for_capture_range(&self, range: (u32, u32)) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // The quiet coalesce window is 20s; leave room for extraction.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         loop {
             let activity = self.app.memory().activity(self.session.as_str());
             if activity.last_captured_range == Some(range) && !activity.active {

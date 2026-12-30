@@ -64,9 +64,9 @@ use leveler_client_protocol::{
     ApprovalDecision as UiApprovalDecision, ApprovalPolicy, AttachmentId, AttachmentKind,
     AttachmentRef, ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient,
     MessageId, NotificationLevel, RuntimeEvent, UiCheckpoint, UiForeignOrigin, UiForeignTool,
-    UiInputState, UiInterruptedCallState, UiInterruptedToolCall, UiMemoryActionResult,
-    UiMemoryFileContent, UiMessage, UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot,
-    UiSessionSummary, UiThinkingAccess, UiThinkingState,
+    UiInputState, UiInterruptedCallState, UiInterruptedToolCall, UiMemoryActionResult, UiMessage,
+    UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot, UiSessionSummary,
+    UiThinkingAccess, UiThinkingState,
 };
 
 /// Whether a turn auto-approves risky actions. True when the session opted in
@@ -2033,10 +2033,6 @@ fn mindspace_failed_action(
         message: message.to_owned(),
         ..Default::default()
     }
-}
-
-fn legacy_memory_inactive_message() -> String {
-    "MindSpace is enabled for this workspace; Legacy Memory is inactive. Use MindSpace knowledge actions or roll back to Legacy Memory first.".to_owned()
 }
 
 fn dream_action_name(batch: bool) -> &'static str {
@@ -11727,29 +11723,12 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 query_id,
             } => {
-                // `/memory` is the single memory overlay. Whenever MindSpace
-                // is enabled it owns the route, including fail-closed states
-                // where its binding is unavailable: the legacy store is never
-                // projected or opened in that mode.
-                let status = if self.app.mindspace().enabled() {
-                    let active = self.app.knowledge_backend() == "mindspace";
-                    leveler_client_protocol::UiMemoryStatus {
-                        rollout: "mindspace".to_owned(),
-                        enabled: active,
-                        config_path: String::new(),
-                        capture_enabled: active,
-                        automatic_dream_enabled: active,
-                        manual_dream_enabled: false,
-                        batch_dream_enabled: false,
-                        workspace_ephemeral: false,
-                        ..leveler_client_protocol::UiMemoryStatus::default()
-                    }
-                } else {
-                    // Read-only projection. It opens each scope's state
-                    // database, so it runs off the async thread and never
-                    // starts a turn.
-                    self.app.memory().ui_status(Some(&session_id)).await
-                };
+                // `/memory` projects the Memory store (facts, capture cursors,
+                // remember/forget). MindSpace knowledge is a separate authority
+                // with its own overlay, so enabling it no longer replaces this
+                // projection. Read-only: it opens each scope's state database,
+                // runs off the async thread, and never starts a turn.
+                let status = self.app.memory().ui_status(Some(&session_id)).await;
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryLoaded {
@@ -11764,18 +11743,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 scope,
                 path,
             } => {
-                let file = if self.app.mindspace().enabled() {
-                    UiMemoryFileContent {
-                        scope,
-                        path,
-                        error: Some(
-                            "MindSpace is enabled; Legacy Memory files are inactive".to_owned(),
-                        ),
-                        ..UiMemoryFileContent::default()
-                    }
-                } else {
-                    self.app.memory().read_ui_file(&scope, &path).await
-                };
+                let file = self.app.memory().read_ui_file(&scope, &path).await;
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryFileLoaded { query_id, file });
@@ -11786,52 +11754,46 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 content,
             } => {
-                // Knowledge contribution follows the ordinary Agent path for
-                // every session: the shared MindSpace while it is the active
-                // backend, otherwise legacy memory. A Bot inherits the same
-                // authorization instead of a Bot-specific knowledge scope; its
-                // persistent audit keeps the Bot principal as the source.
-                let target = if content.trim().is_empty() {
-                    Ok(self.app.mindspace().enabled())
-                } else {
-                    self.app
-                        .mindspace()
-                        .ensure_for_write(session_id.as_str(), false)
-                        .await
-                };
-                if !matches!(target, Ok(false)) {
-                    let mindspace_result = match target {
-                        Err(error) => mindspace_failed_action("remember_note", &error),
-                        Ok(_) => {
-                            let app = self.app.clone();
-                            let task_session = session_id.clone();
-                            let bot_principal = self
-                                .app
-                                .session_bot_record(&session_id)
-                                .await
-                                .ok()
-                                .flatten()
-                                .map(|record| {
-                                    (
-                                        record.id.clone(),
-                                        crate::bot::policy::BotRuntimeContext::principal_id(
-                                            &record,
-                                        ),
-                                    )
-                                });
-                            let principal_for_write = bot_principal
-                                .as_ref()
-                                .map(|(_, principal)| principal.clone());
-                            let result =
-                                tokio::task::spawn_blocking(move || match &principal_for_write {
-                                    Some(principal) => app.mindspace().remember_note_as_principal(
-                                        principal,
+                // A Bot session keeps its identity-scoped knowledge note path:
+                // an explicit Bot remember carries the Bot's persistent
+                // principal and audit trail into the shared MindSpace. An
+                // ordinary Agent stores a Memory fact: Memory is authoritative
+                // whether or not MindSpace knowledge governance is enabled, and
+                // never writes Vault documents directly.
+                let bot_principal = self
+                    .app
+                    .session_bot_record(&session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|record| {
+                        (
+                            record.id.clone(),
+                            crate::bot::policy::BotRuntimeContext::principal_id(&record),
+                        )
+                    });
+                if let Some((bot_id, principal)) = bot_principal {
+                    let target = if content.trim().is_empty() {
+                        Ok(self.app.mindspace().enabled())
+                    } else {
+                        self.app
+                            .mindspace()
+                            .ensure_for_write(session_id.as_str(), false)
+                            .await
+                    };
+                    if !matches!(target, Ok(false)) {
+                        let mindspace_result = match target {
+                            Err(error) => mindspace_failed_action("remember_note", &error),
+                            Ok(_) => {
+                                let app = self.app.clone();
+                                let task_session = session_id.clone();
+                                let principal_for_write = principal.clone();
+                                let result = tokio::task::spawn_blocking(move || {
+                                    app.mindspace().remember_note_as_principal(
+                                        &principal_for_write,
                                         Some(task_session.as_str()),
                                         &content,
-                                    ),
-                                    None => app
-                                        .mindspace()
-                                        .remember_active(Some(task_session.as_str()), &content),
+                                    )
                                 })
                                 .await
                                 .unwrap_or_else(|error| {
@@ -11840,51 +11802,51 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                                         &format!("MindSpace remember task failed: {error}"),
                                     )
                                 });
-                            if result.ok
-                                && let Some((bot_id, principal)) = bot_principal
-                                && let Ok(store) = self.app.bot_store()
-                            {
-                                let _ = store.audit(
-                                    &bot_id,
-                                    &principal,
-                                    "knowledge_remember",
-                                    serde_json::json!({
-                                        "ok": result.ok,
-                                        "status": result.status,
-                                        "path": result.path,
-                                        "node_id": result.node_id,
-                                    }),
-                                );
+                                if result.ok
+                                    && let Ok(store) = self.app.bot_store()
+                                {
+                                    let _ = store.audit(
+                                        &bot_id,
+                                        &principal,
+                                        "knowledge_remember",
+                                        serde_json::json!({
+                                            "ok": result.ok,
+                                            "status": result.status,
+                                            "path": result.path,
+                                            "node_id": result.node_id,
+                                        }),
+                                    );
+                                }
+                                result
                             }
-                            result
-                        }
-                    };
-                    let memory_result = UiMemoryActionResult {
-                        action: "remember".to_owned(),
-                        ok: mindspace_result.ok,
-                        message: if mindspace_result.ok {
-                            format!(
-                                "Saved to MindSpace: {}",
-                                mindspace_result.path.as_deref().unwrap_or("")
-                            )
-                        } else {
-                            mindspace_result.message.clone()
-                        },
-                    };
-                    let _ =
-                        self.events_for(&session_id)
-                            .send(RuntimeEvent::MindSpaceActionFinished {
+                        };
+                        let memory_result = UiMemoryActionResult {
+                            action: "remember".to_owned(),
+                            ok: mindspace_result.ok,
+                            message: if mindspace_result.ok {
+                                format!(
+                                    "Saved to MindSpace: {}",
+                                    mindspace_result.path.as_deref().unwrap_or("")
+                                )
+                            } else {
+                                mindspace_result.message.clone()
+                            },
+                        };
+                        let _ = self.events_for(&session_id).send(
+                            RuntimeEvent::MindSpaceActionFinished {
                                 query_id: query_id.clone(),
                                 action: mindspace_result.action.clone(),
                                 result: Box::new(mindspace_result),
-                            });
-                    let _ = self
-                        .events_for(&session_id)
-                        .send(RuntimeEvent::MemoryActionFinished {
-                            query_id,
-                            result: memory_result,
-                        });
-                    return Ok(());
+                            },
+                        );
+                        let _ =
+                            self.events_for(&session_id)
+                                .send(RuntimeEvent::MemoryActionFinished {
+                                    query_id,
+                                    result: memory_result,
+                                });
+                        return Ok(());
+                    }
                 }
                 let result = match self.app.memory().remember(&content).await {
                     Ok(Some(path)) => UiMemoryActionResult {
@@ -14316,19 +14278,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 batch,
             } => {
-                if self.app.mindspace().enabled() {
-                    let _ = self
-                        .events_for(&session_id)
-                        .send(RuntimeEvent::MemoryActionFinished {
-                            query_id,
-                            result: UiMemoryActionResult {
-                                action: dream_action_name(batch).to_owned(),
-                                ok: false,
-                                message: legacy_memory_inactive_message(),
-                            },
-                        });
-                    return Ok(());
-                }
                 let (db, model) = match self.memory_action_context(&session_id).await {
                     Ok(context) => context,
                     Err(error) => {
@@ -14389,19 +14338,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 query_id,
             } => {
-                if self.app.mindspace().enabled() {
-                    let _ = self
-                        .events_for(&session_id)
-                        .send(RuntimeEvent::MemoryActionFinished {
-                            query_id,
-                            result: UiMemoryActionResult {
-                                action: "flush".to_owned(),
-                                ok: false,
-                                message: legacy_memory_inactive_message(),
-                            },
-                        });
-                    return Ok(());
-                }
                 let (db, model) = match self.memory_action_context(&session_id).await {
                     Ok(context) => context,
                     Err(error) => {
@@ -14443,14 +14379,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             } => {
                 // A session-scoped preference, not a config write: the
                 // configured rollout still decides whether memory may run.
-                let result = if self.app.mindspace().enabled() {
-                    UiMemoryActionResult {
-                        action: "toggle".to_owned(),
-                        ok: false,
-                        message: legacy_memory_inactive_message(),
-                    }
-                } else {
-                    match self.app.memory().set_session_enabled(&session_id, enabled) {
+                let result = match self.app.memory().set_session_enabled(&session_id, enabled) {
                     Ok(config) if enabled => UiMemoryActionResult {
                         action: "toggle".to_owned(),
                         ok: true,
@@ -14469,7 +14398,6 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         ok: false,
                         message: error,
                     },
-                    }
                 };
                 let _ = self
                     .events_for(&session_id)
@@ -14483,18 +14411,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 path,
                 content_hash,
             } => {
-                let result = if self.app.mindspace().enabled() {
-                    UiMemoryActionResult {
-                        action: "forget".to_owned(),
-                        ok: false,
-                        message: legacy_memory_inactive_message(),
-                    }
-                } else {
-                    self.app
-                        .memory()
-                        .forget_ui_file(&scope, &path, &content_hash)
-                        .await
-                };
+                let result = self
+                    .app
+                    .memory()
+                    .forget_ui_file(&scope, &path, &content_hash)
+                    .await;
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryActionFinished { query_id, result });

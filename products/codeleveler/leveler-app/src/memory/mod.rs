@@ -17,6 +17,7 @@ mod batch;
 pub(crate) mod capture;
 mod dream;
 mod status;
+pub(crate) mod tools;
 mod transcript;
 mod ui;
 pub mod workspace;
@@ -661,15 +662,37 @@ impl MemoryRuntime {
 
     /// Persist a user-authored `/remember` note in the global scope.
     pub async fn remember(&self, content: &str) -> Result<Option<PathBuf>, String> {
+        self.remember_in_scope("global", content).await
+    }
+
+    /// Persist an explicit remember note in the named scope.
+    ///
+    /// `global` holds cross-workspace preferences; `workspace` holds facts
+    /// that belong to this project only. The note becomes a Memory observation
+    /// immediately (no knowledge approval involved), so it is recallable as
+    /// soon as the scope manifest is rendered.
+    pub async fn remember_in_scope(
+        &self,
+        scope: &str,
+        content: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let scope = match scope {
+            "global" => MemoryScope::Global,
+            "workspace" => MemoryScope::Workspace,
+            other => return Err(format!("unknown memory scope `{other}`")),
+        };
         let storage = self.storage.clone();
         let content = content.trim().to_string();
         if content.is_empty() {
             return Ok(None);
         }
-        // Legacy memory is still a plaintext model-visible store. A
-        // credential-shape must never be written or indexed there merely
-        // because the user asked to remember a note; refuse instead of
-        // silently redacting and pretending the note was stored.
+        if scope == MemoryScope::Workspace && self.is_workspace_ephemeral() {
+            return Err(WORKSPACE_EPHEMERAL_MESSAGE.to_owned());
+        }
+        // Memory is a plaintext model-visible store. A credential-shape must
+        // never be written or indexed there merely because the user asked to
+        // remember a note; refuse instead of silently redacting and pretending
+        // the note was stored.
         let (_, found) = leveler_core::sanitize_model_visible(&content);
         if !found.is_empty() {
             return Err(
@@ -680,12 +703,70 @@ impl MemoryRuntime {
         }
         tokio::task::spawn_blocking(move || {
             storage
-                .save_remember_note(&content)
+                .save_remember_note_in(scope, &content)
                 .map_err(|error| error.to_string())
         })
         .await
         .map_err(|error| format!("memory remember task failed: {error}"))?
     }
+}
+
+/// File-tool policy that keeps Memory facts and MindSpace knowledge reachable
+/// side by side.
+///
+/// Memory owns its two scope roots: a path classified there is decided only by
+/// the Memory policy (protected and durably excluded classes keep refusing).
+/// Every other path falls through to the MindSpace policy, which keeps the
+/// Vault write-protected and state host-private; an ordinary workspace path is
+/// `Outside` for both and keeps normal tool behavior.
+#[derive(Debug)]
+struct LayeredMemoryAccess {
+    memory: MemoryAccessResource,
+    knowledge: MemoryAccessResource,
+}
+
+impl leveler_memory::MemoryAccess for LayeredMemoryAccess {
+    fn validate_read(&self, path: &Path) -> Result<bool, String> {
+        if self.memory.0.validate_read(path)? {
+            return Ok(true);
+        }
+        self.knowledge.0.validate_read(path)
+    }
+
+    fn record_read(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+        if self.memory.0.validate_read(path)? {
+            self.memory.0.record_read(path, contents)
+        } else {
+            self.knowledge.0.record_read(path, contents)
+        }
+    }
+
+    fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String> {
+        if self.memory.0.preflight_write(path, contents)? {
+            return Ok(true);
+        }
+        self.knowledge.0.preflight_write(path, contents)
+    }
+
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<leveler_memory::MemoryWrite, String> {
+        if self.memory.0.preflight_write(path, contents)? {
+            self.memory.0.write(path, contents)
+        } else {
+            self.knowledge.0.write(path, contents)
+        }
+    }
+
+    fn scope_roots(&self) -> [PathBuf; 2] {
+        self.memory.0.scope_roots()
+    }
+}
+
+/// Compose the Memory and MindSpace file-tool policies into one handle.
+pub(crate) fn layered_memory_access(
+    memory: MemoryAccessResource,
+    knowledge: MemoryAccessResource,
+) -> MemoryAccessResource {
+    MemoryAccessResource(Arc::new(LayeredMemoryAccess { memory, knowledge }))
 }
 
 /// Render the two scope manifests and the model-facing index preamble.
@@ -785,14 +866,22 @@ fn build_prompt_indexes(
     // for curation and when capture is disabled.
     let remember_guidance = if config.can_capture() && !ephemeral {
         "Durable facts from this conversation are captured automatically after \
-         each turn, so an ordinary request to remember something needs no manual \
-         write. Write or edit a Markdown file under the scope root's `topics/` \
-         directory only when the user asks you to curate a specific note now, or \
-         to correct memory the automatic capture did not retain (read an existing \
-         topic before editing)."
+         each turn. When the user explicitly asks you to remember a fact now, call \
+         `memory_remember` with the fact and its scope (`global` for personal \
+         preferences, `workspace` for facts about this project only); it is saved \
+         immediately and needs no knowledge approval. When the user asks you to \
+         forget a stored fact, call `memory_forget` with the scope and the relative \
+         path shown in this index; it invalidates the stored memory file and its \
+         index entry without touching MindSpace documents or chat history. When the \
+         user updates, negates or replaces a stored fact, forget the old path first \
+         and then call `memory_remember` for the new fact so only one preference stays \
+         active. Write or edit a Markdown file under the scope root's `topics/` \
+         directory only to curate a topic (read an existing topic before editing)."
     } else {
-        "To remember something durable, write a Markdown file under the scope \
-         root's `topics/` directory (read an existing topic before editing)."
+        "When the user explicitly asks you to remember a fact now, call \
+         `memory_remember` with the fact and its scope (`global` or `workspace`). \
+         To curate a topic instead, write a Markdown file under the scope root's \
+         `topics/` directory (read an existing topic before editing)."
     };
     let text = format!(
         "## Cross-session memory\n\n\

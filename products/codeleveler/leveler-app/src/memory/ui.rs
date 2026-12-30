@@ -179,6 +179,9 @@ impl MemoryRuntime {
         let expected_hash = expected_hash.to_owned();
         let scope_dir = self.scope_root(scope).to_path_buf();
         let forgotten = tokio::task::spawn_blocking(move || {
+            storage
+                .ensure_initialized()
+                .map_err(|error| error.to_string())?;
             let store = MaintenanceStore::open(
                 &scope_dir,
                 scope.as_memory_scope(),

@@ -769,7 +769,11 @@ mod setup_tests {
         std::fs::write(&config, &damaged).unwrap();
         let bound = runtime(root);
         assert!(bound.ensure_for_write("chat", false).await.unwrap());
-        assert!(!bound.remember_active(Some("chat"), "do not recreate").ok);
+        assert!(
+            !bound
+                .remember_note_as_principal("test-principal", Some("chat"), "do not recreate")
+                .ok
+        );
         assert_eq!(std::fs::read_to_string(&config).unwrap(), damaged);
         assert!(!root.join("db").exists() && !root.join("notes").exists());
     }
@@ -797,7 +801,11 @@ mod setup_tests {
             host.resolve_binding().is_err(),
             "a missing Vault is not a writable Space"
         );
-        assert!(!host.remember_active(Some("chat"), "do not recreate").ok);
+        assert!(
+            !host
+                .remember_note_as_principal("test-principal", Some("chat"), "do not recreate")
+                .ok
+        );
         assert!(!vault.exists());
         assert_eq!(std::fs::read(&config).unwrap(), original);
         host.shutdown_workers().await;

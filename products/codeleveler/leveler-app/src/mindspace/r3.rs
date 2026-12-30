@@ -574,43 +574,6 @@ impl MindSpaceRuntime {
         }
     }
 
-    /// `/remember <content>` when MindSpace is the active backend. Creates a
-    /// user note in the canonical Inbox through the same authority; never
-    /// touches Legacy memory. Filename/title follow the effective language.
-    pub(crate) fn remember_active(
-        &self,
-        session_id: Option<&str>,
-        content: &str,
-    ) -> UiMindSpaceActionResult {
-        let body = content.trim();
-        if body.is_empty() {
-            return projection::action_failed("remember_note", "note is empty");
-        }
-        let opened = match self.open_service_for_space(None) {
-            Ok(opened) => opened,
-            Err(error) => return projection::action_failed("remember_note", error),
-        };
-        let now = now_utc_rfc3339();
-        let language = Language::resolve(self.config.snapshot().loaded.lang.as_deref());
-        let (title, filename) = remember_title_and_filename(body, language, &now);
-        let principal = opened.service.space().principal_id.clone();
-        match create_user_note(
-            &opened.service,
-            UserNoteDraft {
-                directory: None,
-                filename: Some(filename),
-                title,
-                content: body.to_owned(),
-            },
-            &principal,
-            session_id,
-            &now,
-        ) {
-            Ok(outcome) => user_outcome_action("remember_note", outcome),
-            Err(error) => projection::action_failed_error("remember_note", &error),
-        }
-    }
-
     pub(crate) fn decide_proposal(
         &self,
         requested_space: Option<&str>,

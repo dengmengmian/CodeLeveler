@@ -1,5 +1,7 @@
-//! Enabled but uninitialized/unbound MindSpace fails closed: neither backend
-//! captures or injects, and no legacy fallback or MindSpace state is created.
+//! Enabled but uninitialized/unbound MindSpace keeps its knowledge route
+//! disabled and creates no MindSpace state. Memory facts are an independent
+//! authority, so the Memory index is still injected while no MindSpace Vault
+//! or state database is created.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,11 +144,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     );
     assert!(!bodies[0].contains("record_memory_observations"));
     assert!(
-        !root.path().join("mindspace").exists(),
-        "fail closed must not create Vault/state"
+        bodies[0].contains("Cross-session memory"),
+        "Memory is an independent authority and stays injected: {}",
+        bodies[0]
     );
     assert!(
-        !root.path().join("memory").exists(),
-        "legacy memory must not run in MindSpace mode"
+        !root.path().join("mindspace").exists(),
+        "fail closed must not create Vault/state"
     );
 }

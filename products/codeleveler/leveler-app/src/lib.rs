@@ -2964,63 +2964,56 @@ impl Application {
                 tool_context = tool_context.with_admission_gate(std::sync::Arc::new(gate));
             }
         }
-        // Knowledge backend routing is exclusive per workspace/session and
-        // identical for ordinary Agents and Bots: when MindSpace is enabled
-        // (even if fail-closed disabled due to missing initialization), legacy
-        // memory files/index are never injected. A Bot keeps its workspace and
-        // Vault file boundary as its memory policy.
+        // Memory facts and MindSpace knowledge are independent authorities:
+        // the Memory index/pending sections and file policy are injected
+        // whenever memory is active, whether or not MindSpace is enabled.
+        // MindSpace adds its recall brief and Vault policy on top. Ordinary
+        // Agents and Bots share this path; a Bot keeps its workspace and
+        // Vault file boundary through the same access policy.
         let mindspace_enabled = self.mindspace.enabled();
-        let tool_context = if mindspace_enabled {
-            if let Some((resource, _)) = mindspace_access {
-                // Commands cannot enforce a per-note ACL. Access to the
-                // managed roots is available through authorized tools only.
-                if bot_context.is_some() {
-                    let [vault, state] = resource.0.scope_roots();
-                    tool_context = tool_context.with_command_protected_roots(vec![
-                        vault,
-                        state,
-                        self.memory.root().to_path_buf(),
-                    ]);
-                }
-                let memory = match bot_context {
-                    Some(bot) => crate::bot::access::BotFileAccess::resource(
-                        bot.execution_root.clone(),
-                        resource,
-                    ),
-                    None => resource,
-                };
-                let tool_context = tool_context.with_memory(memory);
-                match self
-                    .mindspace
-                    .prompt_brief(session_scope, recall_query)
-                    .await
-                {
-                    Some(brief) => tool_context.with_recall_brief(brief),
-                    None => tool_context,
-                }
-            } else {
-                tool_context
+        let memory_resource = self.memory.access_resource(session_scope).await;
+        let memory_indexes = self.memory.prompt_index(session_scope).await;
+        let mut tool_context = tool_context;
+        if let Some(indexes) = memory_indexes {
+            tool_context = tool_context.with_memory_index(indexes.stable);
+            if let Some(pending) = indexes.pending {
+                tool_context = tool_context.with_memory_pending(pending);
             }
-        } else {
-            // Memory paths are ordinary files to the model. The access policy
-            // keeps the store's control files, leases and tombstones out of
-            // reach while allowing topics and observations; the index is
-            // byte-stable across turns whose memory did not change.
-            let tool_context = match self.memory.access_resource(session_scope).await {
-                Some(resource) => tool_context.with_memory(resource),
-                None => tool_context,
+        }
+        if let Some((resource, _)) = mindspace_access {
+            // Commands cannot enforce a per-note ACL. Access to the managed
+            // roots is available through authorized tools only.
+            if bot_context.is_some() {
+                let [vault, state] = resource.0.scope_roots();
+                tool_context = tool_context.with_command_protected_roots(vec![
+                    vault,
+                    state,
+                    self.memory.root().to_path_buf(),
+                ]);
+            }
+            let knowledge = match memory_resource {
+                Some(memory) => crate::memory::layered_memory_access(memory, resource),
+                None => resource,
             };
-            match self.memory.prompt_index(session_scope).await {
-                Some(indexes) => {
-                    let tool_context = tool_context.with_memory_index(indexes.stable);
-                    match indexes.pending {
-                        Some(pending) => tool_context.with_memory_pending(pending),
-                        None => tool_context,
-                    }
-                }
-                None => tool_context,
-            }
-        };
+            let memory = match bot_context {
+                Some(bot) => crate::bot::access::BotFileAccess::resource(
+                    bot.execution_root.clone(),
+                    knowledge,
+                ),
+                None => knowledge,
+            };
+            tool_context = tool_context.with_memory(memory);
+        } else if let Some(memory) = memory_resource {
+            tool_context = tool_context.with_memory(memory);
+        }
+        if mindspace_enabled
+            && let Some(brief) = self
+                .mindspace
+                .prompt_brief(session_scope, recall_query)
+                .await
+        {
+            tool_context = tool_context.with_recall_brief(brief);
+        }
         // Build all mechanically available tools. The executor discloses them
         // progressively, independently of this registry's construction.
         let available_packs = self.capability_availability(snapshot, model).await;
@@ -3048,6 +3041,17 @@ impl Application {
                 %error,
                 "scheduled-automation tools are unavailable in this process"
             ),
+        }
+        // Memory fact tools: explicit remember/forget act on the Memory store
+        // directly and are available whenever the active rollout exposes
+        // memory, whether or not MindSpace knowledge governance is enabled.
+        if self.memory.config().rollout == leveler_memory::config::MemoryRollout::Active {
+            registry.register(Arc::new(crate::memory::tools::MemoryRememberTool::new(
+                self.memory.clone(),
+            )));
+            registry.register(Arc::new(crate::memory::tools::MemoryForgetTool::new(
+                self.memory.clone(),
+            )));
         }
         // An imported session gets the read-only history reader bound to its
         // exact source file. Ordinary sessions have no origin row and gain
