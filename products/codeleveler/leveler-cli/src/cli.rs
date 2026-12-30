@@ -1865,16 +1865,21 @@ pub enum MemoryCommand {
         /// Vault path of the memory note.
         path: String,
     },
-    /// Forget one memory note bound to the hash from `show`.
+    /// Forget one memory note bound to the hash from `show`, or clear every
+    /// automatically learned note with `--auto-learned`.
     Forget {
-        /// Vault path of the memory note.
-        path: String,
+        /// Vault path of the memory note (required unless `--auto-learned`).
+        path: Option<String>,
         /// The expected BLAKE3 from `show`.
         #[arg(long = "hash", value_name = "BLAKE3")]
-        content_hash: String,
+        content_hash: Option<String>,
         /// Forget only this fact line inside a topic note.
         #[arg(long)]
         fact: Option<String>,
+        /// Forget every automatically learned note in this identity's scopes;
+        /// user-authored notes are kept.
+        #[arg(long)]
+        auto_learned: bool,
     },
     /// Inspect one memory note's metadata (stable id, scope, state, sources).
     Inspect {

@@ -801,6 +801,77 @@ async fn external_edit_refreshes_the_hash_and_stale_forget_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forget_single_fact_and_clear_auto_learned_keeps_user_notes() {
+    let harness = harness(vec![
+        text_response("noted"),
+        capture_response("An automatically learned fixture fact."),
+    ])
+    .await;
+    harness.submit("tell me something").await;
+    harness
+        .action(ClientCommand::FlushMemory {
+            session_id: harness.session.clone(),
+            query_id: None,
+        })
+        .await;
+    harness
+        .wait_for_note("An automatically learned fixture fact.")
+        .await;
+
+    let user_fact = "Prefers Rust for services.\nAvoids Go for services.";
+    let user_path = harness
+        .app
+        .memory()
+        .remember_in_scope_for_session(
+            Some(harness.session.as_str()),
+            "global",
+            Some("preferences"),
+            user_fact,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("user note path");
+    let user_rel = user_path.to_string_lossy().replace('\\', "/");
+    assert_eq!(harness.memory_files().len(), 2);
+
+    // Forget only one fact line: the rest of the note stays active.
+    let message = harness
+        .app
+        .memory()
+        .forget_for_session(
+            Some(harness.session.as_str()),
+            &user_rel,
+            Some("Avoids Go for services."),
+        )
+        .await
+        .unwrap();
+    assert!(!message.is_empty(), "fact forget reports its outcome");
+    let user_file = harness.vault_root().join(&user_rel);
+    let rest = std::fs::read_to_string(&user_file).unwrap();
+    assert!(rest.contains("Prefers Rust for services."), "{rest}");
+    assert!(!rest.contains("Avoids Go for services."), "{rest}");
+
+    // Clearing auto-learned notes forgets only the captured note.
+    let cleared = harness
+        .app
+        .memory()
+        .forget_auto_learned_for_session(Some(harness.session.as_str()))
+        .await
+        .unwrap();
+    assert_eq!(cleared, 1, "one automatically learned note was forgotten");
+    assert_eq!(harness.memory_files().len(), 1, "user note stays");
+    assert!(user_file.is_file(), "user-authored note is preserved");
+    assert!(
+        harness
+            .memory_files()
+            .iter()
+            .all(|(_, content)| !content.contains("An automatically learned fixture fact.")),
+        "captured note is gone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_explicit_remembers_keep_both_notes() {
     let harness = harness(vec![]).await;
     let app = harness.app.clone();

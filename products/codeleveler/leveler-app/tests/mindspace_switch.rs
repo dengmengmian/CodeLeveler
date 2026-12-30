@@ -103,6 +103,29 @@ async fn submit(client: &InProcessRuntimeClient, session: &leveler_core::Session
     }
 }
 
+async fn flush(client: &InProcessRuntimeClient, session: &leveler_core::SessionId) {
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::FlushMemory {
+            session_id: session.clone(),
+            query_id: None,
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(result.ok, "flush failed: {result:?}");
+                return;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("flush did not settle: {other:?}"),
+        }
+    }
+}
+
 fn vault_memory_files(home: &Path) -> Vec<PathBuf> {
     let root = home.join("mindspace/vault/06-Memory");
     let mut files = Vec::new();
@@ -265,6 +288,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .push(capture_response("bravo captured fact two."))
         .await;
     submit(&client, &session, "bravo enabled turn").await;
+    flush(&client, &session).await;
     let files = wait_for_notes(home, "bravo captured fact two.", &server, &app, &session).await;
     assert_eq!(files.len(), 1, "one Vault note expected: {files:?}");
     assert!(

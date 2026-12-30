@@ -586,6 +586,20 @@ impl MemoryRuntime {
         }
     }
 
+    /// Forget every automatically learned note visible to this identity.
+    /// User-authored notes are never touched.
+    pub async fn forget_auto_learned_for_session(
+        &self,
+        session_scope: Option<&str>,
+    ) -> Result<usize, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err("Memory is off in this configuration; nothing was forgotten.".to_owned());
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace.forget_auto_learned(&context).await
+    }
+
     /// List unified memory notes visible to the session's identity/project.
     pub async fn memory_entries(
         &self,

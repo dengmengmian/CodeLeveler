@@ -214,6 +214,26 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 other => panic!("turn did not settle: {other:?}"),
             }
         }
+        client
+            .send(ClientCommand::FlushMemory {
+                session_id: session.clone(),
+                query_id: None,
+            })
+            .await
+            .unwrap();
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                    assert!(result.ok, "flush failed: {result:?}");
+                    break;
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("flush did not settle: {other:?}"),
+            }
+        }
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let zh_note = loop {

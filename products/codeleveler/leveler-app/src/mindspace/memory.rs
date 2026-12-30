@@ -1309,6 +1309,52 @@ fn project_memory_status(
     Ok((global, workspace, session_projection))
 }
 
+impl MindSpaceRuntime {
+    /// Forget every automatically learned note visible to this identity while
+    /// leaving user-authored notes untouched.
+    pub(crate) async fn forget_auto_learned(
+        &self,
+        context: &MemorySessionContext,
+    ) -> Result<usize, String> {
+        let service = self.open_memory_service()?;
+        let scopes = context.recall_scopes();
+        let actor = context.write_actor();
+        let forgotten = tokio::task::spawn_blocking(move || {
+            let nodes = list_memory_nodes(
+                &service,
+                &scopes,
+                Some(&[NodeStatus::Active, NodeStatus::Draft]),
+                None,
+            )?;
+            let mut count = 0usize;
+            for memory in nodes {
+                if memory.node.trust == NodeTrust::UserAuthored {
+                    continue;
+                }
+                let outcome = forget_memory_note(
+                    &service,
+                    &memory.node.node_id,
+                    None,
+                    &actor,
+                    ForgetReason::UserRequest,
+                )?;
+                if !outcome.already_forgotten {
+                    count += 1;
+                }
+            }
+            Ok::<_, leveler_mindspace::MindSpaceError>(count)
+        })
+        .await
+        .map_err(|error| format!("forget auto-learned task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+        self.memory_context_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        Ok(forgotten)
+    }
+}
+
 /// Remove one fact line inside a memory topic note (or forget the note when
 /// it only held that fact). Keeps the rest of the note, its history and its
 /// forget-suppression fingerprint.
@@ -1545,7 +1591,7 @@ impl MindSpaceRuntime {
                 })
                 .ok_or_else(|| "no configured model is available for memory Dream".to_owned())?
         };
-        let session = SessionId::new("memory-dream-cli");
+        let session = SessionId::new(super::memory_dream::MEMORY_DREAM_CLI_SESSION);
         Ok(self.run_memory_dream_manual(&db, &session, &model).await)
     }
 }

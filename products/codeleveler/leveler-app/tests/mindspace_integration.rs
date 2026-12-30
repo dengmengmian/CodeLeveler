@@ -1211,6 +1211,7 @@ async fn recalled_memory_is_framed_as_untrusted_data_and_archived_nodes_are_not_
     harness
         .submit(&second, "what is the durable fact marker?")
         .await;
+    harness.flush_memory_for(&second).await;
     harness.wait_for_capture(&second).await;
     let bodies = harness.server.request_bodies().await;
     let briefed = bodies
@@ -1281,6 +1282,7 @@ async fn chinese_natural_language_query_recalls_topic_after_generic_prefix() {
             "本项目当前生效的发布说明固定验收代号是什么？请只给出当前代号。",
         )
         .await;
+    harness.flush_memory_for(&second).await;
     harness.wait_for_capture(&second).await;
     let bodies = harness.server.request_bodies().await;
     let briefed = bodies
@@ -1381,6 +1383,7 @@ async fn captured_secret_shapes_are_redacted_before_vault_storage() {
         .push(capture_response(observation(&statement)))
         .await;
     harness.submit(&harness.session, "hello").await;
+    harness.flush_memory().await;
     harness.wait_for_capture(&harness.session).await;
 
     let files = harness.memory_files();
@@ -1632,11 +1635,15 @@ impl Harness {
     }
 
     async fn flush_memory(&self) {
+        self.flush_memory_for(&self.session).await;
+    }
+
+    async fn flush_memory_for(&self, session: &SessionId) {
         let query_id = leveler_client_protocol::CommandId::generate();
         let mut rx = self.client.subscribe();
         self.client
             .send(ClientCommand::FlushMemory {
-                session_id: self.session.clone(),
+                session_id: session.clone(),
                 query_id: Some(query_id.clone()),
             })
             .await

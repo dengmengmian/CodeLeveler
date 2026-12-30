@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use leveler_core::SessionId;
 use leveler_memory::config::MemoryRollout;
-use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::memory::{
     MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryScope, actor_may_write_scope,
     create_memory_note, list_memory_nodes, node_memory_info, resolve_memory_node,
     transition_memory_note,
 };
 use leveler_mindspace::model::{NodeStatus, NodeTrust, now_utc_rfc3339};
+use leveler_mindspace::{MindSpaceService, StateStore};
 use leveler_model::{
     ContentPart, FinishReason, Message, ModelRef, ModelRequest, ModelRuntime, Role, ToolChoice,
     ToolDefinition,
@@ -31,8 +31,10 @@ use tokio_util::sync::CancellationToken;
 use super::{KnowledgeBackend, MindSpaceActivity, MindSpaceRuntime, ResolvedBinding};
 
 pub(crate) const MEMORY_DREAM_TOOL_NAME: &str = "record_memory_consolidations";
+pub(crate) const MEMORY_DREAM_CLI_SESSION: &str = "memory-dream-cli";
 const MEMORY_DREAM_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
 const MEMORY_DREAM_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MEMORY_DREAM_LEASE: Duration = Duration::from_secs(10 * 60);
 const MEMORY_DREAM_MAX_NOTES: usize = 40;
 const MEMORY_DREAM_MAX_BODY_CHARS: usize = 800;
 const MEMORY_DREAM_MAX_OPS: usize = 8;
@@ -623,7 +625,57 @@ impl MindSpaceRuntime {
                 "memory Dream is unavailable in a temporary working directory",
             );
         }
-        let context = self.memory_context(Some(session_id.as_str())).await;
+        // Cross-Host mutual exclusion: one persisted lease per Space covers
+        // collect + model call + apply, so two Hosts never consolidate the
+        // same cursor range twice. The local worker slot remains the cheap
+        // in-process gate; this lease is the durable authority.
+        let state = match StateStore::open_existing(&binding.config.state_db_path()) {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(%error, "memory Dream lease state unavailable");
+                return MemoryDreamReport::skipped("memory Dream lease state unavailable");
+            }
+        };
+        let lease_scope = format!("memory-dream:{}", binding.space_id);
+        let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
+        let lease = match state.acquire_scope_lease(
+            &lease_scope,
+            &owner,
+            leveler_core::now().timestamp(),
+            MEMORY_DREAM_LEASE,
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                tracing::info!(%error, "memory Dream skipped: lease is held by another Host");
+                return MemoryDreamReport::skipped("another memory Dream pass is already running");
+            }
+        };
+        let report = self
+            .run_memory_dream_body(db, session_id, model, manual, idle, binding)
+            .await;
+        if let Err(error) = state.release_scope_lease(&lease_scope, &lease.owner, lease.generation)
+        {
+            tracing::warn!(%error, "memory Dream lease release failed");
+        }
+        report
+    }
+
+    async fn run_memory_dream_body(
+        &self,
+        db: &Database,
+        session_id: &SessionId,
+        model: &ModelRef,
+        manual: bool,
+        idle: bool,
+        binding: ResolvedBinding,
+    ) -> MemoryDreamReport {
+        // The CLI has no stored session: use the process workspace context so
+        // project-scope memory notes are included alongside global notes.
+        let context = if session_id.as_str() == MEMORY_DREAM_CLI_SESSION {
+            self.memory_context(None).await
+        } else {
+            self.memory_context(Some(session_id.as_str())).await
+        };
         let scopes = dream_scopes(&context);
         let min_pending = self.settings().dream_min_pending;
         let binding_for_input = binding.clone();

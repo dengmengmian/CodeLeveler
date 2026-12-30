@@ -182,21 +182,40 @@ pub async fn cmd_memory(
             path,
             content_hash,
             fact,
+            auto_learned,
         } => {
-            let preview = runtime.read_ui_file("", &path).await;
-            if let Some(error) = preview.error.as_deref() {
-                anyhow::bail!("{error}");
+            if auto_learned {
+                if path.is_some() || content_hash.is_some() || fact.is_some() {
+                    anyhow::bail!(
+                        "`--auto-learned` cannot be combined with a path, --hash or --fact"
+                    );
+                }
+                let count = runtime
+                    .forget_auto_learned_for_session(None)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                println!("Forgot {count} automatically learned memory note(s).");
+            } else {
+                let path = path.ok_or_else(|| {
+                    anyhow::anyhow!("forget requires a memory note path or --auto-learned")
+                })?;
+                let content_hash = content_hash
+                    .ok_or_else(|| anyhow::anyhow!("forget requires --hash from `memory show`"))?;
+                let preview = runtime.read_ui_file("", &path).await;
+                if let Some(error) = preview.error.as_deref() {
+                    anyhow::bail!("{error}");
+                }
+                if preview.content_hash != content_hash {
+                    anyhow::bail!(
+                        "forget refused: the note changed since it was previewed; run `show` again"
+                    );
+                }
+                let message = runtime
+                    .forget_for_session(None, &path, fact.as_deref())
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                println!("Forgot {}: {message}", path);
             }
-            if preview.content_hash != content_hash {
-                anyhow::bail!(
-                    "forget refused: the note changed since it was previewed; run `show` again"
-                );
-            }
-            let message = runtime
-                .forget_for_session(None, &path, fact.as_deref())
-                .await
-                .map_err(anyhow::Error::msg)?;
-            println!("Forgot {}: {message}", path);
         }
         MemoryCommand::Inspect { path, json } => {
             let entries = runtime

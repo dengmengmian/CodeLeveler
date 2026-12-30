@@ -26,6 +26,18 @@ fn text_response(content: &str) -> MockResponse {
     MockResponse::sse(&[&frame])
 }
 
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
 async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
     let requester = SessionId::new(WORKSPACE_CHANNEL);
     let mut events = client.subscribe_session(&requester);
@@ -693,6 +705,42 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .await,
     );
     assert_eq!(view.id, bot_b.id);
+
+    // --- Bot C is FullAccess, yet the shared read tool cannot read Bot A's
+    //     private memory note: identity scope is checked before the Space ACL.
+    let bodies_before = server.request_bodies().await.len();
+    server.clear().await;
+    server
+        .push(tool_call_response(
+            "call_read_other_bot",
+            "read",
+            serde_json::json!({ "path": note_file.to_string_lossy() }),
+        ))
+        .await;
+    server.push(text_response("read attempt finished")).await;
+    submit_turn(
+        &client,
+        &bot_c_session,
+        "Read the other Bot's private memory note.",
+    )
+    .await;
+    let bodies = server.request_bodies().await;
+    let read_followup = bodies
+        .iter()
+        .skip(bodies_before)
+        .find(|body| body.contains("Memory read denied"))
+        .unwrap_or_else(|| {
+            panic!(
+                "Bot C read of another Bot's memory was not denied: {:?}",
+                bodies.iter().skip(bodies_before).collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        !read_followup.contains("The runtime has one unified shared MindSpace.")
+            && !read_followup.contains("USER_EDIT_MARKER_5522"),
+        "denied tool result must not contain the private note body: {read_followup}"
+    );
+    assert!(note_file.is_file(), "the user-edited note stays intact");
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {

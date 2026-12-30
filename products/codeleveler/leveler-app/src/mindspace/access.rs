@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
+use leveler_mindspace::memory::{MemoryScope, classify_memory_path};
 use leveler_mindspace::{MindSpaceConfig, MindSpaceService};
 
 #[derive(Debug)]
@@ -119,6 +120,73 @@ impl MemoryAccess for MindSpaceVaultPolicy {
     }
 }
 
+/// Identity-scoped read policy layered over the Vault write/ACL policy.
+///
+/// Knowledge documents keep the existing Space ACL, but paths under
+/// `06-Memory/` additionally require the note's path-derived scope to be one
+/// this session identity/Bot/project may recall. Frontmatter never grants
+/// access: scope comes from the stable directory layout only.
+#[derive(Debug)]
+pub(crate) struct MemoryScopeAccess {
+    inner: MemoryAccessResource,
+    scopes: Vec<MemoryScope>,
+}
+
+impl MemoryScopeAccess {
+    pub(crate) fn resource(
+        inner: MemoryAccessResource,
+        scopes: Vec<MemoryScope>,
+    ) -> MemoryAccessResource {
+        MemoryAccessResource(Arc::new(Self { inner, scopes }))
+    }
+
+    fn memory_read_denial(&self, path: &Path) -> Option<String> {
+        let resolved = canonical_best(path);
+        let [vault, _] = self.inner.0.scope_roots();
+        let relative = resolved.strip_prefix(&vault).ok()?;
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative != "06-Memory" && !relative.starts_with("06-Memory/") {
+            return None;
+        }
+        match classify_memory_path(&relative) {
+            Some(info) if self.scopes.contains(&info.scope) => None,
+            Some(_) => Some(
+                "Memory read denied: this note is outside the session identity's memory scopes"
+                    .to_owned(),
+            ),
+            None => Some("Memory read denied: path is not a scoped memory note".to_owned()),
+        }
+    }
+}
+
+impl MemoryAccess for MemoryScopeAccess {
+    fn validate_read(&self, path: &Path) -> Result<bool, String> {
+        if let Some(reason) = self.memory_read_denial(path) {
+            return Err(reason);
+        }
+        self.inner.0.validate_read(path)
+    }
+
+    fn record_read(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+        if let Some(reason) = self.memory_read_denial(path) {
+            return Err(reason);
+        }
+        self.inner.0.record_read(path, contents)
+    }
+
+    fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String> {
+        self.inner.0.preflight_write(path, contents)
+    }
+
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String> {
+        self.inner.0.write(path, contents)
+    }
+
+    fn scope_roots(&self) -> [PathBuf; 2] {
+        self.inner.0.scope_roots()
+    }
+}
+
 /// Resolve the deepest existing ancestor so a target that does not exist yet
 /// (for example a first write) still compares through symlinked parents.
 pub(crate) fn canonical_best(path: &Path) -> PathBuf {
@@ -140,4 +208,77 @@ pub(crate) fn canonical_best(path: &Path) -> PathBuf {
         cursor = parent;
     }
     path.to_path_buf()
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct AllowVault(PathBuf, PathBuf);
+
+    impl MemoryAccess for AllowVault {
+        fn validate_read(&self, path: &Path) -> Result<bool, String> {
+            Ok(canonical_best(path).starts_with(&self.0))
+        }
+        fn record_read(&self, _path: &Path, _contents: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn preflight_write(&self, _path: &Path, _contents: &[u8]) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn write(&self, _path: &Path, _contents: &[u8]) -> Result<MemoryWrite, String> {
+            Ok(MemoryWrite::Outside)
+        }
+        fn scope_roots(&self) -> [PathBuf; 2] {
+            [self.0.clone(), self.1.clone()]
+        }
+    }
+
+    #[test]
+    fn memory_read_scope_follows_directory_layout_and_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let base = MemoryAccessResource(Arc::new(AllowVault(
+            canonical_best(&vault),
+            canonical_best(&state),
+        )));
+        let scopes = vec![
+            MemoryScope::Global,
+            MemoryScope::Project {
+                project_key: "repo-a".to_owned(),
+            },
+            MemoryScope::Bot {
+                bot_id: "bot-a".to_owned(),
+            },
+        ];
+        let policy = MemoryScopeAccess::resource(base, scopes);
+
+        let global = vault.join("06-Memory/Preferences/rust.md");
+        let own_project = vault.join("06-Memory/Projects/repo-a/Decisions/p.md");
+        let own_bot = vault.join("06-Memory/Bots/bot-a/Preferences/b.md");
+        let other_project = vault.join("06-Memory/Projects/repo-b/Decisions/p.md");
+        let other_bot = vault.join("06-Memory/Bots/bot-b/Preferences/b.md");
+        let other_bot_project = vault.join("06-Memory/Bots/bot-b/Projects/repo-a/Decisions/x.md");
+        let knowledge = vault.join("03-Knowledge/shared.md");
+        for path in [&global, &own_project, &own_bot, &knowledge] {
+            assert!(
+                policy.0.validate_read(path).is_ok(),
+                "expected allowed: {}",
+                path.display()
+            );
+        }
+        for path in [&other_project, &other_bot, &other_bot_project] {
+            let error = policy.0.validate_read(path).expect_err("denied");
+            assert!(error.contains("outside"), "{error}");
+        }
+        // A knowledge document under frontmatter claiming another scope is
+        // still governed by normal Vault ACL, not by memory scope claims.
+        assert!(policy.0.validate_read(&knowledge).is_ok());
+    }
 }

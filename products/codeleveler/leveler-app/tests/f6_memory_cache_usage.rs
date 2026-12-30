@@ -202,6 +202,31 @@ impl Harness {
         }
     }
 
+    async fn flush(&self) {
+        let mut rx = self.client.subscribe();
+        self.client
+            .send(ClientCommand::FlushMemory {
+                session_id: self.session.clone(),
+                query_id: None,
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                    assert!(result.ok, "flush failed: {result:?}");
+                    return;
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("flush did not settle: {other:?}"),
+            }
+        }
+    }
+
     async fn wait_for_capture_range(&self, range: (u32, u32)) {
         // The quiet coalesce window is 20s; leave room for extraction.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -264,8 +289,10 @@ async fn a_captured_observation_changes_only_trailing_recall_bytes() {
     .await;
 
     harness.submit("first question").await;
+    harness.flush().await;
     harness.wait_for_capture_range((1, 1)).await;
     harness.submit("which command verifies the fixture?").await;
+    harness.flush().await;
     harness.wait_for_capture_range((2, 2)).await;
 
     let bodies = harness.main_requests().await;

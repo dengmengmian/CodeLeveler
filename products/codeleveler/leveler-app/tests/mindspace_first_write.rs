@@ -190,6 +190,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 .to_string(),
             })
             .await;
+        let mut rx = self.client.subscribe();
         self.client
             .send(ClientCommand::SubmitMessage {
                 session_id: self.session.clone(),
@@ -198,10 +199,52 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             })
             .await
             .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::TurnAnswered))
+                | Ok(Ok(RuntimeEvent::TurnCompleted))
+                | Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => break,
+                Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => {
+                    panic!("turn failed: {error}")
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("turn did not settle: {other:?}"),
+            }
+        }
+    }
+
+    async fn flush(&self) {
+        let mut rx = self.client.subscribe();
+        self.client
+            .send(ClientCommand::FlushMemory {
+                session_id: self.session.clone(),
+                query_id: None,
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                    assert!(result.ok, "flush failed: {result:?}");
+                    return;
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("flush did not settle: {other:?}"),
+            }
+        }
     }
 
     async fn turn(&self, turn: u32, text: &str, outcome: serde_json::Value) {
         self.start_turn(text, outcome, 0).await;
+        self.flush().await;
         let scope = self.session.as_str();
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
@@ -322,8 +365,17 @@ async fn switching_space_during_first_extraction_keeps_the_note_in_the_original_
     let fixture = Fixture::new().await;
     let fact = "Keep this fact in the original space.";
     fixture.start_turn(fact, observation(fact), 1500).await;
-    // The automatic capture waits for the quiet boundary before extracting.
-    tokio::time::timeout(Duration::from_secs(30), async {
+    // Flush starts extraction; the model reply is delayed 1.5s so the bound
+    // Space can be switched while the request is in flight.
+    fixture
+        .client
+        .send(ClientCommand::FlushMemory {
+            session_id: fixture.session.clone(),
+            query_id: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
         while fixture.server.request_bodies().await.len() < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
