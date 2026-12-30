@@ -3011,7 +3011,13 @@ impl Application {
                 None => tool_context,
             };
             match self.memory.prompt_index(session_scope).await {
-                Some(index) => tool_context.with_memory_index(index),
+                Some(indexes) => {
+                    let tool_context = tool_context.with_memory_index(indexes.stable);
+                    match indexes.pending {
+                        Some(pending) => tool_context.with_memory_pending(pending),
+                        None => tool_context,
+                    }
+                }
                 None => tool_context,
             }
         };

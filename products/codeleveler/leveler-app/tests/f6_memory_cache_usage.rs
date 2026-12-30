@@ -235,13 +235,17 @@ fn system_message(body: &serde_json::Value) -> &str {
     body["messages"][0]["content"].as_str().unwrap_or("")
 }
 
-fn trailing_system_message(body: &serde_json::Value) -> &str {
+/// All trailing system blocks after the leading prefix (the execution-state
+/// block and any request-ephemeral memory context).
+fn trailing_system_message(body: &serde_json::Value) -> String {
     let messages = body["messages"].as_array().expect("messages");
-    let last = messages.last().expect("last message");
-    if last["role"] != "system" {
-        return "";
-    }
-    last["content"].as_str().unwrap_or("")
+    messages
+        .iter()
+        .skip(1)
+        .filter(|message| message["role"] == "system")
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn common_prefix_len(left: &str, right: &str) -> usize {
@@ -272,8 +276,8 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
     let second = serialized_request(&bodies[1]);
 
     // The leading stable control message is the cached prefix. It carries the
-    // system contract and nothing that depends on the turn's memory state, so
-    // it stays byte-identical even when capture adds a pending observation.
+    // system contract and the stable topic index, and stays byte-identical
+    // when capture adds a pending observation.
     let first_system = system_message(&bodies[0]);
     let second_system = system_message(&bodies[1]);
     assert_eq!(
@@ -281,26 +285,26 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
         "the leading stable system message must not change when memory does"
     );
     assert!(
-        !first_system.contains("## Cross-session memory"),
-        "the memory index moved out of the leading prefix: {first_system}"
+        first_system.contains("## Cross-session memory"),
+        "the stable topic index lives in the cached leading prefix: {first_system}"
+    );
+    assert!(
+        !first_system.contains("## Pending memory observations"),
+        "pending observations stay out of the leading prefix: {first_system}"
     );
 
-    // The index still reaches the model on every request, as trailing
-    // per-request control after the transcript.
+    // Pending observations reach the model as trailing per-request control
+    // after the transcript and only once capture commits one.
     let first_trailing = trailing_system_message(&bodies[0]);
     let second_trailing = trailing_system_message(&bodies[1]);
     assert!(
-        first_trailing.contains("## Cross-session memory"),
-        "the first request still carries the memory index: {first_trailing}"
-    );
-    assert!(
-        !first_trailing.contains("## Pending observations"),
-        "the first turn predates the observation"
+        !first_trailing.contains("## Pending memory observations"),
+        "the first turn has no pending observations and no trailing memory section: {first_trailing}"
     );
     assert!(
         second_trailing.contains("The fixture verifies with cargo test.")
-            && second_trailing.contains("## Pending observations"),
-        "the default index exposes pending observations on the next turn: {second_trailing}"
+            && second_trailing.contains("## Pending memory observations"),
+        "pending observations travel as trailing context on the next turn: {second_trailing}"
     );
 
     // The transcript itself is an unchanged prefix through the first user
@@ -311,19 +315,19 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
     assert!(first_messages.len() >= 2 && second_messages.len() >= 2);
     assert_eq!(
         first_messages[0], second_messages[0],
-        "the leading system block is shared"
+        "the leading system block is shared with the stable memory index"
     );
     assert_eq!(
         first_messages[1], second_messages[1],
         "the first user message is shared"
     );
-    let first_trailing_offset = first.rfind("## Cross-session memory").unwrap_or(0);
-    let second_trailing_offset = second.rfind("## Cross-session memory").unwrap_or(0);
+    let first_index_offset = first.find("## Cross-session memory").unwrap_or(0);
+    let second_index_offset = second.find("## Cross-session memory").unwrap_or(0);
     let prefix_len = common_prefix_len(&first, &second);
     assert!(
-        first_trailing_offset > first_system.len() && second_trailing_offset > second_system.len(),
-        "the memory index is trailing request context, not a leading prefix: \
-         first_at={first_trailing_offset} second_at={second_trailing_offset} \
+        first_index_offset < first_system.len() && second_index_offset < second_system.len(),
+        "the stable topic index is part of the cached leading prefix: \
+         first_at={first_index_offset} second_at={second_index_offset} \
          leading_system={}",
         first_system.len()
     );
@@ -333,13 +337,16 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
         first_system.len()
     );
     println!(
-        "F6_MEMORY_PREFIX leading_system_bytes={} trailing_index_offset={} \
-         request_common_prefix_bytes={} first_request_bytes={} second_request_bytes={}",
+        "F6_MEMORY_PREFIX leading_system_bytes={} stable_index_offset={} \
+         request_common_prefix_bytes={} first_request_bytes={} second_request_bytes={} \
+         first_trailing_bytes={} second_trailing_bytes={}",
         first_system.len(),
-        second_trailing_offset,
+        second_index_offset,
         prefix_len,
         first.len(),
-        second.len()
+        second.len(),
+        first_trailing.len(),
+        second_trailing.len()
     );
 }
 

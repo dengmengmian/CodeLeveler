@@ -446,6 +446,48 @@ pub fn render_scope_manifest(
     ))
 }
 
+/// Render only the pending observation bullets for one scope, newest first.
+/// Used to keep the stable topic index in the cached leading prefix while
+/// observations captured after it travel as trailing request context.
+pub fn render_pending_observations(
+    scope_dir: &Path,
+    scope: MemoryScope,
+    budget: ManifestBudget,
+) -> Result<Option<String>> {
+    let _ = scope;
+    reject_symlink(scope_dir, "render symlinked memory scope")?;
+    let source = collect_scope_manifest_source(scope_dir)?;
+    if source.discovered_observations == 0 {
+        return Ok(None);
+    }
+    let max_bytes = budget.max_bytes.min(MAX_MANIFEST_BYTES);
+    let max_entries = budget.max_entries.min(MAX_MANIFEST_ENTRIES);
+    let mut content = String::new();
+    let mut included = 0usize;
+    for entry in source
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == ManifestEntryKind::Observation)
+        .take(max_entries)
+    {
+        let mut addition = String::new();
+        addition.push_str("- **");
+        addition.push_str(&entry.title);
+        addition.push_str("** (`");
+        addition.push_str(&entry.relative_path);
+        addition.push_str("`)\n");
+        if content.len().saturating_add(addition.len()) > max_bytes {
+            break;
+        }
+        content.push_str(&addition);
+        included += 1;
+    }
+    if included == 0 {
+        return Ok(None);
+    }
+    Ok(Some(content))
+}
+
 /// Scan one scope's topics and inbox once so several budgets can render it.
 ///
 /// # Errors

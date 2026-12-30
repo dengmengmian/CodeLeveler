@@ -72,7 +72,8 @@ pub use scope::{
     MAX_MANUAL_OBSERVATION_BYTES, ManifestBudget, ManifestSource, MemoryManifest, MemoryScope,
     MemoryScopeError, collect_scope_manifest_source, content_hash, ensure_scope_initialized,
     ensure_scope_initialized_with_journal_mode, persist_scope_manifest, regenerate_scope_manifest,
-    render_manifest_from_source, render_scope_manifest, set_configured_manifest_budget,
+    render_manifest_from_source, render_pending_observations, render_scope_manifest,
+    set_configured_manifest_budget,
 };
 pub use storage::MemoryStorage;
 

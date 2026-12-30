@@ -3319,22 +3319,33 @@ impl Executor {
             ));
         }
         // Cross-session memory: a bounded index of topic files the model may
-        // read on demand. It is advisory and byte-stable for the whole turn,
-        // but it changes between turns when capture or Dream changes the
-        // store. Placing it ahead of the transcript would invalidate the
-        // provider prefix cache for the whole conversation on every change, so
-        // it travels as per-request trailing context like the query-dependent
-        // recall brief. Sub-agents inherit the same tool context and therefore
-        // the same index; a role that cannot read files never receives a
-        // memory tool surface in the first place.
+        // read on demand. The stable topic index changes only when topics
+        // change, so it belongs in the cached leading prefix; observations
+        // captured after it change more often and travel separately as
+        // trailing per-request context. Sub-agents inherit the same tool
+        // context and therefore the same index; a role that cannot read files
+        // never receives a memory tool surface in the first place.
         if let Some(index) = self.tool_context.memory_index() {
             segments.push(PromptSegment::control(
                 "memory_index",
                 PromptSource::MemoryIndex,
                 PromptAuthority::AdvisoryContext,
-                SegmentLifecycle::RequestEphemeral,
+                SegmentLifecycle::SessionPrefix,
                 false,
                 format!("\n\n{index}"),
+            ));
+        }
+        // Pending observations are newer than the stable index and change as
+        // capture commits; they trail the transcript so an unchanged memory
+        // store keeps the whole leading prefix byte-identical.
+        if let Some(pending) = self.tool_context.memory_pending() {
+            segments.push(PromptSegment::control(
+                "memory_pending",
+                PromptSource::MemoryIndex,
+                PromptAuthority::AdvisoryContext,
+                SegmentLifecycle::RequestEphemeral,
+                false,
+                format!("\n\n{pending}"),
             ));
         }
         // Query-dependent recall (MindSpace hits chosen from the newest user

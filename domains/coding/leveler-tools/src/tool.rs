@@ -122,6 +122,11 @@ pub struct ExecutionResources {
     /// model round of one turn sends the same bytes and the provider's prefix
     /// cache stays valid across rounds.
     pub memory_index: Option<Arc<str>>,
+    /// Pending memory observations captured after the stable index was
+    /// rendered. They change when capture commits, so they travel as trailing
+    /// request-ephemeral context instead of invalidating the cached leading
+    /// memory index.
+    pub memory_pending: Option<Arc<str>>,
     /// Query-dependent knowledge recall for this turn (for example MindSpace
     /// hits chosen from the newest user message). Unlike the stable memory
     /// index it changes when the user's query changes, so it is carried after
@@ -758,6 +763,7 @@ impl ToolContext {
                 output_lease: None,
                 memory: None,
                 memory_index: None,
+                memory_pending: None,
                 recall_brief: None,
                 secret_vault: None,
                 media_store: None,
@@ -1264,6 +1270,18 @@ impl ToolContext {
     /// The memory index this turn was composed with, if memory is exposed.
     pub fn memory_index(&self) -> Option<&Arc<str>> {
         self.execution.memory_index.as_ref()
+    }
+
+    /// Attach the pending-observation section that trails the request while
+    /// the stable memory index stays in the cached leading prefix.
+    pub fn with_memory_pending(mut self, pending: Arc<str>) -> Self {
+        self.execution.memory_pending = Some(pending);
+        self
+    }
+
+    /// Pending memory observations for this request, when any exist.
+    pub fn memory_pending(&self) -> Option<&Arc<str>> {
+        self.execution.memory_pending.as_ref()
     }
 
     /// Attach the query-dependent knowledge recall brief for this turn.
