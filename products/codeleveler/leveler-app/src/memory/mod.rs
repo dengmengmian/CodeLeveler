@@ -43,6 +43,7 @@ use leveler_memory::{MemoryAccessResource, MemoryStorage};
 
 use crate::config_manager::ConfigManager;
 
+pub use crate::mindspace::memory::{MemoryListEntry, MemorySearchHit};
 pub use status::{MemoryActivity, MemoryActivityKind};
 
 /// Per-process memory owner.
@@ -618,6 +619,81 @@ impl MemoryRuntime {
         }
     }
 
+    /// List unified memory notes visible to the session's identity/project.
+    pub async fn memory_entries(
+        &self,
+        session: Option<&leveler_core::SessionId>,
+    ) -> Result<Vec<MemoryListEntry>, String> {
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace
+            .memory_context(session.map(leveler_core::SessionId::as_str))
+            .await;
+        mindspace.memory_list(&context, None).await
+    }
+
+    /// Unified scoped recall search (memory + knowledge).
+    pub async fn memory_search(
+        &self,
+        session: Option<&leveler_core::SessionId>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemorySearchHit>, String> {
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace
+            .memory_context(session.map(leveler_core::SessionId::as_str))
+            .await;
+        mindspace.search_memory(&context, query, limit).await
+    }
+
+    /// Move a memory note through its lifecycle (`active`, `candidate`,
+    /// `superseded`, `expired`, `archived`, `rejected`).
+    pub async fn transition_memory_for_session(
+        &self,
+        session: Option<&leveler_core::SessionId>,
+        reference: &str,
+        state: &str,
+    ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
+        let status = parse_memory_state(state)?;
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace
+            .memory_context(session.map(leveler_core::SessionId::as_str))
+            .await;
+        let outcome = mindspace
+            .transition_memory(&context, reference, status)
+            .await?;
+        Ok(outcome)
+    }
+
+    /// Replace a memory note's body (preserving MKP frontmatter and history).
+    pub async fn update_memory_for_session(
+        &self,
+        session: Option<&leveler_core::SessionId>,
+        reference: &str,
+        content: &str,
+    ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace
+            .memory_context(session.map(leveler_core::SessionId::as_str))
+            .await;
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => leveler_mindspace::memory::MemoryActor::user(),
+        };
+        mindspace
+            .update_memory_body(&context, reference, content, &actor)
+            .await
+    }
+
+    /// Rebuild the derived MindSpace index.
+    pub async fn reindex_memory(&self) -> Result<String, String> {
+        self.mindspace_runtime().reindex_memory().await
+    }
+
+    /// Run one manual incremental memory Dream pass (CLI).
+    pub async fn dream_memory(&self) -> Result<(bool, String), String> {
+        self.mindspace_runtime().dream_memory_cli().await
+    }
+
     /// Explicit remember for a Bot identity (no session): writes the Bot's
     /// private memory scope (`06-Memory/Bots/<bot-id>/`).
     pub async fn remember_for_bot(
@@ -681,4 +757,19 @@ impl MemoryRuntime {
 pub struct PromptIndexes {
     pub(crate) stable: Arc<str>,
     pub(crate) pending: Option<Arc<str>>,
+}
+
+fn parse_memory_state(state: &str) -> Result<leveler_mindspace::model::NodeStatus, String> {
+    use leveler_mindspace::model::NodeStatus;
+    match state.trim().to_ascii_lowercase().as_str() {
+        "active" => Ok(NodeStatus::Active),
+        "candidate" | "draft" => Ok(NodeStatus::Draft),
+        "superseded" => Ok(NodeStatus::Superseded),
+        "expired" => Ok(NodeStatus::Expired),
+        "archived" => Ok(NodeStatus::Archived),
+        "rejected" => Ok(NodeStatus::Rejected),
+        other => Err(format!(
+            "unknown memory state `{other}`; use active, candidate, superseded, expired, archived or rejected"
+        )),
+    }
 }

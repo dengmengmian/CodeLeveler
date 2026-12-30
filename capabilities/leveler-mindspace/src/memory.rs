@@ -1304,3 +1304,141 @@ pub fn forget_memory_fact(
         )),
     }
 }
+
+/// Replace a memory note's Markdown body while preserving its MKP frontmatter,
+/// identity and user-written fields. Updates `mkp_updated` and commits through
+/// the same CAS proposal authority. Explicit user edits may re-provide
+/// forgotten text (`allow_resupply`).
+#[allow(clippy::too_many_arguments)]
+pub fn update_memory_note_body(
+    service: &MindSpaceService,
+    reference: &str,
+    content: &str,
+    actor: &MemoryActor,
+    now: &str,
+    allow_resupply: bool,
+) -> MindSpaceResult<MemoryNoteOutcome> {
+    let node = resolve_memory_node(service, reference)?;
+    let info = node_memory_info(&node)
+        .ok_or_else(|| MindSpaceError::InvalidModel(format!("{reference} is not a memory note")))?;
+    if !actor_may_write_scope(&actor.actor, &info.scope) {
+        return Err(MindSpaceError::Forbidden(format!(
+            "actor {} may not update memory scope {}",
+            actor.actor,
+            info.scope.as_str()
+        )));
+    }
+    if node.status == NodeStatus::Deleted {
+        return Err(MindSpaceError::Conflict(format!(
+            "memory node {reference} is deleted"
+        )));
+    }
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(MindSpaceError::InvalidModel(
+            "memory content must not be empty".to_owned(),
+        ));
+    }
+    if content.len() > MAX_BODY_BYTES {
+        return Err(MindSpaceError::InvalidModel(format!(
+            "memory content exceeds {MAX_BODY_BYTES} bytes"
+        )));
+    }
+    let space_id = service.space().space_id.clone();
+    let (bytes, _) = service.vault().read_node_file(&node.path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
+    let document = crate::markdown::parse_document(&text)?;
+    let body_text = if content.starts_with('#') {
+        format!("{content}\n")
+    } else {
+        format!("# {}\n\n{content}\n", node.title)
+    };
+    let updated = document.with_fields(&[(
+        "mkp_updated".to_owned(),
+        serde_yaml::Value::String(now.to_owned()),
+    )])?;
+    let prefix = updated
+        .strip_suffix(document.body.as_str())
+        .ok_or_else(|| MindSpaceError::InvalidModel("memory note rewrite failed".to_owned()))?;
+    let new_content = format!("{prefix}{body_text}");
+    crate::markdown::parse_document(&new_content)?.parse_mkp()?;
+    ensure_no_secret(&new_content)
+        .map_err(|detection| MindSpaceError::SecretDetected(detection.to_string()))?;
+    let new_hash = crate::exchange::hash_bytes(new_content.as_bytes());
+    if new_hash == node.content_hash {
+        return Ok(outcome_from_node(&node, "unchanged"));
+    }
+    let source_ids = if node.source_ids.is_empty() {
+        vec![ensure_writer_source(
+            service,
+            actor,
+            &info.scope,
+            node.content_hash.clone(),
+            now,
+        )?]
+    } else {
+        node.source_ids.clone()
+    };
+    let draft = ProposalDraft {
+        kind: ProposalKind::UpdateNode,
+        origin: ProposalOrigin {
+            actor: actor.actor.clone(),
+            operation_id: None,
+            session_id: actor.session_id.clone(),
+            model: actor.model.clone(),
+        },
+        risk: ProposalRisk::LowAuto,
+        base_targets: vec![BaseTarget {
+            node_id: Some(node.node_id.clone()),
+            path: Some(node.path.clone()),
+            base_revision_id: Some(node.current_revision_id.clone()),
+            base_content_hash: Some(node.content_hash.clone()),
+        }],
+        changes: vec![Change::ReplaceNode {
+            node_id: node.node_id.clone(),
+            content: new_content,
+            base_hash: Some(node.content_hash.clone()),
+            base_revision: Some(node.current_revision_id.clone()),
+        }],
+        evidence_observation_ids: Vec::new(),
+        source_ids,
+        supersedes: None,
+    };
+    let proposal = if allow_resupply {
+        crate::proposal::create_proposal_allowing_resupply(
+            service.state(),
+            &space_id,
+            draft,
+            now,
+            true,
+        )?
+    } else {
+        crate::proposal::create_proposal(service.state(), &space_id, draft, now, false)?
+    };
+    match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
+        crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
+            let updated_node = service.state().get_node(&space_id, &node.node_id)?;
+            Ok(updated_node
+                .map(|node| outcome_from_node(&node, "applied"))
+                .unwrap_or(MemoryNoteOutcome {
+                    status: "applied".to_owned(),
+                    node_id: Some(node.node_id),
+                    path: node.path,
+                    revision_id: Some(revision_id),
+                    content_hash: None,
+                    reason: None,
+                }))
+        }
+        crate::proposal::CommitOutcome::AlreadyApplied { .. } => {
+            Ok(outcome_from_node(&node, "unchanged"))
+        }
+        crate::proposal::CommitOutcome::Conflicted { proposal, .. } => Ok(conflict_outcome(
+            Some(node.node_id.clone()),
+            node.path.clone(),
+            proposal
+                .last_error
+                .unwrap_or_else(|| "commit conflict".to_owned()),
+        )),
+    }
+}

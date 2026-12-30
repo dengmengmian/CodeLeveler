@@ -1781,33 +1781,113 @@ pub enum MindspaceProposalsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MemoryCommand {
-    /// Show rollout, both scopes, capture state and stored files.
+    /// Show rollout, scopes, capture state and stored memory notes.
     Status {
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Print one memory file. The preview hash is written to stderr.
+    /// List unified memory notes (optionally filtered).
+    List {
+        /// Filter: scope (`global`, `project`, `bot`, `bot_project`).
+        #[arg(long)]
+        scope: Option<String>,
+        /// Filter: lifecycle state (`active`, `candidate`, `superseded`,
+        /// `expired`, `archived`, `rejected`).
+        #[arg(long)]
+        state: Option<String>,
+        /// Filter: category (`profile`, `preferences`, `relationships`,
+        /// `experiences`, `decisions`, `daily`, `general`).
+        #[arg(long)]
+        category: Option<String>,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print one memory note (`06-Memory/...`). The preview hash goes to stderr.
     Show {
-        /// Scope: `global` or `workspace`.
-        scope: String,
-        /// Scope-relative path, as listed by `status`.
+        /// Vault path of the memory note, as listed by `list`/`status`.
         path: String,
         /// Print machine-readable JSON instead of the raw file.
         #[arg(long)]
         json: bool,
     },
-    /// Append a user-authored note to global memory.
-    Remember { text: String },
-    /// Forget one memory file bound to the hash from `show`.
+    /// Unified bounded search over memory notes and knowledge (read-only).
+    Search {
+        /// Query text.
+        query: String,
+        /// Maximum hits (default 5).
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Store one explicit memory note immediately under `06-Memory/`.
+    Remember {
+        text: String,
+        /// Scope: `global`, `project`, `bot`, `bot_project` (default: global).
+        #[arg(long)]
+        scope: Option<String>,
+        /// Category: profile, preferences, relationships, experiences,
+        /// decisions, daily, general.
+        #[arg(long)]
+        category: Option<String>,
+        /// Vault path of a memory note this fact supersedes.
+        #[arg(long)]
+        supersedes: Option<String>,
+    },
+    /// Replace a memory note's body (frontmatter, identity and history kept).
+    Update {
+        /// Vault path of the memory note.
+        path: String,
+        /// New Markdown body text.
+        #[arg(long)]
+        content: Option<String>,
+        /// Read the new body from this file instead.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Move one memory note to a lifecycle state.
+    Archive {
+        /// Vault path of the memory note.
+        path: String,
+    },
+    /// Restore an archived/superseded memory note back to active.
+    Restore {
+        /// Vault path of the memory note.
+        path: String,
+    },
+    /// Forget one memory note bound to the hash from `show`.
     Forget {
-        /// Scope: `global` or `workspace`.
-        scope: String,
-        /// Scope-relative path, as listed by `status`.
+        /// Vault path of the memory note.
         path: String,
         /// The expected BLAKE3 from `show`.
         #[arg(long = "hash", value_name = "BLAKE3")]
         content_hash: String,
+        /// Forget only this fact line inside a topic note.
+        #[arg(long)]
+        fact: Option<String>,
+    },
+    /// Inspect one memory note's metadata (stable id, scope, state, sources).
+    Inspect {
+        /// Vault path or node id of the memory note.
+        path: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rebuild the derived MindSpace search index from Vault + state.
+    Reindex {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run one incremental memory Dream consolidation pass.
+    Dream {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 

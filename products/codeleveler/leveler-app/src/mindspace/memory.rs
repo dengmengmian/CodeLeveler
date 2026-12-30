@@ -161,8 +161,8 @@ impl MemorySessionContext {
 }
 
 /// One memory note projected for CLI/UI listing.
-#[derive(Debug, Clone)]
-pub(crate) struct MemoryListEntry {
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MemoryListEntry {
     pub node_id: String,
     pub path: String,
     pub title: String,
@@ -174,6 +174,17 @@ pub(crate) struct MemoryListEntry {
     pub valid_from: Option<String>,
     pub valid_until: Option<String>,
     pub sources: Vec<String>,
+}
+
+/// One unified recall hit (memory or knowledge) projected for clients.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MemorySearchHit {
+    pub node_id: String,
+    pub path: String,
+    pub title: String,
+    pub scope: String,
+    pub category: Option<String>,
+    pub excerpt: String,
 }
 
 impl MindSpaceRuntime {
@@ -1393,5 +1404,145 @@ impl MindSpaceRuntime {
         })
         .await
         .map_err(|error| format!("memory recall task failed: {error}"))?
+    }
+}
+
+/// Explicit update/search/reindex helpers for clients (CLI/TUI/Desktop).
+impl MindSpaceRuntime {
+    pub(crate) async fn update_memory_body(
+        &self,
+        context: &MemorySessionContext,
+        reference: &str,
+        content: &str,
+        actor: &MemoryActor,
+    ) -> Result<MemoryNoteOutcome, String> {
+        let service = self.open_memory_service()?;
+        let now = now_utc_rfc3339();
+        let reference = reference.to_owned();
+        let content = content.to_owned();
+        let actor = actor.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            leveler_mindspace::memory::update_memory_note_body(
+                &service, &reference, &content, &actor, &now, true,
+            )
+        })
+        .await
+        .map_err(|error| format!("memory update task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+        self.memory_context_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        if outcome.status == "conflict" {
+            return Err(outcome
+                .reason
+                .unwrap_or_else(|| "memory note changed concurrently".to_owned()));
+        }
+        let _ = context;
+        Ok(outcome)
+    }
+
+    /// Unified bounded search over this identity's active memory scopes plus
+    /// MindSpace knowledge (ACL-filtered by the service).
+    pub(crate) async fn search_memory(
+        &self,
+        context: &MemorySessionContext,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<MemorySearchHit>, String> {
+        let scopes = context.recall_scopes();
+        let binding = self
+            .resolve_binding()?
+            .ok_or_else(|| "MindSpace is disabled or not initialized".to_owned())?;
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            return Err("search query must not be empty".to_owned());
+        }
+        let limit = limit.clamp(1, 50);
+        tokio::task::spawn_blocking(move || {
+            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                .map_err(|error| error.to_string())?;
+            let result =
+                service
+                    .recall_filtered(&query, limit, 1200, 12000, &|node| match node_memory_info(
+                        node,
+                    ) {
+                        Some(info) => {
+                            node.status == NodeStatus::Active && scopes.contains(&info.scope)
+                        }
+                        None => true,
+                    })
+                    .map_err(|error| error.to_string())?;
+            let hits = result
+                .items
+                .into_iter()
+                .map(|item| {
+                    let memory = classify_memory_path(&item.path);
+                    MemorySearchHit {
+                        node_id: item.node_id,
+                        path: item.path,
+                        title: item.title,
+                        scope: memory
+                            .as_ref()
+                            .map(|info| info.scope.as_str().to_owned())
+                            .unwrap_or_else(|| "knowledge".to_owned()),
+                        category: memory
+                            .as_ref()
+                            .map(|info| info.category.as_str().to_owned()),
+                        excerpt: item.excerpt,
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(hits)
+        })
+        .await
+        .map_err(|error| format!("memory search task failed: {error}"))?
+    }
+
+    /// Rebuild the derived MindSpace search index from state + Vault.
+    pub(crate) async fn reindex_memory(&self) -> Result<String, String> {
+        let binding = self
+            .resolve_binding()?
+            .ok_or_else(|| "MindSpace is disabled or not initialized".to_owned())?;
+        tokio::task::spawn_blocking(move || {
+            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                .map_err(|error| error.to_string())?;
+            let report = service.rebuild_index().map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Rebuilt MindSpace index: {} nodes, {} relations (skipped {}).",
+                report.indexed_nodes,
+                report.relations,
+                report.skipped_nodes.len()
+            ))
+        })
+        .await
+        .map_err(|error| format!("memory reindex task failed: {error}"))?
+    }
+
+    /// Manual memory Dream for CLI clients (`leveler memory dream`).
+    pub(crate) async fn dream_memory_cli(&self) -> Result<(bool, String), String> {
+        let db = Database::connect(&self.database_path)
+            .await
+            .map_err(|error| error.to_string())?;
+        let snapshot = self.config.snapshot();
+        let model = if let Some(default) = snapshot.loaded.default_model.as_deref()
+            && let Some(model) = leveler_model::ModelRef::parse(default)
+        {
+            model
+        } else {
+            snapshot
+                .loaded
+                .models
+                .first()
+                .map(|entry| {
+                    leveler_model::ModelRef::new(
+                        entry.profile.provider.as_str(),
+                        entry.profile.id.as_str(),
+                    )
+                })
+                .ok_or_else(|| "no configured model is available for memory Dream".to_owned())?
+        };
+        let session = SessionId::new("memory-dream-cli");
+        Ok(self.run_memory_dream_manual(&db, &session, &model).await)
     }
 }

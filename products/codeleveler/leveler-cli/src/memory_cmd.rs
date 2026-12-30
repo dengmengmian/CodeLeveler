@@ -1,10 +1,8 @@
-//! `leveler memory` — inspect and manage durable cross-session memory.
+//! `leveler memory` — inspect and manage unified long-term memory.
 //!
-//! This is the same projection and the same store the TUI and the agent use:
-//! `status` reads the runtime's own durable counters, `show` performs the same
-//! bounded, containment-checked read the memory page does, and `forget` routes
-//! through the maintenance store's tombstone path. None of these commands
-//! invents a model turn.
+//! MSM: MindSpace Vault Markdown (`06-Memory/`) is the only long-term memory
+//! authority. Every command projects the runtime's own durable state; nothing
+//! here invents a model turn except the explicit `dream` pass.
 
 use leveler_app::memory::MemoryRuntime;
 use leveler_client_protocol::UiMemoryStatus;
@@ -27,8 +25,54 @@ pub async fn cmd_memory(
                 print_status(&status);
             }
         }
-        MemoryCommand::Show { scope, path, json } => {
-            let file = runtime.read_ui_file(&scope, &path).await;
+        MemoryCommand::List {
+            scope,
+            state,
+            category,
+            json,
+        } => {
+            let entries = runtime
+                .memory_entries(None)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            let filtered: Vec<_> = entries
+                .into_iter()
+                .filter(|entry| {
+                    scope
+                        .as_deref()
+                        .is_none_or(|want| entry.scope.as_str() == want)
+                })
+                .filter(|entry| {
+                    state.as_deref().is_none_or(|want| {
+                        entry.state.as_str() == want
+                            || (want == "candidate" && entry.state.as_str() == "draft")
+                    })
+                })
+                .filter(|entry| {
+                    category
+                        .as_deref()
+                        .is_none_or(|want| entry.category.as_str() == want)
+                })
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&filtered)?);
+            } else if filtered.is_empty() {
+                println!("no memory notes matched");
+            } else {
+                for entry in &filtered {
+                    println!(
+                        "{:<10} {:<12} {:<12} {}  {}",
+                        entry.state.as_str(),
+                        entry.scope.as_str(),
+                        entry.category.as_str(),
+                        entry.path,
+                        entry.title
+                    );
+                }
+            }
+        }
+        MemoryCommand::Show { path, json } => {
+            let file = runtime.read_ui_file("", &path).await;
             if let Some(error) = file.error.as_deref() {
                 anyhow::bail!("{error}");
             }
@@ -46,30 +90,175 @@ pub async fn cmd_memory(
                         file.total_bytes
                     );
                 }
-                // The hash is what `forget` binds to. Keep it off stdout so a
-                // piped note stays copy-pasteable.
                 eprintln!("blake3: {}", file.content_hash);
             }
         }
-        MemoryCommand::Remember { text } => {
-            // `/remember` writes a Memory fact; MindSpace knowledge governance
-            // is a separate authority and does not disable Memory writes.
-            let saved = runtime.remember(&text).await.map_err(anyhow::Error::msg)?;
+        MemoryCommand::Search { query, limit, json } => {
+            let hits = runtime
+                .memory_search(None, &query, limit)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if hits.is_empty() {
+                println!("no memory or knowledge matched `{query}`");
+            } else {
+                for hit in &hits {
+                    println!(
+                        "- [{}] {} — {} ({})",
+                        hit.scope,
+                        hit.path,
+                        hit.title,
+                        hit.category.as_deref().unwrap_or("knowledge")
+                    );
+                    for line in hit.excerpt.lines().take(4) {
+                        println!("  {line}");
+                    }
+                }
+            }
+        }
+        MemoryCommand::Remember {
+            text,
+            scope,
+            category,
+            supersedes,
+        } => {
+            let scope = scope.unwrap_or_else(|| "default".to_owned());
+            let saved = runtime
+                .remember_in_scope_for_session(
+                    None,
+                    &scope,
+                    category.as_deref(),
+                    &text,
+                    supersedes.as_deref(),
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
             match saved {
-                Some(path) => println!("Saved to global memory: {}", path.display()),
+                Some(path) => println!("Saved to memory: {}", path.display()),
                 None => anyhow::bail!("nothing to remember: the note was empty"),
             }
         }
+        MemoryCommand::Update {
+            path,
+            content,
+            file,
+        } => {
+            let content = match (content, file) {
+                (Some(content), None) => content,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?,
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("pass either --content or --file, not both")
+                }
+                (None, None) => anyhow::bail!("update requires --content or --file"),
+            };
+            let outcome = runtime
+                .update_memory_for_session(None, &path, &content)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "Updated {} (state: {}, revision: {}).",
+                outcome.path,
+                outcome.status,
+                outcome.revision_id.as_deref().unwrap_or("-")
+            );
+        }
+        MemoryCommand::Archive { path } => {
+            let outcome = runtime
+                .transition_memory_for_session(None, &path, "archived")
+                .await
+                .map_err(anyhow::Error::msg)?;
+            println!("Archived {} ({}).", outcome.path, outcome.status);
+        }
+        MemoryCommand::Restore { path } => {
+            let outcome = runtime
+                .transition_memory_for_session(None, &path, "active")
+                .await
+                .map_err(anyhow::Error::msg)?;
+            println!("Restored {} to active ({}).", outcome.path, outcome.status);
+        }
         MemoryCommand::Forget {
-            scope,
             path,
             content_hash,
+            fact,
         } => {
-            let result = runtime.forget_ui_file(&scope, &path, &content_hash).await;
-            if !result.ok {
-                anyhow::bail!("{}", result.message);
+            let preview = runtime.read_ui_file("", &path).await;
+            if let Some(error) = preview.error.as_deref() {
+                anyhow::bail!("{error}");
             }
-            println!("{}", result.message);
+            if preview.content_hash != content_hash {
+                anyhow::bail!(
+                    "forget refused: the note changed since it was previewed; run `show` again"
+                );
+            }
+            let message = runtime
+                .forget_for_session(None, &path, fact.as_deref())
+                .await
+                .map_err(anyhow::Error::msg)?;
+            println!("Forgot {}: {message}", path);
+        }
+        MemoryCommand::Inspect { path, json } => {
+            let entries = runtime
+                .memory_entries(None)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            let entry = entries
+                .into_iter()
+                .find(|entry| entry.path == path || entry.node_id == path)
+                .ok_or_else(|| anyhow::anyhow!("no memory note matches {path}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!("node_id: {}", entry.node_id);
+                println!("path: {}", entry.path);
+                println!("title: {}", entry.title);
+                println!("scope: {}", entry.scope.as_str());
+                println!("category: {}", entry.category.as_str());
+                println!("state: {}", entry.state.as_str());
+                println!("trust: {}", entry.trust.as_str());
+                println!("updated_at: {}", entry.updated_at);
+                if let Some(from) = &entry.valid_from {
+                    println!("valid_from: {from}");
+                }
+                if let Some(until) = &entry.valid_until {
+                    println!("valid_until: {until}");
+                }
+                if !entry.sources.is_empty() {
+                    println!("sources: {}", entry.sources.join(", "));
+                }
+            }
+        }
+        MemoryCommand::Reindex { json } => {
+            let message = runtime.reindex_memory().await.map_err(anyhow::Error::msg)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "message": message,
+                    }))?
+                );
+            } else {
+                println!("{message}");
+            }
+        }
+        MemoryCommand::Dream { json } => {
+            let (ok, message) = runtime.dream_memory().await.map_err(anyhow::Error::msg)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": ok,
+                        "message": message,
+                    }))?
+                );
+            } else {
+                println!("{message}");
+            }
+            if !ok {
+                anyhow::bail!("{message}");
+            }
         }
     }
     Ok(std::process::ExitCode::SUCCESS)
@@ -93,7 +282,7 @@ fn print_status(status: &UiMemoryStatus) {
         );
     }
     print_scope("global", &status.global, opened);
-    print_scope("workspace", &status.workspace, opened);
+    print_scope("project", &status.workspace, opened);
     if let Some(session) = &status.session {
         println!(
             "session {}: requested {}, captured {}, indexed {}, pending {}, active {}, failed {}",
@@ -130,65 +319,17 @@ fn print_scope(name: &str, scope: &leveler_client_protocol::UiMemoryScope, opene
         return;
     }
     if !opened {
-        println!("  not read: memory is off");
         return;
     }
     println!(
-        "  capture jobs: {} pending, {} running, {} retry, {} failed, {} completed",
+        "  files: {}  pending: {}  active: {}  failed: {}  archive: {}",
+        scope.files.len(),
         scope.pending_capture_jobs,
         scope.running_capture_jobs,
-        scope.retry_capture_jobs,
         scope.failed_capture_jobs,
-        scope.completed_capture_jobs,
-    );
-    println!(
-        "  observations: {} pending, {} hidden · archives {} · tombstones {}",
-        scope.pending_observations,
-        scope.hidden_pending_observations,
         scope.archive_count,
-        scope.tombstone_count,
     );
-    println!(
-        "  dream lease: {} · last success {} · last failure {}",
-        scope.dream_lease,
-        human_time(scope.last_success_at),
-        human_time(scope.last_failure_at),
-    );
-    if scope.files.is_empty() {
-        println!("  files: (none)");
-        return;
-    }
-    println!("  files:");
     for file in &scope.files {
-        println!(
-            "    {:<48} {:>9}  {}{}",
-            file.path,
-            human_bytes(file.bytes),
-            file.kind,
-            if file.deletable { "" } else { "  (protected)" },
-        );
+        println!("  {}  ({}, {} bytes)", file.path, file.kind, file.bytes);
     }
-}
-
-fn human_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    let value = bytes as f64;
-    if value >= KIB * KIB {
-        format!("{:.1} MiB", value / (KIB * KIB))
-    } else if value >= KIB {
-        format!("{:.1} KiB", value / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn human_time(timestamp: Option<i64>) -> String {
-    timestamp
-        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| "-".to_owned())
 }
