@@ -168,6 +168,97 @@ pub(crate) async fn record_auxiliary_call_in_registry(
     }
 }
 
+/// Channel label used only to scrub shared secrets on ownerless probe rows.
+/// It is not a session row: rows are inserted without a session owner.
+const PROVIDER_PROBE_CHANNEL: &str = "provider-probe";
+
+/// Record a health/qualification probe's provider exchanges in the unified
+/// model-request ledger. Probe requests can be billed, so each exchange gets
+/// its own ownerless row with its real source kind (`provider_probe`,
+/// `provider_connection_test`, `catalog_qualification`); no user session is
+/// created or impersonated. Usage, finish/error facts and cost come from the
+/// provider response; a failed exchange with no usage keeps the conservative
+/// pre-send input estimate unless the request was never sent.
+pub async fn record_provider_probe_attempts(
+    db: &Database,
+    model: &leveler_model::ModelRef,
+    profile: Option<&leveler_model::ModelProfile>,
+    kind: leveler_storage::ModelCallKind,
+    attempts: &[leveler_provider::ProbedAttempt],
+) -> Result<usize, leveler_storage::StorageError> {
+    debug_assert!(
+        kind.is_provider_probe(),
+        "record_provider_probe_attempts only accepts provider-probe kinds"
+    );
+    let ledger = leveler_storage::ModelRequestRepository::new(db);
+    for attempt in attempts {
+        let usage = attempt.usage;
+        let not_sent = attempt
+            .error
+            .as_ref()
+            .is_some_and(|error| error.delivery_state == leveler_model::DeliveryState::NotSent);
+        let finish_reason = attempt
+            .finish_reason
+            .and_then(|reason| serde_json::to_value(reason).ok())
+            .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let error_kind = attempt
+            .error
+            .as_ref()
+            .map(|error| format!("{:?}", error.kind).to_ascii_lowercase());
+        let error_detail = attempt
+            .error
+            .as_ref()
+            .and_then(leveler_model::ModelError::transport_observation_json);
+        let cost_usd_micros = if not_sent {
+            Some(0)
+        } else {
+            profile
+                .and_then(|profile| profile.pricing.as_ref())
+                .filter(|_| usage.total() > 0)
+                .and_then(|pricing| pricing.cost_for_usage(&usage))
+        };
+        let estimated_tokens = if not_sent || usage.total() > 0 {
+            None
+        } else {
+            Some(attempt.estimated_input_tokens).filter(|tokens| *tokens > 0)
+        };
+        let record = leveler_storage::ModelRequestRecord {
+            budget_scope: None,
+            estimated_tokens,
+            id: leveler_core::EventId::generate().into_inner(),
+            provider_request_id: attempt.provider_request_id.clone(),
+            session_id: SessionId::new(PROVIDER_PROBE_CHANNEL),
+            provider: model.provider.clone(),
+            model: profile
+                .map(|profile| profile.model_id.clone())
+                .unwrap_or_else(|| model.model.clone()),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_input_tokens: (usage.total() > 0).then_some(usage.cached_input_tokens),
+            reasoning_tokens: usage.reasoning_tokens,
+            projected_input_tokens: None,
+            projected_reasoning_tokens: None,
+            cost_usd_micros,
+            agent_id: None,
+            finish_reason,
+            error_kind,
+            error_detail,
+            turn_id: None,
+            latency_ms: Some(attempt.latency_ms),
+            attempt_ms: None,
+            connect_ms: None,
+            ttft_ms: None,
+            max_event_gap_ms: None,
+            retry_count: 0,
+            kind,
+            created_at: leveler_core::now(),
+            reasoning_effort: Some("low".to_owned()),
+        };
+        ledger.insert_without_session(&record).await?;
+    }
+    Ok(attempts.len())
+}
+
 /// Conservative request-size estimate for an auxiliary call whose provider
 /// usage never arrived (cancelled in flight, timed out, transport failure).
 /// Same estimator the model round uses for pre-send accounting; the ledger

@@ -82,6 +82,8 @@ fn summarize_usage_by_kind(requests: &[leveler_storage::ModelRequestRecord]) -> 
             ModelCallKind::SemanticRecap => "semantic_recap",
             ModelCallKind::SideQuestion => "side_question",
             ModelCallKind::ProviderProbe => "provider_probe",
+            ModelCallKind::ProviderConnectionTest => "provider_connection_test",
+            ModelCallKind::CatalogQualification => "catalog_qualification",
             ModelCallKind::Advisory => "advisory",
             ModelCallKind::MemoryCapture => "memory_capture",
             ModelCallKind::MemoryDream => "memory_dream",

@@ -27,5 +27,7 @@ pub use discovery::{
     DiscoveredCapabilities, DiscoveredModel, DiscoveryError, DiscoverySchema, fetch_remote_models,
     list_remote_models, parse_models_response_for,
 };
-pub use probe::{BasicProbeReport, probe_basic};
+pub use probe::{
+    BasicProbeReport, ProbeAttemptKind, ProbedAttempt, probe_basic, probe_basic_with_timeout,
+};
 pub use registry::{ProviderRegistry, RegistryError, RegistryInputs};

@@ -768,6 +768,7 @@ pub(crate) async fn run(
                 // Disable thinking where the route accepts off so the reply is
                 // parseable; always-on routes keep their native thinking.
                 request.thinking_disabled = registry.thinking_off_mode(&route).is_some();
+                let estimated_input = crate::observability::estimate_request_tokens(&request);
                 let started = Instant::now();
                 let outcome = registry.generate(request, cancel.clone()).await;
                 let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
@@ -782,7 +783,7 @@ pub(crate) async fn run(
                     &outcome,
                     latency_ms,
                     None,
-                    None,
+                    Some(estimated_input),
                 )
                 .await
                 {

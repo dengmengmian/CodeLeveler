@@ -20,7 +20,7 @@ use leveler_local_transport::LocalSocketRuntimeClient;
 use leveler_model::{ModelErrorKind, ModelRef, ProtocolKind, TransportFault};
 use leveler_project::Layout;
 use leveler_provider::discovery::{DiscoveryError, fetch_remote_models};
-use leveler_provider::probe_basic;
+use leveler_provider::probe_basic_with_timeout;
 use leveler_provider::{ProviderConfig, ProviderRegistry, RegistryInputs};
 use serde_json::{Value, json};
 
@@ -462,35 +462,81 @@ pub(crate) async fn test(layout: &Layout, params: &Value) -> anyhow::Result<Valu
     };
     let registry = ProviderRegistry::build(RegistryInputs {
         providers: vec![(provider, key)],
-        models: vec![entry.profile],
+        models: vec![entry.profile.clone()],
     })
     .map_err(|error| anyhow::anyhow!("配置无法被运行时加载：{error}"))?;
     let started = std::time::Instant::now();
     let reference = ModelRef::new(provider_id, model_id.clone());
     let outcome = tokio::time::timeout(
         PROBE_DEADLINE,
-        probe_basic(
+        probe_basic_with_timeout(
             &registry,
             &reference,
             tokio_util::sync::CancellationToken::new(),
+            Some(std::time::Duration::from_secs(15)),
         ),
     )
     .await;
+    let mut ledger = None;
     let mut payload = match outcome {
         Err(_) => json!({
             "status": "timeout",
             "message": "Provider 在时限内未完成响应",
             "model": model_id,
         }),
-        Ok(report) if report.healthy() => json!({
-            "status": "ok",
-            "message": "模型已返回响应（文本与流式）",
-            "model": model_id,
-        }),
-        Ok(report) => probe_failure(&report, &model_id),
+        Ok(report) => {
+            ledger = Some(
+                record_desktop_probe_usage(layout, &reference, &entry.profile, &report.attempts)
+                    .await,
+            );
+            if report.healthy() {
+                json!({
+                    "status": "ok",
+                    "message": "模型已返回响应（文本与流式）",
+                    "model": model_id,
+                })
+            } else {
+                probe_failure(&report, &model_id)
+            }
+        }
     };
+    if let Some(ledger) = ledger {
+        match ledger {
+            Ok(recorded) => payload["ledger"] = json!({"recorded": recorded}),
+            Err(error) => payload["ledger_warning"] = json!(sanitize(&error)),
+        }
+    }
     payload["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
     Ok(payload)
+}
+
+/// Record the Desktop connection test's provider exchanges in the unified
+/// ledger as ownerless `provider_connection_test` rows.
+async fn record_desktop_probe_usage(
+    layout: &Layout,
+    reference: &ModelRef,
+    profile: &leveler_model::ModelProfile,
+    attempts: &[leveler_provider::ProbedAttempt],
+) -> Result<usize, String> {
+    if attempts.is_empty() {
+        return Ok(0);
+    }
+    let path = layout.database_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let db = leveler_storage::Database::connect(&path)
+        .await
+        .map_err(|error| error.to_string())?;
+    leveler_app::observability::record_provider_probe_attempts(
+        &db,
+        reference,
+        Some(profile),
+        leveler_storage::ModelCallKind::ProviderConnectionTest,
+        attempts,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn probe_failure(report: &leveler_provider::probe::BasicProbeReport, model: &str) -> Value {

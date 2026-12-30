@@ -109,7 +109,7 @@ impl TurnUsage {
             // A provider health probe is runtime diagnostics, never a turn's
             // spend. The turn-scoped query should exclude it already; keeping
             // the rule here makes the projection total.
-            if row.kind == leveler_storage::ModelCallKind::ProviderProbe {
+            if row.kind.is_provider_probe() {
                 continue;
             }
             usage.requests = usage.requests.saturating_add(1);

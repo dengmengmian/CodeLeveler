@@ -387,8 +387,13 @@ pub enum ModelCallKind {
     SemanticRecap,
     /// An explicit side question (`/btw`) on the session's side thread.
     SideQuestion,
-    /// A provider health probe. Never a session's cost.
+    /// A provider health probe from CLI `leveler model probe`. Never a
+    /// session's cost.
     ProviderProbe,
+    /// The Desktop Settings connection test probe. Never a session's cost.
+    ProviderConnectionTest,
+    /// A live catalog qualification probe against an official endpoint.
+    CatalogQualification,
     /// A bounded harness-initiated call that is not a main-loop round, and not
     /// one of the named product affordances above.
     Advisory,
@@ -397,6 +402,10 @@ pub enum ModelCallKind {
     MemoryCapture,
     /// Memory Dream consolidating captured observations into topics.
     MemoryDream,
+    /// MindSpace model-native vision/OCR call for an asset image or PDF page.
+    MindSpaceVisual,
+    /// MindSpace Organizer proposal built from asset evidence.
+    MindSpaceAssetProposal,
 }
 
 impl ModelCallKind {
@@ -410,9 +419,13 @@ impl ModelCallKind {
             Self::SemanticRecap => "semantic_recap",
             Self::SideQuestion => "side_question",
             Self::ProviderProbe => "provider_probe",
+            Self::ProviderConnectionTest => "provider_connection_test",
+            Self::CatalogQualification => "catalog_qualification",
             Self::Advisory => "advisory",
             Self::MemoryCapture => "memory_capture",
             Self::MemoryDream => "memory_dream",
+            Self::MindSpaceVisual => "mindspace_visual",
+            Self::MindSpaceAssetProposal => "mindspace_asset_proposal",
         }
     }
 
@@ -436,8 +449,12 @@ impl ModelCallKind {
             | Self::AwaySummary
             | Self::SemanticRecap
             | Self::ProviderProbe
+            | Self::ProviderConnectionTest
+            | Self::CatalogQualification
             | Self::MemoryCapture
-            | Self::MemoryDream => Some(ReasoningEffort::Low),
+            | Self::MemoryDream
+            | Self::MindSpaceVisual
+            | Self::MindSpaceAssetProposal => Some(ReasoningEffort::Low),
         }
     }
 }
@@ -533,8 +550,12 @@ mod call_kind_policy_tests {
             ModelCallKind::AwaySummary,
             ModelCallKind::SemanticRecap,
             ModelCallKind::ProviderProbe,
+            ModelCallKind::ProviderConnectionTest,
+            ModelCallKind::CatalogQualification,
             ModelCallKind::MemoryCapture,
             ModelCallKind::MemoryDream,
+            ModelCallKind::MindSpaceVisual,
+            ModelCallKind::MindSpaceAssetProposal,
             ModelCallKind::Compaction,
         ] {
             let effort = kind
@@ -551,8 +572,12 @@ mod call_kind_policy_tests {
             ModelCallKind::AwaySummary,
             ModelCallKind::SemanticRecap,
             ModelCallKind::ProviderProbe,
+            ModelCallKind::ProviderConnectionTest,
+            ModelCallKind::CatalogQualification,
             ModelCallKind::MemoryCapture,
             ModelCallKind::MemoryDream,
+            ModelCallKind::MindSpaceVisual,
+            ModelCallKind::MindSpaceAssetProposal,
         ] {
             assert_eq!(
                 kind.default_reasoning_effort(),
@@ -590,9 +615,13 @@ mod call_kind_policy_tests {
             ModelCallKind::SemanticRecap,
             ModelCallKind::SideQuestion,
             ModelCallKind::ProviderProbe,
+            ModelCallKind::ProviderConnectionTest,
+            ModelCallKind::CatalogQualification,
             ModelCallKind::Advisory,
             ModelCallKind::MemoryCapture,
             ModelCallKind::MemoryDream,
+            ModelCallKind::MindSpaceVisual,
+            ModelCallKind::MindSpaceAssetProposal,
         ] {
             assert_eq!(
                 leveler_storage::ModelCallKind::from_stored(kind.as_str()),
@@ -606,11 +635,23 @@ mod call_kind_policy_tests {
                     ModelCallKind::SemanticRecap => leveler_storage::ModelCallKind::SemanticRecap,
                     ModelCallKind::SideQuestion => leveler_storage::ModelCallKind::SideQuestion,
                     ModelCallKind::ProviderProbe => leveler_storage::ModelCallKind::ProviderProbe,
+                    ModelCallKind::ProviderConnectionTest => {
+                        leveler_storage::ModelCallKind::ProviderConnectionTest
+                    }
+                    ModelCallKind::CatalogQualification => {
+                        leveler_storage::ModelCallKind::CatalogQualification
+                    }
                     ModelCallKind::Advisory => leveler_storage::ModelCallKind::Advisory,
                     ModelCallKind::MemoryCapture => {
                         leveler_storage::ModelCallKind::MemoryCapture
                     }
                     ModelCallKind::MemoryDream => leveler_storage::ModelCallKind::MemoryDream,
+                    ModelCallKind::MindSpaceVisual => {
+                        leveler_storage::ModelCallKind::MindSpaceVisual
+                    }
+                    ModelCallKind::MindSpaceAssetProposal => {
+                        leveler_storage::ModelCallKind::MindSpaceAssetProposal
+                    }
                 },
                 "{kind:?}"
             );

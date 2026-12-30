@@ -2,6 +2,8 @@
 //! `leveler model probe` can report whether a newly-configured model actually
 //! works. The full 10-task probe with a recommended policy is a later phase.
 
+use std::time::{Duration, Instant};
+
 use tokio_util::sync::CancellationToken;
 
 use leveler_model::{
@@ -10,6 +12,31 @@ use leveler_model::{
 };
 
 use futures::StreamExt;
+
+/// Which probe exchange an attempt row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeAttemptKind {
+    Generate,
+    Stream,
+}
+
+/// One provider exchange a probe performed, with the facts the usage ledger
+/// needs. A health probe can produce billable requests, so each exchange is
+/// reported separately instead of collapsing into the aggregate probe report.
+#[derive(Debug, Clone)]
+pub struct ProbedAttempt {
+    pub kind: ProbeAttemptKind,
+    pub usage: TokenUsage,
+    pub finish_reason: Option<FinishReason>,
+    pub provider_request_id: Option<String>,
+    /// The failure that ended this exchange, when it failed (including a
+    /// per-attempt timeout). `None` means the exchange completed.
+    pub error: Option<ModelError>,
+    pub latency_ms: u64,
+    /// Conservative pre-send input estimate for this exchange (used by the
+    /// ledger only when no provider usage was reported).
+    pub estimated_input_tokens: u64,
+}
 
 /// The outcome of a basic probe.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +63,11 @@ pub struct BasicProbeReport {
     pub error_status: Option<u16>,
     /// The transport fault the stack could name structurally.
     pub transport_fault: Option<TransportFault>,
+    /// Conservative pre-send input estimate for one probe request (used only
+    /// when an attempt produced no provider usage).
+    pub estimated_input_tokens: u64,
+    /// Every provider exchange the probe performed, in order.
+    pub attempts: Vec<ProbedAttempt>,
 }
 
 impl BasicProbeReport {
@@ -80,27 +112,107 @@ pub async fn probe_basic(
     model: &ModelRef,
     cancellation: CancellationToken,
 ) -> BasicProbeReport {
-    let mut report = BasicProbeReport::default();
+    probe_basic_with_timeout(runtime, model, cancellation, None).await
+}
+
+/// The same probe with an optional per-exchange timeout. A timeout ends that
+/// exchange with a typed timeout attempt (recorded with unknown usage) instead
+/// of dropping the in-flight future and losing the exchange.
+pub async fn probe_basic_with_timeout(
+    runtime: &dyn ModelRuntime,
+    model: &ModelRef,
+    cancellation: CancellationToken,
+    attempt_timeout: Option<Duration>,
+) -> BasicProbeReport {
+    let mut report = BasicProbeReport {
+        estimated_input_tokens: leveler_model::estimate_tokens(&probe_request(model).messages),
+        ..Default::default()
+    };
 
     // 1. Non-streaming text.
-    match runtime
-        .generate(probe_request(model), cancellation.clone())
+    let started = Instant::now();
+    let generated = match attempt_timeout {
+        Some(limit) => match tokio::time::timeout(
+            limit,
+            runtime.generate(probe_request(model), cancellation.clone()),
+        )
         .await
-    {
+        {
+            Ok(result) => result,
+            Err(_) => Err(probe_timeout_error("generate", limit)),
+        },
+        None => {
+            runtime
+                .generate(probe_request(model), cancellation.clone())
+                .await
+        }
+    };
+    let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    match generated {
         Ok(resp) => {
             report.text_ok = has_output(&resp.message);
+            report.attempts.push(ProbedAttempt {
+                kind: ProbeAttemptKind::Generate,
+                usage: resp.usage,
+                finish_reason: Some(resp.finish_reason),
+                provider_request_id: Some(resp.request_id.to_string()),
+                error: None,
+                latency_ms,
+                estimated_input_tokens: report.estimated_input_tokens,
+            });
         }
-        Err(error) => record_error(&mut report, &error),
+        Err(error) => {
+            record_error(&mut report, &error);
+            report.attempts.push(ProbedAttempt {
+                kind: ProbeAttemptKind::Generate,
+                usage: TokenUsage::default(),
+                finish_reason: None,
+                provider_request_id: None,
+                error: Some(error),
+                latency_ms,
+                estimated_input_tokens: report.estimated_input_tokens,
+            });
+        }
     }
 
     // 2. Streaming text.
-    match runtime
-        .stream(probe_request(model), cancellation.clone())
+    let started = Instant::now();
+    let opened = match attempt_timeout {
+        Some(limit) => match tokio::time::timeout(
+            limit,
+            runtime.stream(probe_request(model), cancellation.clone()),
+        )
         .await
-    {
+        {
+            Ok(result) => result,
+            Err(_) => Err(probe_timeout_error("stream", limit)),
+        },
+        None => {
+            runtime
+                .stream(probe_request(model), cancellation.clone())
+                .await
+        }
+    };
+    let mut stream_error: Option<ModelError> = None;
+    match opened {
         Ok(mut stream) => {
             let mut completed = false;
-            while let Some(event) = stream.next().await {
+            loop {
+                let event = match attempt_timeout {
+                    Some(limit) => match tokio::time::timeout(limit, stream.next()).await {
+                        Ok(event) => event,
+                        Err(_) => {
+                            let error = probe_timeout_error("stream", limit);
+                            record_error(&mut report, &error);
+                            stream_error = Some(error);
+                            break;
+                        }
+                    },
+                    None => stream.next().await,
+                };
+                let Some(event) = event else {
+                    break;
+                };
                 match event {
                     Ok(ModelEvent::TextDelta { delta }) => report.streamed_text.push_str(&delta),
                     Ok(ModelEvent::ReasoningDelta { delta }) => {
@@ -111,16 +223,46 @@ pub async fn probe_basic(
                         report.finish_reason = Some(finish_reason);
                         completed = true;
                     }
-                    Ok(ModelEvent::Error { error }) => record_error(&mut report, &error),
+                    Ok(ModelEvent::Error { error }) => {
+                        record_error(&mut report, &error);
+                        stream_error.get_or_insert(error);
+                    }
                     _ => {}
                 }
             }
             report.stream_ok = completed && report.error.is_none();
+            report.attempts.push(ProbedAttempt {
+                kind: ProbeAttemptKind::Stream,
+                usage: report.usage,
+                finish_reason: report.finish_reason,
+                provider_request_id: None,
+                error: stream_error,
+                latency_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                estimated_input_tokens: report.estimated_input_tokens,
+            });
         }
-        Err(error) => record_error(&mut report, &error),
+        Err(error) => {
+            record_error(&mut report, &error);
+            report.attempts.push(ProbedAttempt {
+                kind: ProbeAttemptKind::Stream,
+                usage: TokenUsage::default(),
+                finish_reason: None,
+                provider_request_id: None,
+                error: Some(error),
+                latency_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                estimated_input_tokens: report.estimated_input_tokens,
+            });
+        }
     }
 
     report
+}
+
+fn probe_timeout_error(phase: &str, limit: Duration) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::Timeout,
+        format!("{phase} probe timed out after {}s", limit.as_secs()),
+    )
 }
 
 /// Keep the first failure's message AND its structured facts. The message is

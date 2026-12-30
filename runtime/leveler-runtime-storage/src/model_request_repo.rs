@@ -27,8 +27,13 @@ pub enum ModelCallKind {
     SemanticRecap,
     /// An explicit `/btw` side question.
     SideQuestion,
-    /// A provider health probe (never a session's cost).
+    /// A provider health probe from CLI `leveler model probe` (never a
+    /// session's cost; attributed as an ownerless provider exchange).
     ProviderProbe,
+    /// The Desktop Settings "test connection" provider probe.
+    ProviderConnectionTest,
+    /// A live catalog qualification probe against an official endpoint.
+    CatalogQualification,
     /// A bounded call the runtime makes on its own account. Never a second
     /// model judging the first — that class of call no longer exists.
     Advisory,
@@ -55,6 +60,8 @@ impl ModelCallKind {
             Self::SemanticRecap => "semantic_recap",
             Self::SideQuestion => "side_question",
             Self::ProviderProbe => "provider_probe",
+            Self::ProviderConnectionTest => "provider_connection_test",
+            Self::CatalogQualification => "catalog_qualification",
             Self::Advisory => "advisory",
             Self::MemoryCapture => "memory_capture",
             Self::MemoryDream => "memory_dream",
@@ -76,6 +83,8 @@ impl ModelCallKind {
             "semantic_recap" => Self::SemanticRecap,
             "side_question" => Self::SideQuestion,
             "provider_probe" => Self::ProviderProbe,
+            "provider_connection_test" => Self::ProviderConnectionTest,
+            "catalog_qualification" => Self::CatalogQualification,
             "advisory" => Self::Advisory,
             "memory_capture" => Self::MemoryCapture,
             "memory_dream" => Self::MemoryDream,
@@ -83,6 +92,15 @@ impl ModelCallKind {
             "mindspace_asset_proposal" => Self::MindSpaceAssetProposal,
             _ => Self::Round,
         }
+    }
+
+    /// Whether this lane is an ownerless provider probe (never a session's or
+    /// turn's own work, but real billable usage in product-wide windows).
+    pub fn is_provider_probe(self) -> bool {
+        matches!(
+            self,
+            Self::ProviderProbe | Self::ProviderConnectionTest | Self::CatalogQualification
+        )
     }
 }
 

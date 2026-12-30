@@ -223,6 +223,9 @@ struct CheckOptions {
     force_runtime: bool,
     /// Restrict probing to one provider id.
     only_provider: Option<String>,
+    /// Session database that records live probe exchanges in the unified
+    /// usage ledger. `None` in offline/unit tests.
+    ledger_db: Option<PathBuf>,
 }
 
 fn repo_root(layout: &leveler_project::Layout) -> PathBuf {
@@ -1777,6 +1780,7 @@ struct RuntimeProbeOutcome {
     capabilities: Vec<String>,
     failure_reason: Option<String>,
     steps: serde_json::Map<String, Value>,
+    attempts: Vec<leveler_provider::ProbedAttempt>,
 }
 
 fn probe_request(route: &leveler_model::ModelRef, prompt: &str) -> leveler_model::ModelRequest {
@@ -1805,17 +1809,61 @@ async fn probe_generate(
     request: leveler_model::ModelRequest,
     cancel: &tokio_util::sync::CancellationToken,
     label: &str,
+    attempts: &mut Vec<leveler_provider::ProbedAttempt>,
 ) -> Result<leveler_model::ModelResponse, String> {
     use leveler_model::ModelRuntime as _;
+    let started = std::time::Instant::now();
+    let estimated_input_tokens = leveler_model::estimate_tokens(&request.messages)
+        + leveler_model::estimate_tool_definitions(&request.tools);
+    let latency_ms = |started: std::time::Instant| {
+        started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+    };
     match tokio::time::timeout(
         std::time::Duration::from_secs(60),
         registry.generate(request, cancel.clone()),
     )
     .await
     {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(error)) => Err(format!("{label}: {error}")),
-        Err(_) => Err(format!("{label}: timed out after 60s")),
+        Ok(Ok(response)) => {
+            attempts.push(leveler_provider::ProbedAttempt {
+                kind: leveler_provider::ProbeAttemptKind::Generate,
+                usage: response.usage,
+                finish_reason: Some(response.finish_reason),
+                provider_request_id: Some(response.request_id.to_string()),
+                error: None,
+                latency_ms: latency_ms(started),
+                estimated_input_tokens,
+            });
+            Ok(response)
+        }
+        Ok(Err(error)) => {
+            attempts.push(leveler_provider::ProbedAttempt {
+                kind: leveler_provider::ProbeAttemptKind::Generate,
+                usage: leveler_model::TokenUsage::default(),
+                finish_reason: None,
+                provider_request_id: None,
+                error: Some(error.clone()),
+                latency_ms: latency_ms(started),
+                estimated_input_tokens,
+            });
+            Err(format!("{label}: {error}"))
+        }
+        Err(_) => {
+            let error = leveler_model::ModelError::new(
+                leveler_model::ModelErrorKind::Timeout,
+                format!("{label}: timed out after 60s"),
+            );
+            attempts.push(leveler_provider::ProbedAttempt {
+                kind: leveler_provider::ProbeAttemptKind::Generate,
+                usage: leveler_model::TokenUsage::default(),
+                finish_reason: None,
+                provider_request_id: None,
+                error: Some(error),
+                latency_ms: latency_ms(started),
+                estimated_input_tokens,
+            });
+            Err(format!("{label}: timed out after 60s"))
+        }
     }
 }
 
@@ -1880,7 +1928,12 @@ async fn runtime_probe(
     // 1. Text (non-stream), streaming and usage.
     let basic = match tokio::time::timeout(
         std::time::Duration::from_secs(90),
-        leveler_provider::probe_basic(&registry, route, cancel.clone()),
+        leveler_provider::probe_basic_with_timeout(
+            &registry,
+            route,
+            cancel.clone(),
+            Some(std::time::Duration::from_secs(35)),
+        ),
     )
     .await
     {
@@ -1893,6 +1946,7 @@ async fn runtime_probe(
             return outcome;
         }
     };
+    outcome.attempts.extend(basic.attempts.clone());
     outcome.steps.insert(
         "basic".into(),
         json!({
@@ -1943,7 +1997,15 @@ async fn runtime_probe(
             .unwrap_or(effective.supported_efforts[0]);
         let mut request = probe_request(route, "Reply with the single word: OK");
         request.reasoning_effort = Some(effort);
-        match probe_generate(&registry, request, &cancel, "effort probe").await {
+        match probe_generate(
+            &registry,
+            request,
+            &cancel,
+            "effort probe",
+            &mut outcome.attempts,
+        )
+        .await
+        {
             Ok(response) => {
                 outcome
                     .capabilities
@@ -1979,7 +2041,15 @@ async fn runtime_probe(
     if let Some(mode) = effective.thinking_off {
         let mut request = probe_request(route, "Reply with the single word: OK");
         request.thinking_disabled = true;
-        match probe_generate(&registry, request, &cancel, "thinking-off probe").await {
+        match probe_generate(
+            &registry,
+            request,
+            &cancel,
+            "thinking-off probe",
+            &mut outcome.attempts,
+        )
+        .await
+        {
             Ok(response) => {
                 outcome
                     .capabilities
@@ -2045,7 +2115,15 @@ async fn runtime_probe(
         };
         request.thinking_disabled = reasoning_off;
         request.reasoning_effort = if reasoning_off { None } else { chosen_effort };
-        match probe_generate(&registry, request, &cancel, "tool probe").await {
+        match probe_generate(
+            &registry,
+            request,
+            &cancel,
+            "tool probe",
+            &mut outcome.attempts,
+        )
+        .await
+        {
             Ok(response) => {
                 let call = response.message.content.iter().find_map(|part| match part {
                     ContentPart::ToolCall { call }
@@ -2101,8 +2179,14 @@ async fn runtime_probe(
                     replay.temperature = Some(0.0);
                     replay.thinking_disabled = reasoning_off;
                     replay.reasoning_effort = if reasoning_off { None } else { chosen_effort };
-                    match probe_generate(&registry, replay, &cancel, "tool result replay probe")
-                        .await
+                    match probe_generate(
+                        &registry,
+                        replay,
+                        &cancel,
+                        "tool result replay probe",
+                        &mut outcome.attempts,
+                    )
+                    .await
                     {
                         Ok(replayed) => {
                             outcome.capabilities.push("tool_result_replay".into());
@@ -2176,6 +2260,35 @@ async fn runtime_probe(
     outcome
 }
 
+/// Record live qualification probe exchanges in the unified usage ledger as
+/// ownerless `catalog_qualification` rows.
+async fn record_qualification_probe_usage(
+    db_path: &Path,
+    route: &leveler_model::ModelRef,
+    profile: &leveler_model::ModelProfile,
+    attempts: &[leveler_provider::ProbedAttempt],
+) -> Result<(), String> {
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let db = leveler_storage::Database::connect(db_path)
+        .await
+        .map_err(|error| error.to_string())?;
+    leveler_app::observability::record_provider_probe_attempts(
+        &db,
+        route,
+        Some(profile),
+        leveler_storage::ModelCallKind::CatalogQualification,
+        attempts,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn sanitize_evidence_id(text: &str) -> String {
     text.chars()
         .map(|ch| {
@@ -2225,6 +2338,7 @@ fn write_probe_evidence(
     Some(format!(".dev/catalog/evidence/{file_name}"))
 }
 
+#[cfg(test)]
 async fn run_check(repo: &Path, offline: bool) -> CatalogRun {
     run_check_with(repo, offline, CheckOptions::default()).await
 }
@@ -2759,7 +2873,25 @@ async fn run_check_with(repo: &Path, offline: bool, options: CheckOptions) -> Ca
                 (target, probe_key, recommended_model)
         {
             let route = leveler_model::ModelRef::new(provider.id.clone(), model_file.id.clone());
-            let outcome = runtime_probe(provider_config, &key, model_file, &route).await;
+            let mut outcome = runtime_probe(provider_config, &key, model_file, &route).await;
+            if let Some(db_path) = options.ledger_db.as_deref() {
+                if let Err(error) = record_qualification_probe_usage(
+                    db_path,
+                    &route,
+                    &model_file.profile,
+                    &outcome.attempts,
+                )
+                .await
+                {
+                    outcome.steps.insert(
+                        "usage_ledger".into(),
+                        json!({
+                            "ok": false,
+                            "error": sanitize_probe_text(&error),
+                        }),
+                    );
+                }
+            }
             let evidence = write_probe_evidence(
                 repo,
                 &provider.id,
@@ -3078,7 +3210,15 @@ pub(crate) async fn cmd_catalog_check(
     surveillance_only: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     let repo = repo_root(&layout);
-    let run = run_check(&repo, offline).await;
+    let run = run_check_with(
+        &repo,
+        offline,
+        CheckOptions {
+            ledger_db: Some(layout.database_path()),
+            ..Default::default()
+        },
+    )
+    .await;
     let report = write_report(&repo, &run, "check", false);
     print_summary(&run, report.as_deref(), false, json_output, "check");
     Ok(if check_passes(&run, surveillance_only) {
@@ -3122,6 +3262,7 @@ pub(crate) async fn cmd_catalog_qualify(
         CheckOptions {
             force_runtime: true,
             only_provider: provider,
+            ledger_db: Some(layout.database_path()),
         },
     )
     .await;
@@ -3150,7 +3291,15 @@ pub(crate) async fn cmd_catalog_refresh(
     json_output: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
     let repo = repo_root(&layout);
-    let run = run_check(&repo, offline).await;
+    let run = run_check_with(
+        &repo,
+        offline,
+        CheckOptions {
+            ledger_db: Some(layout.database_path()),
+            ..Default::default()
+        },
+    )
+    .await;
     let report = write_report(&repo, &run, "refresh", false);
     print_summary(&run, report.as_deref(), false, json_output, "refresh");
     if !run.blocks.is_empty() {

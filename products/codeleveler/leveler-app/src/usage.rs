@@ -14,13 +14,15 @@
 //! - cost sums only priced rows and says how many rows are in that sum, so a
 //!   partial total is never presented as the bill.
 //!
-//! Provider health probes are excluded: they are diagnostics the runtime runs
-//! on its own account, never a session's cost.
+//! Provider health probes are excluded from session/turn spend (they are
+//! diagnostics the runtime runs on its own account), but their ownerless rows
+//! ARE counted in product-wide windows (`today`, `last 7 days`, `last 30 days`,
+//! `all`) so real probe billing is not invisible.
 
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use leveler_client_protocol::{UiModelUsage, UiUsageReport, UiUsageScope};
 use leveler_core::{SessionId, Timestamp};
-use leveler_storage::{Database, ModelCallKind, ModelRequestRecord, ModelRequestRepository};
+use leveler_storage::{Database, ModelRequestRecord, ModelRequestRepository};
 
 use crate::AppError;
 
@@ -166,8 +168,11 @@ fn aggregate(
     let mut groups: Vec<((String, String), UiModelUsage)> = Vec::new();
     for scoped in rows {
         let record = &scoped.record;
-        // Runtime diagnostics on its own account, never a session's spend.
-        if record.kind == ModelCallKind::ProviderProbe {
+        // Runtime diagnostics on its own account, never a session's or turn's
+        // spend; product-wide windows include them because probes are billed.
+        if record.kind.is_provider_probe()
+            && matches!(scope, UiUsageScope::Session | UiUsageScope::Turn)
+        {
             continue;
         }
         report.requests += 1;
@@ -259,7 +264,7 @@ fn is_unmeasured(record: &ModelRequestRecord<Option<SessionId>>) -> bool {
 mod tests {
     use super::*;
     use chrono::Datelike;
-    use leveler_storage::ModelRequestRecord;
+    use leveler_storage::{ModelCallKind, ModelRequestRecord};
 
     fn record(
         provider: &str,
@@ -331,11 +336,17 @@ mod tests {
 
     #[test]
     fn an_unmeasured_row_is_counted_but_contributes_no_tokens() {
-        let rows = [record("p", "m", 0, 0), record("p", "m", 10, 5)];
+        let mut unmeasured = record("p", "m", 0, 0);
+        unmeasured.record.estimated_tokens = Some(9_000);
+        let rows = [unmeasured, record("p", "m", 10, 5)];
         let report = aggregate(UiUsageScope::Session, Utc::now(), None, None, &rows);
         assert_eq!(report.requests, 2);
         assert_eq!(report.unmeasured_requests, 1);
-        assert_eq!(report.total_tokens(), 15);
+        assert_eq!(
+            report.total_tokens(),
+            15,
+            "a pre-send estimate is uncertainty, never provider-reported usage"
+        );
     }
 
     #[test]
@@ -365,17 +376,45 @@ mod tests {
 
     #[test]
     fn provider_probes_are_not_a_session_cost() {
-        let mut probe = record("p", "m", 100, 10);
-        probe.record.kind = ModelCallKind::ProviderProbe;
-        let report = aggregate(
-            UiUsageScope::Session,
-            Utc::now(),
-            None,
-            None,
-            std::slice::from_ref(&probe),
-        );
-        assert_eq!(report.requests, 0);
-        assert!(report.is_empty());
+        for kind in [
+            ModelCallKind::ProviderProbe,
+            ModelCallKind::ProviderConnectionTest,
+            ModelCallKind::CatalogQualification,
+        ] {
+            let mut probe = record("p", "m", 100, 10);
+            probe.record.kind = kind;
+            let report = aggregate(
+                UiUsageScope::Session,
+                Utc::now(),
+                None,
+                None,
+                std::slice::from_ref(&probe),
+            );
+            assert_eq!(report.requests, 0, "{kind:?}");
+            assert!(report.is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn provider_probes_are_counted_in_product_wide_windows() {
+        for kind in [
+            ModelCallKind::ProviderProbe,
+            ModelCallKind::ProviderConnectionTest,
+            ModelCallKind::CatalogQualification,
+        ] {
+            let mut probe = record("p", "m", 100, 10);
+            probe.record.kind = kind;
+            let report = aggregate(
+                UiUsageScope::All,
+                Utc::now(),
+                None,
+                None,
+                std::slice::from_ref(&probe),
+            );
+            assert_eq!(report.requests, 1, "{kind:?}");
+            assert_eq!(report.input_tokens, 100, "{kind:?}");
+            assert_eq!(report.output_tokens, 10, "{kind:?}");
+        }
     }
 
     #[test]

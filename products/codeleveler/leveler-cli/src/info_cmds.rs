@@ -705,6 +705,27 @@ pub(crate) async fn cmd_model_probe(
     println!("{}", Line::heading(&format!("Probing {model_ref}")));
     let cancellation = CancellationToken::new();
     let report = probe_basic(app.registry().as_ref(), &model_ref, cancellation).await;
+    // A probe can be billed: record each exchange in the unified ledger as an
+    // ownerless `provider_probe` row instead of leaving it invisible.
+    match app.open_database().await {
+        Ok(db) => {
+            let profile = app.registry().profile(&model_ref).await.ok();
+            if let Err(error) = leveler_app::observability::record_provider_probe_attempts(
+                &db,
+                &model_ref,
+                profile.as_ref(),
+                leveler_storage::ModelCallKind::ProviderProbe,
+                &report.attempts,
+            )
+            .await
+            {
+                eprintln!("warning: probe usage was not recorded in the ledger: {error}");
+            }
+        }
+        Err(error) => {
+            eprintln!("warning: probe usage ledger database unavailable: {error}");
+        }
+    }
 
     print_bool("text response", report.text_ok);
     print_bool("streaming", report.stream_ok);

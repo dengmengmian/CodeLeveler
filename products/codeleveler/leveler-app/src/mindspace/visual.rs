@@ -2289,6 +2289,7 @@ async fn execute_visual_analysis(
                     break;
                 }
             };
+        let estimated_input = crate::observability::estimate_request_tokens(&request);
         let started = Instant::now();
         let outcome = match tokio::time::timeout(
             VISUAL_TIMEOUT,
@@ -2324,7 +2325,7 @@ async fn execute_visual_analysis(
                 &outcome,
                 latency_ms,
                 Some(&scope),
-                None,
+                Some(estimated_input),
             )
             .await
             {
