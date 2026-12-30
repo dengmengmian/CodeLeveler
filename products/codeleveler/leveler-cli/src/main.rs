@@ -547,6 +547,11 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             // `--resume <id>` continues an interrupted non-interactive run
             // (headless event stream); it does not take a fresh task.
             if let Some(id) = resume {
+                if model.is_some() {
+                    anyhow::bail!(
+                        "--model cannot be combined with --resume; the resumed session keeps its persisted model"
+                    );
+                }
                 // A task alongside `--resume` is the user's continuation /
                 // goal-revision instruction; it must reach the durable turn and
                 // the goal amendments, never be silently dropped.
@@ -559,6 +564,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     auto_approve,
                     confirm_recovery,
                     output,
+                    deny_network,
                     max_model_steps,
                     allow_plaintext_secrets,
                 )

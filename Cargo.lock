@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-agent"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "futures",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-agent-core"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "futures",
@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-app"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-browser"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "fs2",
@@ -3481,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-cli"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3542,7 +3542,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-client-protocol"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "leveler-coding-core",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-coding-context"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "cap-std",
  "leveler-context",
@@ -3572,7 +3572,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-coding-core"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-core",
  "schemars 0.8.22",
@@ -3583,7 +3583,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-coding-engine"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "futures",
@@ -3611,14 +3611,14 @@ dependencies = [
 
 [[package]]
 name = "leveler-coding-grants"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "leveler-coding-workflow"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-lifecycle",
  "serde",
@@ -3628,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-computer-use"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3655,7 +3655,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-context"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "base64 0.22.1",
  "leveler-core",
@@ -3666,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-core"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "chrono",
  "schemars 0.8.22",
@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-cua"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -3702,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-definition-trust"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "chrono",
  "fs2",
@@ -3716,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-engine-core"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "fs2",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-eval"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "serde",
  "serde_json",
@@ -3750,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-execution"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "cap-std",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-extensions"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -3795,7 +3795,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-foreign-session"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-core",
  "serde",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-lifecycle"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "serde",
  "serde_json",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-linux-confine"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "libc",
  "tracing",
@@ -3823,7 +3823,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-local-transport"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3845,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-lsp"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-core",
  "leveler-project",
@@ -3856,7 +3856,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-media"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "base64 0.22.1",
  "hayro",
@@ -3869,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-memory"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "blake3",
  "chrono",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-mindspace"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "blake3",
  "chrono",
@@ -3918,7 +3918,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-model"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3933,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-model-catalog"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-core",
  "leveler-model",
@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-native"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-execution",
  "leveler-os-helper",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-os-helper"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-project"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "fs2",
  "leveler-coding-core",
@@ -3985,7 +3985,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-protocol"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-stream",
  "futures",
@@ -3998,7 +3998,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-provider"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "fs2",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-runtime-host"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4043,7 +4043,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-runtime-storage"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4060,7 +4060,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-schedule"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4088,7 +4088,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-server"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-skills"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-coding-core",
  "leveler-definition-trust",
@@ -4137,7 +4137,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-storage"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-test-support"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "leveler-core",
  "nix 0.29.0",
@@ -4169,7 +4169,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-tools"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "axum",
@@ -4217,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-triggers"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-tui"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "arboard",
  "async-trait",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-update"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -4288,7 +4288,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-vcs"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "chrono",
  "flate2",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-win-confine"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "tempfile",
  "windows-sys 0.59.0",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "leveler-win-local-ipc"
-version = "1.0.30"
+version = "1.0.31"
 dependencies = [
  "tokio",
  "windows-sys 0.59.0",
@@ -9039,7 +9039,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "1.0.30"
+version = "1.0.31"
 
 [[package]]
 name = "yoke"

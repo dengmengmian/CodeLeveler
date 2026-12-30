@@ -55,7 +55,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.30"
+version = "1.0.31"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -64,52 +64,52 @@ repository = "https://github.com/dengmengmian/CodeLeveler"
 
 [workspace.dependencies]
 # Internal crates
-leveler-core = { version = "1.0.30", path = "runtime/leveler-core" }
-leveler-lifecycle = { version = "1.0.30", path = "runtime/leveler-lifecycle" }
-leveler-coding-grants = { version = "1.0.30", path = "domains/coding/leveler-coding-grants" }
-leveler-coding-workflow = { version = "1.0.30", path = "domains/coding/leveler-coding-workflow" }
-leveler-model = { version = "1.0.30", path = "runtime/leveler-model" }
-leveler-protocol = { version = "1.0.30", path = "runtime/leveler-protocol" }
-leveler-provider = { version = "1.0.30", path = "runtime/leveler-provider" }
-leveler-model-catalog = { version = "1.0.30", path = "capabilities/leveler-model-catalog" }
-leveler-storage = { default-features = false, version = "1.0.30", path = "domains/coding/leveler-storage" }
-leveler-runtime-storage = { version = "1.0.30", path = "runtime/leveler-runtime-storage" }
-leveler-project = { version = "1.0.30", path = "domains/coding/leveler-project" }
-leveler-execution = { version = "1.0.30", path = "domains/coding/leveler-execution" }
-leveler-win-confine = { version = "1.0.30", path = "capabilities/leveler-win-confine" }
-leveler-linux-confine = { version = "1.0.30", path = "capabilities/leveler-linux-confine" }
-leveler-win-local-ipc = { version = "1.0.30", path = "capabilities/leveler-win-local-ipc" }
-leveler-tools = { version = "1.0.30", path = "domains/coding/leveler-tools" }
-leveler-memory = { version = "1.0.30", path = "capabilities/leveler-memory" }
-leveler-mindspace = { version = "1.0.30", path = "capabilities/leveler-mindspace" }
-leveler-agent-core = { version = "1.0.30", path = "runtime/leveler-agent-core" }
-leveler-agent = { version = "1.0.30", path = "domains/coding/leveler-agent" }
-leveler-context = { version = "1.0.30", path = "runtime/leveler-context" }
-leveler-coding-context = { version = "1.0.30", path = "domains/coding/leveler-coding-context" }
-leveler-definition-trust = { version = "1.0.30", path = "domains/coding/leveler-definition-trust" }
-leveler-extensions = { version = "1.0.30", path = "capabilities/leveler-extensions" }
-leveler-vcs = { version = "1.0.30", path = "domains/coding/leveler-vcs" }
-leveler-lsp = { version = "1.0.30", path = "domains/coding/leveler-lsp" }
-leveler-skills = { version = "1.0.30", path = "domains/coding/leveler-skills" }
-leveler-eval = { version = "1.0.30", path = "domains/coding/leveler-eval" }
-leveler-engine-core = { version = "1.0.30", path = "runtime/leveler-engine-core" }
-leveler-engine = { package = "leveler-coding-engine", version = "1.0.30", path = "domains/coding/leveler-engine" }
-leveler-app = { version = "1.0.30", path = "products/codeleveler/leveler-app" }
-leveler-client-protocol = { version = "1.0.30", path = "products/codeleveler/leveler-client-protocol" }
-leveler-local-transport = { version = "1.0.30", path = "products/codeleveler/leveler-local-transport" }
-leveler-runtime-host = { version = "1.0.30", path = "products/codeleveler/leveler-runtime-host" }
-leveler-server = { version = "1.0.30", path = "products/codeleveler/leveler-server" }
-leveler-media = { version = "1.0.30", path = "capabilities/leveler-media" }
-leveler-foreign-session = { version = "1.0.30", path = "domains/coding/leveler-foreign-session" }
-leveler-browser = { version = "1.0.30", path = "capabilities/leveler-browser" }
-leveler-cua = { version = "1.0.30", path = "capabilities/leveler-cua" }
-leveler-native = { version = "1.0.30", path = "domains/coding/leveler-native" }
-leveler-os-helper = { version = "1.0.30", path = "domains/coding/leveler-os-helper" }
-leveler-schedule = { version = "1.0.30", path = "products/codeleveler/leveler-schedule" }
-leveler-triggers = { version = "1.0.30", path = "capabilities/leveler-triggers" }
-leveler-update = { version = "1.0.30", path = "products/codeleveler/leveler-update" }
-leveler-tui = { version = "1.0.30", path = "products/codeleveler/leveler-tui" }
-leveler-test-support = { version = "1.0.30", path = "tools/leveler-test-support" }
+leveler-core = { version = "1.0.31", path = "runtime/leveler-core" }
+leveler-lifecycle = { version = "1.0.31", path = "runtime/leveler-lifecycle" }
+leveler-coding-grants = { version = "1.0.31", path = "domains/coding/leveler-coding-grants" }
+leveler-coding-workflow = { version = "1.0.31", path = "domains/coding/leveler-coding-workflow" }
+leveler-model = { version = "1.0.31", path = "runtime/leveler-model" }
+leveler-protocol = { version = "1.0.31", path = "runtime/leveler-protocol" }
+leveler-provider = { version = "1.0.31", path = "runtime/leveler-provider" }
+leveler-model-catalog = { version = "1.0.31", path = "capabilities/leveler-model-catalog" }
+leveler-storage = { default-features = false, version = "1.0.31", path = "domains/coding/leveler-storage" }
+leveler-runtime-storage = { version = "1.0.31", path = "runtime/leveler-runtime-storage" }
+leveler-project = { version = "1.0.31", path = "domains/coding/leveler-project" }
+leveler-execution = { version = "1.0.31", path = "domains/coding/leveler-execution" }
+leveler-win-confine = { version = "1.0.31", path = "capabilities/leveler-win-confine" }
+leveler-linux-confine = { version = "1.0.31", path = "capabilities/leveler-linux-confine" }
+leveler-win-local-ipc = { version = "1.0.31", path = "capabilities/leveler-win-local-ipc" }
+leveler-tools = { version = "1.0.31", path = "domains/coding/leveler-tools" }
+leveler-memory = { version = "1.0.31", path = "capabilities/leveler-memory" }
+leveler-mindspace = { version = "1.0.31", path = "capabilities/leveler-mindspace" }
+leveler-agent-core = { version = "1.0.31", path = "runtime/leveler-agent-core" }
+leveler-agent = { version = "1.0.31", path = "domains/coding/leveler-agent" }
+leveler-context = { version = "1.0.31", path = "runtime/leveler-context" }
+leveler-coding-context = { version = "1.0.31", path = "domains/coding/leveler-coding-context" }
+leveler-definition-trust = { version = "1.0.31", path = "domains/coding/leveler-definition-trust" }
+leveler-extensions = { version = "1.0.31", path = "capabilities/leveler-extensions" }
+leveler-vcs = { version = "1.0.31", path = "domains/coding/leveler-vcs" }
+leveler-lsp = { version = "1.0.31", path = "domains/coding/leveler-lsp" }
+leveler-skills = { version = "1.0.31", path = "domains/coding/leveler-skills" }
+leveler-eval = { version = "1.0.31", path = "domains/coding/leveler-eval" }
+leveler-engine-core = { version = "1.0.31", path = "runtime/leveler-engine-core" }
+leveler-engine = { package = "leveler-coding-engine", version = "1.0.31", path = "domains/coding/leveler-engine" }
+leveler-app = { version = "1.0.31", path = "products/codeleveler/leveler-app" }
+leveler-client-protocol = { version = "1.0.31", path = "products/codeleveler/leveler-client-protocol" }
+leveler-local-transport = { version = "1.0.31", path = "products/codeleveler/leveler-local-transport" }
+leveler-runtime-host = { version = "1.0.31", path = "products/codeleveler/leveler-runtime-host" }
+leveler-server = { version = "1.0.31", path = "products/codeleveler/leveler-server" }
+leveler-media = { version = "1.0.31", path = "capabilities/leveler-media" }
+leveler-foreign-session = { version = "1.0.31", path = "domains/coding/leveler-foreign-session" }
+leveler-browser = { version = "1.0.31", path = "capabilities/leveler-browser" }
+leveler-cua = { version = "1.0.31", path = "capabilities/leveler-cua" }
+leveler-native = { version = "1.0.31", path = "domains/coding/leveler-native" }
+leveler-os-helper = { version = "1.0.31", path = "domains/coding/leveler-os-helper" }
+leveler-schedule = { version = "1.0.31", path = "products/codeleveler/leveler-schedule" }
+leveler-triggers = { version = "1.0.31", path = "capabilities/leveler-triggers" }
+leveler-update = { version = "1.0.31", path = "products/codeleveler/leveler-update" }
+leveler-tui = { version = "1.0.31", path = "products/codeleveler/leveler-tui" }
+leveler-test-support = { version = "1.0.31", path = "tools/leveler-test-support" }
 
 # Async runtime
 tokio = { version = "1.44", features = ["full"] }

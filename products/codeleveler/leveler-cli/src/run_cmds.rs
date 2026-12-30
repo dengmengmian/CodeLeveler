@@ -111,7 +111,14 @@ fn classify_cli_error(error: &anyhow::Error) -> (String, String) {
     {
         return model_failure(model);
     }
-    ("internal".into(), error.to_string())
+    let message = error.to_string();
+    if message.contains("疑似凭据")
+        || message.contains("凭据")
+        || message.to_ascii_lowercase().contains("credential")
+    {
+        return ("invalid_request".into(), message);
+    }
+    ("internal".into(), message)
 }
 
 fn emit_cli_failure(output: OutputFormat, session_id: Option<&str>, error: &anyhow::Error) {
@@ -157,7 +164,13 @@ pub(crate) async fn cmd_run(
         .with_plaintext_seed_ack(allow_plaintext_secrets)
         .with_model_step_ceiling(max_model_steps);
     let execution = CollaborationExecution::of(collaboration);
-    if let Some(overrides) = eval_env_overrides()? {
+    if let Some(overrides) = match eval_env_overrides() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            jsonl_failure(output, None, "local_configuration", &error.to_string());
+            return Err(error);
+        }
+    } {
         app = app.with_execution_overrides(overrides);
     }
     let model_ref = match resolve_model(&app, model) {
@@ -178,10 +191,14 @@ pub(crate) async fn cmd_run(
     app.schedule_capability_discovery_for_model(&model_ref);
     let (default_mode, default_contract) = project_permission_default(&app.layout);
     let execution_mode = resolve_mode(mode, default_mode);
-    let execution_contract = resolve_contract(
-        parse_contract_flag(permission_contract.as_deref())?,
-        default_contract,
-    );
+    let parsed_contract = match parse_contract_flag(permission_contract.as_deref()) {
+        Ok(value) => value,
+        Err(error) => {
+            emit_cli_failure(output, None, &error);
+            return Err(error);
+        }
+    };
+    let execution_contract = resolve_contract(parsed_contract, default_contract);
 
     let session_id = match app
         .create_session_with_permission_state(
@@ -200,6 +217,12 @@ pub(crate) async fn cmd_run(
             return Err(error);
         }
     };
+
+    if sandbox && let Err(error) = app.set_persisted_sandbox(&session_id, true).await {
+        let error = anyhow::Error::new(error);
+        emit_cli_failure(output, None, &error);
+        return Err(error);
+    }
 
     if output == OutputFormat::Text {
         println!(
@@ -2106,6 +2129,7 @@ fn format_resumable_hint(sessions: &[(String, String, String)]) -> Option<String
 }
 
 /// Headless recovery of an interrupted non-interactive run (`run --resume`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_run_resume(
     layout: Layout,
     id: String,
@@ -2115,6 +2139,7 @@ pub(crate) async fn cmd_run_resume(
     auto_approve: bool,
     confirm_recovery: bool,
     output: OutputFormat,
+    sandbox: bool,
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
@@ -2152,7 +2177,13 @@ pub(crate) async fn cmd_run_resume(
     // The same eval-only seams a fresh `run` reads must apply to the resumed
     // turn; otherwise the resumed session runs under a different context
     // policy than the run that produced it. Production env is unset.
-    if let Some(overrides) = eval_env_overrides()? {
+    if let Some(overrides) = match eval_env_overrides() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
+    } {
         app = app.with_execution_overrides(overrides);
     }
     let session_id = leveler_core::SessionId::new(id.clone());
@@ -2183,26 +2214,62 @@ pub(crate) async fn cmd_run_resume(
         emit_jsonl(started);
     }
 
+    if sandbox && let Err(error) = app.set_persisted_sandbox(&session_id, true).await {
+        let error = anyhow::Error::new(error);
+        emit_cli_failure(output, Some(&id), &error);
+        return Err(error);
+    }
+
     // An explicit `--permission` overrides the persisted mode. This is the one
     // durable write the resume then reads back, so the resumed turn, the row
     // and any later snapshot all agree. Absence keeps the persisted mode.
-    if let Some(explicit) = mode {
-        app.set_persisted_permission_profile(&session_id, map_mode(explicit))
-            .await?;
+    if let Some(explicit) = mode
+        && let Err(error) = app
+            .set_persisted_permission_profile(&session_id, map_mode(explicit))
+            .await
+    {
+        let error = anyhow::Error::new(error);
+        emit_cli_failure(output, Some(&id), &error);
+        return Err(error);
     }
-    if let Some(contract) = parse_contract_flag(permission_contract.as_deref())? {
-        let current = app
-            .persisted_permission_profile(&session_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("session {id} has no persisted permission mode"))?;
-        app.set_persisted_permission_state(&session_id, contract, current)
-            .await?;
+    let parsed_contract = match parse_contract_flag(permission_contract.as_deref()) {
+        Ok(value) => value,
+        Err(error) => {
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
+    };
+    if let Some(contract) = parsed_contract {
+        let current = match app.persisted_permission_profile(&session_id).await {
+            Ok(Some(value)) => value,
+            Ok(None) => anyhow::bail!("session {id} has no persisted permission mode"),
+            Err(error) => {
+                let error = anyhow::Error::new(error);
+                emit_cli_failure(output, Some(&id), &error);
+                return Err(error);
+            }
+        };
+        if let Err(error) = app
+            .set_persisted_permission_state(&session_id, contract, current)
+            .await
+        {
+            let error = anyhow::Error::new(error);
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
     }
 
     // The explicit answer to a RecoveryConfirmationRequired stop: the user
     // inspected the workspace, so close the interrupted call(s) first.
     if confirm_recovery {
-        let closed = app.acknowledge_crash_window(&session_id).await?;
+        let closed = match app.acknowledge_crash_window(&session_id).await {
+            Ok(closed) => closed,
+            Err(error) => {
+                let error = anyhow::Error::new(error);
+                emit_cli_failure(output, Some(&id), &error);
+                return Err(error);
+            }
+        };
         if output == OutputFormat::Text {
             println!(
                 "{}",

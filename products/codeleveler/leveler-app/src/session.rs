@@ -933,6 +933,28 @@ impl Application {
         Ok(())
     }
 
+    /// Persist the session's network-denial (sandbox) flag.
+    ///
+    /// A headless `run --deny-network` and a `run --resume --deny-network`
+    /// must leave the durable row denying network so the resumed turn cannot
+    /// silently regain network access.
+    pub async fn set_persisted_sandbox(
+        &self,
+        session_id: &leveler_core::SessionId,
+        sandbox: bool,
+    ) -> Result<(), AppError> {
+        let db = self.open_database().await?;
+        let sessions = SessionRepository::new(&db);
+        let (mode, _, kind, _) = sessions
+            .execution(session_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(session_id.to_string()))?;
+        sessions
+            .set_execution(session_id, &mode, sandbox, &kind, leveler_core::now())
+            .await?;
+        Ok(())
+    }
+
     /// Persist `(contract, mode)` as one write and apply it to the live cell.
     ///
     /// This is the explicit V2 adoption path. The row, the running execution
