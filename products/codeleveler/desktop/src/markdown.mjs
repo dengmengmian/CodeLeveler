@@ -1,19 +1,14 @@
 // Safe CommonMark + GFM renderer.
-// marked is used for parsing only. Every node below is created through the DOM
-// allowlist in this module; untrusted Markdown/HTML never reaches innerHTML.
+// marked is used for parsing only. Every node is created through DOM
+// allowlist builders (code blocks live in code-block.mjs); untrusted
+// Markdown/HTML never reaches innerHTML.
 import { marked } from '../node_modules/marked/lib/marked.esm.js';
 import { parseWikilinkInner } from './mindspace/store.mjs';
 import { hljs } from './vendor/markdown-deps.mjs';
+import { decodeEntities, renderCodeBlock } from './code-block.mjs';
+import { toast } from './ui.mjs';
 
-const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-
-export function decodeEntities(text) {
-  return String(text ?? '').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (raw, name) => {
-    if (!name.startsWith('#')) return entities[name.toLowerCase()] ?? raw;
-    const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
-    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
-  });
-}
+export { decodeEntities };
 
 export function slugifyHeading(text) {
   const base = String(text ?? '').trim().toLowerCase()
@@ -43,76 +38,6 @@ export function fileDestination(href) {
   return decoded;
 }
 
-function copyText(text, button) {
-  const done = ok => {
-    if (!button) return;
-    const label = button.dataset.copyLabel || button.textContent;
-    button.dataset.copyLabel = label;
-    button.textContent = ok ? '已复制' : '复制失败';
-    if (button._copyTimer) clearTimeout(button._copyTimer);
-    button._copyTimer = setTimeout(() => {
-      try { button.textContent = label; } catch { /* detached */ }
-    }, 1400);
-  };
-  const write = (value, onDone) => {
-    const hostCopy = globalThis.window?.desktop?.copyText;
-    if (typeof hostCopy === 'function') {
-      Promise.resolve(hostCopy(value)).then(result => onDone(result?.ok !== false)).catch(() => fallbackCopy(value, onDone));
-      return;
-    }
-    if (typeof globalThis.navigator !== 'undefined' && globalThis.navigator.clipboard?.writeText) {
-      globalThis.navigator.clipboard.writeText(value).then(() => onDone(true)).catch(() => fallbackCopy(value, onDone));
-    } else fallbackCopy(value, onDone);
-  };
-  write(String(text ?? ''), done);
-}
-
-function fallbackCopy(text, done) {
-  try {
-    const document = globalThis.document;
-    if (!document?.createElement) { done(false); return; }
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.append(area);
-    area.select();
-    const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
-    area.remove();
-    done(ok);
-  } catch { done(false); }
-}
-
-// highlight.js emits only escaped text and <span class="hljs-*"> wrappers.
-// Rebuild that fixed grammar through the same DOM allowlist, never innerHTML.
-function writeHighlighted(parent, html, document) {
-  const source = String(html ?? '');
-  const tagPattern = /<span class="([^"]+)">|<\/span>/gi;
-  const safeClass = /^(?:hljs-[a-z0-9_-]+|language[-_][a-z0-9_-]*)$/;
-  let cursor = 0;
-  let current = parent;
-  let match;
-  const appendText = (target, raw) => {
-    if (raw) target.append(document.createTextNode(decodeEntities(raw)));
-  };
-  while ((match = tagPattern.exec(source)) !== null) {
-    appendText(current, source.slice(cursor, match.index));
-    if (match[0].startsWith('</')) {
-      if (current !== parent) current = current.parentNode;
-      else appendText(current, match[0]);
-    } else {
-      // A qualified scope can produce "hljs-title function_". Drop
-      // unsupported class names but keep the pair of delimiters balanced.
-      const span = document.createElement('span');
-      span.className = match[1].split(' ').filter(name => safeClass.test(name)).join(' ');
-      current.append(span);
-      current = span;
-    }
-    cursor = match.index + match[0].length;
-  }
-  appendText(current, source.slice(cursor));
-}
-
 /**
  * Render safe Markdown through a DOM allowlist. Navigation is an explicit caller callback.
  * @param {HTMLElement} container
@@ -122,6 +47,7 @@ function writeHighlighted(parent, html, document) {
 export function renderMarkdown(container, text, options = {}) {
   const document = container.ownerDocument;
   const usedIds = new Map();
+  let codeIndex = 0;
   function node(tag, className = '') {
     const element = document.createElement(tag);
     if (className) element.className = className;
@@ -173,37 +99,22 @@ export function renderMarkdown(container, text, options = {}) {
   function writeInline(parent, tokens) { for (const token of tokens ?? []) write(parent, token); }
 
   function writeCode(parent, token) {
-    const lang = String(token.lang || '').trim().split(/\s+/)[0].replace(/[^\w#+.-]/g, '') || 'text';
-    const wrapper = node('div', 'markdown-code md-code-block');
-    wrapper.setAttribute('data-lang', lang);
-    const head = node('div', 'md-code-head');
-    const label = node('span', 'md-code-lang');
-    label.textContent = lang;
-    const copy = node('button', 'md-copy-btn tool-copy');
-    copy.type = 'button';
-    copy.textContent = '复制';
-    copy.dataset.copyLabel = '复制';
-    copy.setAttribute('aria-label', `复制 ${lang} 代码`);
-    copy.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      copyText(token.text ?? '', copy);
+    const index = codeIndex;
+    codeIndex += 1;
+    const block = renderCodeBlock(parent, token, {
+      document, highlight: options.highlight !== false, hljs, toast: options.toast ?? toast,
     });
-    head.append(label, copy);
-    const pre = node('pre', 'md-pre');
-    const code = node('code', `language-${lang}`);
-    const source = token.text ?? '';
-    if (options.highlight !== false && lang !== 'text' && hljs.getLanguage(lang)) {
-      try {
-        const highlighted = hljs.highlight(source, { language: lang, ignoreIllegal: true }).value;
-        writeHighlighted(code, highlighted, document);
-      } catch {
-        code.textContent = source;
-      }
-    } else code.textContent = source;
-    pre.append(code);
-    wrapper.append(head, pre);
-    parent.append(wrapper);
+    const key = options.codeKeyPrefix != null ? `${options.codeKeyPrefix}:${index}` : null;
+    if (!key || !options.codeWrap) return;
+    if (options.codeWrap.has?.(key)) {
+      block.pre.classList.add('wrap');
+      block.wrapButton.setAttribute('aria-pressed', 'true');
+    }
+    // The code block toggles its own class first; this listener mirrors the
+    // resulting state into the owner so remounts and streaming keep the wrap.
+    block.wrapButton.addEventListener('click', () => {
+      options.codeWrap.set?.(key, block.pre.classList.contains('wrap'));
+    });
   }
 
   function writeTable(parent, token) {

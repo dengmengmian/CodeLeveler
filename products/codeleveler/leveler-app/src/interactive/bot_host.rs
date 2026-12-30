@@ -839,12 +839,12 @@ impl InProcessRuntimeClient {
                     .remember_for_bot(record.id.as_str(), &content)
                     .await
                 {
-                    Ok(Some(path)) => BotMemoryResult {
+                    Ok(Some(outcome)) => BotMemoryResult {
                         ok: true,
-                        message: format!("Saved to Bot memory: {}", path.display()),
-                        path: Some(path.display().to_string()),
-                        node_id: None,
-                        revision_id: None,
+                        message: format!("Saved to Bot memory: {}", outcome.path),
+                        path: Some(outcome.path.clone()),
+                        node_id: outcome.node_id.clone(),
+                        revision_id: outcome.revision_id.clone(),
                     },
                     Ok(None) => BotMemoryResult {
                         ok: false,

@@ -78,15 +78,19 @@ export function renderHomeView(ws, host) {
     if (status.vault_path || status.state_path) setup.append(pathSummary(status));
     if (incomplete) {
       const actions = el('div', 'ms-row ms-found-actions');
-      const recover = el('button', 'button primary');
+      const recover = el('button', 'button secondary');
       recover.type = 'button';
       recover.append(iconNode('refresh', { size: 16 }), el('span', undefined, '恢复初始化'));
       recover.addEventListener('click', () => ws.openRecoveryDialog());
-      const open = el('button', 'button secondary');
+      const open = el('button', 'button primary');
       open.type = 'button';
       open.append(iconNode('folderOpen', { size: 16 }), el('span', undefined, '打开已有知识空间'));
       open.addEventListener('click', () => ws.openSpaceDialog(false));
-      actions.append(recover, open);
+      const fresh = el('button', 'button secondary');
+      fresh.type = 'button';
+      fresh.append(iconNode('plus', { size: 16 }), el('span', undefined, '换目录创建'));
+      fresh.addEventListener('click', () => ws.openSpaceDialog(true, { fresh: true }));
+      actions.append(open, fresh, recover);
       setup.append(actions);
     } else {
       setup.append(ws.spaceActions());

@@ -91,18 +91,21 @@ fn help_lists_mindspace_subcommands_without_starting_runtime() {
 }
 
 #[test]
-fn status_is_disabled_by_default_and_creates_nothing() {
+fn status_defaults_to_enabled_unconfigured_and_creates_nothing() {
     let root = scratch("status");
     let status = json(&leveler(&root, &["mindspace", "status", "--json"]));
     assert_eq!(status["initialized"], false, "{status}");
-    assert_eq!(status["enabled"], false, "{status}");
+    // MSM: MindSpace is the unified memory authority, enabled by default.
+    assert_eq!(status["enabled"], true, "{status}");
     assert_eq!(status["index_status"], "not_initialized", "{status}");
     assert!(!root.join("home/Documents/leveler-mindspace").exists());
     assert!(!root.join("home/.leveler/mindspace").exists());
 
-    // Legacy memory status is unchanged.
-    let legacy = json(&leveler(&root, &["memory", "status", "--json"]));
-    assert_eq!(legacy["rollout"], "record_only", "{legacy}");
+    // Reading status creates neither the default Vault nor state.
+    let memory = json(&leveler(&root, &["memory", "status", "--json"]));
+    assert_eq!(memory["rollout"], "record_only", "{memory}");
+    assert_eq!(memory["enabled"], false, "{memory}");
+    assert!(memory["global"]["files"].as_array().unwrap().is_empty());
 }
 
 #[test]

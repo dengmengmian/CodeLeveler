@@ -2,7 +2,7 @@
 // from the runtime) and attention issues. Every decision is a typed command
 // bound to the inspected content hash or issue revision; no local approval
 // state is invented here.
-import { el, confirmDialog } from '../ui.mjs';
+import { el, confirmDialog, wireTabs } from '../ui.mjs';
 import {
   formatTime, issueKindLabel, issueStatusLabel, proposalStateLabel, proposalKindLabel,
   proposalRiskLabel, reviewActionLabel, shortId, toneForStatus, assetLocationLabel,
@@ -93,12 +93,14 @@ export function renderReviewView(ws, host) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(mode === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => {
         if (state.mode === id) return;
         ws.setReviewMode(id);
       });
       tabs.append(button);
     }
+    wireTabs(tabs);
     listPane.append(tabs);
     const filters = el('div', 'ms-review-filters');
     const filterSelect = el('select', 'ms-select ms-select-small');

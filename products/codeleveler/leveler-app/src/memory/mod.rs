@@ -39,6 +39,9 @@ use leveler_memory::{MemoryAccessResource, MemoryStorage};
 use crate::config_manager::ConfigManager;
 
 pub use crate::mindspace::memory::{MemoryListEntry, MemorySearchHit};
+pub use crate::mindspace::memory_migrate::{
+    LegacyMigrationPreview, LegacyMigrationResult, LegacyMigrationRollback,
+};
 pub use status::{MemoryActivity, MemoryActivityKind};
 
 /// Per-process memory owner.
@@ -586,6 +589,20 @@ impl MemoryRuntime {
         }
     }
 
+    /// Forget every automatically learned note visible to this identity.
+    /// User-authored notes are never touched.
+    pub async fn forget_auto_learned_for_session(
+        &self,
+        session_scope: Option<&str>,
+    ) -> Result<usize, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err("Memory is off in this configuration; nothing was forgotten.".to_owned());
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace.forget_auto_learned(&context).await
+    }
+
     /// List unified memory notes visible to the session's identity/project.
     pub async fn memory_entries(
         &self,
@@ -661,13 +678,29 @@ impl MemoryRuntime {
         self.mindspace_runtime().dream_memory_cli().await
     }
 
+    /// Preview legacy `<home>/memory/` content for migration into Vault
+    /// Markdown. Read-only: creates nothing and leaves legacy files untouched.
+    pub async fn legacy_migration_preview(&self) -> Result<LegacyMigrationPreview, String> {
+        self.mindspace_runtime().legacy_migration_preview().await
+    }
+
+    /// Apply the additive legacy migration idempotently.
+    pub async fn apply_legacy_migration(&self) -> Result<LegacyMigrationResult, String> {
+        self.mindspace_runtime().apply_legacy_migration().await
+    }
+
+    /// Roll back notes created by the last legacy migration.
+    pub async fn rollback_legacy_migration(&self) -> Result<LegacyMigrationRollback, String> {
+        self.mindspace_runtime().rollback_legacy_migration().await
+    }
+
     /// Explicit remember for a Bot identity (no session): writes the Bot's
     /// private memory scope (`06-Memory/Bots/<bot-id>/`).
     pub async fn remember_for_bot(
         &self,
         bot_id: &str,
         content: &str,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Option<leveler_mindspace::memory::MemoryNoteOutcome>, String> {
         let content = content.trim();
         if content.is_empty() {
             return Ok(None);
@@ -685,7 +718,11 @@ impl MemoryRuntime {
         let outcome = mindspace
             .remember_memory(&context, "bot", None, content, None, true)
             .await?;
-        Ok(outcome.node_id.map(|_| PathBuf::from(outcome.path)))
+        Ok(if outcome.node_id.is_some() {
+            Some(outcome)
+        } else {
+            None
+        })
     }
 
     /// Session-aware explicit forget over unified memory (whole note or one

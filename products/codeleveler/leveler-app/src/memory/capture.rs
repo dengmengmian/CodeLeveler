@@ -16,11 +16,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use leveler_core::SessionId;
+use leveler_core::{SessionId, TurnId};
 use leveler_memory::capture_model::{
     CAPTURE_TOOL_NAME, extraction_schema, extraction_user_message, parse_model_outcome,
 };
-use leveler_memory::capture_transcript::{TranscriptBudget, condense_turn_transcript};
+use leveler_memory::capture_transcript::{
+    TranscriptBudget, TranscriptItem, condense_turn_transcript,
+};
 use leveler_memory::{
     CaptureAdmission, CaptureOutcomeDraft, CapturePlanStep, CaptureRange, CaptureStore,
     ClaimRequest, MemoryScope, plan_capture_admissions,
@@ -70,6 +72,20 @@ pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
 /// extracts after this window, so a short important preference is never held
 /// for the full maximum delay.
 pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(25);
+
+/// Runtime quiet window. Production always uses the 25 s contract; debug
+/// builds honor a test-only millisecond override so deterministic suites can
+/// exercise the boundary without sleeping 25 s.
+pub(crate) fn capture_coalesce_window() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var_os("LEVELER_MEMORY_TEST_COALESCE_MS")
+        .and_then(|value| value.to_str().and_then(|text| text.parse::<u64>().ok()))
+        .filter(|ms| *ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    CAPTURE_COALESCE_WINDOW
+}
 /// Pending adjacent turns that trigger extraction immediately without waiting
 /// for the quiet or delay boundary: a long conversation costs at most one
 /// extraction request per this many settled turns.
@@ -343,7 +359,15 @@ impl MemoryRuntime {
         {
             return Ok(());
         }
-        let disposition = if capture_allowed {
+        // A turn whose assistant already succeeded a typed memory write
+        // (`memory_remember` / `memory_forget`) is handled: automatic
+        // extraction must not spend another model request on the same fact.
+        let explicit_memory_write = capture_allowed
+            && self
+                .latest_eligible_turn_items(db, session_id, latest)
+                .await
+                .is_some_and(|items| items_have_explicit_memory_write(&items));
+        let disposition = if capture_allowed && !explicit_memory_write {
             MemoryCaptureDisposition::Eligible
         } else {
             MemoryCaptureDisposition::Ineligible
@@ -351,6 +375,21 @@ impl MemoryRuntime {
         repo.admit_memory_capture(session_id, &latest.id, disposition, leveler_core::now())
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// Parse one settled turn's persisted transcript for structural signals
+    /// (tool activity, successful typed memory writes).
+    async fn latest_eligible_turn_items(
+        &self,
+        db: &Database,
+        session_id: &SessionId,
+        turn: &TurnRecord,
+    ) -> Option<Vec<TranscriptItem>> {
+        let payloads = MessageRepository::new(db)
+            .load_for_turn(session_id, &TurnId::new(turn.id.clone()))
+            .await
+            .ok()?;
+        super::transcript::transcript_items(&payloads).ok()
     }
 
     /// Enqueue capture jobs for turns that were eligible when they settled.
@@ -691,6 +730,11 @@ pub(crate) struct CaptureWorkerReport {
 pub(crate) enum BoundaryWait {
     Ready,
     Cancelled,
+    /// Nothing worth an automatic extraction yet: a lone tool-less turn
+    /// (greeting or plain chat). The durable job stays pending for the next
+    /// turn, `/flush`, or restart recovery instead of spending an idle model
+    /// request.
+    Deferred,
 }
 
 /// Project a finished capture pass into the `/flush` result.
@@ -715,10 +759,62 @@ fn flush_outcome_for_report(report: &CaptureWorkerReport) -> FlushOutcome {
     }
 }
 
+/// Structural signal: a turn involved at least one tool call or result.
+pub(crate) fn items_have_tool_activity(items: &[TranscriptItem]) -> bool {
+    items.iter().any(|item| match item {
+        TranscriptItem::Assistant { tool_calls, .. } => !tool_calls.is_empty(),
+        TranscriptItem::ToolResult { .. } => true,
+        _ => false,
+    })
+}
+
+/// Structural signal: the turn already succeeded a typed memory write.
+pub(crate) fn items_have_explicit_memory_write(items: &[TranscriptItem]) -> bool {
+    items.iter().any(|item| match item {
+        TranscriptItem::ToolResult {
+            tool,
+            content,
+            is_error: false,
+        } => match tool.as_str() {
+            "memory_remember" => content.contains("Saved to ") && content.contains(" memory:"),
+            "memory_forget" => content.contains("Forgot memory "),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// Whether the latest eligible turn (which owns the single pending job) used
+/// tools. DB/transcript uncertainty keeps the previous automatic behavior.
+async fn latest_pending_turn_has_tool_activity(db: &Database, session_id: &SessionId) -> bool {
+    let Ok(turns) = TurnRepository::new(db).list(session_id).await else {
+        return true;
+    };
+    let Some(latest) = turns.iter().rev().find(|turn| is_capture_eligible(turn)) else {
+        return true;
+    };
+    let repo = TurnRepository::new(db);
+    match repo.memory_capture_disposition(&latest.id).await {
+        Ok(Some(MemoryCaptureDisposition::Eligible)) => {}
+        _ => return true,
+    }
+    let Ok(payloads) = MessageRepository::new(db)
+        .load_for_turn(session_id, &TurnId::new(latest.id.clone()))
+        .await
+    else {
+        return true;
+    };
+    let Ok(items) = super::transcript::transcript_items(&payloads) else {
+        return true;
+    };
+    items_have_tool_activity(&items)
+}
+
 /// Whether the pending capture batch is due for extraction: a full batch, a
 /// retryable job, the quiet boundary after the latest settled turn, or the
 /// maximum delay from when this batch started waiting. Content-independent:
 /// no turn is dropped, only extraction timing is batched.
+#[cfg(test)]
 pub(crate) fn capture_batch_due(
     pending_jobs: u32,
     pending_turns: u32,
@@ -726,13 +822,80 @@ pub(crate) fn capture_batch_due(
     quiet_elapsed: Duration,
     waited: Duration,
 ) -> bool {
+    capture_batch_due_with_window(
+        pending_jobs,
+        pending_turns,
+        retryable,
+        quiet_elapsed,
+        waited,
+        CAPTURE_COALESCE_WINDOW,
+    )
+}
+
+fn capture_batch_due_with_window(
+    pending_jobs: u32,
+    pending_turns: u32,
+    retryable: u32,
+    quiet_elapsed: Duration,
+    waited: Duration,
+    quiet_window: Duration,
+) -> bool {
     if pending_jobs == 0 {
         return retryable > 0;
     }
     pending_turns >= CAPTURE_BATCH_TURNS
         || retryable > 0
-        || quiet_elapsed >= CAPTURE_COALESCE_WINDOW
+        || quiet_elapsed >= quiet_window
         || waited >= CAPTURE_MAX_DELAY
+}
+
+/// Boundary decision for a pending batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundaryDecision {
+    Ready,
+    Wait,
+    Defer,
+}
+
+/// Decide whether a pending automatic capture batch is due. Content-independent:
+/// structural signals only (batch size, quiet/max timing, whether the lone
+/// pending turn used tools). A lone tool-less turn (greeting or plain chat) is
+/// deferred instead of spending a timer-driven model request.
+pub(crate) fn capture_boundary_decision(
+    pending_jobs: u32,
+    pending_turns: u32,
+    retryable: u32,
+    quiet_elapsed: Duration,
+    waited: Duration,
+    lone_turn_has_tools: bool,
+    quiet_window: Duration,
+) -> BoundaryDecision {
+    if pending_jobs == 0 {
+        return if retryable > 0 {
+            BoundaryDecision::Ready
+        } else {
+            BoundaryDecision::Defer
+        };
+    }
+    if pending_turns == 1 && retryable == 0 && !lone_turn_has_tools {
+        return if quiet_elapsed >= quiet_window {
+            BoundaryDecision::Defer
+        } else {
+            BoundaryDecision::Wait
+        };
+    }
+    if capture_batch_due_with_window(
+        pending_jobs,
+        pending_turns,
+        retryable,
+        quiet_elapsed,
+        waited,
+        quiet_window,
+    ) {
+        BoundaryDecision::Ready
+    } else {
+        BoundaryDecision::Wait
+    }
 }
 
 /// Wait until this session's pending capture batch is due: the batch reached
@@ -743,6 +906,8 @@ pub(crate) fn capture_batch_due(
 pub(crate) async fn wait_for_capture_boundary(
     runtime: &MemoryRuntime,
     store: &CaptureStore,
+    db: &Database,
+    session_id: &SessionId,
     scope: &str,
     cancel: &CancellationToken,
     trigger: CaptureTrigger,
@@ -786,19 +951,36 @@ pub(crate) async fn wait_for_capture_boundary(
         }
         let now = tokio::time::Instant::now();
         let started = *batch_wait_since.get_or_insert(now);
+        let quiet_window = capture_coalesce_window();
         let quiet_elapsed =
             now.saturating_duration_since(runtime.capture_trigger_state(scope).last_activity);
         let waited = now.saturating_duration_since(started);
-        if capture_batch_due(
+        // A lone tool-less turn (for example a greeting) is not extracted on
+        // a timer: it stays in the durable queue until another turn arrives,
+        // `/flush`, or restart recovery. This avoids both fixed per-turn
+        // capture and background model calls while the session is idle.
+        let lone_turn_has_tools = if stats.pending_turns == 1 && stats.retryable == 0 {
+            latest_pending_turn_has_tool_activity(db, session_id).await
+        } else {
+            true
+        };
+        match capture_boundary_decision(
             stats.pending_jobs,
             stats.pending_turns,
             stats.retryable,
             quiet_elapsed,
             waited,
+            lone_turn_has_tools,
+            quiet_window,
         ) {
-            return BoundaryWait::Ready;
+            BoundaryDecision::Ready => return BoundaryWait::Ready,
+            BoundaryDecision::Defer => {
+                *batch_wait_since = None;
+                return BoundaryWait::Deferred;
+            }
+            BoundaryDecision::Wait => {}
         }
-        let quiet_left = CAPTURE_COALESCE_WINDOW.saturating_sub(quiet_elapsed);
+        let quiet_left = quiet_window.saturating_sub(quiet_elapsed);
         let max_left = CAPTURE_MAX_DELAY.saturating_sub(waited);
         let sleep_for = quiet_left
             .min(max_left)
@@ -839,34 +1021,38 @@ async fn run_capture_worker(
         };
     }
     let scope = session_id.as_str().to_owned();
+    // Snapshot the bound Space now: the job, its outcome files and the
+    // materialized memory notes stay in this Space even if the user switches
+    // Space while extraction is in flight.
+    let capture_space = match mindspace.capture_space() {
+        Ok(Some(space)) => space,
+        Ok(None) => {
+            let detail = "MindSpace is not initialized; nothing is captured".to_owned();
+            runtime.record_activity(
+                &scope,
+                MemoryActivity {
+                    kind: MemoryActivityKind::Failed,
+                    last_error: Some(detail.clone()),
+                    ..Default::default()
+                },
+            );
+            return stopped(detail, false);
+        }
+        Err(error) => {
+            let detail = format!("memory capture store unavailable: {error}");
+            runtime.record_activity(
+                &scope,
+                MemoryActivity {
+                    kind: MemoryActivityKind::Failed,
+                    last_error: Some(detail.clone()),
+                    ..Default::default()
+                },
+            );
+            return stopped(detail, false);
+        }
+    };
     let store = {
-        let layout = match mindspace.capture_layout() {
-            Ok(Some(layout)) => layout,
-            Ok(None) => {
-                let detail = "MindSpace is not initialized; nothing is captured".to_owned();
-                runtime.record_activity(
-                    &scope,
-                    MemoryActivity {
-                        kind: MemoryActivityKind::Failed,
-                        last_error: Some(detail.clone()),
-                        ..Default::default()
-                    },
-                );
-                return stopped(detail, false);
-            }
-            Err(error) => {
-                let detail = format!("memory capture store unavailable: {error}");
-                runtime.record_activity(
-                    &scope,
-                    MemoryActivity {
-                        kind: MemoryActivityKind::Failed,
-                        last_error: Some(detail.clone()),
-                        ..Default::default()
-                    },
-                );
-                return stopped(detail, false);
-            }
-        };
+        let layout = capture_space.capture_layout.clone();
         match tokio::task::spawn_blocking(move || {
             CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
                 .map_err(|error| error.to_string())
@@ -917,6 +1103,8 @@ async fn run_capture_worker(
             match wait_for_capture_boundary(
                 runtime,
                 &store,
+                db,
+                session_id,
                 &scope,
                 &cancel,
                 trigger,
@@ -928,6 +1116,7 @@ async fn run_capture_worker(
                     interrupted = true;
                     break;
                 }
+                BoundaryWait::Deferred => break,
                 BoundaryWait::Ready => {}
             }
             // Automatic and recovery passes merge adjacent pending turns into
@@ -1035,7 +1224,10 @@ async fn run_capture_worker(
                         let mut materialized = 0usize;
                         if observations > 0 {
                             match mindspace
-                                .materialize_capture_files_for_session(&commit_result.files)
+                                .materialize_capture_files_for_space(
+                                    &capture_space,
+                                    &commit_result.files,
+                                )
                                 .await
                             {
                                 Ok(count) => materialized = count,
@@ -1144,7 +1336,13 @@ async fn run_capture_worker(
     runtime.record_activity(
         &scope,
         MemoryActivity {
-            kind: MemoryActivityKind::Capturing,
+            // Keep a failed pass visible as Failed after the worker stops;
+            // recording Capturing here would overwrite the failure state.
+            kind: if failure.is_some() {
+                MemoryActivityKind::Failed
+            } else {
+                MemoryActivityKind::Capturing
+            },
             active: false,
             ..Default::default()
         },
@@ -1535,6 +1733,114 @@ mod tests {
         assert!(capture_batch_due(0, 0, 1, Duration::ZERO, Duration::ZERO));
         // An empty queue is never a due batch.
         assert!(!capture_batch_due(0, 0, 0, Duration::ZERO, Duration::ZERO));
+    }
+
+    #[test]
+    fn capture_boundary_defers_a_lone_tool_less_turn_and_does_not_drain_idle() {
+        use super::{BoundaryDecision, capture_boundary_decision};
+        use std::time::Duration;
+        // Greeting / plain single turn: wait briefly for another turn, then
+        // defer with no model request even past the quiet and max windows.
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                1,
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Wait
+        );
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                1,
+                0,
+                CAPTURE_COALESCE_WINDOW,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Defer
+        );
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                1,
+                0,
+                CAPTURE_MAX_DELAY,
+                CAPTURE_MAX_DELAY,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Defer
+        );
+        // Two turns always coalesce and extract at the quiet boundary.
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                2,
+                0,
+                CAPTURE_COALESCE_WINDOW,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Ready
+        );
+        // A lone turn with tool activity extracts at the quiet boundary.
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                1,
+                0,
+                CAPTURE_COALESCE_WINDOW,
+                Duration::ZERO,
+                true,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Ready
+        );
+        // A full batch extracts without waiting.
+        assert_eq!(
+            capture_boundary_decision(
+                CAPTURE_BATCH_TURNS,
+                CAPTURE_BATCH_TURNS,
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Ready
+        );
+        // Retryable work is due immediately; an empty queue never is.
+        assert_eq!(
+            capture_boundary_decision(
+                1,
+                1,
+                1,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Ready
+        );
+        assert_eq!(
+            capture_boundary_decision(
+                0,
+                0,
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                CAPTURE_COALESCE_WINDOW
+            ),
+            BoundaryDecision::Defer
+        );
     }
 
     #[test]

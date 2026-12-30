@@ -1,14 +1,10 @@
 //! F6 memory/cache/usage contract tests (offline, scripted provider).
 //!
-//! The memory index is trailing per-request control, not leading prefix: with
-//! the default `compact_index_enabled = false` the index lists pending
-//! observations, and a capture that commits one changes the index bytes. The
-//! leading stable system message stays byte-identical so the provider prefix
-//! cache covers the leading contract and transcript even when memory changes.
-//!
-//! These tests pin the *observed surface* and fail if the provider-visible
-//! request accidentally stops carrying the memory index, the index leaks back
-//! into the leading prefix, or capture stops recording pending observations.
+//! MSM: automatically captured memory is trailing per-request recall context,
+//! never part of the cached leading prefix. A capture that commits a new fact
+//! is recalled by later relevant queries as request-ephemeral context while
+//! the leading system message stays byte-identical, so the provider prefix
+//! cache is not invalidated by automatic learning.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,10 +18,10 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 
-fn install_config() {
+fn install_config() -> &'static std::path::Path {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = HOME.get_or_init(|| {
+    static HOME: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    let (_dir, path) = HOME.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("config.toml"),
@@ -38,16 +34,21 @@ away_summary = false
 rollout = "active"
 
 [mindspace]
-enabled = false
+vault_path = "mindspace/vault"
+state_path = "mindspace/state"
+auto_capture = true
+auto_dream = false
+dream_min_pending = 99
 "#,
         )
         .unwrap();
         unsafe {
             std::env::set_var("LEVELER_HOME", dir.path());
         }
-        dir
+        let path = dir.path().to_path_buf();
+        (dir, path)
     });
-    let _ = dir;
+    path.as_path()
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -114,7 +115,7 @@ struct Harness {
 }
 
 async fn harness(responses: Vec<MockResponse>) -> Harness {
-    install_config();
+    let home = install_config();
     let server = MockServer::start(responses).await;
     // A durable workspace must not live under the system temp directory,
     // which the memory store treats as ephemeral.
@@ -124,10 +125,10 @@ async fn harness(responses: Vec<MockResponse>) -> Harness {
         .prefix("f6-memory-cache-")
         .tempdir_in(&target_tmp)
         .unwrap();
-    std::fs::create_dir_all(root.path().join("configs/providers")).unwrap();
-    std::fs::create_dir_all(root.path().join("configs/models")).unwrap();
+    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
+    std::fs::create_dir_all(home.join("configs/models")).unwrap();
     std::fs::write(
-        root.path().join("configs/providers/mock.yaml"),
+        home.join("configs/providers/mock.yaml"),
         format!(
             "id: mock\nprotocol: openai_chat\nbase_url: {}\n",
             server.base_url()
@@ -135,7 +136,7 @@ async fn harness(responses: Vec<MockResponse>) -> Harness {
     )
     .unwrap();
     std::fs::write(
-        root.path().join("configs/models/m.yaml"),
+        home.join("configs/models/m.yaml"),
         r#"
 id: m
 provider: mock
@@ -151,11 +152,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     // so state/memory writes do not appear in the workspace file listing.
     let workspace = root.path().join("repo");
     std::fs::create_dir_all(&workspace).unwrap();
-    let layout = Layout::from_parts(
-        workspace,
-        root.path().join("configs"),
-        root.path().join("state"),
-    );
+    let layout = Layout::from_parts(workspace, home.join("configs"), home.join("state"));
     let app = Arc::new(
         Application::assemble(layout)
             .unwrap()
@@ -205,6 +202,31 @@ impl Harness {
         }
     }
 
+    async fn flush(&self) {
+        let mut rx = self.client.subscribe();
+        self.client
+            .send(ClientCommand::FlushMemory {
+                session_id: self.session.clone(),
+                query_id: None,
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                    assert!(result.ok, "flush failed: {result:?}");
+                    return;
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("flush did not settle: {other:?}"),
+            }
+        }
+    }
+
     async fn wait_for_capture_range(&self, range: (u32, u32)) {
         // The quiet coalesce window is 20s; leave room for extraction.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -226,7 +248,7 @@ impl Harness {
             .request_bodies()
             .await
             .into_iter()
-            .filter(|body| body.contains("Cross-session memory"))
+            .filter(|body| !body.contains("record_memory_observations"))
             .map(|body| serde_json::from_str(&body).unwrap())
             .collect()
     }
@@ -257,7 +279,7 @@ fn common_prefix_len(left: &str, right: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
+async fn a_captured_observation_changes_only_trailing_recall_bytes() {
     let harness = harness(vec![
         text_response("first answer"),
         capture_response(observation("The fixture verifies with cargo test.")),
@@ -267,8 +289,10 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
     .await;
 
     harness.submit("first question").await;
+    harness.flush().await;
     harness.wait_for_capture_range((1, 1)).await;
-    harness.submit("second question").await;
+    harness.submit("which command verifies the fixture?").await;
+    harness.flush().await;
     harness.wait_for_capture_range((2, 2)).await;
 
     let bodies = harness.main_requests().await;
@@ -286,12 +310,9 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
         "the leading stable system message must not change when memory does"
     );
     assert!(
-        first_system.contains("## Cross-session memory"),
-        "the stable topic index lives in the cached leading prefix: {first_system}"
-    );
-    assert!(
-        !first_system.contains("## Pending memory observations"),
-        "pending observations stay out of the leading prefix: {first_system}"
+        !first_system.contains("Cross-session memory")
+            && !first_system.contains("Long-term memory"),
+        "automatic memory never enters the cached leading prefix: {first_system}"
     );
 
     // Pending observations reach the model as trailing per-request control
@@ -299,13 +320,13 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
     let first_trailing = trailing_system_message(&bodies[0]);
     let second_trailing = trailing_system_message(&bodies[1]);
     assert!(
-        !first_trailing.contains("## Pending memory observations"),
-        "the first turn has no pending observations and no trailing memory section: {first_trailing}"
+        !first_trailing.contains("MindSpace memory and knowledge recall"),
+        "the first turn has no recalled memory and no trailing memory section: {first_trailing}"
     );
     assert!(
         second_trailing.contains("The fixture verifies with cargo test.")
-            && second_trailing.contains("## Pending memory observations"),
-        "pending observations travel as trailing context on the next turn: {second_trailing}"
+            && second_trailing.contains("MindSpace memory and knowledge recall"),
+        "the captured fact travels as trailing recall on a relevant later turn: {second_trailing}"
     );
 
     // The transcript itself is an unchanged prefix through the first user
@@ -322,27 +343,17 @@ async fn a_captured_observation_changes_only_the_trailing_memory_index_bytes() {
         first_messages[1], second_messages[1],
         "the first user message is shared"
     );
-    let first_index_offset = first.find("## Cross-session memory").unwrap_or(0);
-    let second_index_offset = second.find("## Cross-session memory").unwrap_or(0);
     let prefix_len = common_prefix_len(&first, &second);
-    assert!(
-        first_index_offset < first_system.len() && second_index_offset < second_system.len(),
-        "the stable topic index is part of the cached leading prefix: \
-         first_at={first_index_offset} second_at={second_index_offset} \
-         leading_system={}",
-        first_system.len()
-    );
     assert!(
         prefix_len > first_system.len(),
         "the cached prefix spans past the leading system block: prefix={prefix_len} system={}",
         first_system.len()
     );
     println!(
-        "F6_MEMORY_PREFIX leading_system_bytes={} stable_index_offset={} \
-         request_common_prefix_bytes={} first_request_bytes={} second_request_bytes={} \
-         first_trailing_bytes={} second_trailing_bytes={}",
+        "F6_MEMORY_PREFIX leading_system_bytes={} request_common_prefix_bytes={} \
+         first_request_bytes={} second_request_bytes={} first_trailing_bytes={} \
+         second_trailing_bytes={}",
         first_system.len(),
-        second_index_offset,
         prefix_len,
         first.len(),
         second.len(),

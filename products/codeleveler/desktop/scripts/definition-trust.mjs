@@ -102,7 +102,7 @@ const errors = [];
 const launch = async () => {
   app = await electron.launch({
     args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, HOME: temporary, USERPROFILE: temporary, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -264,7 +264,15 @@ try {
     setTimeout(() => { press(); resolve(); }, 120);
   }));
   await page.waitForFunction(() => !document.querySelector('.definition-trust-card'));
-  await page.waitForFunction(() => document.querySelector('#conversation')?.innerText.includes('已取消'), null, { timeout: 30000 });
+  // Double Escape interrupts this turn. The task is still resumable.
+  await page.waitForFunction(() => document.querySelector('.session-row[aria-selected=true]')?.dataset.status === 'interrupted'
+    && document.querySelector('#conversation-status')?.textContent === '已中断'
+    && [...document.querySelectorAll('.turn-receipt-label')].at(-1)?.innerText === '已中断', null, { timeout: 30000 });
+  const stopped = await page.evaluate(id => window.desktop.snapshot(id), await sessionId());
+  assert.equal(stopped.task_status, 'interrupted');
+  assert.equal(stopped.task_terminal.outcome, 'interrupted');
+  assert.equal(stopped.pending_interactions.length, 0);
+  evidence.interrupted_turn = stopped.task_status;
   assert.equal(toolContents.some(content => content.includes('TRUST_CANCEL_BODY_MARKER')), false);
   evidence.cancelled_waiter_dismissed = true;
 

@@ -26,6 +26,18 @@ fn text_response(content: &str) -> MockResponse {
     MockResponse::sse(&[&frame])
 }
 
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
 async fn ask_bots(client: &Arc<InProcessRuntimeClient>, request: BotRequest) -> BotResponse {
     let requester = SessionId::new(WORKSPACE_CHANNEL);
     let mut events = client.subscribe_session(&requester);
@@ -279,6 +291,10 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     };
     assert!(memory.ok, "{}", memory.message);
     let note_path = memory.path.clone().expect("note path");
+    assert!(
+        note_path.starts_with(&format!("06-Memory/Bots/{}/", bot_a.id)),
+        "MSM: Bot remember writes its private Bot memory scope: {note_path}"
+    );
     let note_file = ms_config.vault_path.join(&note_path);
     let note_text = std::fs::read_to_string(&note_file).unwrap();
     assert!(note_text.contains(marker));
@@ -418,14 +434,30 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         other => panic!("expected Chat, got {other:?}"),
     };
 
-    // Ordinary Chat: owner recall sees the shared note; no Bot identity enters.
+    // A shared knowledge note in the Vault is recalled by every identity as
+    // trailing query context (not a Bot-private memory note).
+    let shared_marker = "SHARED_VAULT_NOTE_7744";
+    std::fs::write(
+        ms_config.vault_path.join("00-Inbox/shared-workspace.md"),
+        format!("# Shared workspace\n\nShared knowledge note {shared_marker}.\n"),
+    )
+    .unwrap();
+    service.reconcile().unwrap();
+    service.rebuild_index().unwrap();
+
+    // Ordinary Chat: no Bot identity enters and Bot-private memory is not
+    // recalled; the shared Vault note is recalled as trailing context.
     submit_turn(&client, &ordinary, "What does the shared knowledge say?").await;
     let bodies = server.request_bodies().await;
     assert_eq!(bodies.len(), 1);
     let ordinary_body = &bodies[0];
     assert!(
-        ordinary_body.contains(marker),
-        "ordinary Chat recalls shared knowledge"
+        !ordinary_body.contains(marker),
+        "ordinary Chat must not recall a Bot-private memory note"
+    );
+    assert!(
+        ordinary_body.contains(shared_marker),
+        "ordinary Chat recalls the shared Vault note"
     );
     assert!(
         !ordinary_body.contains("BOT IDENTITY BRIEF"),
@@ -447,27 +479,31 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     let bodies = server.request_bodies().await;
     assert_eq!(bodies.len(), 2);
     let bot_b_body = &bodies[1];
+    assert!(
+        !bot_b_body.contains(marker),
+        "Bot B must not recall Bot A's private memory"
+    );
     assert!(bot_b_body.contains("BOT IDENTITY BRIEF"));
     assert!(bot_b_body.contains("CURRENT IDENTITY REMINDER"));
     assert!(bot_b_body.contains("current SOUL version is 1"));
     assert!(bot_b_body.contains("Authorized Reader"));
     assert!(bot_b_body.contains("# Reader SOUL"));
     assert!(
-        bot_b_body.contains(marker),
-        "authorized Bot reads the shared note"
+        bot_b_body.contains(shared_marker),
+        "authorized Bot reads the shared Vault note"
     );
     {
         let parsed: serde_json::Value = serde_json::from_str(bot_b_body).unwrap();
         let messages = parsed["messages"].as_array().expect("messages array");
         let leading_system = messages[0]["content"].as_str().unwrap_or("");
         assert!(
-            !leading_system.contains(marker),
+            !leading_system.contains(shared_marker),
             "query-specific MindSpace recall must not sit in the cached system prefix: {leading_system}"
         );
         let trailing_recall = messages.iter().skip(1).any(|message| {
             message["content"]
                 .as_str()
-                .is_some_and(|text| text.contains(marker))
+                .is_some_and(|text| text.contains(shared_marker))
         });
         assert!(
             trailing_recall,
@@ -525,8 +561,9 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert!(bot_a_body.contains("Shared Contributor"));
     assert!(
         bot_a_body.contains(marker),
-        "Bot A recalls its contributed shared note"
+        "Bot A recalls its own private Bot memory"
     );
+    assert!(bot_a_body.contains(shared_marker));
 
     // Bot C: shared MindSpace recall reaches every Bot in the same workspace.
     submit_turn(
@@ -540,8 +577,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     let bot_c_body = &bodies[3];
     assert!(bot_c_body.contains("# Restricted SOUL"));
     assert!(
-        bot_c_body.contains(marker),
-        "shared MindSpace recall is available to peer Bots: {bot_c_body}"
+        !bot_c_body.contains(marker),
+        "Bot C must not recall Bot A's private memory: {bot_c_body}"
+    );
+    assert!(
+        bot_c_body.contains(shared_marker),
+        "shared Vault knowledge recall is available to peer Bots: {bot_c_body}"
     );
 
     // --- SOUL edit takes effect on the next turn, preserving identity ---
@@ -664,6 +705,42 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .await,
     );
     assert_eq!(view.id, bot_b.id);
+
+    // --- Bot C is FullAccess, yet the shared read tool cannot read Bot A's
+    //     private memory note: identity scope is checked before the Space ACL.
+    let bodies_before = server.request_bodies().await.len();
+    server.clear().await;
+    server
+        .push(tool_call_response(
+            "call_read_other_bot",
+            "read",
+            serde_json::json!({ "path": note_file.to_string_lossy() }),
+        ))
+        .await;
+    server.push(text_response("read attempt finished")).await;
+    submit_turn(
+        &client,
+        &bot_c_session,
+        "Read the other Bot's private memory note.",
+    )
+    .await;
+    let bodies = server.request_bodies().await;
+    let read_followup = bodies
+        .iter()
+        .skip(bodies_before)
+        .find(|body| body.contains("Memory read denied"))
+        .unwrap_or_else(|| {
+            panic!(
+                "Bot C read of another Bot's memory was not denied: {:?}",
+                bodies.iter().skip(bodies_before).collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        !read_followup.contains("The runtime has one unified shared MindSpace.")
+            && !read_followup.contains("USER_EDIT_MARKER_5522"),
+        "denied tool result must not contain the private note body: {read_followup}"
+    );
+    assert!(note_file.is_file(), "the user-edited note stays intact");
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {

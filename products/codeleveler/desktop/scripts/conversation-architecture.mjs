@@ -6,6 +6,7 @@
 // Workbench, the turn receipt, running feedback, and durable-history resume.
 // The peer is a fixture; no provider, Runtime execution or tool result is
 // claimed by this script.
+import { inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
@@ -100,17 +101,17 @@ try {
     'user', 'final', 'receipt',
     'user', 'narration', 'execution:tools', 'narration', 'execution:edit', 'final', 'receipt',
   ]);
-  // One process group per contiguous run: the exploration and command steps of
-  // the turn share one collapsed row instead of repeating "执行 N 项".
+  // One contiguous run can include a failed operation. Do not claim that
+  // every action took effect or repeat failure counters beside the icon.
   const commands = page.locator('.execution-group.execution-tools').last();
   const edit = page.locator('.execution-group.execution-edit').last();
   assert.equal(await commands.evaluate(node => node.open), false, 'the process group is not collapsed');
   assert.equal(await edit.evaluate(node => node.open), false, 'the edit group is not collapsed');
   const commandSummary = await commands.locator('.execution-summary').innerText();
-  assert.match(commandSummary, /已读取文件/);
-  assert.match(commandSummary, /执行了命令/);
-  assert.doesNotMatch(commandSummary, /执行 \d+ 项/);
-  assert.match(commandSummary, /1 项失败/);
+  assert.match(commandSummary, /共 5 项操作/);
+  assert.equal(await commands.getAttribute('data-status'), 'failed');
+  assert.doesNotMatch(commandSummary, /项失败/);
+  assert.match(await commands.locator('.execution-summary').getAttribute('aria-label'), /1 项失败/);
   assert.doesNotMatch(commandSummary, /test mapping::recommended \.\.\. FAILED/, 'raw diagnostics belong in the expanded details');
   assert.equal(await commands.locator('.execution-label').evaluate(node => getComputedStyle(node).color === getComputedStyle(node.closest('summary')).color), true, 'one failed tool must not color the entire activity label');
   assert.match(await edit.locator('.execution-label').innerText(), /修改 3 个文件 · \+4 \/ -4/);
@@ -149,13 +150,11 @@ try {
   assert.match(commandRows[1].text, /退出码 1/);
   assert.equal(expandedCommands.collapsedRowsBefore, 0, 'a collapsed group painted its child rows');
   await page.locator('.tool-row[data-tool-id="c2"] .tool-summary').click();
-  await page.locator('.tool-row[data-tool-id="c2"] .tool-terminal-output').waitFor();
-  assert.match(await page.locator('.tool-row[data-tool-id="c2"] .tool-terminal-output').innerText(), /test mapping::recommended \.\.\. FAILED/, 'expanded details must retain the real failure');
-  // A command's copied output is the command's own text, never the runtime's
-  // execution rows.
+  const inspectRow = (id, read) => inspectTool(page, page.locator(`.tool-row[data-tool-id="${id}"]`), read);
+  assert.match(await inspectRow('c2', dialog => dialog.locator('.tool-terminal-output').innerText()),
+    /test mapping::recommended \.\.\. FAILED/, 'the inspector must retain the real failure');
   await page.locator('.tool-row[data-tool-id="c1"] .tool-summary').click();
-  await page.waitForSelector('.tool-row[data-tool-id="c1"] .tool-terminal-output');
-  await page.locator('.tool-row[data-tool-id="c1"] .tool-copy').click();
+  await inspectRow('c1', dialog => dialog.getByRole('button', { name: '复制命令输出' }).click());
   await page.waitForTimeout(150);
   assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), '## main');
   await shot('architecture-expanded-command');
@@ -192,7 +191,7 @@ try {
   assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').innerText(), /失败/);
   await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').click();
   await page.locator('.tool-row[data-tool-id="w1"] .tool-details').waitFor();
-  assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-details').innerText(), /denied by user/);
+  assert.match(await inspectRow('w1', dialog => dialog.innerText()), /denied by user/);
   assert.equal(await page.getByRole('button', { name: '拒绝', exact: true }).count(), 0);
   assert.equal(await page.locator('.execution-group.execution-tools').last().evaluate(node => node.open), true, 'the reader-opened group closed after approval resolution');
 
@@ -207,7 +206,7 @@ try {
   }));
   evidence.running = running;
   assert.equal(running.rowStatus, 'running');
-  assert.match(running.rowText ?? '', /正在运行/);
+  assert.match(running.rowText ?? '', /正在执行/);
   assert.match(running.rowText ?? '', /sleep 2/);
   assert.match(running.rowText ?? '', /\d+s/, 'the live tool does not show its elapsed time');
   assert.equal(running.running, null, 'the running line repeats the active tool');
@@ -346,7 +345,7 @@ try {
   await page.getByText('这是排版验收样例', { exact: false }).waitFor();
   await settled();
   const refusal = page.locator('.tool-row[data-tool-id="layout-refusal"]');
-  assert.match(await refusal.locator('.tool-summary').innerText(), /失败/);
+  assert.match(await refusal.locator('.tool-summary').getAttribute('aria-label'), /失败.*验收证据不成立/);
   assert.doesNotMatch(await refusal.locator('.tool-summary').innerText(), /goal_refused|verification_refused/);
   const typography = await page.evaluate(() => {
     const prose = getComputedStyle(document.querySelector('.message.narration:last-of-type .markdown') ?? [...document.querySelectorAll('.message.narration .markdown')].at(-1));
@@ -367,9 +366,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'prose or table caused narrow-window overflow');
   await shot('typography-narrow');
-  await refusal.locator('.tool-summary').click();
-  await page.locator('.tool-row[data-tool-id="layout-refusal"]').waitFor();
-  assert.match(await refusal.locator('.tool-details').innerText(), /goal_refused:verification_refused/);
+  await checkToolDisclosure(page, refusal);
 
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(520, 900));
   await page.waitForFunction(() => innerWidth === 520);
@@ -377,7 +374,8 @@ try {
   const mixed = page.locator('.execution-group[data-group-id="missing"]');
   const summary = mixed.locator('.execution-summary');
   await summary.waitFor();
-  const status = await summary.locator('.execution-status').innerText();
+  const status = await summary.getAttribute('aria-label');
+  assert.doesNotMatch(await summary.innerText(), /项失败|项已停止|项结果未知/);
   for (const outcome of ['运行中', '1 项失败', '1 项已停止', '1 项结果未知']) {
     assert.ok(status.includes(outcome), `missing ${outcome} in ${status}`);
   }
@@ -395,8 +393,8 @@ try {
   await summary.press('Enter');
   const missing = mixed.locator('.tool-row[data-tool-id="missing"]');
   await missing.waitFor();
-  assert.equal(await missing.evaluate(node => node.querySelector('.tool-state').getBoundingClientRect().left
-    - node.querySelector('.tool-label').getBoundingClientRect().left), 0, 'the failure reason is misaligned');
+  assert.equal(await missing.evaluate(node => node.querySelector('.tool-state').getBoundingClientRect().top
+    - node.querySelector('.tool-label').getBoundingClientRect().top), 0, 'the failure reason must stay on the same line');
   await mixed.scrollIntoViewIfNeeded();
   await shot('architecture-mixed-progress');
 
@@ -418,4 +416,47 @@ try {
   throw error;
 } finally {
   if (application) await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
+}
+
+async function checkToolDisclosure(page, row) {
+  const summary = row.locator('summary.tool-summary'), details = row.locator('.tool-details');
+  const inspect = details.locator('.tool-inspect'), dialog = page.locator('dialog.tool-inspector');
+  const width = () => page.evaluate(() => [document.documentElement.clientWidth, document.documentElement.scrollWidth, document.querySelector('#conversation').getBoundingClientRect().width]);
+  const sameWidth = async (stage, base) => assert.ok((await width()).every((v, i) => Math.abs(v - base[i]) <= 0.5), `page width shifts at ${stage}`);
+  const clean = (s) => !s.includes('layout-refusal') && !s.includes('[progress]');
+  const state = async (open) => {
+    await row.evaluate(el => new Promise(resolve => requestAnimationFrame(() => resolve(el.open))));
+    assert.deepEqual([await summary.getAttribute('aria-expanded'), await row.evaluate((el) => el.open)], [String(open), open]);
+  };
+  const base = await width();
+  assert.ok(await row.isVisible());
+  await state(false);
+  assert.ok(!(await details.isVisible()) && clean(await summary.innerText()), 'collapsed state');
+  const [ib, lb, sb, cb] = await Promise.all([summary.locator('.tool-status > svg').boundingBox(), summary.locator('.tool-label').boundingBox(), summary.boundingBox(), summary.locator('.tool-chevron').boundingBox()]);
+  assert.ok(ib && lb && sb && cb && Math.abs(ib.y + ib.height / 2 - lb.y - lb.height / 2) <= 1, 'icon/body offset <=1px');
+  assert.ok(sb.height <= 30 && lb.height <= 30, 'single-line summary <=30px');
+  assert.ok(cb.width > 0 && cb.height > 0 && cb.x >= sb.x - 1 && cb.x + cb.width <= sb.x + sb.width + 1 && cb.y >= sb.y - 1 && cb.y + cb.height <= sb.y + sb.height + 1, 'chevron clipped');
+  assert.ok(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'summary overflow');
+  await summary.focus();
+  await summary.press('Enter'); await state(true);
+  await summary.press('Space'); await state(false);
+  await summary.press('Space'); await state(true);
+  await details.waitFor({ state: 'visible' }); await sameWidth('expand', base);
+  assert.ok(clean(await summary.innerText()), 'expanded summary');
+  const original = await details.innerText();
+  assert.ok(clean(original) && !original.includes('UxDummyPass99'), 'details leaked id, progress or password');
+  await inspect.click(); await dialog.waitFor({ state: 'visible' }); await sameWidth('inspector open', base);
+  assert.ok(await dialog.evaluate((el) => !el.closest('details.tool-row')), 'independent dialog');
+  const diag = await dialog.innerText(), count = (s, v) => s.split(v).length - 1;
+  assert.ok(!diag.includes('UxDummyPass99') && diag.includes('layout-refusal') && diag.includes('[progress] building project...'), 'diag privacy/id/progress');
+  assert.deepEqual([count(diag, '[goal_refused:verification_refused]'), count(diag, '[progress] Same failure again')], [1, 1], 'one error record');
+  assert.ok(await dialog.evaluate((el) => [...el.querySelectorAll('*')].some((n) => {
+    try { const t = n.textContent.trim(); return /^[\[{]/.test(t) && !!JSON.parse(t); } catch { return false; }
+  })), 'parameter JSON');
+  assert.ok((await dialog.getByRole('button', { name: /copy|复制/i }).count()) >= 2, 'copy buttons present');
+  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await inspect.evaluate((el) => document.activeElement === el) && await details.isVisible() && (await details.innerText()) === original, 'Esc focus/output');
+  await sameWidth('inspector close', base);
+  await summary.focus(); await summary.press('Enter'); await state(false);
+  assert.ok(!(await details.isVisible()), 'collapsed at end'); await sameWidth('collapse', base);
 }

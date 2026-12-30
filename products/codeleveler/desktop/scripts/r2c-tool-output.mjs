@@ -5,6 +5,7 @@
 // the large output is a real `seq 30000`, the small one a real file read, and
 // the failure a real `exit 7`. The viewer is read through the same runtime
 // query the UI uses; nothing here reconstructs text from the card preview.
+import { inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -58,7 +59,7 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   if (turnText.includes('R2C_BIG')) {
     if (!toolResults) {
-      response.end(sseTools([{ id: 'big-1', name: 'run_command', arguments: { program: 'sh', args: ['-c', 'seq 1 30000; echo BIG_TAIL_MARKER'], reason: 'produce a large real output' } }]));
+      response.end(sseTools([{ id: 'big-1', name: 'command', arguments: { command: 'seq 1 30000; echo BIG_TAIL_MARKER' } }]));
     } else {
       response.end(sseText('BIG_DONE'));
     }
@@ -66,7 +67,7 @@ const provider = createServer(async (request, response) => {
   }
   if (turnText.includes('R2C_SMALL')) {
     if (!toolResults) {
-      response.end(sseTools([{ id: 'small-1', name: 'read_file', arguments: { path: 'hello.txt' } }]));
+      response.end(sseTools([{ id: 'small-1', name: 'read', arguments: { path: 'hello.txt' } }]));
     } else {
       response.end(sseText('SMALL_DONE'));
     }
@@ -74,7 +75,7 @@ const provider = createServer(async (request, response) => {
   }
   if (turnText.includes('R2C_FAIL')) {
     if (!toolResults) {
-      response.end(sseTools([{ id: 'fail-1', name: 'run_command', arguments: { program: 'sh', args: ['-c', 'echo boom >&2; exit 7'], reason: 'produce a real failing command' } }]));
+      response.end(sseTools([{ id: 'fail-1', name: 'command', arguments: { command: 'echo boom >&2; exit 7' } }]));
     } else {
       response.end(sseText('FAIL_DONE'));
     }
@@ -149,7 +150,7 @@ try {
   // stdout artifact are readable from the tool card.
   await send('R2C_BIG 运行一个大输出命令');
   const bigRow = await openToolRow();
-  const preview = await bigRow.locator('.tool-terminal-output').innerText();
+  const preview = await inspectTool(page, bigRow, dialog => dialog.locator('.tool-terminal-output').innerText());
   assert.ok(!preview.includes('BIG_TAIL_MARKER'), 'the card preview must not contain the tail');
   const fullButton = bigRow.locator('.tool-output-action button', { hasText: '查看完整结果' });
   assert.equal(await fullButton.count(), 1, 'a truncated preview offers the full output');
@@ -185,7 +186,7 @@ try {
   // Opening a details row paints its body on the toggle event; read the row
   // only after the read card exists instead of racing that paint.
   await smallRow.locator('.tool-read-card').waitFor({ state: 'visible', timeout: 5000 });
-  assert.ok((await smallRow.innerText()).includes('alpha'), 'the preview is the real file content');
+  assert.ok((await inspectTool(page, smallRow, dialog => dialog.innerText())).includes('alpha'), 'the preview is the real file content');
   assert.equal(await smallRow.locator('.tool-output-action').count(), 0, 'a complete short result has no full-output action');
   evidence.steps.small_output = { action: false };
 

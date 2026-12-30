@@ -5,7 +5,7 @@
 // MKP relation, source) and direction. Layout and camera preferences are UI
 // state only; Markdown and MKP frontmatter are never written here.
 /* global Worker */
-import { el, iconNode } from '../ui.mjs';
+import { el, iconNode, wireTabs } from '../ui.mjs';
 import {
   buildLocalGraph, edgeCategory, filterGraph, formatCount, nodeTypeLabel,
   relationTypeLabel, shortId, uniqueNodeTypes, uniqueRelationTypes,
@@ -2183,9 +2183,11 @@ export function renderGraphView(ws, host) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(state.scope === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => { if (state.scope !== id) ws.setGraphScope(id); });
       scope.append(button);
     }
+    wireTabs(scope);
     toolbar.append(scope);
 
     if (state.scope === 'local') {
@@ -2197,20 +2199,20 @@ export function renderGraphView(ws, host) {
         btn.type = 'button';
         btn.setAttribute('role', 'tab');
         btn.setAttribute('aria-selected', String(settings.localDepth === depth));
+        btn.dataset.tab = String(depth);
         btn.addEventListener('click', () => {
           if (settings.localDepth === depth) return;
           settings.localDepth = depth;
           storeSettings(settings);
           for (const sibling of depthSeg.querySelectorAll('button')) {
-            const on = sibling === btn;
-            sibling.classList.toggle('active', on);
-            sibling.setAttribute('aria-selected', String(on));
+            sibling.classList.toggle('active', sibling === btn);
           }
           POSITION_CACHE.delete(cacheKey);
           rebuildGraph({ resetViewState: true });
         });
         depthSeg.append(btn);
       }
+      wireTabs(depthSeg);
       const backGlobal = el('button', 'button ghost small', '返回全局');
       backGlobal.type = 'button';
       backGlobal.addEventListener('click', () => ws.setGraphScope('global'));
@@ -2308,7 +2310,7 @@ export function renderGraphView(ws, host) {
     for (const [id, color] of [
       ['ms-arrow-semantic', 'var(--text-secondary)'],
       ['ms-arrow-wikilink', 'var(--text-tertiary)'],
-      ['ms-arrow-source', 'var(--text-caption)'],
+      ['ms-arrow-source', 'var(--ink-caption)'],
     ]) {
       const marker = svgNode('marker', {
         id, viewBox: '0 0 10 10', refX: 8.5, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',

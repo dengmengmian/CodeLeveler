@@ -15,13 +15,78 @@ use leveler_project::Layout;
 use leveler_storage::{ReviewRepository, TurnRepository};
 use leveler_test_support::{MockResponse, MockServer};
 
-fn isolate_global_config() {
+fn isolate_global_config() -> &'static std::path::Path {
     use std::sync::OnceLock;
     static EMPTY_HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = EMPTY_HOME.get_or_init(|| tempfile::tempdir().unwrap());
-    unsafe {
-        std::env::set_var("LEVELER_HOME", dir.path());
-    }
+    let dir = EMPTY_HOME.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[memory]
+rollout = "active"
+
+[mindspace]
+enabled = true
+vault_path = "mindspace/vault"
+state_path = "mindspace/state"
+auto_capture = false
+auto_dream = false
+"#,
+        )
+        .unwrap();
+        unsafe {
+            std::env::set_var("LEVELER_HOME", dir.path());
+        }
+        dir
+    });
+    dir.path()
+}
+
+fn seed_review_memory(tmp: &std::path::Path, body: &str) -> std::path::PathBuf {
+    let ms_config = leveler_mindspace::MindSpaceConfig::for_paths(
+        tmp.join("mindspace/vault"),
+        tmp.join("mindspace/state"),
+    );
+    let space =
+        leveler_mindspace::init_space(&ms_config, "Review", leveler_mindspace::SpaceKind::Personal)
+            .unwrap();
+    let workspace_key = format!(
+        "codeleveler:{}",
+        leveler_app::memory::workspace::workspace_dir_name(tmp)
+    );
+    leveler_mindspace::StateStore::open_existing(&ms_config.state_db_path())
+        .unwrap()
+        .bind_workspace(&workspace_key, &space.space_id)
+        .unwrap();
+    let service =
+        leveler_mindspace::MindSpaceService::open_existing(&ms_config, Some(&space.space_id))
+            .unwrap();
+    let mut draft = leveler_mindspace::memory::MemoryNoteDraft::new(
+        leveler_mindspace::memory::MemoryScope::Global,
+        leveler_mindspace::memory::MemoryCategory::Decisions,
+        &format!(
+            "订单结算规则 {}",
+            leveler_app::memory::workspace::workspace_dir_name(tmp)
+        ),
+        body,
+    );
+    draft.status = leveler_mindspace::model::NodeStatus::Active;
+    draft.trust = leveler_mindspace::model::NodeTrust::UserAuthored;
+    let outcome = leveler_mindspace::memory::create_memory_note(
+        &service,
+        draft,
+        &leveler_mindspace::memory::MemoryActor::user(),
+        &leveler_mindspace::model::now_utc_rfc3339(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(outcome.status, "applied", "{outcome:?}");
+    ms_config.vault_path.join(outcome.path)
 }
 
 fn sse(frames: &[String]) -> MockResponse {
@@ -849,22 +914,10 @@ async fn a_reviewer_reads_memory_through_the_bounded_tool() {
     ])
     .await;
 
-    let storage =
-        leveler_app::memory::workspace::for_workspace(tmp.path(), &tmp.path().join("memory"));
-    storage.ensure_initialized().unwrap();
-    let topic = storage.workspace_dir().join("topics/order-settlement.md");
-    std::fs::create_dir_all(topic.parent().unwrap()).unwrap();
-    std::fs::write(
-        &topic,
-        "## 订单结算规则\n\n终止订单不得进入结算；结算前必须核对 terminatedAt。\n",
-    )
-    .unwrap();
-    leveler_memory::regenerate_scope_manifest(
-        storage.workspace_dir(),
-        leveler_memory::MemoryScope::Workspace,
-        leveler_memory::ManifestBudget::default(),
-    )
-    .unwrap();
+    let topic = seed_review_memory(
+        tmp.path(),
+        "终止订单不得进入结算；结算前必须核对 terminatedAt。",
+    );
     let before = std::fs::read_to_string(&topic).unwrap();
 
     let mut rx = client.subscribe();
@@ -888,8 +941,8 @@ async fn a_reviewer_reads_memory_through_the_bounded_tool() {
         bodies[0]
     );
     assert!(
-        bodies[0].contains("相关 Memory"),
-        "the initial recall belongs in the first request: {}",
+        bodies[0].contains("## Long-term memory") && bodies[0].contains("终止订单不得进入结算"),
+        "the initial MindSpace Markdown recall belongs in the first request: {}",
         bodies[0]
     );
     assert!(
@@ -909,18 +962,7 @@ async fn a_reviewer_reads_memory_through_the_bounded_tool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_memory_setting_removes_review_recall() {
     let (tmp, server, app, client, session) = harness(vec![final_response("审查完成。")]).await;
-    let storage =
-        leveler_app::memory::workspace::for_workspace(tmp.path(), &tmp.path().join("memory"));
-    storage.ensure_initialized().unwrap();
-    let topic = storage.workspace_dir().join("topics/order-settlement.md");
-    std::fs::create_dir_all(topic.parent().unwrap()).unwrap();
-    std::fs::write(&topic, "## 订单结算规则\n\n终止订单不得进入结算。\n").unwrap();
-    leveler_memory::regenerate_scope_manifest(
-        storage.workspace_dir(),
-        leveler_memory::MemoryScope::Workspace,
-        leveler_memory::ManifestBudget::default(),
-    )
-    .unwrap();
+    seed_review_memory(tmp.path(), "终止订单不得进入结算。");
     app.memory()
         .set_session_enabled(&session, false)
         .expect("memory is configured active");

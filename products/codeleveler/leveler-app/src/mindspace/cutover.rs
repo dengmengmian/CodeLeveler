@@ -268,16 +268,12 @@ fn parse_route_config(text: &str, home_root: &Path) -> ParsedRouteConfig {
 }
 
 fn effective_backend(config: &ParsedRouteConfig, mindspace_valid: bool) -> String {
-    if config.mindspace_enabled {
-        if mindspace_valid {
-            "mindspace".to_owned()
-        } else {
-            "disabled".to_owned()
-        }
-    } else if config.legacy_rollout == MemoryRollout::Off {
-        "disabled".to_owned()
+    if config.mindspace_enabled && mindspace_valid {
+        "mindspace".to_owned()
     } else {
-        "legacy_memory".to_owned()
+        // MSM: disabling MindSpace turns long-term memory off; there is no
+        // legacy memory backend to fall back to.
+        "disabled".to_owned()
     }
 }
 
@@ -1147,13 +1143,7 @@ fn preflight_with_paths(
     let legacy_memory_present = legacy_memory_dir.is_dir();
     let requested_backend = match direction {
         CutoverDirection::ToMindSpace => "mindspace",
-        CutoverDirection::ToLegacy => {
-            if config.legacy_rollout == MemoryRollout::Off {
-                "disabled"
-            } else {
-                "legacy_memory"
-            }
-        }
+        CutoverDirection::ToLegacy => "disabled",
     };
     let mut inspection = MindSpaceInspection {
         initialized: false,
@@ -1623,7 +1613,7 @@ mod tests {
             .unwrap();
         let preflight = cutover_preflight(&config_path, &home, None, CutoverDirection::ToMindSpace);
         assert!(preflight.ok, "{preflight:?}");
-        assert_eq!(preflight.current_backend, "legacy_memory");
+        assert_eq!(preflight.current_backend, "disabled");
         assert_eq!(preflight.requested_backend, "mindspace");
 
         // A legacy memory sentinel must survive cutover and rollback.
@@ -1632,7 +1622,7 @@ mod tests {
         let before_text = std::fs::read_to_string(&config_path).unwrap();
         let outcome = cutover_apply(&config_path, &home, None).unwrap();
         assert_eq!(outcome.status, "applied");
-        assert_eq!(outcome.backend_from, "legacy_memory");
+        assert_eq!(outcome.backend_from, "disabled");
         assert_eq!(outcome.backend_to, "mindspace");
         assert!(outcome.legacy_data_preserved && outcome.mindspace_data_preserved);
         let after_text = std::fs::read_to_string(&config_path).unwrap();
@@ -1669,7 +1659,7 @@ mod tests {
         // Rollback switches back to legacy without deleting either backend.
         let rollback = rollback_apply(&config_path, &home, None).unwrap();
         assert_eq!(rollback.status, "rolled_back");
-        assert_eq!(rollback.backend_to, "legacy_memory");
+        assert_eq!(rollback.backend_to, "disabled");
         assert_eq!(
             std::fs::read_to_string(home.join("memory/topics.md")).unwrap(),
             "legacy keep\n"
@@ -1681,7 +1671,7 @@ mod tests {
         assert!(vault.join("Home.md").is_file());
         assert!(config.state_db_path().is_file());
         let status = backend_status(&config_path, &home, None);
-        assert_eq!(status.backend, "legacy_memory");
+        assert_eq!(status.backend, "disabled");
         assert!(!status.mindspace_enabled);
         assert!(before_text.contains("enabled = false"));
     }

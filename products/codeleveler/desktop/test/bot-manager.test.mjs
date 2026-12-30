@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { chromiumLaunchOptions } from './browser-options.mjs';
 import { readFile } from 'node:fs/promises';
 
 async function fixture(page, locale = 'zh') {
@@ -23,7 +24,7 @@ async function fixture(page, locale = 'zh') {
           </div>`,
       });
     }
-    if (file !== 'styles.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
+    if (!/^[a-z][a-z0-9.-]+\.(?:mjs|css)$/.test(file)) return route.abort();
     await route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await readFile(new URL('../src/' + file, import.meta.url)) });
   });
   await page.goto('http://localhost/');
@@ -81,7 +82,7 @@ async function fixture(page, locale = 'zh') {
 }
 
 test('the Bot manager is a real centered dialog that preserves chat state and edits across grouped tabs', async () => {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(chromiumLaunchOptions());
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -92,9 +93,38 @@ test('the Bot manager is a real centered dialog that preserves chat state and ed
     await dialog.waitFor({ state: 'visible' });
     assert.equal(await dialog.getAttribute('aria-modal'), 'true');
     const nav = dialog.locator('.bot-manager-nav');
+    const tablist = dialog.locator('.bot-manager-tabs');
+    assert.equal(await tablist.getAttribute('role'), 'tablist');
     for (const label of ['基本信息', '模型与权限', '身份与职责', '任务', '自动化', '历史会话']) {
-      assert.equal(await nav.getByRole('button', { name: label }).count(), 1, label);
+      assert.equal(await nav.getByRole('tab', { name: label }).count(), 1, label);
     }
+    assert.equal(await nav.getByRole('tab').count(), 6);
+    const basicsTab = nav.getByRole('tab', { name: '基本信息' });
+    assert.equal(await basicsTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await basicsTab.getAttribute('tabindex'), '0');
+    assert.equal(await nav.getByRole('tab', { name: '历史会话' }).getAttribute('tabindex'), '-1');
+    await basicsTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await dialog.locator('[data-bot-act="bot-permission"]').waitFor();
+    assert.equal(await nav.getByRole('tab', { name: '模型与权限' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await nav.getByRole('tab', { name: '基本信息' }).getAttribute('aria-selected'), 'false');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), 'model');
+    assert.equal((await dialog.locator('#bot-manager-heading').innerText()).trim(), '模型与权限');
+    await nav.getByRole('tab', { name: '模型与权限' }).focus();
+    await page.keyboard.press('ArrowLeft');
+    await dialog.locator('[data-bot-field="name"]').waitFor();
+    assert.equal(await nav.getByRole('tab', { name: '基本信息' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), 'basics');
+    await nav.getByRole('tab', { name: '基本信息' }).focus();
+    await page.keyboard.press('End');
+    await dialog.locator('#bot-manager-heading').filter({ hasText: '历史会话' }).waitFor();
+    assert.equal(await nav.getByRole('tab', { name: '历史会话' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), 'history');
+    await nav.getByRole('tab', { name: '历史会话' }).focus();
+    await page.keyboard.press('Home');
+    await dialog.locator('#bot-manager-heading').filter({ hasText: '基本信息' }).waitFor();
+    assert.equal(await nav.getByRole('tab', { name: '基本信息' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), 'basics');
     assert.equal(await dialog.locator('.bot-manager-avatar').innerText(), 'A');
     assert.equal(await dialog.locator('.bot-manager-name').innerText(), 'Alpha');
     assert.equal(await dialog.getByRole('button', { name: '关闭' }).count(), 1);
@@ -112,12 +142,12 @@ test('the Bot manager is a real centered dialog that preserves chat state and ed
     await name.fill('Release assistant');
     assert.equal(await dialog.locator('.bot-manager-note').innerText(), '有未保存的修改');
     assert.equal(await dialog.locator('.bot-manager-note').evaluate(node => node.classList.contains('dirty')), true);
-    await nav.getByRole('button', { name: '模型与权限' }).click();
+    await nav.getByRole('tab', { name: '模型与权限' }).click();
     await dialog.locator('[data-bot-act="bot-permission"]').waitFor();
-    await nav.getByRole('button', { name: '身份与职责' }).click();
+    await nav.getByRole('tab', { name: '身份与职责' }).click();
     await dialog.locator('[data-bot-field="soul"]').waitFor();
     await dialog.locator('[data-bot-field="soul"]').fill('New instructions');
-    await nav.getByRole('button', { name: '基本信息' }).click();
+    await nav.getByRole('tab', { name: '基本信息' }).click();
     assert.equal(await name.inputValue(), 'Release assistant');
     assert.equal(await dialog.locator('.bot-manager-note').innerText(), '有未保存的修改');
 
@@ -125,7 +155,7 @@ test('the Bot manager is a real centered dialog that preserves chat state and ed
     await page.waitForFunction(() => window.sent.some(request => request.type === 'update'));
     const update = await page.evaluate(() => window.sent.find(request => request.type === 'update'));
     assert.equal(update.update.name, 'Release assistant');
-    await nav.getByRole('button', { name: '身份与职责' }).click();
+    await nav.getByRole('tab', { name: '身份与职责' }).click();
     await dialog.locator('[data-bot-act="save-soul"]').click();
     await page.waitForFunction(() => window.sent.some(request => request.type === 'set_soul'));
     assert.equal(await page.evaluate(() => window.sent.find(request => request.type === 'set_soul').soul), 'New instructions');
@@ -155,7 +185,7 @@ test('the Bot manager is a real centered dialog that preserves chat state and ed
 });
 
 test('the Bot manager reuses real tasks, automations and history, closes on a real session switch, and fits narrow English themes', async () => {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(chromiumLaunchOptions());
   const page = await browser.newPage({ viewport: { width: 390, height: 780 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -170,17 +200,20 @@ test('the Bot manager reuses real tasks, automations and history, closes on a re
     const box = await dialog.boundingBox();
     assert.ok(box.width <= 390 && box.height <= 780, JSON.stringify(box));
     const nav = dialog.locator('.bot-manager-nav');
+    const tablist = dialog.locator('.bot-manager-tabs');
+    assert.equal(await tablist.getAttribute('role'), 'tablist');
     for (const label of ['Basics', 'Model & permissions', 'Identity & instructions', 'Tasks', 'Automations', 'Conversations']) {
-      assert.equal(await nav.getByRole('button', { name: label }).count(), 1, label);
+      assert.equal(await nav.getByRole('tab', { name: label }).count(), 1, label);
     }
-    await nav.getByRole('button', { name: 'Tasks' }).click();
+    assert.equal(await nav.getByRole('tab', { name: 'Basics' }).getAttribute('aria-selected'), 'true');
+    await nav.getByRole('tab', { name: 'Tasks' }).click();
     await dialog.locator('.bot-task-list .bot-task-row').filter({ hasText: 'Check report' }).waitFor();
     assert.equal(await page.evaluate(() => window.sent.some(request => request.type === 'task_list')), true);
-    await nav.getByRole('button', { name: 'Automations' }).click();
+    await nav.getByRole('tab', { name: 'Automations' }).click();
     await dialog.locator('.bot-rule-row').filter({ hasText: 'Weekly review' }).waitFor();
     await dialog.locator('.bot-detail').filter({ hasText: 'Weekly review' }).waitFor();
     assert.equal(await page.evaluate(() => window.sent.some(request => request.type === 'automation_list')), true);
-    await nav.getByRole('button', { name: 'Conversations' }).click();
+    await nav.getByRole('tab', { name: 'Conversations' }).click();
     const open = dialog.locator('[data-bot-act="open-session"]').filter({ hasText: 'Release checklist' });
     await open.waitFor();
     await page.evaluate(() => { window.switchSession = true; window.closeOnOpenSession = true; });

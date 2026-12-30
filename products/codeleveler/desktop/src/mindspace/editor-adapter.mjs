@@ -22,7 +22,7 @@ const highlightStyle = HighlightStyle.define([
   { tag: tags.monospace, color: 'var(--text-link)' },
   { tag: tags.quote, color: 'var(--text-secondary)' },
   { tag: [tags.list, tags.contentSeparator, tags.processingInstruction, tags.meta, tags.punctuation], color: 'var(--text-tertiary)' },
-  { tag: tags.comment, color: 'var(--text-caption)' },
+  { tag: tags.comment, color: 'var(--ink-caption)' },
   { tag: tags.keyword, color: 'var(--text-link)' },
   { tag: tags.string, color: 'var(--text-secondary)' },
   { tag: [tags.number, tags.bool, tags.atom], color: 'var(--accent-text)' },

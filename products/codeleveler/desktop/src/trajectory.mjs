@@ -3,9 +3,10 @@
 // system-prompt content that the runtime did not record; absent data is
 // represented as `null` and surfaced by the view as unavailable.
 
-import { goalContinuationStopLabel, planActiveSteps, receiptMarker, receiptStats } from './presentation.mjs';
+import { goalContinuationStopLabel, planActiveSteps, receiptMarker, receiptStats, toolStatusFromOutcome } from './presentation.mjs';
 import { skillDeliveryNotice } from './skills-settings.mjs';
 import { terminalEvents } from './state.mjs';
+import { safeToolArguments, safeToolText } from './tool-text.mjs';
 
 const LABELS = {
   user: '用户',
@@ -49,9 +50,9 @@ export function mergeTrajectoryEntries(history, live) {
 function runtimeObservation(event) {
   switch (event.type) {
     case 'agent_activity':
-      return { kind: 'progress', label: '运行活动', text: textOf(event.label), status: 'running' };
+      return { kind: 'progress', label: '运行活动', text: safeToolText(event.label), status: 'running' };
     case 'command_progress':
-      return { kind: 'progress', label: '命令进度', text: textOf(event.label), status: 'running', durationMs: number(event.elapsed_ms, null) };
+      return { kind: 'progress', label: '命令进度', text: safeToolText(event.label), status: 'running', durationMs: number(event.elapsed_ms, null) };
     case 'turn_progress': {
       const parts = [textOf(event.phase)];
       if (event.no_progress_streak > 0) parts.push(`未推进计数 ${event.no_progress_streak}`);
@@ -131,7 +132,12 @@ export function projectTrajectory(entries, options = {}) {
     reasoning = null;
   };
 
-  const findTool = id => tools.get(String(id ?? '')) ?? null;
+  const findTool = id => tools.get(`tool:${id}`);
+  // The first invocation retains the existing selection/search identity.
+  const recordKey = (id, index) => findTool(id) ? `tool-occurrence:${index}:${id}` : `tool:${id || index}`;
+  const finishTurnCalls = () => {
+    for (const call of turnCalls) if (call.status === 'running') call.status = 'unknown';
+  };
 
   for (const [index, entry] of (entries ?? []).entries()) {
     const event = entry?.event ?? entry;
@@ -143,6 +149,7 @@ export function projectTrajectory(entries, options = {}) {
       request = 0;
       lastModelStep = 0;
       assistant = null;
+      finishTurnCalls();
       turnCalls.clear();
     }
     const type = event.type;
@@ -235,7 +242,9 @@ export function projectTrajectory(entries, options = {}) {
     } else if (type === 'tool_call_started') {
       closeReasoning('completed');
       const id = String(event.id ?? '');
-      if (id) turnCalls.add(id);
+      const prior = findTool(id);
+      if (id && prior?.turn === turn && (prior.status === 'running' || prior.modelStep == null
+          || !(event.model_step > prior.modelStep))) continue;
       if (Number.isFinite(Number(event.model_step))) {
         lastModelStep = Math.max(lastModelStep, Number(event.model_step));
         request = Number(event.model_step);
@@ -243,39 +252,45 @@ export function projectTrajectory(entries, options = {}) {
         request = Math.max(request, 1);
       }
       const record = {
-        id: `tool:${id || index}`,
+        id: recordKey(id, index),
         turn, request, kind: 'tool', label: LABELS.tool, subtype: 'call',
-        callId: id, toolName: textOf(event.name),
-        arguments: textOf(event.arguments), preview: '',
+        callId: id, modelStep: event.model_step ?? null, toolName: safeToolText(event.name),
+        arguments: safeToolArguments(event, {preserveFormatting:true}), preview: '',
         startedMs: at, endedMs: null, durationMs: null,
         status: 'running', ok: null, exitCode: null, appliedDiff: null,
         usage: null, ttftMs: null, seq: index,
       };
-      tools.set(id, record);
+      tools.set(`tool:${id}`, record);
+      turnCalls.add(record);
       records.push(record);
+    } else if (type === 'tool_task_outcome') {
+      const record = findTool(String(event.id ?? ''));
+      if (record?.turn === turn) record.taskOutcome = event.outcome;
     } else if (type === 'tool_call_completed') {
       const id = String(event.id ?? '');
-      if (id) turnCalls.add(id);
       let record = findTool(id);
-      if (!record) {
+      if (record?.turn === turn && record.ok !== null) continue;
+      if (record?.turn !== turn) {
         record = {
-          id: `tool:${id || index}`,
+          id: recordKey(id, index),
           turn, request: Math.max(request, 1), kind: 'tool', label: LABELS.tool, subtype: 'call',
           callId: id, toolName: '', arguments: '', preview: '',
           startedMs: null, endedMs: at, durationMs: null,
           status: 'unknown', ok: null, exitCode: null, appliedDiff: null,
           usage: null, ttftMs: null, seq: index,
         };
-        tools.set(id, record);
+        tools.set(`tool:${id}`, record);
+        turnCalls.add(record);
         records.push(record);
       }
       record.endedMs = at;
       record.durationMs = Number.isFinite(Number(event.duration_ms)) ? Number(event.duration_ms) : null;
-      record.preview = textOf(event.preview);
+      record.preview = safeToolText(event.preview);
       record.ok = event.ok === true;
-      record.status = event.stop ? 'stopped' : event.ok === true ? 'success' : 'failed';
+      const status = toolStatusFromOutcome(event.ok, event.stop, record.taskOutcome);
+      record.status = status === 'cancelled' ? 'stopped' : status;
       record.exitCode = Number.isFinite(Number(event.exit_code)) ? Number(event.exit_code) : null;
-      record.appliedDiff = typeof event.applied_diff === 'string' ? event.applied_diff : null;
+      record.appliedDiff = typeof event.applied_diff === 'string' ? safeToolText(event.applied_diff) : null;
     } else if (type === 'context_compacted') {
       records.push({
         id: `compaction:${index}`, turn, request: 0, kind: 'compaction', label: LABELS.compaction,
@@ -303,6 +318,7 @@ export function projectTrajectory(entries, options = {}) {
       record.status = textOf(event.status) || (event.exit_code === 0 ? 'success' : 'failed');
       record.exitCode = Number.isFinite(Number(event.exit_code)) ? Number(event.exit_code) : null;
     } else if (terminalEvents.has(type)) {
+      finishTurnCalls();
       const status = type.replace(/^(turn|task)_/, '');
       const detail = textOf(event.failure?.summary) || textOf(event.reason) || textOf(event.error);
       const requirements = Array.isArray(event.requirements) ? event.requirements.filter(value => typeof value === 'string') : [];
@@ -334,7 +350,7 @@ export function projectTrajectory(entries, options = {}) {
       const id = String(event.id ?? '');
       const record = records.find(item => item.kind === 'subagent' && item.subagentId === id);
       if (record) {
-        record.text = [textOf(event.tool), textOf(event.preview)].filter(Boolean).join(' · ') || record.text;
+        record.text = [safeToolText(event.tool), safeToolText(event.preview)].filter(Boolean).join(' · ') || record.text;
         record.endedMs = at;
       }
     }

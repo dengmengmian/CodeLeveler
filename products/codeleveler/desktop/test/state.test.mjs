@@ -618,3 +618,27 @@ test('wait_task structured task outcome is distinct from the tool operation resu
   ]);
   assert.equal(operationError.tools[0].status, 'failed');
 });
+
+test('context reads belong to both configured and executing model, including a reverted switch', () => {
+  const a = {provider:'p',model:'a'}, b = {provider:'p',model:'b'};
+  const base = projectSnapshot({...snapshot, status:'running', model:a, configured_model:b});
+  base.contextUsage = {used_tokens:50, input_capacity_tokens:100};
+  base.contextQuery = {sessionId:base.session.id, id:'context-1', status:'pending'};
+  const unchanged = applySessionMetadata(base, {...base.session});
+  assert.deepEqual(unchanged.contextUsage, base.contextUsage);
+  for (const update of [{model:b, configured_model:b}, {model:a, configured_model:a}]) {
+    const next = applySessionMetadata(base, {...base.session, ...update});
+    assert.equal(next.contextUsage, null);
+    assert.equal(next.contextQuery, null);
+  }
+});
+
+test('another client resolving the last live waiter restores the active turn only', () => {
+  const waiting = projectSnapshot({ ...snapshot, task_status:'waiting_user', status:'running',
+    pending_interactions:[{type:'approval',request:{id:'a'}},{type:'clarification',request:{id:'q'}}] });
+  const one = applyEvent(waiting,{type:'approval_resolved',id:'a'});
+  assert.equal(one.status,'waiting_user');
+  assert.equal(applyEvent(one,{type:'clarification_resolved',id:'other'}).status,'waiting_user');
+  assert.equal(applyEvent(one,{type:'clarification_resolved',id:'q'}).status,'running');
+  assert.equal(applyEvent({...one,status:'cancelled'},{type:'clarification_resolved',id:'q'}).status,'cancelled');
+});

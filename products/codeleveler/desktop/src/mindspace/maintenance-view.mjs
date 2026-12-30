@@ -2,7 +2,7 @@
 // reuses the R5.1 projection page (usage, backup/verify, restore preflight,
 // cutover, health, auto-commit, layout migration) instead of reimplementing
 // its authority-bound flows.
-import { el, iconNode } from '../ui.mjs';
+import { el, iconNode, wireTabs } from '../ui.mjs';
 
 export const MAINTENANCE_TABS = [
   ['storage', '存储路径'],
@@ -45,12 +45,14 @@ export function renderMaintenanceView(ws, host, activeTab) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(activeTab === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => {
         if (activeTab === id) return;
         ws.setMaintenanceTab(id);
       });
       nav.append(button);
     }
+    wireTabs(nav);
     root.append(nav);
     if (activeTab === 'storage') {
       if (!status) {

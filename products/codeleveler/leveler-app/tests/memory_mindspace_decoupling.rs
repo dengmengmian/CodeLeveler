@@ -1,25 +1,19 @@
-//! Memory facts stay authoritative when MindSpace is enabled.
+//! MSM: MindSpace Vault Markdown is the single long-term memory authority.
 //!
-//! The product decision: Memory owns durable long-term facts (explicit
-//! remember, captured preferences, recall, update, forget) and MindSpace owns
-//! user-visible Markdown knowledge governance. Enabling MindSpace must not
-//! disable the Memory pipeline, and the Memory pipeline must not write Vault
-//! documents directly. These tests drive the real in-process runtime against
-//! scripted provider replies and assert on durable stores and real request
-//! bodies.
+//! Explicit remember, capture and model memory tools write real `06-Memory/`
+//! Markdown notes directly. There is no second fact store, no mirror into
+//! knowledge observations, and no separate knowledge-approval round for a
+//! memory fact.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
-use leveler_client_protocol::{
-    ClientCommand, InteractiveRuntimeClient, RuntimeEvent, UiMemoryActionResult,
-};
+use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
-use leveler_memory::{MemoryScope, MemoryStorage};
-use leveler_mindspace::{MindSpaceConfig, SpaceKind, StateStore, init_space};
+use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, StateStore, init_space};
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -32,8 +26,6 @@ fn install_config() {
         std::fs::write(
             dir.path().join("config.toml"),
             r#"
-lang = "en"
-
 [assist]
 prompt_suggestions = false
 away_summary = false
@@ -70,7 +62,30 @@ fn text_response(content: &str) -> MockResponse {
     MockResponse::sse(&[&frame])
 }
 
-fn capture_response(arguments: serde_json::Value) -> MockResponse {
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
+fn capture_response(statement: &str) -> MockResponse {
+    let arguments = serde_json::json!({
+        "outcome": "observations",
+        "observations": [{
+            "type": "project",
+            "topic_hint": "Testing",
+            "statement": statement,
+            "keywords": ["fixture"],
+            "aliases": [],
+            "body": null
+        }]
+    });
     MockResponse::SilentThenJson {
         silent_ms: 0,
         body: serde_json::json!({
@@ -88,45 +103,10 @@ fn capture_response(arguments: serde_json::Value) -> MockResponse {
                     }]
                 },
                 "finish_reason": "tool_calls"
-            }],
-            "usage": {
-                "prompt_tokens": 120,
-                "completion_tokens": 30,
-                "prompt_tokens_details": {"cached_tokens": 40}
-            }
+            }]
         })
         .to_string(),
     }
-}
-
-fn observation(statement: &str) -> serde_json::Value {
-    serde_json::json!({
-        "outcome": "observations",
-        "observations": [{
-            "type": "project",
-            "topic_hint": "Testing",
-            "statement": statement,
-            "keywords": ["fixture"],
-            "aliases": [],
-            "body": null
-        }]
-    })
-}
-
-fn noop_capture() -> MockResponse {
-    capture_response(serde_json::json!({"outcome": "noop", "observations": []}))
-}
-
-fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
-    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
-        "index": 0,
-        "id": id,
-        "function": {"name": name, "arguments": arguments.to_string()}
-    }]}}]})
-    .to_string();
-    let finish =
-        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
-    MockResponse::sse(&[&frame, &finish])
 }
 
 fn fixture_root() -> tempfile::TempDir {
@@ -140,8 +120,8 @@ fn fixture_root() -> tempfile::TempDir {
 
 struct Harness {
     root: tempfile::TempDir,
-    space_id: String,
     ms_config: MindSpaceConfig,
+    space_id: String,
     server: MockServer,
     app: Arc<Application>,
     client: Arc<InProcessRuntimeClient>,
@@ -149,13 +129,14 @@ struct Harness {
     model: ModelRef,
 }
 
-async fn harness() -> Harness {
+async fn harness(responses: Vec<MockResponse>) -> Harness {
     install_config();
     let root = fixture_root();
-    let workspace = root.path().to_path_buf();
+    let workspace = root.path().join("repo");
+    std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(root.path().join("configs/providers")).unwrap();
     std::fs::create_dir_all(root.path().join("configs/models")).unwrap();
-    let server = MockServer::start(vec![]).await;
+    let server = MockServer::start(responses).await;
     std::fs::write(
         root.path().join("configs/providers/mock.yaml"),
         format!(
@@ -177,12 +158,11 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 "#,
     )
     .unwrap();
-
     let ms_config = MindSpaceConfig::for_paths(
         root.path().join("mindspace/vault"),
         root.path().join("mindspace/state"),
     );
-    let space = init_space(&ms_config, "Decoupling fixture", SpaceKind::Personal).unwrap();
+    let space = init_space(&ms_config, "Decoupling", SpaceKind::Personal).unwrap();
     let workspace_key = format!(
         "codeleveler:{}",
         leveler_app::memory::workspace::workspace_dir_name(&workspace)
@@ -191,9 +171,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap()
         .bind_workspace(&workspace_key, &space.space_id)
         .unwrap();
-
     let layout = Layout::from_parts(
-        workspace.clone(),
+        workspace,
         root.path().join("configs"),
         root.path().join("state"),
     );
@@ -212,8 +191,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     ));
     Harness {
         root,
-        space_id: space.space_id,
         ms_config,
+        space_id: space.space_id,
         server,
         app,
         client,
@@ -223,35 +202,52 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 }
 
 impl Harness {
-    fn memory_storage(&self) -> MemoryStorage {
-        leveler_app::memory::workspace::for_workspace(
-            self.root.path(),
-            &self.root.path().join("memory"),
-        )
-    }
-
-    /// Snapshot of every Markdown file under the MindSpace Vault, path -> bytes.
-    fn vault_snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
+    fn memory_files(&self) -> Vec<(String, String)> {
+        let root = self.ms_config.vault_path.join("06-Memory");
+        let mut files = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
             };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    walk(&path, out);
+                    stack.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "md") {
-                    out.push((path.clone(), std::fs::read(&path).unwrap_or_default()));
+                    let relative = path
+                        .strip_prefix(&self.ms_config.vault_path)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    files.push((relative, std::fs::read_to_string(&path).unwrap()));
                 }
             }
         }
-        let mut files = Vec::new();
-        walk(&self.ms_config.vault_path, &mut files);
         files.sort();
         files
     }
 
-    async fn submit(&self, session: &SessionId, content: &str) -> RuntimeEvent {
+    async fn wait_for_note(&self, contains: &str) -> (String, String) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(found) = self
+                .memory_files()
+                .into_iter()
+                .find(|(_, content)| content.contains(contains))
+            {
+                return found;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Vault note containing `{contains}` never appeared: {:?}",
+                self.memory_files()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn submit(&self, session: &SessionId, content: &str) {
         let mut rx = self.client.subscribe();
         self.client
             .send(ClientCommand::SubmitMessage {
@@ -261,195 +257,115 @@ impl Harness {
             })
             .await
             .unwrap();
-        wait_for_turn_end(&mut rx).await
-    }
-
-    async fn action(&self, command: ClientCommand) -> UiMemoryActionResult {
-        let mut rx = self.client.subscribe();
-        self.client.send(command).await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
-                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => return result,
-                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
-                Ok(Err(_)) => panic!("memory action stream closed"),
-                Err(_) => panic!("memory action never finished"),
+                Ok(Ok(RuntimeEvent::TurnAnswered))
+                | Ok(Ok(RuntimeEvent::TurnCompleted))
+                | Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return,
+                Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => {
+                    panic!("turn failed: {error}")
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("turn did not settle: {other:?}"),
             }
         }
     }
 
-    async fn wait_for_memory_capture(&self, session: &SessionId) -> Option<String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let activity = self.app.memory().activity(session.as_str());
-            if activity.last_captured_range.is_some() && !activity.active {
-                return None;
-            }
-            if activity.kind == leveler_app::memory::MemoryActivityKind::Failed && !activity.active
-            {
-                return Some(format!("capture failed: {:?}", activity.last_error));
-            }
-            if tokio::time::Instant::now() >= deadline {
-                panic!("memory capture never settled: {activity:?}");
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    async fn bodies_containing(&self, needle: &str) -> Vec<String> {
-        self.server
-            .request_bodies()
+    async fn flush(&self) {
+        let mut rx = self.client.subscribe();
+        self.client
+            .send(ClientCommand::FlushMemory {
+                session_id: self.session.clone(),
+                query_id: None,
+            })
             .await
-            .into_iter()
-            .filter(|body| body.contains(needle))
-            .collect()
-    }
-}
-
-async fn wait_for_turn_end(
-    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
-) -> RuntimeEvent {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(left, rx.recv()).await {
-            Ok(Ok(event)) => match event {
-                RuntimeEvent::TurnCompleted
-                | RuntimeEvent::TurnCompletedWithWarnings { .. }
-                | RuntimeEvent::TurnAnswered
-                | RuntimeEvent::TurnTruncated { .. }
-                | RuntimeEvent::TurnIncomplete { .. }
-                | RuntimeEvent::TurnFailed { .. }
-                | RuntimeEvent::TurnCancelled
-                | RuntimeEvent::TurnInterrupted => return event,
-                _ => continue,
-            },
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-            _ => panic!("the turn never settled"),
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, rx.recv()).await {
+                Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                    assert!(result.ok, "flush failed: {result:?}");
+                    return;
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                    continue;
+                }
+                other => panic!("flush did not settle: {other:?}"),
+            }
         }
     }
 }
 
-/// Explicit `/remember` with MindSpace enabled writes a Memory fact, does not
-/// touch the Vault, and is visible in a new session's real prompt.
+/// Explicit remember writes real Vault Markdown directly (no approval round,
+/// no legacy store) and a fresh session receives it as core memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_remember_with_mindspace_enabled_recalls_in_a_new_session() {
-    let harness = harness().await;
-    assert_eq!(harness.app.knowledge_backend(), "mindspace");
-    let vault_before = harness.vault_snapshot();
-
-    let remembered = harness
-        .action(ClientCommand::RememberMemory {
-            session_id: harness.session.clone(),
-            query_id: None,
-            content: "The team ships on Fridays.".into(),
-        })
-        .await;
-    assert!(remembered.ok, "remember failed: {remembered:?}");
-    assert!(
-        remembered.message.contains("Saved to global memory"),
-        "{remembered:?}"
-    );
-
-    // The fact lives in the Memory store.
-    let global = harness.memory_storage().global_dir().to_path_buf();
-    let notes: Vec<_> = std::fs::read_dir(global.join("observations/_inbox"))
+async fn explicit_remember_writes_vault_markdown_and_recalls_in_a_new_session() {
+    let harness = harness(vec![text_response("Fridays.")]).await;
+    let fact = "The team ships on Fridays.";
+    let path = harness
+        .app
+        .memory()
+        .remember_in_scope_for_session(Some(harness.session.as_str()), "global", None, fact, None)
+        .await
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(notes.len(), 1, "one Memory observation was published");
-    let note = std::fs::read_to_string(&notes[0]).unwrap();
-    assert!(note.contains("The team ships on Fridays."));
-
-    // The MindSpace Vault was not edited by remembering a fact.
-    assert_eq!(
-        harness.vault_snapshot(),
-        vault_before,
-        "remembering a Memory fact must not modify MindSpace documents"
+        .expect("remember path");
+    let relative = path.to_string_lossy().replace('\\', "/");
+    assert!(relative.starts_with("06-Memory/Preferences/"), "{relative}");
+    let vault_note = harness.ms_config.vault_path.join(&relative);
+    let text = std::fs::read_to_string(&vault_note).unwrap();
+    assert!(text.contains("mkp_type: memory"), "{text}");
+    assert!(text.contains("mkp_status: active"), "{text}");
+    assert!(text.contains("mkp_trust: user_authored"), "{text}");
+    assert!(text.contains(fact), "{text}");
+    assert!(
+        !harness.root.path().join("memory").exists(),
+        "no legacy hidden memory store exists"
     );
 
-    // A fresh session asks a related question; the real request carries the fact.
     let second = harness
         .app
         .create_session(&harness.model, "second session")
         .await
         .unwrap();
-    harness.server.push(text_response("Fridays.")).await;
     harness.submit(&second, "when do shipments go out?").await;
-
-    let bodies = harness.bodies_containing("when do shipments go out?").await;
-    let newest = bodies.last().expect("the second session's request");
+    let bodies = harness.server.request_bodies().await;
+    let newest = bodies.last().expect("second session request");
     assert!(
-        newest.contains("The team ships on Fridays."),
-        "the explicit Memory fact is recalled in a new session: {newest}"
+        newest.contains("Long-term memory") && newest.contains(fact),
+        "explicit memory is recalled as core memory: {newest}"
     );
     assert!(
-        newest.contains("Cross-session memory"),
-        "the Memory index is injected even with MindSpace enabled"
+        !newest.contains("Cross-session memory"),
+        "legacy memory index is never injected: {newest}"
     );
 }
 
-/// A settled turn with MindSpace enabled runs ONE capture extraction through
-/// the Memory pipeline: the fact commits to the Memory store and the same
-/// observation is mirrored into MindSpace knowledge governance.
+/// A settled turn runs exactly one extraction and writes one Vault note; the
+/// MindSpace observation table stays empty (no mirror, no second authority).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn capture_with_mindspace_enabled_commits_memory_and_mirrors_into_mindspace() {
-    let harness = harness().await;
-    harness
-        .server
-        .push(text_response("the fixture uses cargo"))
-        .await;
-    harness
-        .server
-        .push(capture_response(observation(
-            "The fixture verifies with cargo test.",
-        )))
-        .await;
+async fn capture_writes_one_vault_note_and_never_mirrors_into_observations() {
+    let harness = harness(vec![
+        text_response("the fixture uses cargo"),
+        capture_response("The fixture verifies with cargo test."),
+    ])
+    .await;
     harness
         .submit(&harness.session, "which tool verifies the fixture?")
         .await;
-    if let Some(error) = harness.wait_for_memory_capture(&harness.session).await {
-        panic!("{error}");
-    }
-
-    let workspace = harness.memory_storage().workspace_dir().to_path_buf();
-    let inbox = workspace.join("observations/_inbox");
-    let notes: Vec<_> = std::fs::read_dir(&inbox)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(notes.len(), 1, "one Memory observation committed");
+    harness.flush().await;
+    let (path, note) = harness
+        .wait_for_note("The fixture verifies with cargo test.")
+        .await;
     assert!(
-        std::fs::read_to_string(&notes[0])
-            .unwrap()
-            .contains("The fixture verifies with cargo test.")
+        path.starts_with("06-Memory/Projects/") && note.contains("mkp_type: memory"),
+        "{path}\n{note}"
     );
 
-    // MindSpace received the same observation through its own inbox import.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let service = leveler_mindspace::MindSpaceService::open_existing(
-            &harness.ms_config,
-            Some(&harness.space_id),
-        )
-        .unwrap();
-        let observations = service
-            .state()
-            .list_observations(&harness.space_id, None)
-            .unwrap();
-        if observations.len() == 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "MindSpace never imported the mirrored observation: {observations:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // Exactly one capture request reached the provider: no second MindSpace
-    // capture worker ran its own extraction.
     let capture_requests = harness
         .server
         .request_bodies()
@@ -457,287 +373,157 @@ async fn capture_with_mindspace_enabled_commits_memory_and_mirrors_into_mindspac
         .into_iter()
         .filter(|body| body.contains("record_memory_observations"))
         .count();
-    assert_eq!(
-        capture_requests, 1,
-        "the provider saw one capture extraction, not two"
+    assert_eq!(capture_requests, 1, "exactly one extraction request");
+
+    let service =
+        MindSpaceService::open_existing(&harness.ms_config, Some(&harness.space_id)).unwrap();
+    let observations = service
+        .state()
+        .list_observations(&harness.space_id, None)
+        .unwrap();
+    assert!(
+        observations.is_empty(),
+        "capture materializes Vault notes directly; no duplicate observation mirror: {observations:?}"
     );
-}
-
-/// Forget works while MindSpace is enabled: the Memory fact is invalidated and
-/// a later session no longer receives it in its prompt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn forget_with_mindspace_enabled_invalidates_and_is_not_recalled() {
-    let harness = harness().await;
-    let remembered = harness
-        .action(ClientCommand::RememberMemory {
-            session_id: harness.session.clone(),
-            query_id: None,
-            content: "The deployment uses the staging cluster.".into(),
-        })
-        .await;
-    assert!(remembered.ok, "{remembered:?}");
-
-    let global = harness.memory_storage().global_dir().to_path_buf();
-    let notes: Vec<_> = std::fs::read_dir(global.join("observations/_inbox"))
+    let pending: Vec<_> = service
+        .state()
+        .list_proposals(&harness.space_id, None)
         .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .into_iter()
+        .filter(|proposal| proposal.state == leveler_mindspace::model::ProposalState::Pending)
         .collect();
-    let note = notes[0].clone();
-    let relative = note
-        .strip_prefix(&global)
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
-    let bytes = std::fs::read(&note).unwrap();
-    let hash = blake3::hash(&bytes).to_hex().to_string();
-
-    let forgot = harness
-        .action(ClientCommand::ForgetMemory {
-            session_id: harness.session.clone(),
-            query_id: None,
-            scope: "global".into(),
-            path: relative.clone(),
-            content_hash: hash,
-        })
-        .await;
-    assert!(forgot.ok, "forget failed: {forgot:?}");
-    assert!(!note.exists(), "the forgotten observation file is gone");
-
-    let second = harness
-        .app
-        .create_session(&harness.model, "after forget")
-        .await
-        .unwrap();
-    harness.server.push(text_response("unknown")).await;
-    harness
-        .submit(&second, "which cluster does deployment use?")
-        .await;
-    let bodies = harness
-        .bodies_containing("which cluster does deployment use?")
-        .await;
-    let newest = bodies.last().expect("the request");
     assert!(
-        !newest.contains("The deployment uses the staging cluster."),
-        "a forgotten fact must not be recalled: {newest}"
+        pending.is_empty(),
+        "an explicit/captured memory fact is committed directly, never left pending approval: {pending:?}"
     );
+    assert!(!harness.root.path().join("memory").exists());
 }
 
-/// The model can persist an explicit remember immediately with its typed tool,
-/// and can forget a stored fact by its index path; the next session's prompt
-/// reflects both actions.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn model_memory_tools_remember_and_forget_facts() {
-    let harness = harness().await;
-    harness
-        .server
-        .push(tool_call_response(
-            "call_mem_1",
-            "memory_remember",
-            serde_json::json!({
-                "content": "Reply in Chinese by default.",
-                "scope": "global"
-            }),
-        ))
-        .await;
-    harness.server.push(text_response("记住了。")).await;
-    harness.server.push(noop_capture()).await;
-    harness
-        .submit(&harness.session, "请记住：以后默认用中文回复。")
-        .await;
-    if let Some(error) = harness.wait_for_memory_capture(&harness.session).await {
-        panic!("{error}");
-    }
-
-    let global = harness.memory_storage().global_dir().to_path_buf();
-    let notes: Vec<_> = std::fs::read_dir(global.join("observations/_inbox"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(notes.len(), 1, "the tool wrote one Memory observation");
-    let note = std::fs::read_to_string(&notes[0]).unwrap();
-    assert!(note.contains("Reply in Chinese by default."));
-    let relative = notes[0]
-        .strip_prefix(&global)
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
-
-    // A new session sees the fact.
-    let second = harness
-        .app
-        .create_session(&harness.model, "recall")
-        .await
-        .unwrap();
-    harness.server.push(text_response("好的。")).await;
-    harness.server.push(noop_capture()).await;
-    harness
-        .submit(&second, "what language should you reply in?")
-        .await;
-    let bodies = harness
-        .bodies_containing("what language should you reply in?")
-        .await;
-    assert!(
-        bodies
-            .last()
-            .unwrap()
-            .contains("Reply in Chinese by default."),
-        "the remember tool's fact is recalled in a new session"
-    );
-    if let Some(error) = harness.wait_for_memory_capture(&second).await {
-        panic!("{error}");
-    }
-
-    // Now the model forgets it through the typed tool.
-    harness
-        .server
-        .push(tool_call_response(
-            "call_mem_2",
-            "memory_forget",
-            serde_json::json!({
-                "scope": "global",
-                "path": relative
-            }),
-        ))
-        .await;
-    harness.server.push(text_response("已忘记。")).await;
-    harness.server.push(noop_capture()).await;
-    harness
-        .submit(&harness.session, "请忘掉关于默认回复语言的那条记忆。")
-        .await;
-    if let Some(error) = harness.wait_for_memory_capture(&harness.session).await {
-        panic!("{error}");
-    }
-    assert!(
-        !notes[0].exists(),
-        "the forget tool invalidated the stored Memory fact"
-    );
-
-    let third = harness
-        .app
-        .create_session(&harness.model, "after tool forget")
-        .await
-        .unwrap();
-    harness.server.push(text_response("English.")).await;
-    harness.server.push(noop_capture()).await;
-    harness
-        .submit(&third, "what language should you reply in?")
-        .await;
-    let bodies = harness
-        .bodies_containing("what language should you reply in?")
-        .await;
-    assert!(
-        !bodies
-            .last()
-            .unwrap()
-            .contains("Reply in Chinese by default."),
-        "the forgotten fact must not be recalled"
-    );
-    let _ = MemoryScope::Global;
-}
-
-/// Updating a preference invalidates the old remembered fact before the new
-/// one is stored, so only one active preference is recalled later.
+/// Model tools remember, supersede and forget real notes; only the active
+/// preference reaches a later session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn model_memory_tools_replace_a_preference_without_leaving_both_active() {
-    let harness = harness().await;
-    harness
-        .server
-        .push(tool_call_response(
-            "call_u1",
+    let harness = harness(vec![
+        tool_call_response(
+            "call_remember_1",
             "memory_remember",
             serde_json::json!({
                 "content": "Reply in English by default.",
                 "scope": "global"
             }),
-        ))
-        .await;
-    harness.server.push(text_response("记住了。")).await;
-    harness.server.push(noop_capture()).await;
+        ),
+        text_response("记住了。"),
+    ])
+    .await;
     harness
         .submit(&harness.session, "请记住：以后默认用英文回复。")
         .await;
-    if let Some(error) = harness.wait_for_memory_capture(&harness.session).await {
-        panic!("{error}");
-    }
-    let global = harness.memory_storage().global_dir().to_path_buf();
-    let inbox = global.join("observations/_inbox");
-    let first: Vec<_> = std::fs::read_dir(&inbox)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(first.len(), 1, "one remembered preference");
-    let old_rel = first[0]
-        .strip_prefix(&global)
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let (old_path, _) = harness.wait_for_note("Reply in English by default.").await;
 
+    // Correct the preference through the typed tool with explicit supersedes.
+    harness.server.clear().await;
     harness
         .server
         .push(tool_call_response(
-            "call_u2a",
-            "memory_forget",
-            serde_json::json!({
-                "scope": "global",
-                "path": old_rel
-            }),
-        ))
-        .await;
-    harness
-        .server
-        .push(tool_call_response(
-            "call_u2b",
+            "call_remember_2",
             "memory_remember",
             serde_json::json!({
                 "content": "Reply in Chinese by default.",
-                "scope": "global"
+                "scope": "global",
+                "supersedes": old_path
             }),
         ))
         .await;
     harness.server.push(text_response("已更新为中文。")).await;
-    harness.server.push(noop_capture()).await;
     harness
-        .submit(&harness.session, "更正：以后默认用中文回复，之前那条取消。")
+        .submit(&harness.session, "更正：以后默认用中文回复。")
         .await;
-    if let Some(error) = harness.wait_for_memory_capture(&harness.session).await {
-        panic!("{error}");
+    harness.wait_for_note("Reply in Chinese by default.").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let files = harness.memory_files();
+        let old = files
+            .iter()
+            .find(|(path, _)| path == &old_path)
+            .map(|(_, content)| content.clone())
+            .unwrap();
+        if old.contains("mkp_status: superseded") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "old preference was not superseded: {old}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(!first[0].exists(), "the replaced preference is invalidated");
-    let second: Vec<_> = std::fs::read_dir(&inbox)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(
-        second.len(),
-        1,
-        "only the new fact stays active: {second:?}"
-    );
-    assert!(
-        std::fs::read_to_string(&second[0])
-            .unwrap()
-            .contains("Reply in Chinese by default.")
-    );
 
+    // A fresh session sees only the corrected preference.
+    harness.server.clear().await;
+    harness.server.push(text_response("Chinese.")).await;
     let later = harness
         .app
         .create_session(&harness.model, "after update")
         .await
         .unwrap();
-    harness.server.push(text_response("Chinese.")).await;
-    harness.server.push(noop_capture()).await;
     harness
         .submit(&later, "which language should you reply in?")
         .await;
-    let bodies = harness
-        .bodies_containing("which language should you reply in?")
-        .await;
-    let newest = bodies.last().expect("the request");
+    let bodies = harness.server.request_bodies().await;
+    let newest = bodies.last().expect("later request");
     assert!(
         newest.contains("Reply in Chinese by default."),
-        "the new preference is recalled: {newest}"
+        "the active preference is recalled: {newest}"
     );
     assert!(
         !newest.contains("Reply in English by default."),
-        "the replaced preference is not recalled: {newest}"
+        "the superseded preference is never recalled as current: {newest}"
+    );
+
+    // Forgetting the active note removes it from recall.
+    let (new_path, _) = harness.wait_for_note("Reply in Chinese by default.").await;
+    harness.server.clear().await;
+    harness
+        .server
+        .push(tool_call_response(
+            "call_forget",
+            "memory_forget",
+            serde_json::json!({ "path": new_path }),
+        ))
+        .await;
+    harness.server.push(text_response("已忘记。")).await;
+    harness
+        .submit(&harness.session, "请忘掉关于默认回复语言的那条记忆。")
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if harness
+            .memory_files()
+            .iter()
+            .all(|(path, _)| path != &new_path)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "forget tool did not remove the note"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    harness.server.clear().await;
+    harness.server.push(text_response("unknown")).await;
+    let third = harness
+        .app
+        .create_session(&harness.model, "after forget")
+        .await
+        .unwrap();
+    harness
+        .submit(&third, "which language should you reply in?")
+        .await;
+    let bodies = harness.server.request_bodies().await;
+    let newest = bodies.last().expect("third request");
+    assert!(
+        !newest.contains("Reply in Chinese by default.")
+            && !newest.contains("Reply in English by default."),
+        "a forgotten preference is not recalled: {newest}"
     );
 }

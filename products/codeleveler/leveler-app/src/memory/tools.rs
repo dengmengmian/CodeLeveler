@@ -98,17 +98,19 @@ impl Tool for MemoryRememberTool {
     }
 
     fn description(&self) -> &str {
-        "Store one explicit long-term memory fact or preference the user asked you to remember \
-         now. It is saved immediately as a Markdown memory note under `06-Memory/` in the \
-         MindSpace Vault and is recallable in later sessions without any knowledge-document \
-         approval. Choose `scope`: `global` for personal facts that follow the user across \
-         projects, `project` for facts about this project only (an ordinary Agent cannot write \
-         Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). Choose `category` \
-         (profile, preferences, relationships, experiences, decisions, daily, general). When \
-         the user corrects or replaces a stored fact, pass the old note's Vault path as \
-         `supersedes` so the previous note becomes superseded history instead of staying \
-         active. Do not call it for facts the user did not ask to remember; automatic capture \
-         handles ordinary conversation."
+        "Store one explicit long-term memory fact or preference the user asked you to remember, \
+         corrected, or explicitly stated as a durable personal/project preference or fact for \
+         future sessions. It is saved immediately as a Markdown memory note under `06-Memory/` \
+         in the MindSpace Vault and is recallable in later sessions without any \
+         knowledge-document approval. Choose `scope`: `global` for personal facts that follow \
+         the user across projects, `project` for facts about this project only (an ordinary \
+         Agent cannot write Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). \
+         Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
+         general). When the user corrects or replaces a stored fact, pass the old note's Vault \
+         path as `supersedes` so the previous note becomes superseded history instead of staying \
+         active. Do not use it for inferences, guesses, temporary task constraints, credentials, \
+         or ordinary conversation; background capture classifies inferred material as pending \
+         rather than active."
     }
 
     fn requires_workspace(&self) -> bool {

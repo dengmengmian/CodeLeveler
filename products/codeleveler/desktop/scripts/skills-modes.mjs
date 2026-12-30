@@ -1,10 +1,11 @@
 // R3b Chat / Plan / Goal skill boundaries on the real Desktop + Runtime.
 //
 // A trusted skill is delivered through the same registry in all three axes.
-// Plan keeps its read-only admission (a write the skill asks for is held for
-// approval and a denial leaves the workspace untouched); Goal keeps its
-// executor and settles back to chat. A test-only SSE provider makes the tool
-// request; nothing here calls a real model.
+// Plan is structurally read-only: a write the skill asks for is refused by
+// the runtime without an approval prompt, the real refusal reaches the model,
+// and the workspace stays untouched. Goal keeps its executor and settles back
+// to chat. A test-only SSE provider makes the tool request; nothing here calls
+// a real model.
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -76,18 +77,35 @@ const provider = createServer(async (request, response) => {
         ? index : last
     ), -1);
     const turnText = lastUserIndex >= 0 ? String(messages[lastUserIndex].content ?? '') : '';
-    const toolResults = messages.slice(lastUserIndex + 1).filter(message => message.role === 'tool').length;
+    const turnMessages = messages.slice(lastUserIndex + 1);
+    const toolMessages = turnMessages.filter(message => message.role === 'tool');
+    const toolResults = toolMessages.length;
+    const assistantCalls = turnMessages
+      .filter(message => message.role === 'assistant' && Array.isArray(message.tool_calls))
+      .flatMap(message => message.tool_calls)
+      .map(call => ({
+        id: call.id ?? null,
+        name: call.function?.name ?? call.name ?? null,
+        arguments: call.function?.arguments ?? call.arguments ?? null,
+      }));
+    const toolResultMessages = toolMessages.map(message => ({
+      tool_call_id: message.tool_call_id ?? null,
+      content: typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? null),
+    }));
     requests.push({
       turnText,
       toolNames,
       toolResults,
+      assistantCalls,
+      toolResultMessages,
       hasPlanBody: serialized.includes('R3B_PLAN_BODY'),
       hasGoalBody: serialized.includes('R3B_GOAL_BODY'),
     });
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     if (turnText.includes('R3B_PLAN_TASK')) {
       if (!toolResults) {
-        response.end(sseTools([{ id: 'r3b-plan-write', name: 'write_file', arguments: { path: 'r3b-plan-wrote.txt', content: 'must not exist' } }]));
+        const writeToolName = toolNames.find(name => name === 'write_file' || name === 'write') ?? 'write_file';
+        response.end(sseTools([{ id: 'r3b-plan-write', name: writeToolName, arguments: { path: 'r3b-plan-wrote.txt', content: 'must not exist' } }]));
       } else {
         response.end(sseText('R3B_PLAN_DONE'));
       }
@@ -154,26 +172,72 @@ try {
   await send('R3B_CHAT_TASK seed the session');
   await waitReply('R3B_CHAT_DONE');
 
-  // Plan: the skill is delivered, but its requested write is held by the
-  // existing read-only admission. A denial leaves the workspace untouched.
+  // Plan: the skill is delivered, but Plan is structurally read-only. Its
+  // write request is refused by the runtime directly (plan read-only
+  // admission, no approval prompt), the exact refusal reaches the model, and
+  // the workspace stays untouched. The provider then emits the final answer.
   await chooseMode('计划');
   await page.waitForFunction(async () => (await window.desktop.snapshot(document.querySelector('.session-row[aria-selected="true"]').dataset.sessionId)).collaboration === 'plan');
+  await page.evaluate(() => {
+    window.__r3bPlanApprovalSeen = false;
+    const observe = () => { if (document.querySelector('.approval-card')) window.__r3bPlanApprovalSeen = true; };
+    window.__r3bPlanObserver?.disconnect();
+    window.__r3bPlanObserver = new MutationObserver(observe);
+    window.__r3bPlanObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
+    observe();
+  });
   await send('/r3b-plan R3B_PLAN_TASK');
-  await page.waitForSelector('.approval-card', { timeout: 60000 });
-  const approvalText = await page.locator('.approval-card').innerText();
-  assert.match(approvalText, /write|写入|r3b-plan-wrote/);
-  await page.screenshot({ path: path.join(output, 'r3b-skills-plan-approval.png') });
-  await page.locator('.approval-card').getByRole('button', { name: '拒绝', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.approval-card'));
+  await page.waitForFunction(() => {
+    if (document.querySelector('.approval-card')) {
+      window.__r3bPlanApprovalSeen = true;
+      return true;
+    }
+    return [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('R3B_PLAN_DONE'));
+  }, null, { timeout: 60000 });
+  const firstOutcome = await page.evaluate(() => Boolean(window.__r3bPlanApprovalSeen));
+  if (firstOutcome) {
+    await page.screenshot({ path: path.join(output, 'r3b-skills-plan-unexpected-approval.png') });
+    await page.locator('.approval-card').getByRole('button', { name: '拒绝', exact: true }).click().catch(() => {});
+    await page.waitForFunction(() => !document.querySelector('.approval-card'), null, { timeout: 10000 }).catch(() => {});
+  }
+  assert.equal(firstOutcome, false, 'Plan read-only write must be refused directly without an approval prompt');
   await waitReply('R3B_PLAN_DONE');
-  const planRequest = requests.find(item => item.turnText.includes('R3B_PLAN_TASK'));
+  const planApprovalSeen = await page.evaluate(() => {
+    window.__r3bPlanObserver?.disconnect();
+    window.__r3bPlanObserver = null;
+    return Boolean(window.__r3bPlanApprovalSeen) || document.querySelectorAll('.approval-card').length > 0;
+  });
+  assert.equal(planApprovalSeen, false, 'no approval prompt may appear for the Plan write refusal');
+  await page.screenshot({ path: path.join(output, 'r3b-skills-plan-refused.png') });
+  const planRequests = requests.filter(item => item.turnText.includes('R3B_PLAN_TASK'));
+  const planRequest = planRequests[0];
   assert.ok(planRequest, 'the plan turn must reach the provider');
   assert.equal(planRequest.hasPlanBody, true, 'the trusted skill body reaches Plan');
   assert.equal(planRequest.toolNames.includes('update_goal'), false, 'Plan never gains the goal executor');
-  assert.equal(existsSync(path.join(workspace, 'r3b-plan-wrote.txt')), false, 'a denied Plan write must not touch the workspace');
+  const planFailureTurn = planRequests.find(item => item.toolResultMessages.length > 0);
+  assert.ok(planFailureTurn, 'the provider must receive the refused write result');
+  const writeCall = planFailureTurn.assistantCalls.find(item => item.name === 'write_file' || item.name === 'write');
+  assert.ok(writeCall, `the model write request must be captured: ${JSON.stringify(planFailureTurn.assistantCalls)}`);
+  assert.ok(['write_file', 'write'].includes(writeCall.name), `unexpected write tool captured: ${writeCall.name}`);
+  const writeArgs = typeof writeCall.arguments === 'string' ? JSON.parse(writeCall.arguments) : writeCall.arguments;
+  assert.equal(writeArgs.path, 'r3b-plan-wrote.txt');
+  assert.equal(writeArgs.content, 'must not exist');
+  const writeResult = planFailureTurn.toolResultMessages.find(item => item.tool_call_id === writeCall.id) ?? planFailureTurn.toolResultMessages.at(-1);
+  assert.ok(writeResult, 'the write tool result must be captured');
+  assert.match(writeResult.content, /Plan mode is read-only|read.?only|只读/i, `the real Plan refusal must reach the model: ${writeResult.content}`);
+  assert.equal(existsSync(path.join(workspace, 'r3b-plan-wrote.txt')), false, 'a refused Plan write must not touch the workspace');
   const planSnapshot = await snapshot();
   assert.equal(planSnapshot.collaboration, 'plan');
-  evidence.plan = { skill_loaded: true, approval_denied: true, goal_tool_hidden: true };
+  evidence.plan = {
+    approval_prompted: false,
+    write_tool: writeCall.name,
+    write_request: writeArgs,
+    write_failure: writeResult.content,
+    final_response: 'R3B_PLAN_DONE',
+    workspace_written: false,
+    skill_loaded: true,
+    goal_tool_hidden: true,
+  };
 
   // Goal: the same skill is delivered through the goal route; the goal
   // executor stays available and the completed goal returns to chat.

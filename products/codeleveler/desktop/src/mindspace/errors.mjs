@@ -290,7 +290,10 @@ export function initializationStateCopy(status = {}) {
     return { title: '已找到知识空间', desc: '知识空间已经创建，但尚未启用为当前记忆后端。' };
   }
   if (state === 'initialization_incomplete') {
-    return { title: '知识空间初始化未完成', desc: '上次创建未完成，请检查并恢复；已有内容不会被删除。' };
+    return {
+      title: '知识空间初始化未完成',
+      desc: '已有知识空间？请选择「打开已有知识空间」，指定原状态目录。若创建时中断，可恢复初始化，已有内容不会被删除。',
+    };
   }
   if (state === 'invalid_or_inaccessible') {
     const code = clean(status?.error_code);

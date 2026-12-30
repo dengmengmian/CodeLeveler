@@ -357,7 +357,66 @@ async fn memory_dream_merges_new_notes_once_and_skips_without_new_content() {
             }
         ])))
         .await;
+    // Another Host holds the persisted Dream lease: the background follow-up
+    // after capture must skip without spending a model call.
+    let lease_state = leveler_mindspace::StateStore::open_existing(
+        &harness.home.join("mindspace/state/state.sqlite"),
+    )
+    .unwrap();
+    let space_id = lease_state.list_spaces().unwrap()[0].space_id.clone();
+    let lease_key = format!("memory-dream:{space_id}");
+    let other_host = lease_state
+        .acquire_scope_lease(
+            &lease_key,
+            "other-host",
+            leveler_core::now().timestamp(),
+            Duration::from_secs(300),
+        )
+        .unwrap();
     harness.flush().await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let while_leased = harness
+        .server
+        .request_bodies()
+        .await
+        .iter()
+        .filter(|body| body.contains("record_memory_consolidations"))
+        .count();
+    assert_eq!(while_leased, 0, "a held cross-Host lease blocks Dream");
+    assert!(
+        harness
+            .memory_files()
+            .iter()
+            .any(|(path, _)| path == &path_a),
+        "capture notes materialized while Dream was blocked"
+    );
+    lease_state
+        .release_scope_lease(&lease_key, &other_host.owner, other_host.generation)
+        .unwrap();
+    // After the other Host releases, the manual pass consolidates the cursor.
+    let query_id = leveler_client_protocol::CommandId::generate();
+    let mut rx = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::RunMemoryDream {
+            session_id: harness.session.clone(),
+            query_id: Some(query_id.clone()),
+            batch: false,
+        })
+        .await
+        .unwrap();
+    let deadline_run = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline_run.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(result.ok, "manual Dream after lease release: {result:?}");
+                break;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("manual Dream did not settle: {other:?}"),
+        }
+    }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {

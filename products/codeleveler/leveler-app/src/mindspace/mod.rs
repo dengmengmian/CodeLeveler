@@ -16,6 +16,7 @@ mod initialization;
 pub(crate) mod maintenance;
 pub(crate) mod memory;
 mod memory_dream;
+pub(crate) mod memory_migrate;
 mod observation;
 mod organizer;
 #[cfg(test)]
@@ -35,7 +36,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use leveler_core::SessionId;
-use leveler_memory::config::MemoryRollout;
 use leveler_memory::consolidation::{
     ConsolidationLease, ConsolidationStore, DreamClaimRequest, DreamEligibilityConfig,
 };
@@ -122,7 +122,6 @@ impl Default for MindSpaceSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KnowledgeBackend {
-    LegacyMemory,
     MindSpace,
     Disabled,
 }
@@ -130,7 +129,6 @@ pub(crate) enum KnowledgeBackend {
 impl KnowledgeBackend {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::LegacyMemory => "legacy_memory",
             Self::MindSpace => "mindspace",
             Self::Disabled => "disabled",
         }
@@ -366,7 +364,10 @@ impl MindSpaceRuntime {
         project: Option<&Path>,
     ) -> Result<serde_json::Value, String> {
         let settings = self.settings();
-        if !settings.enabled {
+        if !settings.enabled || (settings.vault_path.is_none() && settings.state_path.is_none()) {
+            // Disabled or an unconfigured default Space has no knowledge
+            // surface to bind into automation authority; existing automation
+            // keeps working without inventing policy.
             return Ok(serde_json::Value::Null);
         }
         let config = self.resolved_config(&settings)?;
@@ -529,20 +530,14 @@ impl MindSpaceRuntime {
         }))
     }
 
-    pub(crate) fn route(&self, session_scope: Option<&str>) -> KnowledgeRoute {
+    pub(crate) fn route(&self, _session_scope: Option<&str>) -> KnowledgeRoute {
         let settings = self.settings();
         if !settings.enabled {
-            let memory = self.memory.config_for(session_scope);
-            if memory.rollout == MemoryRollout::Off {
-                return KnowledgeRoute {
-                    backend: KnowledgeBackend::Disabled,
-                    reason: Some("legacy memory rollout is off and MindSpace is disabled".into()),
-                    space_id: None,
-                };
-            }
+            // MSM: there is no legacy memory backend. A disabled MindSpace
+            // turns long-term memory and knowledge off together.
             return KnowledgeRoute {
-                backend: KnowledgeBackend::LegacyMemory,
-                reason: None,
+                backend: KnowledgeBackend::Disabled,
+                reason: Some("MindSpace is disabled".into()),
                 space_id: None,
             };
         }
@@ -1416,16 +1411,16 @@ impl MindSpaceRuntime {
             Ok::<_, String>((pending, session_hint))
         })
         .await;
-        if let Ok(Ok((pending, session_hint))) = pending_hint
-            && (pending || session_hint.is_some())
-            && let Some(session_id) = session_hint
-        {
+        // Only a persisted external plan from an earlier Dream is resumed;
+        // new capture inbox files belong to the unified memory pipeline and
+        // must not trigger the retired observation Dream.
+        if let Ok(Ok((true, Some(session_id)))) = pending_hint {
             self.kick_automatic_dream(
                 binding,
                 db,
                 SessionId::new(session_id),
                 model.clone(),
-                pending,
+                true,
                 "restart-recovery",
             )
             .await;
@@ -1540,7 +1535,7 @@ impl MindSpaceRuntime {
         actions.extend(maintenance);
 
         let settings = self.settings();
-        let idle_elapsed = leveler_core::now().timestamp().saturating_sub(
+        let idle_elapsed = now_unix.saturating_sub(
             *self
                 .last_activity_at
                 .lock()
@@ -1577,36 +1572,34 @@ impl MindSpaceRuntime {
             })
             .await
             .map_err(|error| format!("MindSpace scheduler inbox task failed: {error}"))??;
-            if let Some(session_id) = hint {
-                let db = Database::connect(&self.database_path)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let model = self.default_model_for_scheduler(&db).await?;
-                let memory_report = self
-                    .run_memory_dream(&db, &SessionId::new(session_id.clone()), &model, false)
-                    .await;
-                if memory_report.ran {
-                    actions.push("memory-dream");
+            let db = Database::connect(&self.database_path)
+                .await
+                .map_err(|error| error.to_string())?;
+            // A settled capture consumes its inbox observation, so the hint is
+            // usually gone by the next idle tick. Fall back to the newest
+            // session (or the workspace context) so incremental Dream still
+            // sees notes materialized since the last cursor position.
+            let hint = match hint {
+                Some(session_id) => session_id,
+                None => {
+                    let sessions = leveler_storage::SessionRepository::new(&db)
+                        .list()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    sessions
+                        .first()
+                        .map(|session| session.id.clone())
+                        .unwrap_or_else(|| memory_dream::MEMORY_DREAM_CLI_SESSION.to_owned())
                 }
-                self.kick_automatic_dream(
-                    binding,
-                    db,
-                    SessionId::new(session_id),
-                    model,
-                    true,
-                    if daily_or_weekly_due {
-                        "scheduled"
-                    } else {
-                        "idle"
-                    },
-                )
+            };
+            let model = self.default_model_for_scheduler(&db).await?;
+            let memory_report = self
+                .run_memory_dream(&db, &SessionId::new(hint), &model, false, true)
                 .await;
-                actions.push(if daily_or_weekly_due {
-                    "scheduled-dream"
-                } else {
-                    "idle-dream"
-                });
+            if memory_report.ran {
+                actions.push("memory-dream");
             }
+            let _ = (binding, db, model);
         }
         Ok(actions)
     }

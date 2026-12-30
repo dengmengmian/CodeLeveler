@@ -32,3 +32,38 @@ test('only a supplied valid non-epoch message timestamp is shown',()=>{
  for(const value of [undefined,null,'','invalid','1970-01-01T00:00:00Z'])assert.equal(messageTime({time:value}),null);
  assert.equal(messageTime({created_at:'2026-10-21T01:02:03Z'}),'2026-10-21T01:02:03.000Z');
 });
+
+test('confirmed absolute paths inside the session root open the same historical diff as relative paths', async () => {
+  const {conversationItems, turnDelivery} = await import('../src/presentation.mjs');
+  const root = '/private/tmp/project';
+  const file = root + '/a.txt';
+  const appliedDiff = `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-1\n+7\n`;
+  const tools = [{id:'change', name:'edit', status:'success', seq:1, appliedDiff}];
+  const expected = [{path:'a.txt', added:1, removed:1, patch:appliedDiff}];
+  for (const session of [{repository:root}, {execution_workspace:root+'/',repository:'/elsewhere'}]) {
+    assert.deepEqual(confirmedChangeFiles(['change'],tools,session),expected);
+    const state = {session,tools};
+    assert.deepEqual(turnDelivery(state).changed,expected);
+    assert.deepEqual(conversationItems(state).find(item => item.execution)?.execution.files,expected);
+  }
+  assert.deepEqual(confirmedChangeFiles(['change'],tools),[]);
+  assert.deepEqual(confirmedChangeFiles(['change'],tools,{repository:root,execution_workspace:'/elsewhere'}),[]);
+  assert.equal(validDiffPath(file),false);
+});
+
+test('absolute patch headers cannot escape, collide with a sibling directory or invent an open target', () => {
+  for (const file of ['/work-any/a','/work/../outer','/work//etc/passwd','/work/./inner',
+    '/work/C:/bad', '/work/https://example.org', '/work/dir\\entry', '/work/', '/dev/null']) {
+    const appliedDiff = `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-1\n+7\n`;
+    assert.deepEqual(confirmedChangeFiles(['edit'],[{id:'edit',status:'success',appliedDiff}],{repository:'/work'}),[],file);
+  }
+});
+
+test('the displayed and copied patch keeps each line marker when private text spans several lines', async () => {
+  const presentation = await import('../src/presentation.mjs');
+  const raw = '--- a/path\n+++ b/path\n@@ -1 +1,4 @@\n-password=oldvalue\n+-----BEGIN PRIVATE KEY-----\n+secretmaterial\n+-----END PRIVATE KEY-----\n+public\n';
+  const safe = presentation.safeToolPatch(raw);
+  assert.doesNotMatch(safe,/oldvalue|secretmaterial/);
+  assert.deepEqual(safe.split('\n').map(line => line[0]), raw.split('\n').map(line => line[0]));
+  assert.match(safe,/\+public/);
+});

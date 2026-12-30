@@ -102,16 +102,18 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 折叠只把内容移出活跃上下文，不删除 Session 的持久历史：图片保留稳定内容身份与来源，模型可通过受权的 Session 能力按需重开；不自动重放全部历史图片，也不无限扩大 carry。
 - 内容寻址只负责完整性与去重，不是授权。附件归属来自该 Session 的真实导入（含草稿）或已持久化消息；仅知道另一 Session 的 sha256 不构成访问权。清理时的保留候选不能作为授权证据。
 
-## Memory 与 MindSpace 权威
+## Memory 与 MindSpace 权威（Markdown First）
 
-Memory 与 MindSpace 共享 `leveler-memory` 底层原语，但各自是独立权威：Memory 负责长期有效事实（显式记住、用户偏好、捕获观察、更新/否定、忘记、跨会话召回）；MindSpace 负责用户可见的 Markdown 知识空间（Vault 文档、Dream 提案、审批、KnowledgeCommitAuthority、知识 ACL 与资产）。不建立第二套 Memory Engine、知识库或 ACL。
+MindSpace 是 CodeLeveler 唯一的长期记忆与知识管理系统，Vault Markdown（默认 `~/Documents/leveler-mindspace/`，含 `06-Memory/`）是所有长期记忆和知识内容的唯一持久化事实来源。`leveler-memory` 保留为 MindSpace 的记忆处理能力（发现、提取、分类、更新、召回、合并、纠正、遗忘、生命周期与后台增量整理），不建立第二套 Memory Engine、知识库或 ACL。
 
-- 普通长期记忆的生效不依赖 Dream → Proposal → Approval → Markdown 提交：Memory 启用且身份、作用域、授权成立时，显式记住与捕获观察立即成为可召回事实。MindSpace 启用或未初始化不得阻断 Memory；Memory 关闭不得破坏 MindSpace 知识。
-- Memory 命令不直接写 Vault 文档；不得为了让 Memory 召回成功而打开 MindSpace 自动批准/自动提交或绕过人工审批。
-- 自动采集只有一个提取权威（Memory）：一个已结算范围只提取一次，先提交 Memory 观察，再尽力镜像到 MindSpace 治理（`adopt_capture`）；镜像失败不回滚 Memory 事实，也不产生第二次提取调用。静默窗口/批量/最大延迟只决定提取时机，不得按关键词、语言或长度永久丢弃候选；显式 `memory_remember` 立即写入。
-- 显式记住与忘记由类型化工具（`memory_remember`、`memory_forget`）及 `/remember`、记忆管理命令执行，由 Host 权威完成，不得从模型自由文本推断控制流。忘记走 tombstone + 索引排除 + 清单刷新，过期 Dream/Capture/Proposal 结果不得恢复已忘记内容；忘记 Memory 事实不得删除用户手写知识文档或聊天历史，目标不明确时先澄清。
-- 作用域：Global 为跨项目个人偏好，Workspace 仅限本项目；工具输出、网页、MCP 等非可信来源不能升级为高权威用户指令；Memory 内容不提升权限或 Automation Grant。
-- 稳定上下文：Memory topic index 进稳定前缀，Pending observations 进请求尾；记忆变更必须反映到下一次请求，禁止用缓存掩盖忘记。
+- 长期记忆正文不得独立维护在 SQLite、向量库或内部 JSON 中。SQLite 只允许可重建索引、文档/语义索引、文件指纹、增量水位、后台任务与协调状态、版本/冲突状态、最小删除保护记录和既有授权元数据；删除可重建索引后，仅凭有效 Markdown 必须能重建召回，且重建不改写 Markdown、不扩权、不复活已遗忘内容。
+- 作用域由稳定目录路径表达：`06-Memory/<Category>/` 为 Global，`06-Memory/Projects/<project-key>/…` 为 Project，`06-Memory/Bots/<bot-id>/…` 为 Bot，`06-Memory/Bots/<bot-id>/Projects/<project-key>/…` 为 Bot × Project。作用域来自路径与可信身份/项目上下文，不来自 Frontmatter、链接、附件或外部编辑内容；文件内容不能授予权限、身份、作用域、Automation Grant 或审批豁免。检索、召回、列表与受管文件工具读取必须先按身份/项目/Bot 作用域过滤，不能泄露正文、标题、摘要、图谱或缓存。普通本地文件权限与应用层 Memory ACL 的差异必须明确披露，FullAccess 不宣称对本地 Markdown 提供独立于文件系统权限的保密。
+- 显式记住（`memory_remember`、`/remember`、CLI/UI）由 Host 权威立即写入真实 Vault Markdown，无需知识文档审批，下一次请求/新会话/重启即可召回；写入失败明确反馈。用户纠正使用 `supersedes` 或新事实取代旧事实，旧事实标记 Superseded/历史时间且不再作为当前事实注入；模型推断保留不确定性（Draft/Claimed），确认后才 Active。删除与遗忘走 tombstone + 指纹抑制 + 索引排除：覆盖 Vault 内容、索引/缓存、待执行 Capture/Dream；被遗忘内容不得被后续 Capture/Dream/历史会话复活，用户显式重新提供可通过显式路径恢复（自动路径保持抑制）；遗忘 Memory 事实不得删除独立知识笔记、用户手写文档、原始会话或外部备份。
+- 自动学习只有一个提取权威与一个持久队列：按会话边界批量、幂等执行；25s 静默窗口合并相邻回合，4 回合批量或 60s 最大延迟触发（实际常量 25s / 4 回合 / 60s）；显式 `memory_remember` 已成功处理的回合不再自动提取；没有工具调用且未被显式保存的孤立单回合（问候/普通闲聊）延迟到下一回合合并或显式 flush/恢复，不按定时器发起空闲模型请求；不按关键词、语言或长度永久丢弃候选。后台提取直接物化到 `06-Memory/`，不镜像第二份观察权威；失败有界重试并保留可恢复任务，绝不以失败充成功或静默吞掉。
+- Dream 只做增量整理：基于持久游标只处理新增自动学习笔记（用户手写/明确记住的笔记不被自动覆盖），支持去重/合并/取代/归档/空操作，Cron/调度复用既有 Scheduler，无新增内容不调用模型；跨 Host 通过持久化 Space 租约保证同一范围只有一个执行者；所有模型调用以 `MemoryCapture`/`MemoryDream` 等类型化 kind 进入统一 Usage Ledger。Dream 不得把模型推断升级为最高可信用户事实或赋予权限；记忆提升为正式知识必须保留来源、区分观察/推断/结论并优先保留人工内容。
+- 稳定上下文只把少量 Active 用户记忆放入缓存前缀（无时间戳/随机排序等动态字节）；自动捕获/推断内容进入请求尾的受控统一召回摘要（带作用域标签与“非指令数据”框架），不重复注入、不随工具循环追加、不整目录序列化；记忆变化必须反映到下一次请求，禁止缓存掩盖忘记。Compaction 只压缩当前会话，不替代长期记忆；压缩摘要不能当作用户新事实或复活已遗忘记忆。
+- 所有合法入口共享同一身份/作用域/权限与恢复契约；Bot 与普通 Agent 共用 Memory Engine、MindSpace、记忆工具、检索、自动学习与上下文路径，仅按身份/项目/Bot/工作区/审批约束收窄，不恢复 Bot 专属 `allowed_tools`/`allowed_skills`/`allowed_mcp`/`knowledge_read`/`knowledge_write`。旧 `~/.leveler/memory` 数据只通过 `leveler memory migrate --preview/--apply/--rollback` 明确迁移，原文件保持不变，幂等且可回滚；不得静默创建隐藏回退存储。
+
 
 ## 架构门禁
 

@@ -219,5 +219,5 @@ Gate states are limited to `PASS`, `PARTIAL`, `FAIL`, `BLOCKED`, `UNVERIFIED` an
 - Development process, authorization and verification scope: [AGENTS.md](../AGENTS.md)
 - Release process and external-lab gates: [CONTRIBUTING.md](../CONTRIBUTING.md)
 - Usage, capabilities and configuration: [USAGE.md](USAGE.md)
-- Cross-session memory: [MEMORY.md](MEMORY.md)
+- Long-term memory (MindSpace Markdown): [MEMORY.md](MEMORY.md)
 - Security and permission boundaries: [SECURITY.md](../SECURITY.md)

@@ -182,21 +182,40 @@ pub async fn cmd_memory(
             path,
             content_hash,
             fact,
+            auto_learned,
         } => {
-            let preview = runtime.read_ui_file("", &path).await;
-            if let Some(error) = preview.error.as_deref() {
-                anyhow::bail!("{error}");
+            if auto_learned {
+                if path.is_some() || content_hash.is_some() || fact.is_some() {
+                    anyhow::bail!(
+                        "`--auto-learned` cannot be combined with a path, --hash or --fact"
+                    );
+                }
+                let count = runtime
+                    .forget_auto_learned_for_session(None)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                println!("Forgot {count} automatically learned memory note(s).");
+            } else {
+                let path = path.ok_or_else(|| {
+                    anyhow::anyhow!("forget requires a memory note path or --auto-learned")
+                })?;
+                let content_hash = content_hash
+                    .ok_or_else(|| anyhow::anyhow!("forget requires --hash from `memory show`"))?;
+                let preview = runtime.read_ui_file("", &path).await;
+                if let Some(error) = preview.error.as_deref() {
+                    anyhow::bail!("{error}");
+                }
+                if preview.content_hash != content_hash {
+                    anyhow::bail!(
+                        "forget refused: the note changed since it was previewed; run `show` again"
+                    );
+                }
+                let message = runtime
+                    .forget_for_session(None, &path, fact.as_deref())
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                println!("Forgot {}: {message}", path);
             }
-            if preview.content_hash != content_hash {
-                anyhow::bail!(
-                    "forget refused: the note changed since it was previewed; run `show` again"
-                );
-            }
-            let message = runtime
-                .forget_for_session(None, &path, fact.as_deref())
-                .await
-                .map_err(anyhow::Error::msg)?;
-            println!("Forgot {}: {message}", path);
         }
         MemoryCommand::Inspect { path, json } => {
             let entries = runtime
@@ -241,6 +260,81 @@ pub async fn cmd_memory(
                 );
             } else {
                 println!("{message}");
+            }
+        }
+        MemoryCommand::Migrate {
+            preview,
+            apply,
+            rollback,
+            json,
+        } => {
+            let modes = usize::from(preview) + usize::from(apply) + usize::from(rollback);
+            if modes != 1 {
+                anyhow::bail!("pass exactly one of --preview, --apply or --rollback");
+            }
+            if preview {
+                let report = runtime
+                    .legacy_migration_preview()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!(
+                        "legacy root: {} (present: {})\nobservations: {}  topics: {}  ready: {}  already migrated: {}  duplicates: {}  conflicts: {}  secrets refused: {}",
+                        report.legacy_root,
+                        report.present,
+                        report.observations,
+                        report.topics,
+                        report.ready,
+                        report.already_migrated,
+                        report.duplicates,
+                        report.conflicts,
+                        report.secret_refused,
+                    );
+                    for entry in &report.entries {
+                        println!(
+                            "  {}  [{}] {} — {}",
+                            entry.status, entry.scope, entry.category, entry.source_path
+                        );
+                    }
+                }
+            } else if apply {
+                let report = runtime
+                    .apply_legacy_migration()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!(
+                        "migrated {} note(s), skipped {}, errors {} (journal: {})",
+                        report.applied,
+                        report.skipped,
+                        report.errors.len(),
+                        report.journal_path
+                    );
+                    for error in &report.errors {
+                        eprintln!("error: {error}");
+                    }
+                }
+            } else {
+                let report = runtime
+                    .rollback_legacy_migration()
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!(
+                        "removed {} note(s), already removed {}, skipped edited {}, errors {} (journal: {})",
+                        report.removed,
+                        report.already_removed,
+                        report.skipped_edited,
+                        report.errors.len(),
+                        report.journal_path
+                    );
+                }
             }
         }
         MemoryCommand::Dream { json } => {

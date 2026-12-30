@@ -439,6 +439,191 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
 
 /* ------------------------------------------------------------------- dialog */
 
+const dialogSessions = new WeakMap();
+
+function isUsableFocusTarget(node) {
+  if (!node || node === document.body || node === document.documentElement) return false;
+  if (!node.isConnected) return false;
+  if (node.disabled || node.hidden) return false;
+  if (node.closest?.('[inert]')) return false;
+  const owner = node.closest?.('dialog');
+  if (owner && !owner.open) return false;
+  const rect = node.getBoundingClientRect?.();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  return true;
+}
+
+function resolveFocusNode(source, root) {
+  if (typeof source === 'function') return source();
+  if (typeof source === 'string') return root.querySelector(source);
+  return source ?? null;
+}
+
+function captureDialogTrigger(dialog) {
+  const active = document.activeElement;
+  if (!active || active === dialog || dialog.contains(active)) return null;
+  return isUsableFocusTarget(active) ? active : null;
+}
+
+function isFocusableInDialog(node) {
+  if (!node || node === document.body || !node.isConnected) return false;
+  if (node.disabled || node.hidden) return false;
+  if (node.getAttribute('type') === 'hidden') return false;
+  if (node.closest?.('[inert]')) return false;
+  const rect = node.getBoundingClientRect?.();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  return true;
+}
+
+function focusDialogInitial(dialog, initialFocus) {
+  let target = null;
+  if (initialFocus != null) {
+    const candidate = resolveFocusNode(initialFocus, dialog);
+    // Native focus containment: a target outside the dialog is ignored rather
+    // than moving focus out of the modal top layer.
+    if (candidate === dialog) target = dialog;
+    else if (candidate && dialog.contains(candidate) && isFocusableInDialog(candidate)) target = candidate;
+  }
+  if (!target) {
+    const autofocus = dialog.querySelector('[autofocus]');
+    if (autofocus && isFocusableInDialog(autofocus)) target = autofocus;
+  }
+  if (!target) {
+    const candidates = [...dialog.querySelectorAll('button, [href], input, select, textarea, [tabindex]')];
+    target = candidates.find(node => isFocusableInDialog(node) && node.getAttribute('tabindex') !== '-1') ?? null;
+  }
+  if (!target) {
+    if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+    target = dialog;
+  }
+  target.focus({ preventScroll: true });
+}
+
+/**
+ * Open an existing native <dialog> as a modal. Mounts it if detached, binds a
+ * single set of cancel/close (and optional backdrop) listeners, restores focus
+ * to the return target on close, and invokes onClose exactly once per open.
+ * @param {HTMLDialogElement} dialog
+ * @param {{initialFocus?:Element|string|(()=>Element|null),
+ *   returnFocus?:Element|string|(()=>Element|null),
+ *   removeOnClose?:boolean, closeOnBackdrop?:boolean,
+ *   onClose?:(reason:string)=>void}} [options]
+ */
+export function openDialog(dialog, {
+  initialFocus = null,
+  returnFocus = null,
+  removeOnClose = false,
+  closeOnBackdrop = false,
+  onClose = null,
+} = {}) {
+  if (!dialog || dialog.tagName !== 'DIALOG' || typeof dialog.showModal !== 'function') {
+    throw new TypeError('openDialog requires a native <dialog> element');
+  }
+  const existing = dialogSessions.get(dialog);
+  if (existing?.active) {
+    if (dialog.open) return dialog;
+    // A same-task reopen can race a queued native close event: settle the
+    // stale session synchronously instead of stacking another set of listeners.
+    existing.close('close');
+  }
+
+  const trigger = captureDialogTrigger(dialog);
+  if (!dialog.isConnected) document.body.append(dialog);
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const session = { active: true, close: null };
+  dialogSessions.set(dialog, session);
+
+  const restoreTarget = () => {
+    if (returnFocus != null) {
+      const explicit = resolveFocusNode(returnFocus, document);
+      if (isUsableFocusTarget(explicit)) return explicit;
+    }
+    if (isUsableFocusTarget(trigger)) return trigger;
+    for (const selector of ['#message', '#new-session']) {
+      const fallback = document.querySelector(selector);
+      if (isUsableFocusTarget(fallback)) return fallback;
+    }
+    return null;
+  };
+
+  const close = reason => {
+    if (!session.active) return;
+    session.active = false;
+    controller.abort();
+    if (dialogSessions.get(dialog) === session) dialogSessions.delete(dialog);
+    if (dialog.open) dialog.close();
+    // A close listener on the dialog may have reopened it through openDialog.
+    const superseded = dialogSessions.has(dialog);
+    if (!superseded) {
+      if (removeOnClose) dialog.remove();
+      window.dispatchEvent(new Event('ui-overlay-change'));
+      restoreTarget()?.focus({ preventScroll: true });
+    }
+    onClose?.(reason);
+  };
+  session.close = close;
+
+  dialog.addEventListener('close', () => {
+    // Ignore a stale close event queued by an earlier close while this session
+    // has already reopened the same dialog.
+    if (dialog.open) return;
+    close('close');
+  }, { signal });
+
+  dialog.addEventListener('cancel', event => {
+    // Business handlers may reserve the cancel action (for example while a
+    // save is in flight). Only close when no earlier listener blocked it.
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    close('cancel');
+  }, { signal });
+
+  if (closeOnBackdrop) {
+    let pressedBackdrop = false;
+    dialog.addEventListener('pointerdown', event => {
+      pressedBackdrop = event.target === dialog;
+    }, { signal });
+    dialog.addEventListener('click', event => {
+      const fromBackdrop = pressedBackdrop;
+      pressedBackdrop = false;
+      if (!fromBackdrop || event.target !== dialog) return;
+      if (event.button && event.button !== 0) return;
+      close('backdrop');
+    }, { signal });
+  }
+
+  try {
+    if (!dialog.open) dialog.showModal();
+  } catch (error) {
+    session.active = false;
+    controller.abort();
+    if (dialogSessions.get(dialog) === session) dialogSessions.delete(dialog);
+    throw error;
+  }
+  window.dispatchEvent(new Event('ui-overlay-change'));
+  focusDialogInitial(dialog, initialFocus);
+  return dialog;
+}
+
+/**
+ * Close a dialog opened with openDialog, running the same cleanup, focus
+ * restore and onClose callback as a native close. Falls back to dialog.close()
+ * when the dialog was not opened through openDialog.
+ * @param {HTMLDialogElement} dialog
+ * @param {string} [reason]
+ */
+export function closeDialog(dialog, reason = 'close') {
+  const session = dialog ? dialogSessions.get(dialog) : null;
+  if (session?.active) {
+    session.close(reason);
+    return true;
+  }
+  if (dialog?.open) dialog.close();
+  return false;
+}
+
 /** A confirm dialog rendered with native <dialog>. @param {{title:string, body:string, confirm?:string, cancel?:string, danger?:boolean}} options */
 export function confirmDialog({ title, body, confirm = '确认', cancel = '取消', danger = false }) {
   return new Promise(resolve => {
@@ -453,53 +638,230 @@ export function confirmDialog({ title, body, confirm = '确认', cancel = '取�
     const cancelButton = el('button', 'button secondary', cancel);
     const confirmButton = el('button', `button ${danger ? 'danger' : 'primary'}`, confirm);
     cancelButton.type = 'button'; confirmButton.type = 'button';
-    const focusableTarget = () => {
-      const visible = node => {
-        if (!node || node === document.body || !node.isConnected) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && !node.closest('[inert]');
-      };
-      return [document.querySelector('#message'), document.querySelector('#new-session')].find(visible) ?? null;
-    };
-    // Restore synchronously on the closing path: a caller may read focus on the
-    // very next task, before the dialog's asynchronous close event is delivered.
-    const restoreFocus = () => focusableTarget()?.focus();
-    cancelButton.addEventListener('click', () => { dialog.close(); restoreFocus(); resolve(false); });
-    confirmButton.addEventListener('click', () => { dialog.close(); restoreFocus(); resolve(true); });
     actions.append(cancelButton, confirmButton);
     form.append(head, text, actions);
     dialog.append(form);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); dialog.close(); restoreFocus(); resolve(false); });
-    document.body.append(dialog);
-    dialog.showModal();
-    window.dispatchEvent(new Event('ui-overlay-change'));
-    cancelButton.focus();
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      const focusable = node => {
-        if (!node || node === document.body || !node.isConnected) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && !node.closest('[inert]');
-      };
-      const target = [document.querySelector('#message'), document.querySelector('#new-session')].find(focusable);
-      const restore = () => {
-        // Menu/popover close handlers may restore focus to an anchor that the
-        // dialog's action just removed; never leave focus on a detached or
-        // zero-size control.
-        if (focusable(document.activeElement)) return;
-        target?.focus();
-      };
-      queueMicrotask(restore);
-      setTimeout(restore, 0);
-      let attempts = 0;
-      const settle = setInterval(() => {
-        restore();
-        attempts += 1;
-        if (attempts >= 6) clearInterval(settle);
-      }, 80);
-      window.dispatchEvent(new Event('ui-overlay-change'));
-    }, { once: true });
+
+    let settled = false;
+    const settle = value => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    cancelButton.addEventListener('click', () => { settle(false); closeDialog(dialog, 'cancel'); });
+    confirmButton.addEventListener('click', () => { settle(true); closeDialog(dialog, 'confirm'); });
+
+    // Only an explicitly focused action button may handle Enter. Anywhere
+    // else Enter could implicitly submit the form (closing a danger confirm
+    // or leaving the promise pending), so it is refused.
+    dialog.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.defaultPrevented) return;
+      if (event.target === cancelButton || event.target === confirmButton) return;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+
+    openDialog(dialog, {
+      initialFocus: cancelButton,
+      removeOnClose: true,
+      onClose: () => settle(false),
+    });
   });
+}
+
+/* --------------------------------------------------------------------- tabs */
+
+const tabStates = new WeakMap();
+
+function collectTabs(tablist) {
+  let tabs = [...tablist.querySelectorAll('[role="tab"]')];
+  if (!tabs.length) tabs = [...tablist.querySelectorAll('[data-tab]')];
+  if (!tabs.length) {
+    tabs = [...tablist.children].filter(child =>
+      child.tagName === 'BUTTON' || child.tagName === 'A' || child.getAttribute('role') === 'tab');
+  }
+  return tabs;
+}
+
+function isTabDisabled(tab) {
+  return tab.disabled === true
+    || tab.hasAttribute('disabled')
+    || tab.getAttribute('aria-disabled') === 'true';
+}
+
+function findMarkedTab(tabs) {
+  return tabs.find(tab => !isTabDisabled(tab) && (
+    tab.getAttribute('aria-selected') === 'true'
+    || tab.classList.contains('active')
+    || tab.classList.contains('selected')
+    || tab.classList.contains('is-active')
+  )) ?? null;
+}
+
+function syncTabs(tablist, forced) {
+  if (tablist.getAttribute('role') !== 'tablist') tablist.setAttribute('role', 'tablist');
+  const state = tabStates.get(tablist);
+  const tabs = collectTabs(tablist);
+  // Rendered markup is authoritative: pages rebuild tabs with the active
+  // class or aria-selected already set from their own state, while forced
+  // wins for a click or keyboard activation handled in this module.
+  let selected = forced ?? findMarkedTab(tabs) ?? null;
+  if (!selected || !tabs.includes(selected) || isTabDisabled(selected)) {
+    const remembered = state?.selected && tabs.includes(state.selected) && !isTabDisabled(state.selected)
+      ? state.selected : null;
+    selected = findMarkedTab(tabs) ?? remembered ?? tabs.find(tab => !isTabDisabled(tab)) ?? null;
+  }
+  if (state) state.selected = selected;
+  for (const tab of tabs) {
+    if (tab.getAttribute('role') !== 'tab') tab.setAttribute('role', 'tab');
+    const active = tab === selected;
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    tab.setAttribute('tabindex', active ? '0' : '-1');
+  }
+  return { tabs, selected };
+}
+
+function tabAttribute(tab, name) {
+  return tab?.getAttribute?.(name) ?? null;
+}
+
+function isDetachedTab(node) {
+  if (!node || node.isConnected) return false;
+  return tabAttribute(node, 'role') === 'tab'
+    || tabAttribute(node, 'data-tab') != null
+    || tabAttribute(node, 'data-key') != null;
+}
+
+function findReplacementTab(tab, tablist) {
+  if (tab.isConnected) return tab;
+  const doc = tablist.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+  const candidates = [];
+  const roots = [];
+  if (tablist.isConnected && tablist.querySelectorAll) roots.push(tablist);
+  if (doc?.querySelectorAll) roots.push(doc);
+  else if (!roots.length && tablist.querySelectorAll) roots.push(tablist);
+  for (const root of roots) {
+    for (const node of root.querySelectorAll('[role="tab"], [data-tab], [data-key]')) {
+      if (node !== tab && !candidates.includes(node)) candidates.push(node);
+    }
+  }
+  for (const name of ['data-key', 'data-tab']) {
+    const value = tabAttribute(tab, name);
+    if (value == null || value === '') continue;
+    const match = candidates.find(node => tabAttribute(node, name) === value);
+    if (match) return match;
+  }
+  const id = tabAttribute(tab, 'id');
+  if (id) {
+    const match = candidates.find(node => tabAttribute(node, 'id') === id);
+    if (match) return match;
+  }
+  // Tabs without a stable attribute can still be matched by their label when
+  // the rebuilt page renders exactly one tab with the same text.
+  const label = (tab.textContent ?? '').trim();
+  if (label) {
+    const matches = candidates.filter(node => (node.textContent ?? '').trim() === label);
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+
+function closestTab(tablist, target) {
+  const tabs = collectTabs(tablist);
+  let node = target;
+  while (node && node !== tablist) {
+    if (tabs.includes(node)) return node;
+    // The click handler may have rebuilt the page before this bubble
+    // listener runs. The detached original tab still identifies the target.
+    if (isDetachedTab(node)) return node;
+    // A nested control inside a tab is not the tab itself.
+    if (['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return null;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function stepTab(tablist, event, direction) {
+  const state = tabStates.get(tablist);
+  if (!state) return;
+  const tabs = collectTabs(tablist);
+  const enabled = tabs.filter(tab => !isTabDisabled(tab));
+  if (!enabled.length) return;
+  event.preventDefault();
+  const active = document.activeElement;
+  let index = enabled.findIndex(tab => tab === active || tab.contains(active));
+  if (index < 0 && state.selected) index = enabled.indexOf(state.selected);
+  let nextIndex;
+  if (direction === 'home') nextIndex = 0;
+  else if (direction === 'end') nextIndex = enabled.length - 1;
+  else if (index < 0) nextIndex = direction === 'next' ? 0 : enabled.length - 1;
+  else nextIndex = (index + (direction === 'next' ? 1 : -1) + enabled.length) % enabled.length;
+  const next = enabled[nextIndex];
+  const current = index >= 0 ? enabled[index] : null;
+  if (next === current && next === state.selected) {
+    next.focus({ preventScroll: true });
+    return;
+  }
+  state.selected = next;
+  next.focus({ preventScroll: true });
+  // Activation stays with the tab's existing click handler.
+  next.click();
+  const tabsAfter = collectTabs(tablist);
+  if (tabsAfter.includes(next) && !isTabDisabled(next)) state.selected = next;
+  else {
+    const replacement = findReplacementTab(next, tablist);
+    if (replacement && tabsAfter.includes(replacement) && !isTabDisabled(replacement)) state.selected = replacement;
+  }
+  syncTabs(tablist);
+}
+
+function onTablistKeydown(tablist, event) {
+  const vertical = tablist.getAttribute('aria-orientation') === 'vertical';
+  let direction = null;
+  if (event.key === (vertical ? 'ArrowDown' : 'ArrowRight')) direction = 'next';
+  else if (event.key === (vertical ? 'ArrowUp' : 'ArrowLeft')) direction = 'prev';
+  else if (event.key === 'Home') direction = 'home';
+  else if (event.key === 'End') direction = 'end';
+  if (!direction) return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+  if (target?.isContentEditable) return;
+  stepTab(tablist, event, direction);
+}
+
+/**
+ * Wire a tablist for roving ARIA state and keyboard navigation. Arrow keys,
+ * Home and End skip disabled tabs and activate the target through its existing
+ * click handler. Repeated calls reuse the same listeners.
+ * @param {HTMLElement} tablist
+ */
+export function wireTabs(tablist) {
+  if (!tablist) return tablist;
+  let state = tabStates.get(tablist);
+  if (!state) {
+    state = { selected: null };
+    tabStates.set(tablist, state);
+    tablist.addEventListener('keydown', event => onTablistKeydown(tablist, event));
+    tablist.addEventListener('click', event => {
+      const tab = closestTab(tablist, event.target);
+      if (!tab || isTabDisabled(tab)) return;
+      if (tab.isConnected) {
+        state.selected = tab;
+        syncTabs(tablist, tab);
+        return;
+      }
+      // The click handler replaced the DOM. Follow the rebuilt tab so focus
+      // and ARIA state do not end up on a detached node.
+      const replacement = findReplacementTab(tab, tablist);
+      const selected = replacement ?? tab;
+      state.selected = selected;
+      syncTabs(tablist, selected);
+      if (replacement && !isTabDisabled(replacement)) replacement.focus({ preventScroll: true });
+    });
+  }
+  syncTabs(tablist);
+  return tablist;
 }
 
 /* ------------------------------------------------------------------ helpers */

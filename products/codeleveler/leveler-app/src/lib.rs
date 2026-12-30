@@ -2836,6 +2836,24 @@ impl Application {
         // reading horizon; like an ordinary Agent, the Bot reads knowledge
         // from the same Space in the same workspace context.
         let mindspace_access = self.mindspace.access_resource();
+        // Layer identity/project/Bot memory scopes over the Vault ACL so
+        // shared file tools cannot read another project's or Bot's private
+        // `06-Memory/` notes even when the Space ACL would allow the file.
+        let mindspace_access = if mindspace_access.is_some() {
+            let memory_scopes = self
+                .mindspace
+                .memory_context(session_scope)
+                .await
+                .recall_scopes();
+            mindspace_access.map(|(resource, root)| {
+                (
+                    crate::mindspace::access::MemoryScopeAccess::resource(resource, memory_scopes),
+                    root,
+                )
+            })
+        } else {
+            mindspace_access
+        };
         let vault_root = mindspace_access.as_ref().and_then(|(_, root)| root.clone());
         let managed = self.managed_execution_workspace(session_scope).await?;
         let managed_workspace = managed.is_some();
@@ -3002,7 +3020,10 @@ impl Application {
             };
             tool_context = tool_context.with_memory(memory);
         }
+        // A per-session pause or rollout off hides the trailing recall brief
+        // together with the stable memory block.
         if mindspace_enabled
+            && self.memory.config_for(session_scope).can_expose_memory()
             && let Some(brief) = self
                 .mindspace
                 .prompt_brief(session_scope, recall_query)

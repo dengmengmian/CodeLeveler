@@ -40,13 +40,21 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '{"candidates":[]}' }, finish_reason: 'stop' }] }));
       return;
     }
-    assert.ok(names.includes('schedule_manage'), 'the real provider schema must expose the registered schedule_manage tool');
     const toolResults = body.messages.filter(message => message.role === 'tool').length;
-    const delta = toolResults === 0
-      ? { tool_calls: [{ index: 0, id: 'r0-schedule', type: 'function', function: { name: 'schedule_manage', arguments: JSON.stringify(createArgs) } }] }
-      : { content: 'SCHEDULE_CARD_OK' };
+    const enable = !names.includes('schedule_manage');
+    if (enable) {
+      assert.equal(toolResults, 0, 'schedule_manage is missing after enabling the schedule capability');
+      assert.ok(names.includes('capability'));
+    }
+    const created = body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'r0-schedule');
+    const call = enable
+      ? { id: 'enable-schedule', name: 'capability', args: { action: 'enable', id: 'schedule' } }
+      : { id: 'r0-schedule', name: 'schedule_manage', args: createArgs };
+    const delta = created ? { content: 'SCHEDULE_CARD_OK' } : {
+      tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }],
+    };
     response.writeHead(200, { 'content-type': 'text/event-stream' });
-    for (const [payload, finish] of [[delta, null], [{}, toolResults === 0 ? 'tool_calls' : 'stop']]) {
+    for (const [payload, finish] of [[delta, null], [{}, created ? 'stop' : 'tool_calls']]) {
       response.write(`data: ${JSON.stringify({ id: 'schedule-card', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: payload, finish_reason: finish }] })}\n\n`);
     }
     response.end('data: [DONE]\n\n');

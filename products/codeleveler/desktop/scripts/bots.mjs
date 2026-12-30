@@ -15,7 +15,7 @@ try {
       return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../../' + file, import.meta.url)) });
     }
     if (!file) return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><link rel="stylesheet" href="styles.css"><div class="bot-entry" id="entry-page"></div><aside id="rightbar"></aside>' });
-    if (file !== 'styles.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
+    if (file !== 'styles.css' && file !== 'tokens.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
     await route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await readFile(new URL('../src/' + file, import.meta.url)) });
   });
   await page.goto('http://localhost/');

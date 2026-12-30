@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import { functionSource, moduleDepsFor, moduleSource, rendererSource } from './renderer-source.mjs';
 import {modelLabel,workspaceLabel} from '../src/presentation.mjs';
 test('model chrome renders the actual model reference without object coercion',()=>{
  assert.equal(modelLabel({provider:'fixture',model:'fixture-model'}),'fixture-model');
@@ -321,24 +322,31 @@ test('a typed command or skill name is highlighted in the composer and the conve
     composerCommandSpan('/remember 记录一下：R6-A 已完成', [{ id: 'remember', enabled: true, aliases: [] }])?.token,
     '/remember',
   );
-  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const paint = functionSource('paintComposerCommand') ?? '';
+  const userMessage = functionSource('userMessageNode') ?? '';
   const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(renderer, /composerCommandSpan\(input\.value, commandCatalog\(\)\)/);
-  assert.match(renderer, /composerCommandSpan\(message\.text, commandCatalog\(\)\)/);
-  assert.match(renderer, /const painted = !!span && !composingCommand/);
-  assert.match(renderer, /layer\.scrollTop = input\.scrollTop/);
+  const tokens = readFileSync(new URL('../src/tokens.css', import.meta.url), 'utf8');
+  assert.ok(paint, 'paintComposerCommand is present');
+  assert.match(paint, /composerCommandSpan\(input\.value, runtimeApi\.commandCatalog\(\)\)/);
+  assert.match(userMessage, /composerCommandSpan\(message\.text, deps\.commandCatalog\(\)\)/);
+  assert.ok(moduleDepsFor('createConversationModule')?.includes('commandCatalog'),
+    'entry must inject the command catalog into the conversation module');
+  assert.match(paint, /const painted = !!span && !runtimeApi\.composingCommand/);
+  assert.match(paint, /layer\.scrollTop = input\.scrollTop/);
   assert.match(html, /id="composer-highlight"/);
   assert.match(css, /\.composer-input\.command-painted/);
   assert.match(css, /\.composer-highlight \{[^}]*pointer-events: none/);
-  assert.match(css, /--command-token: #7545DE;/);
-  assert.match(css, /--command-token-bg: #F2EDFF;/);
-  assert.match(css, /--command-token: #E4D9FF;/);
-  assert.match(css, /--command-token-bg: #3B2C5A;/);
+  assert.match(tokens, /--command-token: #161617;/);
+  assert.match(tokens, /--command-token-bg: #e8e8e6;/);
+  assert.match(tokens, /--command-token: #ededee;/);
+  assert.match(tokens, /--command-token-bg: #333336;/);
+  assert.doesNotMatch(css, /--command-token(?:-bg)?\s*:/, 'component styles consume the token instead of redeclaring it');
   const tokenRule = css.match(/(?:^|\n)\.slash-token \{[^}]*\}/)?.[0] ?? '';
   assert.match(tokenRule, /background: var\(--command-token-bg\)/);
   assert.match(tokenRule, /color: var\(--command-token\)/);
-  assert.match(tokenRule, /border-radius: 5px/);
+  assert.match(tokens, /--radius-sm: 6px;/);
+  assert.match(tokenRule, /border-radius: var\(--radius-sm\)/);
   // Horizontal padding is cancelled by the matching negative margin so the
   // overlay glyphs stay on the textarea caret. Weight stays off this rule.
   assert.match(tokenRule, /padding: 1px 3px/);
@@ -375,7 +383,7 @@ test('right-clicking the composer offers undo through select-all', async () => {
   for (const name of ['undo', 'redo', 'scissors', 'clipboard', 'selectAll']) {
     assert.match(icons, new RegExp(`(?:^|\\n)  ${name}:`));
   }
-  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const renderer = rendererSource;
   assert.match(renderer, /\$\('message'\)\.addEventListener\('contextmenu'/);
   assert.match(renderer, /composerEditMenu\(input\)/);
   assert.match(renderer, /document\.execCommand\(command\)/);
@@ -389,7 +397,7 @@ test('the desktop version and home copy match the TUI, and a bare slash does not
   assert.equal(productVersionLabel('1.0.29 (79a57da62d22)'), 'v1.0.29');
   assert.equal(productVersionLabel('v1.0.29'), 'v1.0.29');
   assert.equal(productVersionLabel(''), null);
-  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const renderer = rendererSource;
   const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const main = readFileSync(new URL('../src/main.cjs', import.meta.url), 'utf8');
@@ -601,26 +609,35 @@ test('pinning prepends and unpinning removes every copy', () => {
 });
 
 test('the sidebar renders pinned sessions in a top section instead of their workspace group', () => {
-  const source = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
-  assert.match(source, /splitPinnedTasks\(visible,\s*settings\.pinnedSessions\)/);
+  const source = moduleSource('renderer-sidebar.mjs') ?? '';
+  assert.match(source, /splitPinnedTasks\(visible,\s*deps\.settings\.pinnedSessions\)/);
   assert.match(source, /const key = '\(pinned\)'/);
   assert.match(source, /group\.tasks\.filter\(task => !pinnedIds\.has\(task\.id\)\)/);
-  assert.match(source, /togglePinnedIds\(settings\.pinnedSessions,\s*id\)/);
+  assert.match(source, /togglePinnedIds\(deps\.settings\.pinnedSessions,\s*id\)/);
+  assert.ok(moduleDepsFor('createSidebarModule')?.includes('settings'),
+    'entry must inject settings into the sidebar module');
   assert.doesNotMatch(source, /session-pin-mark/);
 });
 
 test('the side question renders its answer as markdown and the home slash menu loads skills', () => {
-  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const renderer = rendererSource;
+  const renderBtw = functionSource('renderBtw') ?? '';
+  const slashCandidates = functionSource('slashCandidates') ?? '';
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const main = readFileSync(new URL('../src/main.cjs', import.meta.url), 'utf8');
   const preload = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8');
-  assert.match(renderer, /function renderBtw\(\) \{[\s\S]*?renderMarkdown\(body, text\)/);
-  assert.match(renderer, /el\('p', 'btw-status'/);
+  assert.ok(renderBtw && slashCandidates, 'renderBtw and slashCandidates are present');
+  assert.match(renderBtw, /renderMarkdown\(body, text\)/);
+  assert.match(renderBtw, /el\('p', 'btw-status'/);
   assert.match(css, /\.btw-answer \.markdown strong/);
   assert.match(css, /\.btw-answer \.markdown code/);
-  assert.match(renderer, /slashMenuCandidates\(query, commandCatalog\(\), \{ hasSession: !!current \}\)/);
-  assert.match(renderer, /api\.skillCatalog\(/);
-  assert.match(renderer, /orderCommandGroups\(candidates\)/);
+  assert.match(slashCandidates, /return slashMenuCandidates\(query, commandCatalog\(\), \{ hasSession: !!deps\.current \}\);/);
+  assert.ok(moduleDepsFor('createComposerModule')?.includes('current'),
+    'entry must inject the current session into the composer module');
+  assert.match(renderer, /deps\.api\.skillCatalog\(/);
+  assert.ok(moduleDepsFor('createSkillsModule')?.includes('api'),
+    'entry must inject the desktop bridge into the skills module');
+  assert.match(functionSource('openCommandMenu') ?? '', /orderCommandGroups\(candidates\)/);
   assert.match(preload, /skillCatalog:selection=>invoke\('desktop:skills',selection\)/);
   assert.match(main, /desktop:skills/);
   assert.match(main, /'skills','list','--json'/);
@@ -670,11 +687,12 @@ test('an end-aligned popover stays in the conversation pane and on its trigger',
 
 test('the execution-mode control advertises a menu only when it can open one', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const controls = functionSource('controls') ?? '';
+  assert.ok(controls, 'controls is present');
   assert.match(css, /\.header-mode-slot\s*\{[^}]*-webkit-app-region:\s*no-drag/);
   assert.match(css, /#mode-picker:disabled \.trigger-chevron\s*\{[^}]*display:\s*none/);
-  assert.match(renderer, /if \(frozen\) modePicker\.removeAttribute\('aria-haspopup'\)/);
-  assert.match(renderer, /else modePicker\.setAttribute\('aria-haspopup', 'menu'\)/);
+  assert.match(controls, /if \(frozen\) modePicker\.removeAttribute\('aria-haspopup'\)/);
+  assert.match(controls, /else modePicker\.setAttribute\('aria-haspopup', 'menu'\)/);
 });
 
 test('conversation markdown copies the on-screen dialogue and leaves tool evidence out', async () => {

@@ -5,6 +5,7 @@ import {
 } from './review.mjs';
 import {skillDeliveryNotice} from './skills-settings.mjs';
 import {applyUserShellEvent} from './user-shell.mjs';
+import {safeToolText} from './tool-text.mjs';
 // Presentation only: snapshots and events come from the Rust client protocol.
 //
 // Execution semantics live in `presentation.mjs` (Contract v1); this module
@@ -50,26 +51,46 @@ export function sessionModelState(session) {
   return {executing, configured, waiting, rejected};
 }
 
+export function contextModelChanged(previous, next) {
+  const before = sessionModelState(previous);
+  const after = sessionModelState(next);
+  const changed = (a, b) => a !== b && !sameModel(a, b);
+  return changed(before.configured, after.configured) || changed(before.executing, after.executing);
+}
+
 export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? [], { awaitingHistory = false } = {}) {
   let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null,historyPending:false};
+  // A single projection replays into a private state no caller can observe, so
+  // it may reuse its arrays and index lookups in place. `applyEvent` is the
+  // same implementation for both modes; this context only tells it when the
+  // in-place reuse is safe and where its lookups are.
+  let replay = null;
   if (history.length > 0) {
+    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set()};
+    const times = new Map();
+    const entryTime = at => {
+      if (!times.has(at)) times.set(at, messageTime({time:at}));
+      return times.get(at);
+    };
     // The durable log is the conversation; the snapshot's `messages` are the
     // ACTIVE MODEL CONTEXT (`/compact` leaves one summary row there). Replaying
     // the runtime's own normalized events through the SAME mapping the live
     // stream uses is what keeps a reopened session's chronology whole.
     let anchor=null;
+    let historyTurn = -1;
     for (const [index, entry] of history.entries()) {
       const raw=entry.event ?? entry;
       if(raw.type==='user_message_added')anchor=raw.message.id;
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
-      const event={...raw,seq:index,historyReplay:true};
-      if(raw.type==='reasoning_started'||raw.type==='reasoning_delta'||raw.type==='reasoning_completed')state=applyEvent(state,event);
-      else state=applyEvent(state,{...event,anchor});
+      if (entry.turn_start) historyTurn++;
+      const event={...raw,seq:index,historyReplay:true,historyTurn:historyTurn < 0 ? undefined : historyTurn};
+      if(raw.type==='reasoning_started'||raw.type==='reasoning_delta'||raw.type==='reasoning_completed')state=applyEventWithReplay(state,event,replay);
+      else state=applyEventWithReplay(state,{...event,anchor},replay);
       // The durable record supplies wall time; replay itself has no clock.
       if (['user_message_added','assistant_message_started','assistant_message_completed'].includes(raw.type)) {
         const id = raw.type === 'user_message_added' ? raw.message.id : raw.message_id;
-        const message = state.messages.find(item => item.id === id);
-        const time = messageTime({time:entry.at});
+        const message = replay.messageIndex.get(id);
+        const time = entryTime(entry.at);
         if (message && time) message.time = time;
       }
     }
@@ -111,7 +132,7 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   // snapshot is the authority on whether the newest declaration is active or
   // history, so a completed plan is never resurrected as active work here.
   if (snapshot.plan) state.plan = snapshot.plan;
-  for (const tool of snapshot.active_tools ?? []) state = applyEvent(state,{type:'tool_call_started',...tool,id:tool.id ?? tool.call_id,name:tool.name,arguments:tool.arguments,snapshotContext:true});
+  for (const tool of snapshot.active_tools ?? []) state = applyEventWithReplay(state,{type:'tool_call_started',...tool,id:tool.id ?? tool.call_id,name:tool.name,arguments:tool.arguments,snapshotContext:true},replay);
   // The durable history's turn terminal is the runtime's own fact: without it a
   // reopened turn could not tell an answer from interim narration (Contract §I9).
   const terminalEntry = [...history].reverse().find(entry=>terminalEvents.has((entry.event??entry).type));
@@ -146,53 +167,90 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
 /** The message a process row belongs to: the newest one when the row began. */
 function lastMessageId(messages){return messages&&messages.length?messages[messages.length-1].id:null;}
 
-function applyToolEvent(state, event) {
-  const tools = state.tools.map(t=>({...t}));
+const toolEvents = new Set(['tool_call_started','tool_call_completed','tool_call_output','tool_call_images','tool_task_outcome']);
+
+// Presentation keys are local to a projection. The original id remains the
+// only identity accepted by the protocol and is never replaced on the wire.
+function toolIdentity(callId, used) {
+  let id = callId;
+  let occurrence = 1;
+  while (used.has(id)) id = JSON.stringify([callId, ++occurrence]);
+  return id === callId ? {id} : {id, callId};
+}
+
+function applyToolEvent(state, event, replay) {
+  if (!toolEvents.has(event.type)) return {...state};
+  const inPlace = replay != null;
+  const tools = inPlace ? state.tools : state.tools.slice();
   let nextSeq = state.nextSeq ?? 0;
-  let tool = tools.find(t=>t.id===event.id);
+  const turnScope = event.historyTurn ?? state.turnTerminals?.length ?? 0;
+  const index = inPlace ? (replay.toolIndex.get(event.id) ?? -1)
+    : tools.findLastIndex(t => (t.callId ?? t.id) === event.id);
+  const prior = tools[index];
+  // A protocol id may be reused by another turn or a later model step.
+  // Only a new start with a distinct scope creates another presentation row.
+  const reuse = event.type === 'tool_call_started' && prior && !event.snapshotContext
+    && (prior.turnScope !== turnScope ||
+      (prior.status !== 'running' && prior.modelStep != null && event.model_step > prior.modelStep));
+  let tool;
+  if (!prior || reuse) {
+    const takenId = inPlace ? replay.toolIds.has(event.id) : tools.some(t => t.id === event.id);
+    const identity = reuse || takenId
+      ? toolIdentity(event.id, inPlace ? replay.toolIds : new Set(tools.map(row => row.id))) : {id:event.id};
+    tool = {...identity, turnScope,
+      seq:event.seq ?? nextSeq++, name:'工具', arguments:'', status:'unknown', preview:'',
+      appliedDiff:null, parallel:false, modelStep:null, answerEffect:'work', batch:null,
+      anchor:'anchor' in event ? event.anchor : state.messages?.at(-1)?.id,
+      ...(event.snapshotContext ? {snapshotContext:true} : {live:true})};
+    tools.push(tool);
+    if (inPlace) {
+      replay.toolIds.add(tool.id);
+      // Last row for a protocol id wins, matching findLastIndex.
+      replay.toolIndex.set(tool.callId ?? tool.id, tools.length - 1);
+    }
+  } else {
+    tool = tools[index] = {...prior};
+  }
+
   if (event.type === 'tool_call_started') {
-    if (!tool) {
-      // A batch is OBSERVED here, never inferred later: this call starts while
-      // those parallel calls are still running, so they were in flight
-      // together (Contract v1 §I3).
-      let batch = null;
-      if (event.parallel) {
-        const inFlight = tools.filter(t=>t.status==='running'&&t.parallel);
-        if (inFlight.length > 0) {
-          batch = inFlight.find(t=>t.batch!=null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
-          for (const t of inFlight) t.batch = batch;
+    if (!tool.started) {
+      tool.started = true;
+      tool.name = event.name;
+      tool.arguments = event.arguments;
+      tool.parallel = !!event.parallel;
+      tool.modelStep = event.model_step ?? null;
+      tool.answerEffect = event.answer_effect ?? 'work';
+      if (!tool.completed) {
+        // A parallel batch requires observed overlap, not just adjacent rows.
+        if (event.parallel) {
+          const inFlight = tools.filter(t => t.status === 'running' && t.parallel);
+          if (inFlight.length > 0) {
+            tool.batch = inFlight.find(t => t.batch != null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
+            for (const [i, t] of tools.entries()) {
+              if (t.status === 'running' && t.parallel) tools[i] = {...t, batch:tool.batch};
+            }
+          }
         }
+        tool.status = 'running';
+        tool.preview = event.output_tail ?? tool.preview;
       }
-      tools.push({id:event.id,name:event.name,arguments:event.arguments,status:'running',preview:event.output_tail??'',anchor:'anchor' in event?event.anchor:state.messages?.at(-1)?.id,parallel:!!event.parallel,modelStep:event.model_step??null,
-        // The runtime's answer classification. `?? 'work'` is the conservative
-        // read of a peer that did not state it (AnswerEffect::unstated), never
-        // a local decision about the tool name.
-        answerEffect:event.answer_effect??'work',appliedDiff:null,batch,seq:event.seq??nextSeq++,
-        ...(event.snapshotContext?{snapshotContext:true}:{live:true})});
     }
   } else if (event.type === 'tool_task_outcome') {
-    // The structured task outcome is separate from the tool operation's ok
-    // flag. It arrives before the completion; keep both facts distinct.
-    if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
     tool.taskOutcome = event.outcome;
-    return {...state,tools,nextSeq};
   } else if (event.type === 'tool_call_images') {
-    // The runtime archived the bytes a tool returned; the event carries
-    // content hashes, never the picture. A call that reported images but
-    // could not store them keeps the reason so the card can say so.
-    if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
     tool.images = Array.isArray(event.images) ? event.images.map(image=>({...image})) : [];
     tool.imagesError = event.error ?? null;
-    return {...state,tools,nextSeq};
-  } else if (event.type === 'tool_call_completed' || event.type === 'tool_call_output') {
-    if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
+  } else if (!tool.completed) {
     delete tool.snapshotContext;
     tool.live = true;
-    if (event.type === 'tool_call_completed') Object.assign(tool,{status:toolStatusFromOutcome(event.ok,event.stop,tool.taskOutcome),preview:event.preview,exit_code:event.exit_code,appliedDiff:event.applied_diff??null});
-    // A finished call no longer owns the live label (TUI clears activity on
-    // the same event); the next progress event or the turn's clock takes over.
-    if (event.type === 'tool_call_completed') return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};
-    else tool.preview = (tool.preview + event.chunk).slice(-16000);
+    if (event.type === 'tool_call_completed') {
+      Object.assign(tool, {completed:true, status:toolStatusFromOutcome(event.ok, event.stop, tool.taskOutcome),
+        preview:event.preview, exit_code:event.exit_code, appliedDiff:event.applied_diff ?? null,
+        durationMs:event.duration_ms});
+      return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};
+    }
+    // A transient chunk can never overwrite or extend a completed preview.
+    tool.preview = (tool.preview + event.chunk).slice(-16000);
   }
   return {...state,tools,nextSeq};
 }
@@ -208,45 +266,56 @@ function applyToolEvent(state, event) {
  */
 export function mergeRestoredConversation(restored, live) {
   const seqMax = entries => entries.reduce((max, entry) => Math.max(max, (entry.seq ?? -1) + 1), 0);
-  const floor = Math.max(seqMax(restored.messages), seqMax(restored.tools));
+  const floor = Math.max(restored.nextSeq ?? 0, seqMax(restored.messages), seqMax(restored.tools));
   let nextSeq = Math.max(restored.nextSeq ?? 0, live.nextSeq ?? 0, floor);
+  // Replay numbers every event, whereas live sequence numbers count only
+  // visible entries. Append unmatched rows in their shared arrival order.
+  const adopted = [];
   const adopt = entry => {
-    const seq = typeof entry.seq === 'number' && entry.seq >= floor ? entry.seq : nextSeq++;
-    nextSeq = Math.max(nextSeq, seq + 1);
-    return { ...entry, seq };
+    const copy = {...entry};
+    adopted.push(copy);
+    return copy;
   };
   const liveMessages = live.messages ?? [];
   const liveMessageById = new Map(liveMessages.map(message => [message.id, message]));
-  const matched = new Set();
-  for (const message of restored.messages) if (liveMessageById.has(message.id)) matched.add(message.id);
+  const matched = new Map();
+  for (const message of restored.messages) if (liveMessageById.has(message.id)) matched.set(message.id, message.id);
   // Durable history re-creates user message ids on replay, so an id-only match
   // would append every user line a second time. Match unmatched restored rows
-  // against the next unmatched live row with the same role and text, in order.
-  let cursor = 0;
-  for (const message of restored.messages) {
-    if (liveMessageById.has(message.id)) continue;
-    // Event-backed notices can be live-only. Keep the notice itself, but
-    // don't let it block matching the next durable assistant reply.
-    while (cursor < liveMessages.length) {
-      const row = liveMessages[cursor];
-      if (!matched.has(row.id) && !row.snapshotContext
-        && !(row.kind === 'runtime_notice' && message.kind !== 'runtime_notice')) break;
-      cursor += 1;
-    }
-    const candidate = liveMessages[cursor];
-    if (!candidate) break;
-    const sameKind = candidate.role === message.role && (candidate.kind ?? null) === (message.kind ?? null);
+  // against the next unmatched live row with the same role and text. While
+  // the first history query is pending, live rows are a suffix, so repeated
+  // prompts must match from the most recent occurrence backwards.
+  const candidates = live.historyPending ? [...liveMessages].reverse() : liveMessages;
+  const replay = live.historyPending ? [...restored.messages].reverse() : restored.messages;
+  function sameMessage(candidate, message) {
+    if (candidate.role !== message.role || (candidate.kind ?? null) !== (message.kind ?? null)) return false;
     // A durable partial carries the runtime's interruption note that the live
     // row never saw, while a live stream can hold a prefix of the durable text.
     // Assistant identity is therefore prefix-equivalence in either direction;
     // empty placeholders never match.
     const liveText = String(candidate.text ?? '');
     const restoredText = String(message.text ?? '');
-    const sameText = liveText === restoredText
+    return liveText === restoredText
       || (message.role === 'assistant' && liveText !== '' && restoredText !== ''
         && (liveText.startsWith(restoredText) || restoredText.startsWith(liveText)
           || restoredText.endsWith(liveText)));
-    if (sameKind && sameText) { matched.add(candidate.id); cursor += 1; }
+  }
+  let cursor = 0;
+  for (const message of replay) {
+    if (liveMessageById.has(message.id)) continue;
+    for (let i = cursor; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      if (matched.has(candidate.id) || candidate.snapshotContext) continue;
+      if (sameMessage(candidate, message)) {
+        matched.set(candidate.id, message.id);
+        cursor = i + 1;
+        break;
+      }
+      // A pending tail can already include new messages beyond replay.
+      // Live-only notices must not block the next durable assistant reply.
+      if (!live.historyPending && candidate.kind !== 'runtime_notice') break;
+    }
+    if (cursor === candidates.length) break;
   }
   const messages = restored.messages.map(message => {
     const current = liveMessageById.get(message.id);
@@ -266,19 +335,69 @@ export function mergeRestoredConversation(restored, live) {
     .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
     messages.push(adopt(message));
   }
-  const terminalRank = status => status === 'running' ? 0 : 1;
-  const restoredTools = new Set(restored.tools.map(tool => tool.id));
-  const liveTools = new Map(live.tools.map(tool => [tool.id, tool]));
-  const tools = restored.tools.map(tool => {
-    const current = liveTools.get(tool.id);
-    if (!current) return tool;
-    return terminalRank(current.status) > terminalRank(tool.status) ? { ...tool, ...current, seq: tool.seq } : tool;
+  // A live tail received while loading history starts numbering at zero.
+  // Match each occurrence once, newest first, using protocol facts instead
+  // of a local row key that can point at a different invocation after replay.
+  const byCall = new Map();
+  const usedIds = new Set();
+  for (const row of restored.tools) {
+    const key = row.callId ?? row.id;
+    if (!byCall.has(key)) byCall.set(key, []);
+    byCall.get(key).push(row);
+    usedIds.add(row.id);
+  }
+  const paired = new Map();
+  const added = [];
+  function matchingCall(current, scope) {
+    const anchor = matched.get(current.anchor);
+    // Anchors help locate a pending suffix, but can change or disappear
+    // during replay. Within an aligned turn, protocol identity takes priority.
+    return byCall.get(current.callId ?? current.id)?.findLast(row => !paired.has(row)
+      && (scope == null || row.turnScope === scope)
+      && (scope != null || !row.anchor || !liveMessageById.has(current.anchor) || row.anchor === anchor)
+      && (row.modelStep == null || current.modelStep == null || row.modelStep === current.modelStep)
+      && (!row.started || !current.started || row.name === current.name));
+  }
+  let offset = 0;
+  if (live.historyPending && live.tools.length) {
+    // First align the live suffix to the latest overlapping invocation.
+    // If replay predates the entire suffix, it follows all settled turns.
+    offset = restored.turnTerminals.length;
+    for (const current of live.tools) {
+      const overlap = matchingCall(current);
+      if (!overlap) continue;
+      offset = Math.max(0, overlap.turnScope - current.turnScope);
+      break;
+    }
+  }
+  for (const current of [...live.tools].reverse()) {
+    const scope = current.turnScope + offset;
+    const previous = matchingCall(current, scope);
+    if (previous) paired.set(previous, current);
+    else if (!current.snapshotContext || !restored.tools.length) {
+      added.push({...current, turnScope:scope, anchor:matched.get(current.anchor) ?? current.anchor});
+    }
+  }
+  const terminalRank = row => row.completed ? 2 : row.status === 'running' ? 0 : 1;
+  const tools = restored.tools.map(row => {
+    const current = paired.get(row);
+    if (!current) return row;
+    const merged = {...row};
+    if (terminalRank(current) > terminalRank(row)) {
+      for (const key of ['completed','status','preview','exit_code','appliedDiff','durationMs','taskOutcome']) {
+        if (Object.hasOwn(current, key)) merged[key] = current[key];
+      }
+    }
+    if (row.images === undefined && current.images !== undefined) {
+      merged.images = current.images;
+      merged.imagesError = current.imagesError;
+    }
+    return merged;
   });
-  const keepSnapshotTools = restored.tools.length === 0;
-  for (const tool of live.tools
-    .filter(item => !restoredTools.has(item.id) && (keepSnapshotTools || !item.snapshotContext))
-    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))) {
-    tools.push(adopt(tool));
+  for (const row of added.reverse()) {
+    const identity = toolIdentity(row.callId ?? row.id, usedIds);
+    usedIds.add(identity.id);
+    tools.push(adopt({...row, ...identity}));
   }
   const thoughtIds = new Set(restored.thoughts.map(thought => thought.id));
   const thoughts = [...restored.thoughts];
@@ -305,7 +424,7 @@ export function mergeRestoredConversation(restored, live) {
     reviews.push(adopt(review));
   }
   const turnTerminals = [...restored.turnTerminals];
-  for (const terminal of (live.turnTerminals ?? []).slice(turnTerminals.length)) {
+  for (const terminal of (live.turnTerminals ?? []).slice(Math.max(0, turnTerminals.length - offset))) {
     turnTerminals.push(adopt(terminal));
   }
   const errorIds = new Set(restored.turnErrors.map(error => error.id));
@@ -319,6 +438,12 @@ export function mergeRestoredConversation(restored, live) {
     if (errorIds.has(error.id) || errorKeys.has(errorKey(error))) continue;
     turnErrors.push(adopt(error));
   }
+  let cursorSeq = floor;
+  for (const row of adopted.sort((a,b) => (a.seq ?? 0) - (b.seq ?? 0))) {
+    row.seq = Math.max(cursorSeq, row.seq ?? 0);
+    cursorSeq = row.seq + 1;
+  }
+  nextSeq = Math.max(nextSeq, Math.ceil(cursorSeq));
   return {
     ...live,
     // Authoritative history ends (or starts) the pending window; a replay that
@@ -338,7 +463,23 @@ export function mergeRestoredConversation(restored, live) {
       : restored.lastTerminal ?? live.lastTerminal,
   };
 }
-export function applyEvent(state,event) {
+// Message lookups inside `applyEvent`. A private replay owns its rows, keeps
+// them unique by id and may reuse the array in place, so an id index answers
+// the same questions as the linear scans public calls still perform.
+function hasMessage(replay, messages, id) {
+  return replay ? replay.messageIndex.has(id) : messages.some(message => message.id === id);
+}
+function findMessage(replay, messages, id) {
+  return replay ? replay.messageIndex.get(id) : messages.find(message => message.id === id);
+}
+function pushMessage(replay, messages, message) {
+  messages.push(message);
+  if (replay) replay.messageIndex.set(message.id, message);
+}
+// Private core shared by the public two-argument `applyEvent` and the replay
+// in projectSnapshot. `replay` is non-null only for a projection that owns its
+// rows and has indexes prepared, so it may reuse arrays in place.
+function applyEventWithReplay(state,event,replay) {
   // Review cards are their own conversation entries, keyed by the runtime's
   // durable review id. They are not turns, messages or tools, so they take
   // their own branch before the transcript mapping below.
@@ -349,18 +490,20 @@ export function applyEvent(state,event) {
   // attached terminal view, never by the transcript projection.
   if(typeof event?.type==='string'&&event.type.startsWith('user_shell_'))return applyUserShellEvent(state,event);
   if(['diff_updated','diff_failed'].includes(event.type)&&event.query_id&&(state.diffQuery?.id!==event.query_id||!['pending','unknown'].includes(state.diffQuery.status)))return state;
-  let next=applyToolEvent(state,event);
+  let next=applyToolEvent(state,event,replay);
   if(event.type==='turn_usage') next.pendingTurnUsage=event.usage;
-  next.messages=state.messages.map(m=>({...m}));
+  // Public calls clone every message row so the previous state stays intact.
+  // The private replay state has no other owner, so its rows are reused.
+  next.messages=replay?state.messages:state.messages.map(m=>({...m}));
   // Arrival order is the fact the Execution Presentation Contract groups by, so
   // every message and tool carries the same monotonic stamp.
-  if (event.type==='user_message_added' && !next.messages.some(m=>m.id===event.message.id)) next.messages.push({...event.message,seq:event.seq??next.nextSeq++,live:true});
-  else if (event.type==='user_message_added') {const existing=next.messages.find(m=>m.id===event.message.id);delete existing.snapshotContext;existing.live=true;}
-  if (event.type==='assistant_message_started' && !next.messages.some(m=>m.id===event.message_id)) next.messages.push({id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true});
-  else if (event.type==='assistant_message_started') {const existing=next.messages.find(m=>m.id===event.message_id);delete existing.snapshotContext;existing.live=true;}
+  if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
+  else if (event.type==='user_message_added') {const existing=findMessage(replay,next.messages,event.message.id);delete existing.snapshotContext;existing.live=true;}
+  if (event.type==='assistant_message_started' && !hasMessage(replay,next.messages,event.message_id)) pushMessage(replay,next.messages,{id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true});
+  else if (event.type==='assistant_message_started') {const existing=findMessage(replay,next.messages,event.message_id);delete existing.snapshotContext;existing.live=true;}
   if (event.type==='assistant_text_delta') {
-    let message=next.messages.find(m=>m.id===event.message_id);
-    if (!message) {message={id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true};next.messages.push(message);}
+    let message=findMessage(replay,next.messages,event.message_id);
+    if (!message) {message={id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true};pushMessage(replay,next.messages,message);}
     delete message.snapshotContext;message.live=true;
     message.text+=event.delta;
   }
@@ -388,7 +531,8 @@ export function applyEvent(state,event) {
   if(event.type==='context_compacted'){
     // The semantic transcript keeps this runtime-authored context fact. The
     // Conversation omits the process note; Trajectory projects the event.
-    next.messages=next.messages.some(m=>m.id===`compact-${event.from}-${event.to}`)?next.messages:[...next.messages,{id:`compact-${event.from}-${event.to}`,role:'user',kind:'runtime_notice',noticeKind:'compaction',text:`上下文已压缩 ${event.from} → ${event.to} 条`,seq:event.seq??next.nextSeq++}];
+    const id=`compact-${event.from}-${event.to}`;
+    if(!hasMessage(replay,next.messages,id))pushMessage(replay,next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'compaction',text:`上下文已压缩 ${event.from} → ${event.to} 条`,seq:event.seq??next.nextSeq++});
   }
   if(event.type==='skill_delivery'){
     // The runtime emits this only when a turn's Skill selection needs saying:
@@ -399,7 +543,7 @@ export function applyEvent(state,event) {
     if(text){
       const seq=event.seq??next.nextSeq++;
       const id=`skill-delivery-${seq}`;
-      if(!next.messages.some(m=>m.id===id)) next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'skill_delivery',text,seq}];
+      if(!hasMessage(replay,next.messages,id)) pushMessage(replay,next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'skill_delivery',text,seq});
     }
   }
   if(event.type==='btw_started') next.btw={question:event.question??'',text:'',status:'running',error:null,tools:[]};
@@ -415,11 +559,16 @@ export function applyEvent(state,event) {
   // steps and the runtime's stop reason the checkpoint already carries.
   if(event.type==='goal_recap_created'&&event.recap){
     const recap=event.recap;const id=`recap-${recap.checkpoint_id}`;
-    if(!next.messages.some(message=>message.id===id))next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'goal_recap',recap,text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++}];
+    if(!hasMessage(replay,next.messages,id))pushMessage(replay,next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'goal_recap',recap,text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++});
   }
   if(event.type==='diff_updated'){next.diff=event.diff;next.diffError=null;if(event.query_id)next.diffQuery={id:event.query_id,status:'confirmed',error:null};}
   if(event.type==='diff_failed'){next.diff=null;next.diffError=event.message;if(event.query_id)next.diffQuery={id:event.query_id,status:'failed',error:event.message};}
-  if(event.type==='assistant_attempt_reset') next.messages=next.messages.filter(m=>m.id!==event.message_id);
+  if(event.type==='assistant_attempt_reset') {
+    next.messages=next.messages.filter(m=>m.id!==event.message_id);
+    // Replayed rows are unique by id, so dropping the removed id keeps the
+    // index aligned with the filtered array.
+    if(replay)replay.messageIndex.delete(event.message_id);
+  }
   if (event.type==='approval_requested') next.approvals=[...state.approvals.filter(a=>a.id!==event.request.id),event.request];
   if (event.type==='approval_resolved') next.approvals=state.approvals.filter(a=>a.id!==event.id);
   if (event.type==='clarification_requested') next.clarifications=[...state.clarifications.filter(a=>a.id!==event.request.id),event.request];
@@ -430,8 +579,16 @@ export function applyEvent(state,event) {
   if (event.type==='definition_trust_resolved') {
     next.definitionTrust=(state.definitionTrust??[]).filter(r=>r.id!==event.id);
   }
+  // Another client may resolve the last waiter on a running turn restored
+  // from a snapshot. A duplicate resolution cannot revive settled work.
+  if (state.status === 'waiting_user' && state.session?.status === 'running'
+      && (next.approvals.length < state.approvals.length || next.clarifications.length < state.clarifications.length
+        || next.definitionTrust?.length < state.definitionTrust?.length)
+      && !next.approvals.length && !next.clarifications.length && !next.definitionTrust?.length) {
+    next.status = 'running';
+  }
   if (event.type==='agent_activity' || event.type==='command_progress') {
-    next.activity=event.label;
+    next.activity=safeToolText(event.label);
     next.activityElapsedMs=event.type==='command_progress'&&Number.isFinite(event.elapsed_ms)?event.elapsed_ms:null;
   }
   // Reasoning is never assistant prose. A running segment is the live Thinking
@@ -474,17 +631,36 @@ export function applyEvent(state,event) {
     next.turnStartedAt ??= Date.now();
   }
   if (terminalEvents.has(event.type)) {
+    // Turn settlement is not evidence of how an orphaned call ended.
+    if (next.tools.some(tool => tool.status === 'running')) {
+      next.tools = next.tools.map(tool => tool.status === 'running' ? {...tool, status:'unknown'} : tool);
+    }
     // A terminal turn owns no live activity: leaving the last label behind
     // masks the settled status the runtime reports next (TUI finish_turn clears
     // it for the same reason).
     next.activity = '';
     next.activityElapsedMs = null;
     // The turn's committed answer, recorded on its own message: a frozen turn
-    // must not look like it never answered.
-    const status=turnTerminalFromEvent(event.type,next.messages,next.tools,next.deliveryText);
-    const answer=turnAllowsAnswer(status)?committedFinalAnswer(next.messages,next.tools,next.deliveryText):null;
-    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
+    // must not look like it never answered. `turnTerminalFromEvent` already
+    // projects the turn once to decide whether the answer-bearing terminals
+    // committed anything, so read that one projection instead of projecting
+    // the same turn a second time for its text. The status rule below is the
+    // one `turnTerminalFromEvent` applies for these event types; the test
+    // suite pins it against the presentation function itself.
+    let status;
+    let answer;
     let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
+    if (event.type === 'turn_completed' || event.type === 'turn_answered' || event.type === 'turn_completed_partially_unverified') {
+      answer = committedFinalAnswer(next.messages, next.tools, next.deliveryText);
+      status = answer === null ? 'no_final_answer'
+        : event.type === 'turn_answered' ? 'answered'
+        : event.type === 'turn_completed' ? 'completed' : 'completed_partially_unverified';
+    } else {
+      status = turnTerminalFromEvent(event.type, next.messages, next.tools, next.deliveryText);
+      answer = turnAllowsAnswer(status) ? committedFinalAnswer(next.messages, next.tools, next.deliveryText) : null;
+    }
+    if (event.type === 'turn_interrupted') detail ??= '运行进程在本轮结束前停止。';
+    if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}
     if (status === 'completed_partially_unverified') {
       const [first, ...remaining] = event.requirements;
       const chars = Array.from(first?.trim().replace(/\s+/g, ' ') ?? '');
@@ -495,6 +671,7 @@ export function applyEvent(state,event) {
     const terminalSeq=event.seq??((next.nextSeq??0)-0.5);
     next.turnTerminals=[...(next.turnTerminals??[]),{
       seq:terminalSeq,
+      eventType:event.type,
       status,
       usage:next.pendingTurnUsage??null,
       at:Date.now(),
@@ -516,6 +693,17 @@ export function applyEvent(state,event) {
     next.reasoning='';next.reasoningSuperseded=false;next.reasoningSeq=null;
   }
   return next;
+}
+/**
+ * Apply one runtime event to a projection state, returning a fresh state.
+ *
+ * The replay context used internally by `projectSnapshot` is private: this
+ * export takes exactly two arguments so `events.reduce(applyEvent, state)` —
+ * which passes the element index as a third argument — can never inject
+ * replay state or mutate the caller's previous projection.
+ */
+export function applyEvent(state,event) {
+  return applyEventWithReplay(state,event,null);
 }
 export function commandEnvelope(sessionId,command,observedVersion) {
   const versioned=SNAPSHOT_VERSIONED_COMMANDS.includes(command.type);
@@ -565,9 +753,11 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // `model` names the model a live turn is still sending to; showing it as
   // the selection would present the old model as current after a mid-turn
   // switch. An older runtime omits `configured_model`.
-  const nextModel=metadata.configured_model ?? metadata.model;
-  const modelChanged=nextModel!=null&&((state.session?.model?.provider??null)!==(nextModel.provider??null)||(state.session?.model?.model??null)!==(nextModel.model??null));
-  const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status,...(modelChanged?{contextUsage:null}:{})};
+  const session = {...state.session, ...metadata};
+  if ('model' in metadata && !('configured_model' in metadata)) delete session.configured_model;
+  const modelChanged = contextModelChanged(state.session, session);
+  const next = {...state, session, status:snapshot.task_status ?? snapshot.status ?? state.status,
+    ...(modelChanged ? {contextUsage:null, contextQuery:null, contextCompacted:false} : {})};
   // A fetched confirmation snapshot carries no event sequence and may be taken
   // before the turn produces its plan, so absence cannot clear a live plan or
   // diff. An explicit active plan can fill in a missing or historical one.

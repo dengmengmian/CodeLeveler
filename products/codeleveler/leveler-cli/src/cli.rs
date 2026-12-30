@@ -1875,16 +1875,21 @@ pub enum MemoryCommand {
         /// Vault path of the memory note.
         path: String,
     },
-    /// Forget one memory note bound to the hash from `show`.
+    /// Forget one memory note bound to the hash from `show`, or clear every
+    /// automatically learned note with `--auto-learned`.
     Forget {
-        /// Vault path of the memory note.
-        path: String,
+        /// Vault path of the memory note (required unless `--auto-learned`).
+        path: Option<String>,
         /// The expected BLAKE3 from `show`.
         #[arg(long = "hash", value_name = "BLAKE3")]
-        content_hash: String,
+        content_hash: Option<String>,
         /// Forget only this fact line inside a topic note.
         #[arg(long)]
         fact: Option<String>,
+        /// Forget every automatically learned note in this identity's scopes;
+        /// user-authored notes are kept.
+        #[arg(long)]
+        auto_learned: bool,
     },
     /// Inspect one memory note's metadata (stable id, scope, state, sources).
     Inspect {
@@ -1902,6 +1907,22 @@ pub enum MemoryCommand {
     },
     /// Run one incremental memory Dream consolidation pass.
     Dream {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview, apply or roll back migration of legacy `<home>/memory/` data
+    /// into Vault Markdown (`06-Memory/`). Legacy files are never modified.
+    Migrate {
+        /// Read-only discovery and duplicate/conflict report.
+        #[arg(long)]
+        preview: bool,
+        /// Write deterministic Vault memory notes (idempotent).
+        #[arg(long)]
+        apply: bool,
+        /// Forget unchanged notes created by the last migration.
+        #[arg(long)]
+        rollback: bool,
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
@@ -2819,8 +2840,55 @@ mod tests {
     }
 
     #[test]
-    fn retired_memory_subcommand_is_rejected() {
-        assert!(Cli::try_parse_from(["leveler", "memory", "list"]).is_err());
+    fn memory_subcommands_parse_unified_management_surface() {
+        let list = parse(&[
+            "leveler",
+            "memory",
+            "list",
+            "--scope",
+            "project",
+            "--state",
+            "active",
+            "--category",
+            "preferences",
+            "--json",
+        ]);
+        assert!(matches!(
+            list.command,
+            Some(Command::Memory(MemoryCommand::List {
+                scope: Some(_),
+                state: Some(_),
+                category: Some(_),
+                json: true
+            }))
+        ));
+        let remember = parse(&[
+            "leveler",
+            "memory",
+            "remember",
+            "use Rust",
+            "--scope",
+            "global",
+            "--category",
+            "preferences",
+        ]);
+        assert!(matches!(
+            remember.command,
+            Some(Command::Memory(MemoryCommand::Remember { .. }))
+        ));
+        let forget = parse(&[
+            "leveler",
+            "memory",
+            "forget",
+            "06-Memory/Preferences/x.md",
+            "--hash",
+            "abc",
+        ]);
+        assert!(matches!(
+            forget.command,
+            Some(Command::Memory(MemoryCommand::Forget { fact: None, .. }))
+        ));
+        assert!(Cli::try_parse_from(["leveler", "memory", "bogus"]).is_err());
     }
 
     #[test]

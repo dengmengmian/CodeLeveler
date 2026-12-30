@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 
 import { applyEvent, projectSnapshot } from '../src/state.mjs';
 import { conversationItems } from '../src/presentation.mjs';
 import { projectTrajectory } from '../src/trajectory.mjs';
+import { rendererSource } from './renderer-source.mjs';
 
 const SKIPPED_NOTE = 'The user saw this question and chose to skip it; proceed using your best judgment.';
 const ATTACHMENT_ONLY_NOTE = 'The user answered with 1 image attachment; the attached picture is their answer.';
@@ -179,8 +179,8 @@ test('clarification answers carrying archived images keep the tool row and its i
   assert.ok(items.some(item => item.kind === 'execution' && item.execution.toolIds.includes('ask-image')));
 });
 
-test('the old answer-text mapping is gone from the Desktop renderer', async () => {
-  const source = await readFile(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+test('the old answer-text mapping is gone from the Desktop renderer', () => {
+  const source = rendererSource;
   assert.equal(source.includes('clarificationReplies'), false);
   assert.equal(source.includes('回答先前等待中的问题'), false);
 });

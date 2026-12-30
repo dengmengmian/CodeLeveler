@@ -18,21 +18,19 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { functionSource, rendererSource } from './renderer-source.mjs';
 
-const desktopRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
 const corpusDir = path.join(repoRoot, 'testdata', 'context_statistics', 'v1');
 
-const renderer = readFileSync(path.join(desktopRoot, 'src', 'renderer.mjs'), 'utf8');
+const renderer = rendererSource;
 
 /** One renderer function. The detail page moved out of the pill, so the
  *  contract follows the function that actually paints the accounting. */
 function functionBlock(name) {
-  const start = renderer.indexOf(`function ${name}(`);
-  assert.ok(start >= 0, `${name} is missing`);
-  const end = renderer.indexOf('\nfunction ', start + 1);
-  assert.ok(end > start, `cannot delimit ${name}`);
-  return renderer.slice(start, end);
+  const block = functionSource(name);
+  assert.ok(block, `${name} is missing`);
+  return block;
 }
 
 function cases() {
@@ -125,11 +123,8 @@ test('the desktop drops stale context accounting on compaction and model switch'
     /event\.type === 'context_compacted'[\s\S]{0,500}contextUsage: null/,
     'a compaction invalidates the pre-fold accounting',
   );
-  assert.match(
-    renderer,
-    /modelChanged[\s\S]{0,400}priorContext/,
-    'a model switch must not keep the previous model denominator',
-  );
+  // The metadata invalidation itself is exercised in state.test.mjs.
+  assert.match(functionBlock('refreshSnapshot'), /contextModelChanged[\s\S]{0,180}contextUsage = null/);
 });
 
 test('the desktop context page names the compaction trigger', () => {

@@ -4,7 +4,7 @@
 // the typed MindSpace runtime protocol; the shell never touches SQLite or the
 // Vault directly.
 import { brandLogo } from '../icons.mjs';
-import { el, iconButton, iconNode, toast, confirmDialog } from '../ui.mjs';
+import { el, iconButton, iconNode, toast, confirmDialog, openDialog, closeDialog, wireTabs } from '../ui.mjs';
 import { createSearch, loadSearchPage } from './search.mjs';
 import { buildQuestion } from './question.mjs';
 import { renderNoteView } from './note-view.mjs';
@@ -258,7 +258,7 @@ export function createMindspaceWorkspace(ctx) {
   function closeWorkspaceDialogs() {
     closeContextMenu({ restoreFocus: false });
     for (const dialog of [...state.dialogs]) {
-      try { dialog.close(); dialog.remove(); } catch { /* dialog already closed */ }
+      try { closeDialog(dialog, 'workspace-close'); } catch { /* dialog already closed */ }
       state.dialogs.delete(dialog);
     }
   }
@@ -1619,20 +1619,22 @@ export function createMindspaceWorkspace(ctx) {
     for (const item of candidates) select.append(el('option', undefined, item.path));
     const actions = el('div', 'ms-modal-actions');
     const cancel = el('button', 'button secondary small', '取消');
-    cancel.addEventListener('click', () => dialog.close());
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => closeDialog(dialog));
     const open = el('button', 'button primary small', '打开笔记');
     open.addEventListener('click', () => {
       const selected = candidates[select.selectedIndex];
-      dialog.close();
+      closeDialog(dialog);
       if (selected) visit(selected);
     });
     actions.append(cancel, open);
     card.append(select, actions);
     dialog.append(card);
     state.dialogs.add(dialog);
-    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
-    document.body.append(dialog);
-    dialog.showModal();
+    openDialog(dialog, {
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
   }
 
   let navigationSequence = 0;
@@ -2771,10 +2773,8 @@ export function createMindspaceWorkspace(ctx) {
         save.type = 'button';
         save.disabled = !statusActive() || note.recovering === 'save';
         const finish = (resume = false) => {
-          if (!state.dialogs.delete(dialog)) return;
-          dialog.close();
-          dialog.remove();
-          if (resume && resumeAutosave && state.notes[noteId] === note) scheduleNoteSave(noteId);
+          if (!state.dialogs.has(dialog)) return;
+          closeDialog(dialog, resume ? 'cancel' : 'discard');
         };
         cancel.addEventListener('click', () => finish(true));
         discard.addEventListener('click', () => {
@@ -2794,12 +2794,17 @@ export function createMindspaceWorkspace(ctx) {
         actions.append(cancel, discard, save);
         card.append(actions);
         dialog.append(card);
-        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(true); });
-        dialog.addEventListener('close', () => finish(true));
-        document.body.append(dialog);
         state.dialogs.add(dialog);
-        dialog.showModal();
-        save.focus();
+        openDialog(dialog, {
+          initialFocus: save,
+          removeOnClose: true,
+          onClose: reason => {
+            if (!state.dialogs.delete(dialog)) return;
+            if ((reason === 'cancel' || reason === 'close') && resumeAutosave && state.notes[noteId] === note) {
+              scheduleNoteSave(noteId);
+            }
+          },
+        });
         return;
       }
     }
@@ -3124,12 +3129,10 @@ export function createMindspaceWorkspace(ctx) {
     submit.type = 'submit';
     actions.append(cancel, submit);
     form.append(actions);
-    card.append(form); dialog.append(card); document.body.append(dialog); state.dialogs.add(dialog);
-    const cleanup = () => { state.dialogs.delete(dialog); try { dialog.close(); dialog.remove(); } catch { /* removed */ } };
+    card.append(form); dialog.append(card); state.dialogs.add(dialog);
+    const cleanup = () => { closeDialog(dialog); };
     close.addEventListener('click', cleanup);
     cancel.addEventListener('click', cleanup);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); cleanup(); });
-    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
     form.addEventListener('submit', event => {
       event.preventDefault();
       const value = input.value.trim();
@@ -3145,8 +3148,11 @@ export function createMindspaceWorkspace(ctx) {
       try { onSubmit(value, api); } catch (err) { api.error(err?.message || '操作失败'); }
       if (!settled && submit.disabled && !state.action) { /* callback controls state */ }
     });
-    dialog.showModal();
-    input.focus();
+    openDialog(dialog, {
+      initialFocus: input,
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
     input.select?.();
   }
 
@@ -3250,12 +3256,10 @@ export function createMindspaceWorkspace(ctx) {
     submit.type = 'submit';
     actions.append(cancel, submit);
     form.append(actions);
-    card.append(form); dialog.append(card); document.body.append(dialog); state.dialogs.add(dialog);
-    const cleanup = () => { state.dialogs.delete(dialog); try { dialog.close(); dialog.remove(); } catch { /* removed */ } };
+    card.append(form); dialog.append(card); state.dialogs.add(dialog);
+    const cleanup = () => { closeDialog(dialog); };
     close.addEventListener('click', cleanup);
     cancel.addEventListener('click', cleanup);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); cleanup(); });
-    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
     form.addEventListener('submit', event => {
       event.preventDefault();
       const target = picker.value;
@@ -3267,7 +3271,10 @@ export function createMindspaceWorkspace(ctx) {
       };
       try { onSubmit(target, api); } catch (err) { api.error(err?.message || '操作失败'); }
     });
-    dialog.showModal();
+    openDialog(dialog, {
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
   }
 
   function moveNodeDialog(node) {
@@ -3670,16 +3677,10 @@ export function createMindspaceWorkspace(ctx) {
     form.append(actions);
     card.append(form);
     dialog.append(card);
-    document.body.append(dialog);
     state.dialogs.add(dialog);
-    const cleanup = () => {
-      state.dialogs.delete(dialog);
-      try { dialog.close(); dialog.remove(); } catch { /* already removed */ }
-    };
+    const cleanup = () => { closeDialog(dialog); };
     close.addEventListener('click', cleanup);
     cancel.addEventListener('click', cleanup);
-    dialog.addEventListener('cancel', event => { event.preventDefault(); cleanup(); });
-    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
     form.addEventListener('submit', event => {
       event.preventDefault();
       const title = titleInput.value.trim();
@@ -3729,8 +3730,11 @@ export function createMindspaceWorkspace(ctx) {
         submit.textContent = '创建笔记';
       }
     });
-    dialog.showModal();
-    titleInput.focus();
+    openDialog(dialog, {
+      initialFocus: titleInput,
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
   }
 
   // ------------------------------------------------------- maintenance etc.
@@ -3771,6 +3775,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function openSpaceDialog(create, options = {}) {
     const recovery = Boolean(options.recovery);
+    const fresh = create && !recovery && options.fresh;
     const title = recovery ? '恢复知识空间初始化' : create ? '创建知识空间' : '打开已有知识空间';
     const dialog = el('dialog', 'modal ms-note-dialog ms-setup-dialog');
     dialog.setAttribute('aria-label', title);
@@ -3824,9 +3829,9 @@ export function createMindspaceWorkspace(ctx) {
     const initialState = create
       ? (options.statePath || state.status?.suggested_state_path || state.status?.state_path)
       : state.status?.state_path;
-    const vault = field('笔记与资料目录', initialVault, true);
+    const vault = field('笔记与资料目录', fresh ? '' : initialVault, true);
     let database;
-    if (create && !recovery) {
+    if (create && !recovery && !fresh) {
       const adv = el('details', 'ms-advanced-details');
       adv.append(el('summary', 'ms-advanced-summary', '高级存储设置（状态与索引目录）'));
       const advBody = el('div', 'ms-advanced-body');
@@ -3837,25 +3842,28 @@ export function createMindspaceWorkspace(ctx) {
       adv.append(advBody);
       form.append(adv);
     } else {
-      database = field('状态目录', initialState, true);
+      database = field('状态目录', fresh ? '' : initialState, true);
     }
     const hint = recovery
       ? '将保留原目录中已有的内容并补全初始化，不会删除文件；如无法安全恢复，可改用全新的目录。'
-      : create
-        ? '笔记以标准 Markdown 保存在本地文件夹；启用后原有记忆会保留，随时可切换。'
-        : '请选择创建空间时使用的笔记目录与状态目录。';
+      : fresh
+        ? '请为新知识空间选择两个独立的空目录。原知识空间的内容不会迁移。'
+        : create
+          ? '笔记以标准 Markdown 保存在本地文件夹；启用后原有记忆会保留，随时可切换。'
+          : '请选择创建空间时使用的笔记目录与状态目录。';
     const actions = el('div', 'ms-modal-actions');
     const cancel = el('button', 'button secondary', '取消');
     cancel.type = 'button';
-    cancel.addEventListener('click', () => dialog.close());
+    cancel.addEventListener('click', () => closeDialog(dialog));
     const submit = el('button', 'button primary', recovery ? '恢复并启用' : create ? '创建并启用' : '打开并启用');
     submit.type = 'submit';
     actions.append(cancel, submit);
     form.append(el('p', 'ms-muted', hint), error, actions);
     card.append(head, form);
     dialog.append(card);
+    // While configuration is in flight, Escape must not dismiss the sheet.
     dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
-    dialog.addEventListener('close', () => { state.dialogs.delete(dialog); dialog.remove(); });
+    let stopVerify = () => {};
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (submit.disabled) return;
@@ -3883,8 +3891,7 @@ export function createMindspaceWorkspace(ctx) {
       error.hidden = true;
       const idleLabel = submit.textContent;
       let verifyTimer = null;
-      const stopVerify = () => { if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null; } };
-      dialog.addEventListener('close', stopVerify, { once: true });
+      stopVerify = () => { if (verifyTimer) { clearInterval(verifyTimer); verifyTimer = null; } };
       const fail = (message, detail, { keepDisabled = false } = {}) => {
         for (const control of form.elements) control.disabled = keepDisabled;
         if (!keepDisabled) submit.textContent = idleLabel;
@@ -3922,7 +3929,7 @@ export function createMindspaceWorkspace(ctx) {
             && current?.vault_path === vault.value && current?.state_path === database.value;
           if (matched) {
             stopVerify();
-            if (dialog.open) dialog.close();
+            if (dialog.open) closeDialog(dialog);
             bumpView('home');
             paintAll();
             return;
@@ -3939,9 +3946,15 @@ export function createMindspaceWorkspace(ctx) {
         }, 500);
       }, { silent: true, meta: { kind: 'setup' } });
     });
-    document.body.append(dialog);
     state.dialogs.add(dialog);
-    dialog.showModal();
+    openDialog(dialog, {
+      initialFocus: name || vault,
+      removeOnClose: true,
+      onClose: () => {
+        stopVerify();
+        state.dialogs.delete(dialog);
+      },
+    });
     (name || vault).select();
   }
 
@@ -4074,21 +4087,7 @@ export function createMindspaceWorkspace(ctx) {
     tabsBar.append(tabsHost, tabsOverflow);
     tabsHost.setAttribute('role', 'tablist');
     tabsHost.setAttribute('aria-label', '工作区标签页');
-    tabsHost.addEventListener('keydown', event => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
-      const buttons = [...tabsHost.querySelectorAll('.ms-tab')];
-      if (!buttons.length) return;
-      const index = buttons.indexOf(document.activeElement);
-      if (index < 0) return;
-      event.preventDefault();
-      let next = index;
-      if (event.key === 'ArrowLeft') next = (index - 1 + buttons.length) % buttons.length;
-      else if (event.key === 'ArrowRight') next = (index + 1) % buttons.length;
-      else if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = buttons.length - 1;
-      buttons[next].focus();
-      buttons[next].click();
-    });
+    wireTabs(tabsHost);
     const bannerHost = el('div', 'ms-banner-host');
     bannerHost.hidden = true;
     const contentHost = el('section', 'ms-content');
@@ -4357,6 +4356,7 @@ export function createMindspaceWorkspace(ctx) {
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(state.explorer.viewTab === id));
+      b.dataset.tab = id;
       b.addEventListener('click', () => {
         if (state.explorer.viewTab === id) return;
         state.explorer.viewTab = id;
@@ -4365,6 +4365,7 @@ export function createMindspaceWorkspace(ctx) {
       });
       viewSwitch.append(b);
     }
+    wireTabs(viewSwitch);
     scroll.append(viewSwitch);
 
     if (state.explorer.viewTab === 'assets') {
@@ -4712,6 +4713,7 @@ export function createMindspaceWorkspace(ctx) {
       button.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); closeTab(tab.key); } });
       host.append(button);
     }
+    wireTabs(host);
   }
 
   function toggleFocusMode(restoreFocus = false) {
@@ -4954,6 +4956,7 @@ export function createMindspaceWorkspace(ctx) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(state.inspectorTab === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => {
         state.inspectorTab = id;
         persist();
@@ -4961,6 +4964,7 @@ export function createMindspaceWorkspace(ctx) {
       });
       tabs.append(button);
     }
+    wireTabs(tabs);
     host.append(tabs);
     const scroll = el('div', 'ms-inspector-scroll');
     host.append(scroll);
