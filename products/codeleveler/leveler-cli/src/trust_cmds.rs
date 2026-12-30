@@ -266,7 +266,13 @@ pub(crate) fn cmd_trust(
         }
         // Bare `leveler trust` is `trust allow` with the prompt.
         other => {
-            let yes = matches!(other, Some(TrustCommand::Allow { yes: true }));
+            let yes = matches!(other, Some(TrustCommand::Allow { yes: true, .. }));
+            let selected: Option<Vec<String>> = match &other {
+                Some(TrustCommand::Allow { definition, .. }) if !definition.is_empty() => {
+                    Some(definition.clone())
+                }
+                _ => None,
+            };
 
             // Trust granted from a store the repository itself contains means
             // nothing, and the gate ignores it. Say so instead of reporting a
@@ -276,17 +282,43 @@ pub(crate) fn cmd_trust(
             }
 
             let states = states(&home, &repo);
-            let pending: Vec<_> = states
-                .iter()
-                .filter(|(_, state)| matches!(state, FileState::Untrusted { .. }))
-                .collect();
+            let pending: Vec<_> = if selected.is_some() {
+                Vec::new()
+            } else {
+                states
+                    .iter()
+                    .filter(|(_, state)| matches!(state, FileState::Untrusted { .. }))
+                    .collect()
+            };
             let definitions = definition_rows(&home, &repo);
-            let pending_definitions: Vec<_> = definitions
+            let selected_rows: Vec<&DefinitionRow> = match &selected {
+                Some(paths) => {
+                    let mut rows = Vec::new();
+                    let mut missing = Vec::new();
+                    for path in paths {
+                        match find_row(&definitions, path) {
+                            Some(row) => rows.push(row),
+                            None => missing.push(path.clone()),
+                        }
+                    }
+                    if !missing.is_empty() {
+                        for path in missing {
+                            println!("{}", Line::fail(&format!("no definition named `{path}`")));
+                        }
+                        return Ok(std::process::ExitCode::FAILURE);
+                    }
+                    rows
+                }
+                None => definitions.iter().collect(),
+            };
+            let pending_definitions: Vec<&DefinitionRow> = selected_rows
                 .iter()
+                .copied()
                 .filter(|row| row.state.is_pending())
                 .collect();
-            let unreadable: Vec<_> = definitions
+            let unreadable: Vec<&DefinitionRow> = selected_rows
                 .iter()
+                .copied()
                 .filter(|row| matches!(row.state, DefinitionState::Unreadable { .. }))
                 .collect();
 
@@ -318,8 +350,10 @@ pub(crate) fn cmd_trust(
                     print_unreadable(&unreadable);
                     return Ok(std::process::ExitCode::FAILURE);
                 }
-                print_status(&home, &repo);
-                println!();
+                if selected.is_none() {
+                    print_status(&home, &repo);
+                    println!();
+                }
                 println!("{}", Line::ok("nothing to trust"));
                 return Ok(std::process::ExitCode::SUCCESS);
             }

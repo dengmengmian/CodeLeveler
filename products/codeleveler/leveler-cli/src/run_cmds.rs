@@ -41,6 +41,84 @@ use crate::common::{
 use crate::output::Line;
 use crate::render::{TextMessage, emit_jsonl};
 
+fn jsonl_failure(output: OutputFormat, session_id: Option<&str>, code: &str, message: &str) {
+    if output != OutputFormat::Jsonl {
+        return;
+    }
+    let message: String = leveler_core::sanitize_terminal_output(message.trim())
+        .chars()
+        .take(2000)
+        .collect();
+    let mut event = serde_json::json!({
+        "type": "session_failed",
+        "error": {"code": code, "message": message},
+    });
+    if let Some(id) = session_id {
+        event["session_id"] = serde_json::json!(id);
+    }
+    emit_jsonl(event);
+}
+
+fn model_failure(model: &leveler_model::ModelError) -> (String, String) {
+    let failure = leveler_app::event_bridge::ui_failure_from_model(model);
+    let detail = failure.detail.trim();
+    let message = if detail.is_empty() || failure.summary.contains(detail) {
+        failure.summary.clone()
+    } else {
+        format!("{} ({})", failure.summary, detail)
+    };
+    (failure.category.code().to_string(), message)
+}
+
+/// Classify a run/resume failure into the stable JSONL `error.code`
+/// vocabulary (the product FailureCategory codes plus structural codes).
+fn classify_cli_error(error: &anyhow::Error) -> (String, String) {
+    if let Some(app) = error
+        .chain()
+        .find_map(|source| source.downcast_ref::<leveler_app::AppError>())
+    {
+        match app {
+            leveler_app::AppError::Model(model) => return model_failure(model),
+            leveler_app::AppError::Agent(leveler_agent::AgentError::Model(model)) => {
+                return model_failure(model);
+            }
+            leveler_app::AppError::Agent(leveler_agent::AgentError::Cancelled) => {
+                return ("cancelled".into(), "cancelled".into());
+            }
+            leveler_app::AppError::NotFound(id) => {
+                return (
+                    "session_not_found".into(),
+                    format!("session {id} was not found"),
+                );
+            }
+            leveler_app::AppError::RecoveryConfirmationRequired { .. } => {
+                return ("recovery_required".into(), error.to_string());
+            }
+            leveler_app::AppError::Config(_)
+            | leveler_app::AppError::GlobalConfig(_)
+            | leveler_app::AppError::ConfigFingerprint(_) => {
+                return ("local_configuration".into(), error.to_string());
+            }
+            leveler_app::AppError::UnsupportedCombination(message) => {
+                return ("invalid_request".into(), message.clone());
+            }
+            _ => return ("runtime".into(), error.to_string()),
+        }
+    }
+    if let Some(model) = error
+        .chain()
+        .find_map(|source| source.downcast_ref::<leveler_model::ModelError>())
+    {
+        return model_failure(model);
+    }
+    ("internal".into(), error.to_string())
+}
+
+fn emit_cli_failure(output: OutputFormat, session_id: Option<&str>, error: &anyhow::Error) {
+    let (code, message) = classify_cli_error(error);
+    jsonl_failure(output, session_id, &code, &message);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_run(
     layout: Layout,
@@ -59,9 +137,22 @@ pub(crate) async fn cmd_run(
     // No review surface exists on this path. Refuse a detected credential
     // before a session or a provider request exists; the explicit opt-in is
     // the only way to send one as visible text.
-    leveler_app::secret_input::admit_uninteractive_input(&task, allow_plaintext_secrets)
-        .map_err(anyhow::Error::msg)?;
-    let mut app = Application::assemble(layout)?
+    if let Err(message) =
+        leveler_app::secret_input::admit_uninteractive_input(&task, allow_plaintext_secrets)
+    {
+        let error = anyhow::anyhow!(message);
+        emit_cli_failure(output, None, &error);
+        return Err(error);
+    }
+    let app = match Application::assemble(layout) {
+        Ok(app) => app,
+        Err(error) => {
+            let error = anyhow::Error::new(error);
+            jsonl_failure(output, None, "local_configuration", &error.to_string());
+            return Err(error);
+        }
+    };
+    let mut app = app
         .with_collaboration(collaboration)
         .with_plaintext_seed_ack(allow_plaintext_secrets)
         .with_model_step_ceiling(max_model_steps);
@@ -69,7 +160,21 @@ pub(crate) async fn cmd_run(
     if let Some(overrides) = eval_env_overrides()? {
         app = app.with_execution_overrides(overrides);
     }
-    let model_ref = resolve_model(&app, model)?;
+    let model_ref = match resolve_model(&app, model) {
+        Ok(model_ref) => model_ref,
+        Err(error) => {
+            jsonl_failure(output, None, "local_configuration", &error.to_string());
+            return Err(error);
+        }
+    };
+    // Validate an explicit/configured model before creating a session row, so
+    // a bad --model fails honestly as a configuration error instead of leaving
+    // an orphan session behind and failing later inside the engine.
+    if !app.model_refs().contains(&model_ref) {
+        let error = anyhow::anyhow!("unknown model `{model_ref}`");
+        jsonl_failure(output, None, "local_configuration", &error.to_string());
+        return Err(error);
+    }
     app.schedule_capability_discovery_for_model(&model_ref);
     let (default_mode, default_contract) = project_permission_default(&app.layout);
     let execution_mode = resolve_mode(mode, default_mode);
@@ -78,7 +183,7 @@ pub(crate) async fn cmd_run(
         default_contract,
     );
 
-    let session_id = app
+    let session_id = match app
         .create_session_with_permission_state(
             &model_ref,
             &task,
@@ -86,7 +191,15 @@ pub(crate) async fn cmd_run(
             execution_mode,
             collaboration,
         )
-        .await?;
+        .await
+    {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            let error = anyhow::Error::new(error);
+            emit_cli_failure(output, None, &error);
+            return Err(error);
+        }
+    };
 
     if output == OutputFormat::Text {
         println!(
@@ -101,6 +214,7 @@ pub(crate) async fn cmd_run(
             "type": "session_started",
             "session_id": session_id.to_string(),
             "model": model_ref.to_string(),
+            "provider": model_ref.provider,
         }));
     }
 
@@ -2009,16 +2123,32 @@ pub(crate) async fn cmd_run_resume(
         // no per-command plaintext permit channel. Refuse instead of silently
         // downgrading an explicit `--allow-plaintext-secrets` to `[REDACTED]`.
         if allow_plaintext_secrets && !leveler_core::detect_secrets(instruction).is_empty() {
-            anyhow::bail!(
+            let error = anyhow::anyhow!(
                 "恢复指令不支持明文凭据；请使用 TUI 的安全接管或 /secret，\
                  或在新的 `leveler run --allow-plaintext-secrets` 任务中提供"
             );
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
         }
-        leveler_app::secret_input::admit_uninteractive_input(instruction, allow_plaintext_secrets)
-            .map_err(anyhow::Error::msg)?;
+        if let Err(message) = leveler_app::secret_input::admit_uninteractive_input(
+            instruction,
+            allow_plaintext_secrets,
+        ) {
+            let error = anyhow::anyhow!(message);
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
     }
     // Resume reloads collaboration and active capabilities from durable state.
-    let mut app = Application::assemble(layout)?.with_model_step_ceiling(max_model_steps);
+    let mut app = match Application::assemble(layout) {
+        Ok(app) => app,
+        Err(error) => {
+            let error = anyhow::Error::new(error);
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
+    }
+    .with_model_step_ceiling(max_model_steps);
     // The same eval-only seams a fresh `run` reads must apply to the resumed
     // turn; otherwise the resumed session runs under a different context
     // policy than the run that produced it. Production env is unset.
@@ -2027,11 +2157,31 @@ pub(crate) async fn cmd_run_resume(
     }
     let session_id = leveler_core::SessionId::new(id.clone());
 
-    // The row is the axis SoT; an unreadable row falls back to the product
-    // default (Chat), never to a silent Goal. The same value drives the exit
-    // code, so an answer is a success exactly when the axis says so.
-    let collaboration = app.session_product_axes(&session_id).await.ok();
-    let execution = CollaborationExecution::of(collaboration.unwrap_or_default());
+    // The row is the axis and model SoT: a missing session fails here instead
+    // of silently starting a replacement, and the resumed turn reports the
+    // same model identity the session was created with.
+    let (collaboration, session_model) = match app.session_resume_header(&session_id).await {
+        Ok(header) => header,
+        Err(error) => {
+            let error = anyhow::Error::new(error);
+            emit_cli_failure(output, Some(&id), &error);
+            return Err(error);
+        }
+    };
+    let execution = CollaborationExecution::of(collaboration);
+    if output == OutputFormat::Jsonl {
+        let mut started = serde_json::json!({
+            "type": "session_started",
+            "session_id": id,
+        });
+        if let Some(model) = &session_model {
+            started["model"] = serde_json::json!(model);
+            if let Some((provider, _)) = model.split_once('/') {
+                started["provider"] = serde_json::json!(provider);
+            }
+        }
+        emit_jsonl(started);
+    }
 
     // An explicit `--permission` overrides the persisted mode. This is the one
     // durable write the resume then reads back, so the resumed turn, the row
@@ -2065,9 +2215,7 @@ pub(crate) async fn cmd_run_resume(
 
     if output == OutputFormat::Text {
         println!("{}", Line::heading(&format!("Resuming session {id}")));
-        if let Some(collaboration) = collaboration {
-            println!("  collab: {}", collaboration.as_str());
-        }
+        println!("  collab: {}", collaboration.as_str());
     }
 
     let approver = build_approver(auto_approve);
@@ -2377,7 +2525,11 @@ fn finish(
             }
             Ok(std::process::ExitCode::from(130))
         }
-        Err(e) => Err(e.into()),
+        Err(e) => {
+            let error: anyhow::Error = e.into();
+            emit_cli_failure(output, Some(session_id), &error);
+            Err(error)
+        }
     }
 }
 

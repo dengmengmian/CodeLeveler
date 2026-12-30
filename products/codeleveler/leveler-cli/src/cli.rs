@@ -532,10 +532,17 @@ pub enum PermissionsCommand {
 #[derive(Debug, Subcommand)]
 pub enum TrustCommand {
     /// Trust the current contents of this repository's gated files.
+    ///
+    /// `--definition <PATH>` approves only the named definition(s) (the path
+    /// exactly as `leveler trust show` displays it) instead of every pending
+    /// file and definition in the repository.
     Allow {
         /// Skip the confirmation prompt (required when stdin is not a terminal).
         #[arg(long)]
         yes: bool,
+        /// Approve only this definition path (repeatable).
+        #[arg(long = "definition", value_name = "PATH")]
+        definition: Vec<String>,
     },
     /// Show what is trusted, untrusted, or absent for this repository.
     Show,

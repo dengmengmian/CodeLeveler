@@ -450,3 +450,67 @@ fn revoke_refuses_a_corrupt_definition_store_without_partial_state() {
         "the corrupt store must not be rewritten"
     );
 }
+
+#[test]
+fn allow_definition_approves_only_the_named_definition() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    write(&repo.path().join(".leveler/hooks.yaml"), HOOKS);
+    write(
+        &home.path().join("skills/skill-a/SKILL.md"),
+        "---\nname: skill-a\ndescription: A\n---\nbody a\n",
+    );
+    write(
+        &home.path().join("skills/skill-b/SKILL.md"),
+        "---\nname: skill-b\ndescription: B\n---\nbody b\n",
+    );
+
+    let (ok, out) = run(
+        home.path(),
+        repo.path(),
+        &[
+            "trust",
+            "allow",
+            "--definition",
+            "leveler/skills/skill-a",
+            "--yes",
+        ],
+    );
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("trusted 0 config file(s) and 1 definition(s)"),
+        "{out}"
+    );
+
+    let (ok, out) = run(home.path(), repo.path(), &["trust", "show"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("leveler/skills/skill-a\n    [skill] ✓ trusted"),
+        "skill-a must be trusted: {out}"
+    );
+    assert!(
+        out.contains("leveler/skills/skill-b\n    [skill] ! new (ignored)"),
+        "skill-b must stay pending: {out}"
+    );
+    assert!(
+        out.contains("hooks.yaml\n    ! untrusted (ignored)"),
+        "config files must not be approved by a definition-only allow: {out}"
+    );
+
+    let (ok, out) = run(
+        home.path(),
+        repo.path(),
+        &[
+            "trust",
+            "allow",
+            "--definition",
+            "leveler/skills/nope",
+            "--yes",
+        ],
+    );
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("no definition named `leveler/skills/nope`"),
+        "{out}"
+    );
+}

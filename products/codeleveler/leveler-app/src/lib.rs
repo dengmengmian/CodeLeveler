@@ -3730,6 +3730,22 @@ impl Application {
             .ok_or_else(|| AppError::NotFound(session_id.to_string()))?;
         Ok(axes_from_session_record(&record))
     }
+
+    /// The durable collaboration axis and resolved model of an existing
+    /// session, for a headless resume that must report the same identity the
+    /// session was created with. Missing sessions fail instead of starting a
+    /// replacement (no silent new-session continuation).
+    pub async fn session_resume_header(
+        &self,
+        session_id: &leveler_core::SessionId,
+    ) -> Result<(CollaborationMode, Option<String>), AppError> {
+        let db = self.open_database().await?;
+        let record = SessionRepository::new(&db)
+            .get(session_id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(session_id.to_string()))?;
+        Ok((axes_from_session_record(&record), record.model))
+    }
 }
 
 /// Decode product axes from a session row; unknown wire values fall back safely.
