@@ -250,6 +250,21 @@ async fn idle_scheduler_runs_incremental_memory_dream_below_count_threshold() {
         })
         .await
         .unwrap();
+    // Wait for the authoritative flush completion (which includes the
+    // post-capture followups) before driving the idle tick, so a still-running
+    // automatic Dream slot cannot race the scheduler.
+    let flush_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = flush_deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(result.ok, "flush failed: {result:?}");
+                break;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("flush did not settle: {other:?}"),
+        }
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let note_path = loop {
         if let Ok(entries) = std::fs::read_dir(harness.ms_config.vault_path.join("06-Memory")) {
