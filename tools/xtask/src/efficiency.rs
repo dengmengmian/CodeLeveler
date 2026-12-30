@@ -39,7 +39,7 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
     }
 
     let mut lines = Vec::new();
-    let gates: [(&str, &[&str]); 9] = [
+    let gates: [(&str, &[&str]); 10] = [
         (
             "fixed-input surface and prefix stability (leveler-app)",
             &[
@@ -141,6 +141,18 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
                 "leveler-app",
                 "--test",
                 "assist_suggestion_dedup",
+            ],
+        ),
+        (
+            "memory facts independent of mindspace (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "memory_mindspace_decoupling",
+                "explicit_remember_with_mindspace_enabled_recalls_in_a_new_session",
             ],
         ),
     ];
