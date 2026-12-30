@@ -521,7 +521,7 @@ fn usage_command_reports_empty_ledger_without_creating_workspace_database() {
 }
 
 #[test]
-fn legacy_memory_writes_fail_closed_when_mindspace_is_enabled() {
+fn memory_remember_saves_a_memory_fact_when_mindspace_is_enabled() {
     let root = scratch("memory-gate");
     let home = root.join("home");
     let vault = root.join("vault");
@@ -537,16 +537,29 @@ fn legacy_memory_writes_fail_closed_when_mindspace_is_enabled() {
     .unwrap();
     let output = leveler(&root, &home, &["memory", "remember", "LEGACY_GATE_NOTE"]);
     assert!(
-        !output.status.success(),
-        "legacy remember must fail closed while MindSpace is enabled\nstdout: {}\nstderr: {}",
+        output.status.success(),
+        "memory remember is a Memory fact even with MindSpace enabled\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("MindSpace"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Saved to global memory"), "{stdout}");
+    let inbox = home.join("memory/global/observations/_inbox");
+    let notes: Vec<_> = std::fs::read_dir(&inbox)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
-        !home.join("memory").exists(),
-        "the rejected legacy remember must not create Legacy Memory"
+        std::fs::read_to_string(&notes[0])
+            .unwrap()
+            .contains("LEGACY_GATE_NOTE"),
+        "the explicit note is stored as a Memory observation"
+    );
+    assert!(
+        !vault.exists() && !state.exists(),
+        "a memory command must not create MindSpace data"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
