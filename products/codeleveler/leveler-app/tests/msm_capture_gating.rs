@@ -49,7 +49,7 @@ recall_max_bytes = 4096
             std::env::set_var("LEVELER_HOME", dir.path());
             // Debug-only test override: shrink the 25 s quiet window for a
             // deterministic gating test (release ignores this variable).
-            std::env::set_var("LEVELER_MEMORY_TEST_COALESCE_MS", "100");
+            std::env::set_var("LEVELER_MEMORY_TEST_COALESCE_MS", "5000");
         }
         dir
     });
@@ -266,7 +266,7 @@ async fn greeting_defers_idle_then_merges_with_the_next_turn() {
     let harness = harness(vec![text_response("hi")]).await;
     harness.submit("hello").await;
     // Past the quiet window: a lone tool-less turn is deferred, no request.
-    tokio::time::sleep(Duration::from_millis(450)).await;
+    tokio::time::sleep(Duration::from_millis(5_200)).await;
     assert_eq!(
         harness.capture_requests().await,
         0,
@@ -373,5 +373,53 @@ async fn explicit_memory_tool_turn_skips_background_capture() {
             .last_captured_range,
         None,
         "automatic capture never claimed the handled turn"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn twenty_low_value_turns_use_five_batch_extractions_not_twenty() {
+    let harness = harness(vec![]).await;
+    for batch in 0..5u32 {
+        harness.server.clear().await;
+        for i in 0..4u32 {
+            harness
+                .server
+                .push(text_response(&format!("ack {}", batch * 4 + i)))
+                .await;
+        }
+        harness
+            .server
+            .push(capture_response(&format!(
+                "Batch {batch} low-value conversation summarized."
+            )))
+            .await;
+        for i in 0..4u32 {
+            harness
+                .submit(&format!("ok continue {}", batch * 4 + i))
+                .await;
+        }
+        let range = (batch * 4 + 1, batch * 4 + 4);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let activity = harness.app.memory().activity(harness.session.as_str());
+            if activity.last_captured_range == Some(range) && !activity.active {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "batch {batch} capture did not settle {range:?}: {activity:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(
+        harness.capture_requests().await,
+        5,
+        "20 low-value turns use five batch extractions, never twenty per-turn captures"
+    );
+    assert_eq!(
+        harness.server.request_count(),
+        25,
+        "20 foreground requests + 5 capture requests"
     );
 }

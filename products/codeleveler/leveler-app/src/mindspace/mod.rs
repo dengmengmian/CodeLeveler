@@ -364,7 +364,10 @@ impl MindSpaceRuntime {
         project: Option<&Path>,
     ) -> Result<serde_json::Value, String> {
         let settings = self.settings();
-        if !settings.enabled {
+        if !settings.enabled || (settings.vault_path.is_none() && settings.state_path.is_none()) {
+            // Disabled or an unconfigured default Space has no knowledge
+            // surface to bind into automation authority; existing automation
+            // keeps working without inventing policy.
             return Ok(serde_json::Value::Null);
         }
         let config = self.resolved_config(&settings)?;

@@ -219,5 +219,5 @@ Harness 放大模型能力，不替代或限制模型判断：
 - 开发流程、授权与验证范围：[AGENTS.md](../AGENTS.md)
 - 发布流程与外部实验室门禁：[CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md)
 - 使用、能力与配置：[USAGE.zh-CN.md](USAGE.zh-CN.md)
-- 跨会话记忆：[MEMORY.zh-CN.md](MEMORY.zh-CN.md)
+- 长期记忆（MindSpace Markdown）：[MEMORY.zh-CN.md](MEMORY.zh-CN.md)
 - 安全与权限边界：[SECURITY.md](../SECURITY.md)

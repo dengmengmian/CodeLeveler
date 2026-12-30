@@ -205,7 +205,7 @@ impl Harness {
                     stack.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "md") {
                     files.push((
-                        path.strip_prefix(&self.vault_root())
+                        path.strip_prefix(self.vault_root())
                             .unwrap()
                             .to_string_lossy()
                             .replace('\\', "/"),

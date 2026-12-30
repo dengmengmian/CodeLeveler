@@ -67,25 +67,33 @@ fn run_path_writes_execution_config_through_the_engine() {
         );
     }
 
-    // Exactly one direct config writer, and it is the idle headless-resume
-    // override — not a run path and not a second writer.
+    // Direct config writers are limited to the idle headless-resume
+    // overrides (permission and deny-network) — never a run path.
     let occurrences: Vec<usize> = source
         .match_indices(".set_execution(")
         .map(|(index, _)| index)
         .collect();
     assert_eq!(
         occurrences.len(),
-        1,
-        "expected one fenced/idle config writer in session.rs, found {}",
+        2,
+        "expected the two idle resume overrides in session.rs, found {}",
         occurrences.len()
     );
-    let writer = source
-        .find("pub async fn set_persisted_permission_profile(")
-        .expect("the idle resume permission writer exists");
-    assert!(
-        occurrences[0] > writer,
-        "the only direct set_execution must be set_persisted_permission_profile"
-    );
+    let allowed = ["set_persisted_permission_profile", "set_persisted_sandbox"];
+    for occurrence in occurrences {
+        let prefix = &source[..occurrence];
+        let start = prefix
+            .rfind("pub async fn ")
+            .expect("writer inside an async fn");
+        let name = prefix[start + "pub async fn ".len()..]
+            .split('(')
+            .next()
+            .unwrap_or("");
+        assert!(
+            allowed.contains(&name),
+            "direct set_execution inside `{name}` is not an idle resume override"
+        );
+    }
 }
 
 #[test]
