@@ -2587,3 +2587,204 @@ fn spec(h: &EngineHarness, goal: &str) -> TaskSpec {
         },
     }
 }
+
+// ---------------------------------------------------------------------------
+// AEO-RC-F1: information-layer loops (timestamp-only output, persisted
+// failure across edits, cross-tool cycle with churning state).
+// ---------------------------------------------------------------------------
+
+/// F1: the same command whose only output difference is a timestamp is the
+/// same fact. Guidance reaches the model at the 8th occurrence and the drive
+/// is contained after four more no-progress steps instead of burning 200.
+#[tokio::test]
+async fn rc_f1_timestamp_only_output_changes_are_the_same_fact_and_contained() {
+    let fixture = Fixture::new(&[("a.txt", "x\n")]);
+    let command = serde_json::json!({
+        "command": "python3 -c \"import datetime;print(datetime.datetime.now().isoformat())\""
+    });
+    let mut script: Vec<ModelResponse> = (1..=40)
+        .map(|index| assistant_tool_call(&format!("c{index}"), "command", command.clone()))
+        .collect();
+    script.push(assistant_text("must not be requested"));
+    let runtime = Arc::new(MockRuntime::new(script));
+    let executor = executor(runtime.clone(), fixture.context(), 200);
+    let (outcome, events) = run_executor(&executor, "print the current time repeatedly").await;
+    let outcome = outcome.expect("containment is a normal stop");
+
+    let requests = runtime.recorded_requests();
+    assert_eq!(
+        requests.len(),
+        12,
+        "8 occurrences (guidance at #8) + 4 recovery steps, then stop"
+    );
+    assert_eq!(outcome.stop_reason, StopReason::Incomplete);
+    let detail = format!(
+        "{} {}",
+        outcome.stop_detail.as_deref().unwrap_or(""),
+        outcome.final_text
+    );
+    assert!(detail.contains("no-progress"), "{detail}");
+    assert_eq!(
+        find_events(&events, |event| match event {
+            AgentEvent::ToolCall { name, .. } if name == "command" => Some(()),
+            _ => None,
+        })
+        .len(),
+        12,
+        "every repeat reached the tool; none is refused"
+    );
+    let after_c2 = request_tool_results(&requests[2]);
+    assert!(
+        after_c2.iter().any(|(id, content)| id == "c2"
+            && content.contains("[progress] No new information")
+            && content.contains("unchanged attempt #2")),
+        "the timestamp-only repeat is named at attempt 2: {after_c2:?}"
+    );
+    let after_c8 = request_tool_results(&requests[8]);
+    assert!(
+        after_c8.iter().any(|(id, content)| id == "c8"
+            && content.contains("[progress]")
+            && content.contains("Change the approach")),
+        "level-3 guidance reaches the model after the 8th occurrence: {after_c8:?}"
+    );
+}
+
+/// F1: a failing command that keeps returning the identical output across
+/// twelve edits is contained after the persisted-failure recovery window,
+/// even though every edit is real workspace progress.
+#[tokio::test]
+async fn rc_f1_persisted_failure_across_edits_is_contained_and_preserves_work() {
+    let fixture = Fixture::new(&[("a.txt", "seed\n")]);
+    let command = serde_json::json!({"command": "cargo --no-such-flag-progress-control"});
+    let mut script = vec![assistant_tool_call("t0", "command", command.clone())];
+    for round in 1..=12u32 {
+        script.push(assistant_tool_call(
+            &format!("w{round}"),
+            "write",
+            serde_json::json!({"path": "a.txt", "content": format!("round-{round}\n")}),
+        ));
+        script.push(assistant_tool_call(
+            &format!("t{round}"),
+            "command",
+            command.clone(),
+        ));
+    }
+    script.push(assistant_text("must not be requested"));
+    let runtime = Arc::new(MockRuntime::new(script));
+    let executor = executor(runtime.clone(), fixture.context(), 200);
+    let (outcome, events) = run_executor(&executor, "fix the failing check").await;
+    let outcome = outcome.expect("containment is a normal stop");
+
+    assert_eq!(
+        runtime.recorded_requests().len(),
+        25,
+        "first failure + 12 (write, failing command) rounds; the stop happens after the 12th persisted failure"
+    );
+    assert_eq!(outcome.stop_reason, StopReason::Incomplete);
+    let detail = format!(
+        "{} {}",
+        outcome.stop_detail.as_deref().unwrap_or(""),
+        outcome.final_text
+    );
+    assert!(
+        detail.contains("same failing result persisted"),
+        "the stop names the persisted failure: {detail}"
+    );
+    assert!(
+        !outcome.final_text.contains("must not be requested"),
+        "the scripted final answer was never reached"
+    );
+    // Completed edits are preserved: the 12th write landed and is reported.
+    assert_eq!(
+        std::fs::read_to_string(fixture.path().join("a.txt")).unwrap(),
+        "round-12\n"
+    );
+    assert!(
+        outcome
+            .modified_files
+            .iter()
+            .any(|path| path.contains("a.txt")),
+        "the edits remain reported work: {:?}",
+        outcome.modified_files
+    );
+    // The 8th persisted failure (round 8, step 17) carried the guidance.
+    let requests = runtime.recorded_requests();
+    let guidance = request_tool_results(&requests[17]);
+    assert!(
+        guidance.iter().any(|(id, content)| id == "t8"
+            && content.contains("[progress] Unchanged failure")
+            && content.contains("persisted across changes 8 times")
+            && content.contains("Change the approach")),
+        "the persisted-failure guidance reached the model's input: {guidance:?}"
+    );
+    assert_eq!(
+        find_events(&events, |event| match event {
+            AgentEvent::ToolCall { name, .. } if name == "write" => Some(()),
+            _ => None,
+        })
+        .len(),
+        12,
+        "no write was refused"
+    );
+}
+
+/// F1: two different tools alternating with identical results (read a / read
+/// b of unchanged files) converge through the no-progress feedback instead of
+/// consuming the generic 200-step ceiling, and no call is refused.
+#[tokio::test]
+async fn rc_f1_alternating_calls_converge_without_the_step_ceiling() {
+    let fixture = Fixture::new(&[("a.txt", "same\n"), ("b.txt", "same\n")]);
+    let read_a = serde_json::json!({"path": "a.txt"});
+    let read_b = serde_json::json!({"path": "b.txt"});
+    let mut script = Vec::new();
+    for index in 1..=40u32 {
+        let (id, args) = if index % 2 == 1 {
+            (format!("a{index}"), read_a.clone())
+        } else {
+            (format!("b{index}"), read_b.clone())
+        };
+        script.push(assistant_tool_call(&id, "read", args));
+    }
+    script.push(assistant_text("must not be requested"));
+    let runtime = Arc::new(MockRuntime::new(script));
+    let executor = executor(runtime.clone(), fixture.context(), 200);
+    let (outcome, events) = run_executor(&executor, "read the two files in alternation").await;
+    let outcome = outcome.expect("containment is a normal stop");
+
+    let requests = runtime.recorded_requests();
+    assert_eq!(
+        requests.len(),
+        14,
+        "guidance at step 10 (the 8-call no-change streak) + 4 recovery steps"
+    );
+    assert_eq!(outcome.stop_reason, StopReason::Incomplete);
+    let detail = format!(
+        "{} {}",
+        outcome.stop_detail.as_deref().unwrap_or(""),
+        outcome.final_text
+    );
+    assert!(detail.contains("no-progress"), "{detail}");
+    assert!(
+        !outcome.final_text.contains("must not be requested"),
+        "the scripted final answer was never reached"
+    );
+    let after_c10 = request_tool_results(&requests[10]);
+    assert!(
+        after_c10.iter().any(|(id, content)| id == "a9"
+            && content.contains("[progress]")
+            && content.contains("Change the approach"))
+            || after_c10
+                .iter()
+                .any(|(_, content)| content.contains("Change the approach")),
+        "the level-3 guidance reached the model's input: {after_c10:?}"
+    );
+    assert_eq!(
+        find_events(&events, |event| match event {
+            AgentEvent::ToolCall { name, .. } if name == "read" => Some(()),
+            _ => None,
+        })
+        .len(),
+        14,
+        "every repeat reached the tool; none is refused"
+    );
+}

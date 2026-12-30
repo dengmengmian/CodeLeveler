@@ -6557,6 +6557,10 @@ impl Drive<'_> {
                 let (summary_est, tail_est, tool_est) = compaction_breakdown(&folded);
                 ledger.messages_after = Some(folded.len());
                 *messages = folded;
+                // Content that was folded out of the active context may be
+                // read again legitimately; the redundant-read coverage
+                // baseline is dropped while repeat history stays intact.
+                self.progress_signal.note_context_folded();
                 self.context_diverged = true;
                 // The fold cycle restarts from the folded size; the previous
                 // provider measurement described the pre-fold context.
@@ -12447,6 +12451,33 @@ impl AgentHarness for Drive<'_> {
                 }
                 Some(StepProgress::Neutral) | None => {}
             }
+            // A failing call whose identical output persisted across workspace
+            // changes after level-3 guidance was attached gets its own bounded
+            // recovery window: four more persisted occurrences end the drive
+            // honestly, even when the model interleaved edits that kept the
+            // verification outcome identical.
+            if let Some(notice) = self
+                .progress_signal
+                .persisted_failure_containment(model_steps)
+                && notice.after_guidance >= NO_PROGRESS_RECOVERY_STEPS
+            {
+                let detail = format!(
+                    "no-progress streak; the same failing result persisted {} times across \
+                     workspace changes, {} after progress guidance",
+                    notice.total, notice.after_guidance
+                );
+                return Ok(Flow::Stop(
+                    self.stop_now(
+                        rt,
+                        messages,
+                        StopReason::Incomplete,
+                        &detail,
+                        "Stopped: no progress — the same failure output kept repeating after \
+                         edits and the progress guidance. Completed work is preserved.",
+                    )
+                    .await?,
+                ));
+            }
         }
 
         // A gate that returns the SAME verdict while the model keeps doing
@@ -12883,13 +12914,9 @@ impl Drive<'_> {
             self.last_progress_level3_step = Some(observation.model_step);
             self.no_progress_recovery_steps = 0;
         }
-        let needs_blockers = facts.iter().any(|fact| {
-            fact.level() >= 2
-                && !matches!(
-                    fact.kind,
-                    ProgressFactKind::Oscillation | ProgressFactKind::FailurePersisted
-                )
-        });
+        let needs_blockers = facts
+            .iter()
+            .any(|fact| fact.level() >= 2 && !matches!(fact.kind, ProgressFactKind::Oscillation));
         let blockers = if needs_blockers {
             let binder = self.executor.goal_binder().cloned();
             let workspace = self.executor.tool_context.execution.workspace.clone();
