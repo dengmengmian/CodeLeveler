@@ -57,8 +57,55 @@ export function projectFiles(task) {
   return [...paths];
 }
 
+// A waiting task is highlighted for acceptance only when it still accepts a
+// result, has no blockers, and every non-dismissed worker has a verified
+// result for its current attempt; dismissed workers do not count.
+export function acceptanceReady(task) {
+  if (task.state !== 'waiting' || !canAcceptTask(task)) return false;
+  if (task.reason || (task.completion_blockers || []).length) return false;
+  const workers = (task.workers || []).filter(w => !w.dismissed);
+  return workers.length > 0 &&
+    workers.every(w => currentResult(w)?.verification?.status === 'verified');
+}
+
 export function createBotTasks(ctx) {
   const ui = (zh, en) => ctx.locale() === 'en' ? en : zh;
+  const pendingLabels = {
+    approval: ['待审批', 'Approval pending', 'warn'],
+    clarification: ['待回答', 'Clarification pending', 'warn'],
+    pending: ['待处理', 'Pending', 'warn'],
+  };
+  const activePending = task => (task.pending || []).filter(p => p.state === 'pending');
+  const pendingKindLabel = pending => pending.some(p => p.kind === 'approval') ? pendingLabels.approval
+    : pending.some(p => p.kind === 'clarification' || p.kind === 'question') ? pendingLabels.clarification
+    : pendingLabels.pending;
+  function taskBadgeLabels(task) {
+    const pending = activePending(task);
+    if (pending.length) return pendingKindLabel(pending);
+    if (task.state === 'needs_user') return pendingLabels.pending;
+    return taskLabels[task.state] || workerLabels.unknown;
+  }
+  function pendingHint(pending) {
+    if (pending.some(p => p.kind === 'approval')) return ui('有操作需要你批准', 'An action needs your approval');
+    if (pending.some(p => p.kind === 'clarification' || p.kind === 'question')) return ui('有问题需要你回答', 'A question needs your answer');
+    return '';
+  }
+  function taskHint(task, pending = activePending(task)) {
+    let hint = '';
+    if (pending.length) {
+      hint = pendingHint(pending);
+    } else if (task.state === 'needs_user') {
+      hint = task.execution_session_id
+        ? ui('回到对话查看并回复', 'Return to the chat to view and reply')
+        : ui('查看说明', 'View the description');
+    } else if (task.state === 'working') {
+      const active = (task.workers || []).filter(w => !w.dismissed && w.title && ['running', 'preparing', 'created'].includes(w.state));
+      const current = active.find(w => w.state === 'running') || active[0];
+      hint = current ? current.title : '';
+    }
+    const labels = taskBadgeLabels(task);
+    return hint && hint !== ui(labels[0], labels[1]) ? hint : '';
+  }
   const { badge, fmtTime, permLabel, confirm: confirmDialog } = botDisplay(ui);
   const cards = el('div', 'bot-task-cards');
   const uncertain = new Map();
@@ -86,17 +133,21 @@ export function createBotTasks(ctx) {
 
   // Share a list read between the active chat and its open tab, only for
   // this directory revision. No subscriptions or timers belong to a tab.
-  function list(botId) {
-    if (!lists.has(botId)) {
+  function list(botId, options = {}) {
+    const cache = options.lists || lists;
+    if (!cache.has(botId)) {
       const pending = call({ type: 'task_list', bot_ref: botId, include_closed: true })
         .then(result => result.tasks.filter(t => t.bot_id === botId));
-      lists.set(botId, pending);
+      cache.set(botId, pending);
     }
-    return lists.get(botId);
+    return cache.get(botId);
   }
-  function groupTasks(group) {
-    const owners = group.members.filter(id => group.sessions[id] && getBot(id));
-    return Promise.all(owners.map(list)).then(results => chatTasks(results.flat(), ctx.session(), group, scope.sourceId));
+  function groupTasks(group, options = {}) {
+    const owner = options.owner || getBot;
+    const sessionId = options.session !== undefined ? options.session : ctx.session();
+    const source = options.source !== undefined ? options.source : scope.sourceId;
+    const owners = group.members.filter(id => group.sessions[id] && owner(id));
+    return Promise.all(owners.map(id => list(id, options))).then(results => chatTasks(results.flat(), sessionId, group, source));
   }
   async function updateCards() {
     const token = ++cardRevision;
@@ -113,10 +164,12 @@ export function createBotTasks(ctx) {
       const tasks = group ? await groupTasks(group) : chatTasks(await list(bot.id), session, null, scope.sourceId, bot.sessions.find(bound)?.worker_id);
       if (!valid()) return;
       const existing = new Map([...cards.children].map(node => [node.dataset.id, node]));
-      const rows = tasks.slice(0, 4).reverse().map(task => {
+      const rows = tasks.filter(task => !['done', 'cancelled'].includes(task.state)).slice(0, 4).reverse().map(task => {
         const node = existing.get(task.id) || el('button', 'bot-task-card');
+        const hint = taskHint(task);
         const contents = iconNode('list', { size: 15 }).outerHTML +
-          '<span class="bot-quick-name">' + esc(task.title) + '</span>' + taskBadge(task.state) +
+          '<span class="bot-task-copy"><span class="bot-quick-name">' + esc(task.title) + '</span>' +
+          (hint ? '<span class="bot-task-hint">' + esc(hint) + '</span>' : '') + '</span>' + taskBadge(task) +
           iconNode('chevronRight', { size: 14 }).outerHTML;
         node.type = 'button';
         node.dataset.id = task.id;
@@ -157,7 +210,7 @@ export function createBotTasks(ctx) {
     } else if (panel.stale()) void panel.load();
     return panel.host;
   }
-  const taskBadge = s => badge(taskLabels[s] || workerLabels.unknown);
+  const taskBadge = task => badge(taskBadgeLabels(task));
   const workspaceKind = kind => ({
     shared: ui('共享工作区', 'Shared workspace'), directory: ui('独立目录', 'Directory'), worktree: 'Git worktree',
   }[kind] || ui('工作区', 'Workspace'));
@@ -191,11 +244,20 @@ export function createBotTasks(ctx) {
     return `<section><h4>${esc(ui('群组预算', 'Group budget'))}</h4>${limits}${detail}</section>`;
   }
 
-  function taskPanel(tab) {
+  function taskPanel(tab, options = {}) {
     const route = tab.taskRoute || {};
-    const session = ctx.session();
-    const host = el('div', 'bot-task-panel');
-    const visible = () => panel?.host === host && host.isConnected && !host.closest('[hidden]') && ctx.session() === session;
+    const split = !!options.split;
+    const currentScope = () => (typeof options.scope === 'function' ? options.scope() : options.scope) || scope;
+    const findBot = id => currentScope().bots?.find(bot => bot.id === id);
+    const session = options.session !== undefined ? options.session : ctx.session();
+    const host = options.host || el('div', 'bot-task-panel');
+    const visible = () => options.isVisible ? options.isVisible() : panel?.host === host && host.isConnected && !host.closest('[hidden]') && ctx.session() === session;
+    const listCache = () => options.lists || lists;
+    const listOptions = () => ({
+      lists: listCache(), owner: findBot,
+      session: options.session !== undefined ? options.session : ctx.session(),
+      source: currentScope().sourceId,
+    });
     let revision = 0;
     let rendered = '';
     let snapshot;
@@ -211,35 +273,40 @@ export function createBotTasks(ctx) {
     const input = name => fieldNode(name)?.value || '';
     const checked = name => !!fieldNode(name)?.checked;
     const group = () => {
-      const g = activeGroup();
+      const g = split ? currentScope().group : activeGroup();
       return g && g.id === route.groupId && g.members.includes(route.selectedBot) ? g : null;
     };
     const memberName = id => {
-      const owner = getBot(id);
-      return owner ? owner.name + (scope.bots.some(b => b.name === owner.name && b.id !== id) ? ' · ' + id.slice(-6) : '')
+      const owner = findBot(id);
+      return owner ? owner.name + (currentScope().bots.some(b => b.name === owner.name && b.id !== id) ? ' · ' + id.slice(-6) : '')
         : ui('已移除成员', 'Removed member');
     };
     const chatTarget = () => {
+      if (options.target) return options.target(bot);
       const current = bot?.sessions?.find(item => item.session_id === ctx.session());
       if (current?.workspace_kind === 'project' && current.workspace) return { workspace: current.workspace, workspace_kind: 'project' };
       return { workspace: null, workspace_kind: 'projectless' };
     };
     async function load() {
       const token = ++revision;
-      snapshot = lists;
-      const valid = () => token === revision && session === ctx.session() && panel?.host === host;
+      snapshot = listCache();
+      const valid = () => token === revision && (options.valid ? options.valid() : session === ctx.session() && panel?.host === host);
       try {
-        const owner = getBot(route.selectedBot);
-        if (!owner) throw new Error(scope.bots ? unavailable() : ui('正在重新连接…', 'Reconnecting…'));
+        const owner = findBot(route.selectedBot);
+        if (!owner) throw new Error(currentScope().bots ? unavailable() : ui('正在重新连接…', 'Reconnecting…'));
         if (route.groupId && !group()) throw new Error(unavailable());
         let detail, result;
         if (route.taskId) {
-          const response = await call({ type: 'task_get', bot_ref: owner.id, task_id: route.taskId });
+          const [response, listed] = await Promise.all([
+            call({ type: 'task_get', bot_ref: owner.id, task_id: route.taskId }),
+            split ? (group() ? groupTasks(group(), listOptions()) : list(owner.id, listOptions())) : null,
+          ]);
           detail = response.task;
           if (detail?.id !== route.taskId || detail.bot_id !== owner.id) throw new Error(unavailable());
           if (route.groupId && group()?.sessions[owner.id] !== detail.execution_session_id) throw new Error(unavailable());
+          if (listed) result = listed;
         } else {
-          result = group() ? await groupTasks(group()) : await list(owner.id);
+          result = group() ? await groupTasks(group(), listOptions()) : await list(owner.id, listOptions());
         }
         if (!valid()) return;
         bot = owner;
@@ -255,7 +322,10 @@ export function createBotTasks(ctx) {
     }
 
     function paint(error = '') {
-      const html = error || (form ? formHtml(form) : worker ? workerHtml() : task ? detailHtml() : listHtml());
+      const detail = () => error || (form ? formHtml(form) : worker ? workerHtml() : task ? detailHtml() : '');
+      const html = split
+        ? `<div class="bot-task-grid"><div class="bot-task-list">${listHtml()}</div><div class="bot-detail">${detail() || `<p class="bot-muted">${esc(ui('选择任务查看执行详情与进度', 'Select a task to view execution details and progress'))}</p>`}</div></div>`
+        : detail() || listHtml();
       if (html === rendered) return;
       rendered = html;
       const active = document.activeElement;
@@ -290,8 +360,8 @@ export function createBotTasks(ctx) {
         ${bot.lifecycle === 'active' ? `<button class="button primary small" data-bot-act="new-task" data-id="${esc(bot.id)}">+ ${esc(ui('新建任务', 'New task'))}</button>` : ''}</div>
         <div class="bot-field-row">${field('search', ui('搜索任务或执行记录', 'Search tasks or work'), draft.search, 'search')}
         ${select('filter', ui('任务状态', 'Status'), [['', ui('全部', 'All')], ...Object.entries(taskLabels).map(([k, v]) => [k, ui(...v)])], draft.filter)}</div>
-        ${matches.length ? matches.map(t => `<button class="bot-task-row" data-bot-act="open-task" data-id="${esc(t.id)}" data-bot="${esc(t.bot_id)}">
-          <div><strong>${esc(t.title)}</strong>${taskBadge(t.state)}</div><p>${esc(t.description)}</p>
+        ${matches.length ? matches.map(t => `<button class="bot-task-row${route.taskId === t.id ? ' active' : ''}" data-bot-act="open-task" data-id="${esc(t.id)}" data-bot="${esc(t.bot_id)}">
+          <div><strong>${esc(t.title)}</strong>${taskBadge(t)}</div><p>${esc(t.description)}</p>
           <small>${esc(memberName(t.bot_id))} · ${esc(fmtTime(t.updated_at))}</small></button>`).join('') :
           `<p class="bot-muted">${esc(query || draft.filter ? ui('没有符合条件的任务', 'No matching tasks') : ui('还没有任务', 'No tasks yet'))}</p>`}`;
     }
@@ -312,7 +382,7 @@ export function createBotTasks(ctx) {
         : check.kind === 'worker_completed' ? ui('执行已结束', 'Execution finished')
         : check.kind === 'verification_passed' ? ui('验证要求', 'Verification required')
         : ui('人工验收', 'Human acceptance');
-      const result = task.completion?.checks.find(c => c.id === item.id);
+      const result = task.completion?.checks?.find(c => c.id === item.id);
       const file = check.path && (executor || check.kind === 'workspace_file') ? fileButton(check.path, executor) : esc(check.path);
       const description = check.path === item.description ? '' : `<strong>${esc(item.description)}</strong>`;
       return `<div class="bot-check"><span>${result ? result.passed ? '✓' : '✗' : '·'}</span>
@@ -322,15 +392,18 @@ export function createBotTasks(ctx) {
     function evidenceHtml() {
       const completion = task.completion;
       const files = projectFiles(task);
-      const evidence = (completion?.evidence || []).map(e => {
+      const list = completion?.evidence || [];
+      const facts = completion
+        ? `<p class="bot-muted">${esc(fmtTime(completion.completed_at))} · ${esc(completion.user_acceptance ? ui('已人工验收', 'Accepted by user') : ui('已验收', 'Accepted'))}</p>`
+        : '';
+      if (!files.length && !list.length) return facts ? `<section>${facts}</section>` : '';
+      const evidence = list.map(e => {
         const executor = task.workers.find(w => w.id === e.worker_id);
         const path = e.path ? executor || e.kind === 'workspace_file' ? fileButton(e.path, executor) : esc(e.path) : esc(executor?.title);
         return `<div class="bot-evidence">${e.verified ? '✓' : '✗'} ${esc(e.kind === 'workspace_file' ? ui('主项目', 'Main project') : ui('执行记录', 'Execution'))} · ${path}</div>`;
       }).join('');
-      return `<section><h4>${esc(ui('文件与交付', 'Files and delivery'))}</h4>
-        ${completion ? `<p class="bot-muted">${esc(fmtTime(completion.completed_at))} · ${esc(completion.user_acceptance ? ui('已人工验收', 'Accepted by user') : ui('已验收', 'Accepted'))}</p>` : ''}
-        <p class="bot-muted">${files.length ? esc(ui('验收时主项目已确认的文件', 'Confirmed in the main project at acceptance')) + ' · ' + files.length :
-          esc(ui('暂无主项目文件交付凭证。', 'No confirmed main project files yet.'))}</p>${evidence}</section>`;
+      return `<section><h4>${esc(ui('文件与交付', 'Files and delivery'))}</h4>${facts}
+        ${files.length ? `<p class="bot-muted">${esc(ui('验收时主项目已确认的文件', 'Confirmed in the main project at acceptance'))} · ${files.length}</p>` : ''}${evidence}</section>`;
     }
 
     function action(name, label, tone = 'secondary', extra = '') {
@@ -345,19 +418,18 @@ export function createBotTasks(ctx) {
         buttons.push(action('task-chat', ui('在对话中开始', 'Start in chat'), 'primary'));
       }
       if (runnable && planned) buttons.push(action('task-start', ui('开始', 'Start')));
-      if (task.execution_session_id && task.execution_session_id !== session) {
+      if (task.execution_session_id && task.execution_session_id !== session && task.state !== 'needs_user') {
         buttons.push(action('open-session', ui('继续对话', 'Continue in chat'), 'secondary', `data-session="${esc(task.execution_session_id)}"`));
       }
       if (runnable && (planned || started) && !task.origin_run_id && task.workspace_kind !== 'projectless') {
         buttons.push(action('new-worker', ui('分派工作', 'Delegate work')));
       }
-      if (canAcceptTask(task)) buttons.push(action('task-accept', ui('人工验收', 'Accept'), 'primary'));
       if (['done', 'failed'].includes(task.state)) buttons.push(action('task-reopen', ui('重新打开', 'Reopen')));
       const boundToGroup = task.execution_session_id && group()?.sessions[bot.id] === task.execution_session_id;
       if (!task.origin_run_id && (task.group_budget || boundToGroup)) {
         buttons.push(action('task-budget', ui('调整预算', 'Adjust budget')));
       }
-      if ((started || planned || task.state === 'blocked') && !task.cancel_requested) buttons.push(action('task-cancel', ui('取消任务', 'Cancel task'), 'danger'));
+      if ((started || planned || task.state === 'blocked') && !task.cancel_requested) buttons.push(action('task-cancel', ui('取消任务', 'Cancel task'), 'secondary'));
       return buttons.join('');
     }
     function handoff(w) {
@@ -365,11 +437,37 @@ export function createBotTasks(ctx) {
       const recipient = item?.recipient || (route.workerId === w.id && route.recipient);
       return recipient ? memberName(bot.id) + ' → ' + memberName(recipient) : '';
     }
-    function pendingActions() {
-      return task.pending.filter(p => p.state === 'pending' && p.bot_id === bot.id &&
-        task.workers.some(w => w.session_id === p.session_id && (!worker || w === worker)))
-        .map(p => action('open-session', p.kind === 'approval' ? ui('处理审批', 'Review approval') : ui('回答问题', 'Answer question'),
-          'primary', `data-pending="${esc(p.kind)}" data-session="${esc(p.session_id)}"`)).join('');
+    function pendingFor(target = worker) {
+      return (task.pending || []).filter(p => p.state === 'pending' && p.bot_id === bot.id &&
+        (task.workers || []).some(w => w.session_id === p.session_id && (!target || w === target)));
+    }
+    function pendingActions(pending = pendingFor()) {
+      return pending.map(p => action('open-session', p.kind === 'approval' ? ui('处理审批', 'Review approval') : ui('回答问题', 'Answer question'),
+        'primary', `data-pending="${esc(p.kind)}" data-session="${esc(p.session_id)}"`)).join('');
+    }
+    function nextHintHtml(hint) {
+      return hint ? `<span class="bot-task-next-label">${esc(hint)}</span>` : '';
+    }
+    function nextStepHtml() {
+      const pending = pendingFor();
+      const hint = taskHint(task, pending);
+      const parts = [nextHintHtml(hint)];
+      if (pending.length) {
+        parts.push(pendingActions(pending));
+      } else if (task.state === 'needs_user' && task.execution_session_id) {
+        parts.push(task.execution_session_id === session && !split
+          ? `<button class="button primary small" data-bot-act="reply-task">${esc(ui('回到对话', 'Return to chat'))}</button>`
+          : action('open-session', ui('继续对话', 'Continue in chat'), 'primary', `data-session="${esc(task.execution_session_id)}"`));
+      }
+      if (acceptanceReady(task)) parts.push(action('task-accept', ui('人工验收', 'Accept'), 'primary'));
+      const html = parts.join('');
+      return html ? `<div class="bot-task-next">${html}</div>` : '';
+    }
+    function workerNextHtml() {
+      const pending = pendingFor(worker);
+      if (!pending.length) return '';
+      const hint = pendingHint(pending);
+      return `<div class="bot-task-next">${nextHintHtml(hint)}${pendingActions(pending)}</div>`;
     }
     function detailHtml() {
       const start = task.started_at ? ui('开始于', 'Started') : ui('创建于', 'Created');
@@ -383,22 +481,36 @@ export function createBotTasks(ctx) {
         ...(task.completion?.checks || []).map(c => c.description + ' · ' + c.detail),
         ...(task.completion?.evidence || []).map(e => [e.detail, e.sha256].filter(Boolean).join(' · ')),
       ];
+      const ready = acceptanceReady(task);
+      const more = canAcceptTask(task) && !ready
+        ? `<details data-item="more"><summary>${esc(ui('更多操作', 'More actions'))}</summary>
+            <div class="bot-actions">${action('task-accept', ui('人工验收', 'Accept'))}</div></details>`
+        : '';
       return `<div class="bot-detail bot-task-detail" data-id="${esc(task.id)}" data-state="${esc(task.state)}">
         ${back('task-list', ui('全部任务', 'All tasks'))}
-        <div class="bot-detail-head"><div><h3>${esc(task.title)} ${taskBadge(task.state)}</h3>
+        <div class="bot-detail-head"><div><h3>${esc(task.title)} ${taskBadge(task)}</h3>
           <small>${esc(memberName(bot.id))} · ${esc(start)} ${esc(fmtTime(task.started_at || task.created_at))}</small>
           <small>${esc(taskTargetLabel(task))}</small></div></div>
-        <p class="bot-prose">${esc(task.description)}</p>
+        ${nextStepHtml()}
+        ${task.description ? `<details data-item="description"><summary>${esc(ui('任务说明', 'Task description'))}</summary>
+          <p class="bot-prose">${esc(task.description)}</p></details>` : ''}
         ${reason ? `<p class="bot-error warn">${esc(reason)}</p>` : ''}
-        <div class="bot-actions">${pendingActions()}${taskActions()}</div>
+        <div class="bot-actions">${taskActions()}</div>
+        ${more}
         ${task.workers.length ? `<section><h4>${esc(ui('执行记录', 'Executions'))} · ${task.workers.length}</h4>
-          ${task.workers.map(w => `<button class="bot-row" data-bot-act="open-worker" data-id="${esc(w.id)}">
+          ${task.workers.map(w => {
+            const result = currentResult(w);
+            const status = result?.verification?.status;
+            const progress = [handoff(w), workspaceKind(w.workspace.kind), w.controlled_by !== 'bot' && ui('你控制', 'You control'),
+              w.dismissed && ui('已排除', 'Dismissed'),
+              status && verificationLabels[status] ? ui(verificationLabels[status][0], verificationLabels[status][1]) : '']
+              .filter(Boolean).join(' · ');
+            return `<button class="bot-row" data-bot-act="open-worker" data-id="${esc(w.id)}">
             <span class="bot-row-body"><strong>${esc(w.title)} ${workerBadge(w.state)}</strong>
-            <small>${esc([handoff(w), workspaceKind(w.workspace.kind), w.controlled_by !== 'bot' && ui('你控制', 'You control'),
-              w.dismissed && ui('已排除', 'Dismissed')].filter(Boolean).join(' · '))}</small></span>›</button>`).join('')}</section>` : ''}
+            <small>${esc(progress)}</small></span>›</button>`;
+          }).join('')}</section>` : ''}
         ${evidenceHtml()}
-        <section><h4>${esc(ui('验收条件', 'Acceptance'))}</h4>${task.acceptance.length ? task.acceptance.map(criteriaHtml).join('') :
-          `<p class="bot-muted">${esc(ui('需要人工验收或已核验的文件证据。', 'Requires human acceptance or verified file evidence.'))}</p>`}</section>
+        ${(task.acceptance || []).length ? `<section><h4>${esc(ui('验收条件', 'Acceptance'))}</h4>${task.acceptance.map(criteriaHtml).join('')}</section>` : ''}
         ${taskBudgetHtml(task)}
         <details data-item="task"><summary>${esc(ui('技术详情', 'Technical details'))}</summary>
           <p>${esc(task.id)} · v${esc(task.version)}</p>${extras.map(text => `<p>${esc(text)}</p>`).join('')}</details></div>`;
@@ -433,14 +545,14 @@ export function createBotTasks(ctx) {
           <small>${esc(handoff(w) || memberName(w.bot_id))} · ${esc(ui('第 ' + w.attempt + ' 次执行', 'Attempt ' + w.attempt))} · ${esc(fmtTime(w.finished_at || w.started_at || w.created_at))}</small>
           <small>${esc([workspaceKind(w.workspace.kind), workspaceState(w.workspace.state), workerTargetLabel(w, task), permLabel(w.permission_mode), w.read_only && ui('只读', 'Read only'), w.controlled_by !== 'bot' && ui('你控制', 'You control')].filter(Boolean).join(' · '))}</small>
         </div></div>
+        ${workerNextHtml()}
         <p class="bot-prose">${esc(w.brief)}</p>
         ${w.cancel_requested && active ? `<p class="bot-muted">${esc(ui('已请求取消，等待执行结束。', 'Cancellation requested. Waiting for settlement.'))}</p>` : ''}
         ${w.dismissed ? `<p class="bot-error warn">${esc(ui('此记录已排除，不能用于验收。', 'Dismissed. This result cannot satisfy acceptance.'))} ${esc(w.dismissed_reason)}</p>` : ''}
         <div class="bot-actions">
-          ${pendingActions()}
           ${w.session_id ? action('open-session', ui('查看工作过程', 'Open conversation'), 'primary', target) + action('open-session', ui('查看变更', 'View diff'), 'secondary', target + ' data-diff="1"') : ''}
           ${w.controlled_by === 'bot' ? action('worker-takeover', ui('接管', 'Take over'), 'secondary', 'data-release="0"') : action('worker-takeover', ui('释放控制', 'Release'), 'secondary', 'data-release="1"')}
-          ${active && !w.cancel_requested ? action('worker-cancel', ui('取消执行', 'Cancel work'), 'danger') : ''}
+          ${active && !w.cancel_requested ? action('worker-cancel', ui('取消执行', 'Cancel work'), 'secondary') : ''}
         </div>
         ${result?.summary ? `<section><h4>${esc(ui('执行摘要', 'Execution summary'))}</h4><p class="bot-prose bot-result-summary">${esc(result.summary)}</p></section>` : ''}
         ${result?.error || result?.workspace_error || result?.warnings?.length ? `<p class="bot-error warn">${esc(ui('执行有异常或提示，请查看技术详情。', 'Review execution warnings in technical details.'))}</p>` : ''}
@@ -499,42 +611,54 @@ export function createBotTasks(ctx) {
         delete route.recipient;
       }
       Object.assign(route, { taskId, workerId, selectedBot });
-      ctx.persist();
+      (options.persist || ctx.persist)();
       form = null;
       host.scrollTop = 0;
       host.textContent = ui('正在读取…', 'Loading…');
       rendered = '';
       await load();
     }
+    const refresh = () => {
+      if (options.onRefresh) options.onRefresh();
+      else if (split) { listCache().clear(); void load(); }
+      else sync(scope);
+    };
 
-    async function showSession(id, options = {}) {
+    async function showSession(id, request = {}) {
       if (!visible() || !id) return;
-      if (session === id) {
-        if (options.diff === '1') ctx.openTab('changes', { source: 'confirmed', workerSessionId: id, workerFile: options.file, title: ui('历史变更', 'Change history') });
-        else if (options.file) ctx.preview(options.file);
+      if (session === id && !split) {
+        if (request.diff === '1') ctx.openTab('changes', { source: 'confirmed', workerSessionId: id, workerFile: request.file, title: ui('历史变更', 'Change history') });
+        else if (request.file) ctx.preview(request.file);
         else ctx.close();
         return;
       }
-      const diff = options.diff === '1';
-      const targetSource = task.execution_session_source || route.source || scope.sourceId;
+      const diff = request.diff === '1';
+      const targetSource = task.execution_session_source || route.source || currentScope().sourceId;
       const sessionView = bot.sessions?.find(s => s.session_id === id &&
         (worker?.session_id === id ? s.worker_id === worker.id : s.source_id === targetSource));
       const workspace = sessionView ? (sessionView.workspace ?? null) : (task.workspace ?? null);
       const kind = sessionView?.workspace_kind || (task.workspace_kind === 'projectless' ? 'projectless' : 'project');
       const source = sessionView?.source_id || targetSource;
-      const view = { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace(), returnWorkspaceKind: kind, returnSource: scope.sourceId };
-      await ctx.openSession(id, workspace, {
+      const view = split
+        ? { selectedBot: route.selectedBot, view: 'tasks', taskId: route.taskId, workerId: route.workerId, groupId: route.groupId }
+        : { ...route, view: 'tasks', returnSession: session, returnWorkspace: ctx.workspace(), returnWorkspaceKind: kind, returnSource: currentScope().sourceId };
+      await (options.openSession || ctx.openSession)(id, workspace, {
         shortcut: true, valid: visible, view, label: worker?.title || task.title,
-        kind, source, diff, preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
+        kind, source, diff, preview: diff ? undefined : request.file, workerFile: diff ? request.file : undefined,
       });
     }
 
     async function act(name, data) {
-      if (name === 'retry') { sync(scope); return; }
+      if (name === 'retry') { if (split) await load(); else sync(scope); return; }
       if (name === 'open-task') return navigate(data.id, null, data.bot);
-      if (name === 'task-list') return navigate(null, null, group() ? scope.member : bot.id);
+      if (name === 'task-list') return navigate(null, null, group() ? currentScope().member : bot.id);
       if (name === 'open-worker') return navigate(task.id, data.id);
       if (name === 'back-task') return navigate(task.id);
+      if (name === 'reply-task') {
+        ctx.close();
+        document.getElementById('message')?.focus();
+        return;
+      }
       if (name === 'open-session') return showSession(data.session, data);
       if (name === 'close-modal') {
         form = null;
@@ -568,15 +692,15 @@ export function createBotTasks(ctx) {
         if (group()) create.session_id = group().sessions[bot.id];
         const response = await call({ type: 'task_create', bot_ref, request_id, create });
         draft.search = draft.filter = '';
-        lists.delete(bot_ref);
+        listCache().delete(bot_ref);
         return navigate(response.task.id);
       }
       if (name === 'task-chat') {
-        const bound = bot.sessions.find(s => s.session_id === session && s.source_id === scope.sourceId && !s.worker_id && !s.archived);
+        const bound = bot.sessions.find(s => s.session_id === session && s.source_id === currentScope().sourceId && !s.worker_id && !s.archived);
         const chat = bound && !group() ? bound : await call({ type: 'open_chat', bot_ref, new_session: false, request_id });
         if (!visible()) return;
         await call({ type: 'task_start', ...root, session_id: chat.session_id });
-        sync(scope);
+        refresh();
         return showSession(chat.session_id);
       }
       if (name === 'create-worker') {
@@ -647,7 +771,7 @@ export function createBotTasks(ctx) {
         await call({ type: 'worker_continue', bot_ref, worker_id: data.id, request_id, content });
         delete draft.workerContinue;
       }
-      if (visible()) sync(scope);
+      if (visible()) refresh();
     }
 
     function readDraft(event) {
@@ -686,8 +810,16 @@ export function createBotTasks(ctx) {
       });
     });
     host.textContent = ui('正在读取任务…', 'Loading tasks…');
-    return { host, tab, route, load, visible, stale: () => snapshot !== lists };
+    return { host, tab, route, load, visible, stale: () => snapshot !== listCache() };
   }
 
-  return { sync, open, view, cards: () => cards };
+  function boardView(tab, options = {}) {
+    if (!panel || panel.tab !== tab || panel.route !== tab.taskRoute) {
+      panel = taskPanel(tab, { ...options, split: true });
+      void panel.load();
+    }
+    return panel.host;
+  }
+  function reloadBoard() { if (panel) void panel.load(); }
+  return { sync, open, view, boardView, reloadBoard, cards: () => cards };
 }

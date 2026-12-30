@@ -18,6 +18,7 @@ await botJourney('outcomes', () => ({ tool: 'read', args: { path: 'README.md' } 
   await cli('task', 'set-state', bot.id, review.id, '--state', 'needs-user', '--reason', 'Review requested');
   await locate('#nav-needs').click();
   await locate('.bot-need-row').filter({ hasText: 'Check this delivery' }).locator('button').click();
+  await page.locator('details[data-item="more"] > summary').click();
   await locate('[data-bot-act=task-accept]').click();
   const confirm = page.getByRole('button', { name: '确认验收', exact: true });
   await confirm.waitFor();
@@ -51,7 +52,7 @@ await botJourney('outcomes', () => ({ tool: 'read', args: { path: 'README.md' } 
   assert.equal(run.state, 'failed');
   assert.equal(run.usage.requests, 1);
   const badge = locate('[data-bot-act=open-run][data-id="' + run.id + '"]');
-  await badge.waitFor();
+  await badge.filter({ hasText: /预算耗尽/ }).waitFor();
   await screenshot('budget');
   assert.match(await badge.innerText(), /预算耗尽/);
   await badge.click();

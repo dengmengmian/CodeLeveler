@@ -103,7 +103,7 @@ async function settle(beforeReceipts, sentAt, timeout = 900000) {
         evidence.clarifications.push(text);
         const other = clarification.locator('.interaction-other').first();
         if (await other.count()) await other.fill('请按原要求继续，不要提问。');
-        await clarification.getByRole('button', { name: '提交回答' }).click().catch(() => {});
+        await clarification.locator('.clarification-send').click().catch(() => {});
       }
     }
     if (!steeredWhileRunning && ['运行中', '等待你处理'].includes(await status())) {

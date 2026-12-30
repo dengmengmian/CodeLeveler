@@ -29,7 +29,21 @@ try {
   const id = await page.evaluate(async () => { const folder = await window.desktop.chooseFolder(); return (await window.desktop.createTask(folder.id, crypto.randomUUID())).session.id; });
   await page.reload();
   await page.locator(`.session-row[data-session-id="${id}"]`).click();
-  await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').click();
+  const openBlankStart = async () => {
+    if (await page.locator('#rightbar').evaluate(node => node.hidden)) {
+      await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').first().click();
+      await page.waitForFunction(() => !document.querySelector('#rightbar').hidden);
+    }
+    await page.waitForSelector('.right-pane');
+    const selected = await page.locator('.pane-tab[aria-selected="true"] .tab-title').textContent().catch(() => '');
+    if (selected?.trim() === '开始' || selected?.trim() === '新标签页') return;
+    const pane = page.locator('.right-pane').first();
+    const before = await pane.locator('.pane-tab').count();
+    await pane.locator('.add-tab').click();
+    await page.waitForFunction(count => document.querySelectorAll('.right-pane .pane-tab').length === count + 1, before);
+    await page.waitForFunction(() => document.querySelector('.right-pane .pane-tab[aria-selected="true"] .tab-title')?.textContent === '新标签页');
+  };
+  await openBlankStart();
   await page.getByRole('button', { name: '新建终端' }).click();
   await page.locator('.xterm-helper-textarea').waitFor({ state: 'attached', timeout: 5000 });
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, {timeout:10000}).catch(async error => { console.error('TERMINAL STATUS', await page.locator('.terminal-status').innerText()); throw error; });
@@ -88,6 +102,7 @@ try {
     ipcMain.handle('desktop:terminal-create', () => { throw new Error('runtime error: Unsupported: Execution Host missing terminal.pty; existing services preserved'); });
     ipcMain.handle('desktop:terminal-close', (...args) => { globalThis.__terminalCloseCalls += 1; return globalThis.__realTerminalClose(...args); });
   });
+  await openBlankStart();
   await page.getByRole('button', { name: '新建终端' }).click();
   await page.waitForFunction(() => document.querySelector('.terminal-status')?.textContent.includes('不支持终端'), null, { timeout: 10000 });
   const staleSummary = await page.locator('.terminal-status').innerText();
@@ -111,14 +126,13 @@ try {
   console.log('Stale host refusal: friendly summary, copyable raw detail, local close without a stop call passed.');
 
   // ── Phase 2: a fresh terminal after the stale-host interlude. ───────────
-  const startTab = () => page.locator('.pane-tab').filter({ hasText: '开始' }).first();
   const activeTerminal = () => page.locator('.terminal-view');
   const terminalRows = () => page.locator('.terminal-view .xterm-rows').innerText();
   const helper = () => page.locator('.terminal-view .xterm-helper-textarea');
   const line = async text => { await helper().focus(); await page.keyboard.type(text); await page.keyboard.press('Enter'); };
   const waitRows = (marker, timeout = 20000) => page.waitForFunction(m => document.querySelector('.terminal-view .xterm-rows')?.textContent.includes(m), marker, { timeout });
   const newTerminal = async () => {
-    await startTab().click();
+    await openBlankStart();
     await page.getByRole('button', { name: '新建终端' }).click();
     await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 10000 });
     return activeTerminal().getAttribute('data-terminal-id');
@@ -247,11 +261,12 @@ try {
   const thirdId = await newTerminal();
   await line("printf 'TERM_C\\n'");
   await waitRows('TERM_C');
-  const tabs = page.locator('.pane-tab');
-  await tabs.nth(1).click();
+  const thirdTabId = await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
+  const previousTab = page.locator(`.pane-tab:not([data-tab-id="${thirdTabId}"])`).first();
+  await previousTab.click();
   await page.waitForTimeout(300);
   assert.doesNotMatch(await terminalRows(), /TERM_C/, 'terminal tabs shared output');
-  await tabs.nth(2).click();
+  await page.locator(`.pane-tab[data-tab-id="${thirdTabId}"]`).click();
   await page.waitForTimeout(300);
   assert.match(await terminalRows(), /TERM_C/);
   const thirdPid = await liveShellPid('CPID');
@@ -259,7 +274,7 @@ try {
   await page.waitForTimeout(300);
   assert.throws(() => process.kill(thirdPid, 0), { code: 'ESRCH' });
   // Close the first phase-2 terminal and prove its shell is gone too.
-  await tabs.nth(1).click();
+  await previousTab.click();
   await page.waitForTimeout(200);
   await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
   await page.waitForTimeout(400);

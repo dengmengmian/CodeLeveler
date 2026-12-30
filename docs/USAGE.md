@@ -166,6 +166,12 @@ When a slot is due, the runtime starts a new turn in the **same session**, using
 
 `/doctor` opens structured diagnostics: runtime connection, build, session validity and crash window; configuration; provider credentials; model reasoning; MCP configuration; permission profile; sandbox capability; and terminal capability. Each row has a stable id, a typed status (`pass`, `warn`, `fail`, `unknown`, `not checked`, `not applicable`), observed evidence and an optional existing action. `UNKNOWN` and `NOT CHECKED` are never shown as a pass. `R` re-runs the shared checks; the page is safe while a turn runs and never calls a provider. Live MCP connection state is not exposed yet, so that row says so. `leveler doctor --json` prints the same findings as a machine-readable report.
 
+### Child agent sessions and follow-up
+
+Each delegated child owns an independent persisted session under its parent session. Opening a child reads only its real recorded transcript, never the parent conversation; system context is excluded and sensitive tool parameters/results pass through the same redaction as the parent transcript. Events and history carry both the owning parent session id and the child id, so sibling children and different sessions never bleed into each other.
+
+A settled child with a recorded spawn spec and history can receive a new user turn in its own context. The follow-up runs through the same restricted executor (role, read-only/write scope, model, approvals and Bot/session binding) without restarting the parent task or re-settling the original delegation; the parent summary reflects the child's live activity. Follow-up submissions use the ordinary credential admission, reject empty/oversized input and `!command`, and allow only one live activation per child. Cancellation requests the running token without releasing occupancy until that activation actually exits; an activation left open by a crash is reported as lost/unknown rather than cancelled. Legacy children with no session history stay read-only. Children of a Bot session follow the same public path and Bot session fence.
+
 ## Native actions and computer use
 
 `leveler native capabilities` reports whether Mail on macOS or Outlook on Windows is installed, running, signed in and allowed to be automated. `leveler native action` runs one deterministic action without a model:

@@ -850,6 +850,21 @@ pub enum EngineEvent {
         id: String,
         attempt: u32,
     },
+    /// A user follow-up opened a new activation of an already-settled child.
+    /// Distinct from `SubAgentResumed` (interruption recovery) so the original
+    /// delegation is never settled a second time.
+    SubAgentFollowupStarted {
+        id: String,
+    },
+    /// Terminal of a follow-up activation. Never settles the original
+    /// delegation; it only reports the follow-up turn's own outcome.
+    SubAgentFollowupFinished {
+        id: String,
+        ok: bool,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<leveler_lifecycle::ChildStop>,
+    },
     /// Messages a delegated child appended to its own transcript, in order.
     /// With the start's spec this is the child session: what a later window
     /// restores to continue the same child.
@@ -1190,6 +1205,8 @@ impl EngineEvent {
             | EngineEvent::SubAgentTranscriptAppended { .. }
             | EngineEvent::SubAgentInterrupted { .. }
             | EngineEvent::SubAgentResumed { .. }
+            | EngineEvent::SubAgentFollowupStarted { .. }
+            | EngineEvent::SubAgentFollowupFinished { .. }
             | EngineEvent::SubAgentProgress { .. }
             | EngineEvent::SubAgentActivity { .. }
             | EngineEvent::SubAgentFinished { .. }
@@ -1380,6 +1397,8 @@ impl EngineEvent {
             | EngineEvent::SubAgentTranscriptAppended { .. }
             | EngineEvent::SubAgentInterrupted { .. }
             | EngineEvent::SubAgentResumed { .. }
+            | EngineEvent::SubAgentFollowupStarted { .. }
+            | EngineEvent::SubAgentFollowupFinished { .. }
             | EngineEvent::SubAgentProgress { .. }
             | EngineEvent::SubAgentActivity { .. }
             | EngineEvent::SubAgentFinished { .. }
@@ -1863,6 +1882,30 @@ mod contract_tests {
         let (tag, payload) = event.to_row().unwrap();
         assert_eq!(tag, "phase_changed");
         assert_eq!(EngineEvent::from_payload(&payload).unwrap(), event);
+    }
+
+    /// A child follow-up activation is its own durable fact: it replays,
+    /// never enters a remote projection, and never pretends to be interruption
+    /// recovery (`SubAgentResumed`).
+    #[test]
+    fn child_followup_events_are_persisted_local_only_and_round_trip() {
+        let started = EngineEvent::SubAgentFollowupStarted {
+            id: "child-1".to_string(),
+        };
+        let finished = EngineEvent::SubAgentFollowupFinished {
+            id: "child-1".to_string(),
+            ok: true,
+            summary: "continued".to_string(),
+            stop: Some(leveler_lifecycle::ChildStop::Completed),
+        };
+        for event in [started, finished] {
+            assert!(!event.is_transient());
+            assert_eq!(event.data_class(), DataClass::LocalOnly);
+            assert!(event.public_projection().is_none());
+            let (tag, payload) = event.to_row().unwrap();
+            assert!(tag.starts_with("sub_agent_followup_"));
+            assert_eq!(EngineEvent::from_payload(&payload).unwrap(), event);
+        }
     }
 
     /// DelegationStage is a persisted ownership fact whose `detail` carries

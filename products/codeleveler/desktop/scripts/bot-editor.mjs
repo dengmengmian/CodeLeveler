@@ -33,8 +33,10 @@ auto_dream=false
 
   let page = await launch();
   await choose();
-  const act = name => page.locator(`[data-bot-act="${name}"]`).first();
-  const field = name => page.locator(`[data-bot-field="${name}"]`);
+  const manager = (target = page) => target.locator('dialog.bot-manager-dialog');
+  const act = (name, target = page) => target.locator(`[data-bot-act="${name}"]`).first();
+  const field = (name, target = page) => target.locator(`[data-bot-field="${name}"]`);
+  const tab = (name, target = page) => manager(target).locator(`[data-tab="${name}"]`);
   await page.locator('#bot-add').click();
   await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await act('choose-bot-folder').waitFor();
@@ -107,9 +109,12 @@ auto_dream=false
   const shortcut = target => target.locator(`.bot-quick-row[data-entry-id="${bot.id}"] .bot-quick`);
   const openEditor = async (target = page) => {
     await shortcut(target).click({ button: 'right' });
-    await target.getByRole('menuitem', { name: '编辑 Bot' }).click();
-    await target.locator('.bot-editor [data-bot-act=bot-permission]').waitFor();
-    assert.equal(await target.locator('.bot-editor [data-choice]').count(), 0);
+    await target.getByRole('menuitem', { name: /^(?:管理助手|Manage assistant)$/ }).click();
+    const dialog = manager(target);
+    await dialog.waitFor();
+    await dialog.locator('[data-bot-field="name"]').waitFor();
+    await dialog.locator('[data-manager-tab="basics"]').waitFor();
+    assert.equal(await dialog.locator('[data-choice]').count(), 0);
   };
   await openEditor();
   await screenshot('settings');
@@ -117,6 +122,7 @@ auto_dream=false
   await page.getByLabel('Responsibility').waitFor();
   await fixture.resize(1024, 768);
   await screenshot('english');
+  await tab('model').click();
   await act('bot-permission').click();
   assert.deepEqual((await page.getByRole('menuitemradio').allInnerTexts()).sort(), ['Assisted', 'Full', 'Request approval']);
   await page.getByRole('menuitemradio', { name: 'Full' }).click();
@@ -130,6 +136,7 @@ auto_dream=false
   await page.getByRole('menuitemradio', { name: 'Request approval' }).click();
   await fixture.resize(1440, 900);
   await page.getByRole('button', { name: '中文', exact: true }).click();
+  await tab('basics').click();
   await field('name').fill('Throwaway draft');
   await act('refresh').click();
   assert.equal(await field('name').inputValue(), 'Throwaway draft');
@@ -139,6 +146,7 @@ auto_dream=false
   record('Refreshing preserves input. Explicit discard restores saved values');
   await field('name').fill('Release assistant');
   await field('description').fill('New description');
+  await tab('model').click();
   await act('bot-model').click();
   await page.getByRole('menuitemradio', { name: /alternate/ }).click();
   await act('bot-permission').click();
@@ -150,14 +158,18 @@ auto_dream=false
   record('Declining the Full access confirmation leaves permissions unchanged');
   await act('bot-permission').click();
   await page.getByRole('menuitemradio', { name: '替我审批' }).click();
+  await tab('identity').click();
   await field('soul').fill('Updated instructions');
   await screenshot('capabilities');
-  await act('close-bots').click();
+  await manager().locator('.bot-manager-close').click();
+  await manager().waitFor({ state: 'detached' });
   await openEditor();
   assert.equal(await field('name').inputValue(), 'Release assistant');
+  await tab('identity').click();
   assert.equal(await field('soul').inputValue(), 'Updated instructions');
   record('Config and SOUL survive navigation');
-  assert.equal(await page.locator('[data-choice]').count(), 0, 'retired capability choosers are absent');
+  assert.equal(await manager().locator('[data-choice]').count(), 0, 'retired capability choosers are absent');
+  await tab('basics').click();
   await act('save-config').click();
   await page.locator('.toast[data-tone="success"]').filter({ hasText: '配置已保存' }).waitFor();
   const saved = (await query({ type: 'get', bot_ref: bot.id })).bot;
@@ -170,8 +182,10 @@ auto_dream=false
     assert.equal(Object.hasOwn(saved.config, key), false, key);
   }
   record('Model and permission persisted without implicit SOUL rewrite');
+  await tab('identity').click();
   await act('save-soul').click();
   await page.locator('.toast[data-tone="success"]').filter({ hasText:'SOUL' }).waitFor();
+  await tab('basics').click();
   await field('name').fill('Local draft');
   const fresh = (await query({ type: 'get', bot_ref: bot.id })).bot;
   assert.equal(fresh.soul.trim(), 'Updated instructions');
@@ -192,8 +206,8 @@ auto_dream=false
     await other.locator('dialog .bot-quick').filter({ hasText: 'Release assistant' }).click();
     await other.locator('.bot-welcome').waitFor();
     await openEditor(other);
-    await other.locator('[data-bot-field=name]').fill('Remote update');
-    await other.locator('[data-bot-act=save-config]').click();
+    await field('name', other).fill('Remote update');
+    await act('save-config', other).click();
     await other.locator('.toast[data-tone="success"]').filter({ hasText: '配置已保存' }).waitFor();
   } finally {
     await second.evaluate(({ dialog }) => {
@@ -217,6 +231,7 @@ auto_dream=false
   page = await launch();
   await openEditor();
   assert.equal(await field('name').inputValue(), 'Remote update');
+  await tab('identity').click();
   assert.equal((await field('soul').inputValue()).trim(), 'Updated instructions');
   assert.deepEqual((await query({ type: 'get', bot_ref: bot.id })).bot.config, saved.config);
   record('Restart restored saved instructions, configuration and grants');

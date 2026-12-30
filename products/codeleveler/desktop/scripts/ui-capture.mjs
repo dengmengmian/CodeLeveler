@@ -48,11 +48,11 @@ const openRightbar = async () => {
     else if (await page.locator('#header-right-toggle').isVisible()) await page.locator('#header-right-toggle').click();
     else await page.keyboard.press(shortcut('Alt+B'));
   }
-  if (!(await page.locator('.pane-tab').filter({ hasText: '开始' }).count())) {
+  if (!(await page.locator('.start-card').count())) {
     const add = page.getByRole('button', { name: '新标签页' }).first();
     if (await add.count()) await add.click();
   }
-  await page.getByText('开始', { exact: true }).waitFor();
+  await page.locator('.start-card').first().waitFor();
 };
 try {
   application = await electron.launch({
@@ -66,6 +66,22 @@ try {
   await resize(1280, 820);
   await shot('actual-home-1280-light');
 
+  // Start cards expose workspace tools only when the session has a workspace;
+  // create an empty workspace fixture so the start capture exercises them.
+  const workspace = path.join(temporary, 'workspace');
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, 'README.md'), '# UI capture workspace\n');
+  await application.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
+  const sessionId = await page.evaluate(async () => {
+    const folder = await window.desktop.chooseFolder();
+    const task = await window.desktop.createTask(folder.id, crypto.randomUUID());
+    return task.session.id;
+  });
+  await page.reload();
+  await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
+  await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), sessionId);
+  await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
+  await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
   await openRightbar();
   await shot('actual-start-1280-light');
   await page.getByText('工作区文件', { exact: true }).click();

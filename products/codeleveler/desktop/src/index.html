@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src leveler-desktop://desktop/index.html">
 <title>CodeLeveler</title>
 <link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
 <link rel="stylesheet" href="styles.css">
@@ -80,7 +80,8 @@
           <div id="bot-controls" hidden></div>
           <button id="header-session-menu" class="icon-button" type="button" aria-label="会话菜单" aria-haspopup="menu" data-tooltip="会话菜单"></button>
           <div id="open-in-app" class="header-open-in-app" hidden></div>
-          <button id="header-right-toggle" class="icon-button" type="button" aria-label="打开右侧边栏" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>
+          <button id="header-summary-toggle" class="icon-button" type="button" aria-label="打开会话摘要" aria-pressed="false" data-tooltip="打开会话摘要" data-keys="⌥ ⌘ S"></button>
+          <button id="header-right-toggle" class="icon-button" type="button" aria-label="打开右侧边栏" aria-pressed="false" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>
         </div>
       </div>
       <div id="view-tabs" class="view-tabs" role="tablist" aria-label="会话视图" hidden>
@@ -189,6 +190,7 @@
     </div>
   </main>
 
+  <aside id="summary-panel" class="summary-panel" aria-label="会话摘要" hidden></aside>
   <div id="right-resize" class="right-resize" role="separator" aria-label="调整右侧边栏宽度" aria-orientation="vertical" tabindex="0" hidden></div>
   <aside id="rightbar" class="rightbar" aria-label="右侧边栏" hidden>
     <div id="right-panes" class="right-panes"></div>

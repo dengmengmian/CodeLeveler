@@ -171,6 +171,12 @@ TUI 中用 `/schedules` 打开定义列表、详情和编辑表单。Agent 通�
 
 `/doctor` 打开结构化诊断：运行时连接、构建、会话有效性与崩溃恢复窗口；配置；Provider 凭据；模型推理配置；MCP 配置；权限档位；沙箱能力；终端能力。每条记录都有稳定 ID、类型化状态（`pass`、`warn`、`fail`、`unknown`、`not checked`、`not applicable`）、真实观测证据和可选的已有操作。`UNKNOWN` 与 `NOT CHECKED` 永远不会显示为通过。`R` 重新执行共享检查；任务运行时也可以打开，且不会调用模型。MCP 的实时连接状态目前没有权威来源，页面会如实标注。`leveler doctor --json` 以机器可读形式输出同一组 finding。
 
+### 子 Agent 独立会话与续聊
+
+每个被委派的子 Agent 在父会话下拥有独立持久会话。打开子 Agent 只读取它真实记录的对话历史，绝不合并父会话内容；system 上下文不会展示，敏感工具参数与结果复用与父对话相同的脱敏规则。历史与生命周期事件同时携带归属父会话 ID 与子 Agent ID，兄弟子 Agent、父子会话以及不同会话之间不会串数据。
+
+已结算、带有委派规格与历史的子 Agent 可以在自己的上下文中接收新的用户轮次。续聊复用同一套受限执行器（角色、只读/写范围、模型、审批以及 Bot/会话绑定），不重启父任务，也不重复结算原始委派；父摘要反映子 Agent 的实时活动。续聊提交走公共凭据准入，拒绝空内容、超长内容与 `!command`，同一子 Agent 同时只允许一个活动中的续聊。取消只请求当前令牌，直至该轮实际退出才释放占用；崩溃遗留的 open 激活报告为 lost/unknown，不会伪造为 cancelled。没有独立会话历史的旧子 Agent 保持只读。Bot 会话中的子 Agent 走同一公共路径与 Bot 会话栅栏。
+
 ## 原生动作与桌面操作
 
 `leveler native capabilities` 报告 macOS 的 Mail 或 Windows 的 Outlook 是否已安装、正在运行、已登录，以及是否允许被自动化。`leveler native action` 不经过模型执行一个确定性动作：

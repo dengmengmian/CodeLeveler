@@ -461,6 +461,32 @@ impl ChildProfile {
         Ok(profile)
     }
 
+    /// Validate a recorded child activation (role label, spec, and declared
+    /// read-only bit) before recreating the child executor.
+    pub(crate) fn admit_recorded_activation(
+        role_label: &str,
+        spec: &leveler_coding_workflow::ChildSpawnSpec,
+        declared_read_only: Option<bool>,
+    ) -> Result<Self, String> {
+        let role = AgentRole::from_label(role_label)
+            .ok_or_else(|| format!("unknown child role `{role_label}`"))?;
+        let profile = Self::admit(role, &spec.files)?;
+        if let Some(declared) = declared_read_only
+            && declared != profile.read_only()
+        {
+            return Err(format!(
+                "recorded read_only={declared} contradicts role='{}' ({})",
+                role.label(),
+                if profile.read_only() {
+                    "read-only"
+                } else {
+                    "writable"
+                }
+            ));
+        }
+        Ok(profile)
+    }
+
     /// Model-facing spawn admission. `profile` is the new optional argument;
     /// `role` is the historical alias. Omit both → Default.
     ///
@@ -542,6 +568,16 @@ pub fn child_profile_trace(role: &str) -> (String, String, bool) {
         .or_else(|| AgentRole::from_label(role).map(ChildProfile::resolve))
         .unwrap_or_else(ChildProfile::default_profile);
     profile.trace_fields()
+}
+
+/// Validate a recorded child activation for a host-side follow-up admission.
+/// The runtime enforces the same rule before rebuilding the child executor.
+pub fn validate_child_activation(
+    role_label: &str,
+    spec: &leveler_coding_workflow::ChildSpawnSpec,
+    declared_read_only: Option<bool>,
+) -> Result<(), String> {
+    ChildProfile::admit_recorded_activation(role_label, spec, declared_read_only).map(|_| ())
 }
 
 #[cfg(test)]

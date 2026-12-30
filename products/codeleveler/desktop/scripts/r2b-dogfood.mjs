@@ -124,7 +124,7 @@ async function settleTurn(before, timeout = 600000) {
         const other = clarification.locator('.interaction-other').first();
         if (await other.count()) await other.fill('请按原要求继续，不要提问。');
         else await clarification.locator('input[type=radio]').first().check().catch(() => {});
-        await clarification.getByRole('button', { name: '提交回答' }).click().catch(() => {});
+        await clarification.locator('.clarification-send').click().catch(() => {});
       }
     }
     const status = await page.locator('#conversation-status').innerText().catch(() => '');

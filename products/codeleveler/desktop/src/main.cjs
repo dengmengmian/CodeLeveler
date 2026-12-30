@@ -18,8 +18,10 @@ const { WorkspaceFiles }=require('./workspace-files.cjs');
 const managedWorkspace=require('./managed-workspace.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
 const { installUserShellIpc }=require('./user-shell-ipc.cjs');
+const { installSideChat }=require('./side-chat-host.cjs');
 let closeTerminals=async()=>{};
 let userShellIpc=null;
+let sideChat=null;
 protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 // The source run uses the repository's brand asset for the Dock/window icon;
 // a packaged app carries its own icon in the bundle and must ignore this path.
@@ -107,7 +109,8 @@ async function appIcon(bundle){
   appIcons.set(bundle,icon);
   return icon;
 }
-const attachments=new AttachmentIngress({pickFile:async()=>{const result=await dialog.showOpenDialog(window,{title:'添加图片',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','gif','webp']}]});return result.canceled?null:result.filePaths[0]??null;},deliver:envelope=>bridge.request('deliver',{envelope})});
+async function pickAttachmentFile(){const result=await dialog.showOpenDialog(window,{title:'添加图片',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','gif','webp']}]});return result.canceled?null:result.filePaths[0]??null;}
+const attachments=new AttachmentIngress({pickFile:pickAttachmentFile,deliver:envelope=>bridge.request('deliver',{envelope})});
 function attachmentSession(snapshot){if(selectedSource&&snapshot?.id)attachments.activate({sourceId:selectedSource,sessionId:snapshot.id,vision:snapshot.vision===true});}
 const recentWorkspaces=new RecentWorkspaceSelection(folders);
 function authorize(event){if(!window || event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame || !event.senderFrame.url.startsWith('leveler-desktop://desktop/'))throw new Error('Unauthorized desktop frame');}
@@ -321,11 +324,11 @@ async function openMindspaceWindow(settings=false){
 }
 app.whenReady().then(async()=>{
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs']);
+  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','user-shell.mjs','renderer.mjs','summary.mjs','background-tab.mjs','side-chat.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(['node_modules/pdfjs-dist/build/pdf.mjs','node_modules/pdfjs-dist/build/pdf.worker.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(/^node_modules\/pdfjs-dist\/(cmaps|standard_fonts|wasm|iccs)\/[A-Za-z0-9._-]+$/.test(name)){const root=path.resolve(__dirname,'../node_modules/pdfjs-dist');const target=path.resolve(__dirname,'..',name);if(!target.startsWith(root+path.sep))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(target).toString());}if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
-  handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived,generation);return index;});});
+  handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{const projected=sideChat?sideChat.projectTaskIndex(index):index;recentWorkspaces.update(projected,params.include_archived,generation);return projected;});});
   closeTerminals=installTerminalIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
   userShellIpc=installUserShellIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
   handle('desktop:info',()=>bridge.request('runtime_info'));
@@ -859,6 +862,16 @@ app.whenReady().then(async()=>{
     validateMindspaceEnvelope(envelope);
     return bridge.request('mindspace',{envelope}).then(()=>({ok:true}),error=>({ok:false,error:{message:error.message,kind:error.kind??'outcome_unknown'}}));
   });
+  sideChat=installSideChat({
+    handle,
+    getAuthority:()=>lastTask&&selectedSource&&lastTask.source_id===selectedSource?{sourceId:selectedSource,sessionId:lastTask.id}:{sourceId:null,sessionId:null},
+    mainBridge:{request:(...args)=>bridge.request(...args)},
+    createBridge:options=>new Bridge(runtimeBinary(),options),
+    send:payload=>{if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('desktop:side-chat-event',payload);},
+    file:path.join(app.getPath('userData'),'side-chat.json'),
+    getManagedWorkspaceBase:()=>getManagedWorkspaceBase().path,
+    pickFile:pickAttachmentFile,
+  });
   ensureBridge();
   loadMindspaceSession();
   await openChatWindow();
@@ -887,5 +900,5 @@ app.on('before-quit',event=>{
   if(!quitApproved){
     if(!window&&!mindspaceWindow){quitApproved=true;}else{event.preventDefault();requestQuit();return;}
   }
-  if(bridge&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve()]).finally(()=>bridge.close()).finally(()=>app.quit());}
+  if((bridge||sideChat)&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve(),sideChat?.closeAll()??Promise.resolve()]).finally(()=>bridge?.close()).finally(()=>app.quit());}
 });

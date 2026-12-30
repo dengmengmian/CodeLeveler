@@ -9,21 +9,27 @@ import { createKnowledgeSpace } from './knowledge.mjs';
 import { createBotTasks } from './bot-tasks.mjs';
 import { botSidebar, sessionInSource } from './bot-sidebar.mjs';
 import { botMessageText, botNotice, botSessionTitle, createBotsPage } from './bots.mjs';
+import { buildSummary, summaryPresentation, summaryIndicator, SUMMARY_CHAT_MIN, SUMMARY_DOCK_WIDTH } from './summary.mjs';
+import { BACKGROUND_FILTERS, selectBackgroundTasks } from './background-tab.mjs';
+import { createSideChats, displaySideMessage } from './side-chat.mjs';
 
 let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
-  modelLabel, workspaceLabel, toolLabel, liveToolLabel, toolTarget, toolDisplayTarget, toolFailureReason, browserActivity, sourceErrorSummary, conversationMarkdown, backgroundJobBadge,
+  modelLabel, workspaceLabel, toolLabel, liveToolLabel, toolTarget, toolDisplayTarget, toolFailureReason, browserActivity, sourceErrorSummary, conversationMarkdown,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
   splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
   attachmentErrorPresentation, slashIntent, commandCandidates, slashMenuCandidates, orderCommandGroups, composerCommandSpan, composerEditMenu, productVersionLabel,
   contractToolStatus, displayPreview, commandProgressToolId,
-  confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusParts, confirmedChangeFiles, elapsedLabel,
+  confirmedDiffOf, diffCounts, messageTime, conversationItems, childConversationState, executionStatusParts, confirmedChangeFiles, elapsedLabel,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   conversationPlan, planConfirmationText, planApprovalKey,
+  sideQuestionOwner, sideQuestionQuote, sideQuestionHistory,
+  sideQuestionHistoryEntry, sideQuestionParentAction, sideQuestionMatches,
+  sideQuestionChatTab, sideQuestionFindTab, sideQuestionPersistableTab,
 } from './presentation.mjs';
 import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent, recapDetail} from './presentation.mjs';
 import {
@@ -78,7 +84,9 @@ import {
   reviewDimensionLabel, reviewCountsText,
 } from './review.mjs';
 
-const api = window.desktop;
+const sideMode = window.parent !== window && location.search === '?side-chat=1';
+let sideReady = !sideMode;
+const api = sideMode ? window.parent.bindSideChat(window) : window.desktop;
 const $ = id => document.getElementById(id);
 // Remember the last chat for restoration in the main window only.
 let publishedMindspaceSession = null;
@@ -89,6 +97,7 @@ function publishMindspaceSession() {
   api.mindspaceSetSession?.(id).catch(() => { /* Main retains the previous remembered session */ });
 }
 const root = document.documentElement;
+if (sideMode) document.documentElement.dataset.sideChat = 'true';
 root.dataset.platform = api.platform === 'darwin' ? 'darwin' : api.platform === 'win32' ? 'win32' : 'linux';
 const defaultFonts = {
   text: getComputedStyle(root).getPropertyValue('--font-text').trim(),
@@ -102,9 +111,9 @@ const LABELS = {
   blocked: '受阻', incomplete: '未完成', unknown: '未知',
 };
 const TAB_ICON = {
-  start: 'compass', files: 'folder', preview: 'file', terminal: 'terminal',
+  start: 'compass', 'new-tab': 'compose', files: 'folder', preview: 'file', terminal: 'terminal',
   browser: 'globe', changes: 'diff', plan: 'list', subagent: 'bot', 'bot-tasks': 'list',
-  review: 'review', 'tool-output': 'terminal',
+  background: 'clock', review: 'review', 'tool-output': 'terminal', 'side-question': 'chat',
 };
 const PERMISSION_MODES = [
   ['full_access', '完全访问'],
@@ -172,7 +181,6 @@ function workspaceKey(path) {
   if (typeof path !== 'string') return path;
   return path.replace(/^\/(tmp|var|etc)\//, '/private/$1/');
 }
-const clarificationReplies = new Map();
 /** Locally dismissed Plan proposals (session + plan identity); a new plan
  * declaration or a new app launch asks the user again. */
 const dismissedPlanApprovals = new Set();
@@ -262,54 +270,6 @@ async function switchBotProject(path) {
   render();
   return connection.source_id;
 }
-async function openBotTasks(route) {
-  if (entryPage) closePage();
-  const owner = botNav.bots().find(b => b.id === route.selectedBot);
-  if (!owner) return;
-  const activeGroup = botNav.active()?.group;
-  const groupId = route.groupId || (route.handoff && activeGroup?.id) || (route.executionSession &&
-    botNav.entries().find(g => g.sessions?.[owner.id] === route.executionSession)?.id);
-  let routed = false;
-  if (route.workspace !== undefined && owner.lifecycle === 'active') {
-    const entry = groupId
-      ? botNav.entries().find(g => g.id === groupId && g.members?.includes(owner.id))
-      : owner;
-    if (!entry) return;
-    const visited = await botNav.visit(entry, route.member || (groupId ? owner.id : null), undefined, false, {
-      workspace: route.workspace, workspaceKind: route.workspaceKind,
-      conversationId: route.conversationId, sourceId: route.source,
-    });
-    if (!visited) return;
-    routed = true;
-  }
-  if (!routed && owner.lifecycle !== 'active') {
-    // Inspection must not create a new chat or change a paused Bot's state.
-    const candidates = owner.sessions.filter(s => !s.archived && !s.worker_id && !botNav.isGroupSession(s.session_id, s.source_id));
-    const matching = candidates.find(s => route.workspace !== undefined
-      ? (s.source_id === route.source && (s.workspace ?? null) === (route.workspace ?? null)) : true);
-    const existingSession = groupId ? owner.sessions.find(s =>
-      s.session_id === botNav.entries().find(g => g.id === groupId)?.sessions[owner.id] && (!route.source || s.source_id === route.source))
-      : matching;
-    const existing = existingSession?.session_id;
-    if (existing && (existing !== current?.session.id || currentSource !== existingSession.source_id)) {
-      const previous = current;
-      if (!await openBotSession(existing, existingSession?.workspace ?? null, {
-        label: owner.name, shortcut: true,
-        source: existingSession?.source_id,
-        kind: existingSession?.workspace_kind,
-        valid: () => previous === current && !openingTask,
-      })) return;
-    }
-  } else if (!routed && groupId) {
-    if (activeGroup?.id !== groupId) {
-      const group = botNav.entries().find(g => g.id === groupId && g.members?.includes(owner.id));
-      if (!group || !await botNav.visit(group)) return;
-    }
-  } else if (!routed && (activeGroup || !current || botNav.owner()?.id !== owner.id || isHome())) {
-    if (!await botNav.visit(owner)) return;
-  }
-  botTasks.open({ ...route, groupId });
-}
 const botNav = botSidebar({
   syncTasks: scope => botTasks.sync(scope),
   headerChanged() {
@@ -328,7 +288,6 @@ const botNav = botSidebar({
   openingSession: () => !!openingTask,
   busy: () => !!openingTask || composerSubmitting || uploadPending(),
   manage(route) {
-    if (route.view === 'tasks') return openBotTasks(route);
     if (route.modal?.type === 'new-bot' && route.modal.workspace === undefined) route.modal.workspace = route.transfer?.workspace || '';
     if (entryPage === 'bots') closePage();
     openPage('bots', route);
@@ -345,8 +304,9 @@ const botNav = botSidebar({
 });
 const botsPage = createBotsPage({
   sharedSubscription: true, entryName: botNav.entryName,
-  openTasks: openBotTasks, isGroupSession: botNav.isGroupSession,
+  isGroupSession: botNav.isGroupSession,
   groupName: botNav.groupName,
+  group: id => botNav.entries().find(entry => entry.id === id && entry.members) || null,
   async archiveSession(id, archived, requestedSource) {
     const source = requestedSource || botNav.source() || currentSource;
     const index = await api.listTasks({ include_archived: true });
@@ -401,7 +361,11 @@ const botsPage = createBotsPage({
   pickPermission(anchor, selected, onSelect, label) {
     openMenu({ anchor, items: permissionChoices(selected, onSelect, label), width: 300, side: 'top' });
   },
-  openSession: openBotSession, close: closePage,
+  openSession: openBotSession,
+  close() {
+    if (botsPage.isManagerOpen()) { botsPage.close(); return; }
+    closePage();
+  },
 });
 let browserDraft = null;
 let browserSaving = false;
@@ -458,8 +422,6 @@ let memoryView = emptyMemoryView();
 // the 35-minute unknown-result bound); the timer only schedules the report.
 const memoryActions = createMemoryActionTracker();
 let memoryActionTimer = null;
-let headerSubagentButton = null;
-let headerJobsButton = null;
 let wideSidebarCollapsed = false;
 let activeView = 'chat';
 
@@ -496,18 +458,26 @@ const drafts = new Map();
 const cleanDrafts = new Map();
 const legacyDrafts = new Map();
 const DRAFTS_KEY = 'codeleveler.drafts.v1';
+// The side-chat iframe shares localStorage with the main window. Its drafts
+// stay under a key scoped to the bootstrapped source and session, and stay
+// disabled until bootstrap so the main draft key is never read or rewritten.
+let draftsKey = sideMode ? null : DRAFTS_KEY;
+function sideDraftsKey(sourceId, sessionId) {
+  return `codeleveler.drafts.side.v1:${encodeURIComponent(sourceId)}:${encodeURIComponent(sessionId)}`;
+}
 let draftScan = { key: null, text: '', status: 'idle', findings: [], useTargets: [], useFields: [], error: null };
 let draftScanTimer = null;
 let draftScanSeq = 0;
 const pendingSecretPaste = new Map();
 const requestedRevokes = new Set();
 function loadDrafts() {
+  if (!draftsKey) return;
   try {
-    const stored = JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}');
+    const stored = JSON.parse(localStorage.getItem(draftsKey) || '{}');
     // Old values were written by a version that did not scan. Remove them
     // from disk immediately; each one is rescanned and only a clean draft is
     // written back below.
-    localStorage.removeItem(DRAFTS_KEY);
+    localStorage.removeItem(draftsKey);
     for (const [key, value] of Object.entries(stored)) {
       if (typeof value !== 'string' || !value) continue;
       const text = value.slice(0, 200000);
@@ -517,8 +487,10 @@ function loadDrafts() {
   } catch { /* unreadable storage gives an empty draft set */ }
 }
 function saveDrafts() {
+  if (!draftsKey) return;
+  if (sideMode && !sideReady) return;
   try {
-    localStorage.setItem(DRAFTS_KEY, JSON.stringify(persistableDrafts(drafts, cleanDrafts)));
+    localStorage.setItem(draftsKey, JSON.stringify(persistableDrafts(drafts, cleanDrafts)));
   } catch { /* a full store must not break typing */ }
 }
 function queueDraftScan(key, text) {
@@ -626,6 +598,8 @@ const attachmentDrafts = new Map();
 const clarificationAttachments = new Map();
 /** Typed answers survive a re-render (an upload, a runtime event). */
 const clarificationDrafts = new Map();
+/** A collapsed question card keeps its draft and never skips the question. */
+const clarificationCollapsed = new Set();
 
 function clarificationItems(requestId) {
   return clarificationAttachments.get(requestId) ?? [];
@@ -757,6 +731,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 /* --------------------------------------------------------------- app state */
 
 function isHome() {
+  if (sideMode && current) return false;
   return !current || (!botNav.active() && !botNav.owner() && botReturn?.sessionId !== current.session.id && !current.messages.length && !current.tools.length
     && !current.approvals.length && !current.clarifications.length && !current.plan?.steps.length);
 }
@@ -766,7 +741,10 @@ function hasWorkspace() {
 function sessionFileRoot(session = current?.session) {
   return session?.execution_workspace ?? session?.repository ?? '';
 }
-function attachments() { return attachmentDrafts.get(draftKey()) ?? []; }
+function attachments() {
+  if (agentDrilldown) return [];
+  return attachmentDrafts.get(draftKey()) ?? [];
+}
 // A draft belongs to one stored session identity: the source store that owns
 // the session plus its SessionId. Two Hosts that happen to reuse a SessionId
 // (copied fixtures, restored backups) can never share a composer draft or its
@@ -793,7 +771,7 @@ function sessionDraft(key, sessionId) {
 function uploadPending() {
   return attachments().some(item => ['uploading', 'queued', 'unknown'].includes(item.status));
 }
-function stashDraft() { const key = draftKey(); const value = $('message').value; drafts.set(key, value); saveDrafts(); queueDraftScan(key, value); }
+function stashDraft() { if (sideMode && !sideReady) return; const key = draftKey(); const value = $('message').value; drafts.set(key, value); saveDrafts(); queueDraftScan(key, value); }
 
 function resetSyncState() {
   if (snapshotRetryTimer) { clearTimeout(snapshotRetryTimer); snapshotRetryTimer = null; }
@@ -837,16 +815,34 @@ function scheduleSnapshotRetry(sessionId) {
 }
 
 function controls() {
+  const sideGated = sideMode && !sideReady;
+  const seat = $('composer-seat');
+  if (seat && sideMode) {
+    seat.hidden = sideGated;
+    seat.inert = sideGated;
+  }
   const uploads = uploadPending();
+  const drilldown = !!agentDrilldown;
+  const drilldownWritable = drilldown
+    && !agentDrilldown.historyReadOnly
+    && agentDrilldown.historyLoaded
+    && !!drilldownChild();
+  const childRunning = drilldown && childFollowupRunning(agentDrilldown.parentSessionId, agentDrilldown.childId);
   const hasContent = $('message').value.trim() !== '' || attachments().some(item => item.status === 'ready');
   const running = ['running', 'waiting_user'].includes(current?.status);
   const offline = !connectionUsable(connectionState);
-  const frozen = loading || !!uncertain || uploads || offline || stateSyncing;
-  $('send').disabled = composerSubmitting || frozen || !hasContent;
+  const frozen = sideGated || loading || !!uncertain || uploads || offline || stateSyncing || (drilldown && !drilldownWritable);
+  $('message').disabled = sideGated || (drilldown && !drilldownWritable);
+  $('message').placeholder = drilldown
+    ? (drilldownWritable ? '描述任务，/ 调用指令' : '此子 Agent 只读或历史暂不可用')
+    : '描述任务，/ 调用指令';
+  $('send').disabled = sideGated || composerSubmitting || frozen || !hasContent || childRunning;
   const sendStatus = $('composer-send-status');
-  const sendStatusText = composerSubmitting ? '正在发送…' : '';
+  const sendStatusText = drilldown
+    ? (drilldownWritable ? '' : '只读下钻')
+    : composerSubmitting ? '正在发送…' : '';
   if (sendStatus.textContent !== sendStatusText) sendStatus.textContent = sendStatusText;
-  $('attachment-add').disabled = frozen;
+  $('attachment-add').disabled = sideGated || frozen || drilldown;
   $('model-picker').disabled = frozen;
   const modePicker = $('mode-picker');
   modePicker.disabled = frozen;
@@ -857,10 +853,10 @@ function controls() {
   $('workspace-picker').disabled = frozen;
   $('new-session').disabled = loading || uploads || offline;
   $('leading-new').disabled = $('new-session').disabled;
-  $('stop').hidden = !running || stateSyncing;
+  $('stop').hidden = drilldown ? !childRunning : (!running || stateSyncing);
   $('stop').disabled = loading;
-  $('send').hidden = (running && !hasContent) || stateSyncing;
-  for (const button of document.querySelectorAll('#workspace-list .session-row, #workspace-list .group-new, .pane-tab, .add-tab')) {
+  $('send').hidden = drilldown ? (!drilldownWritable || childRunning) : ((running && !hasContent) || stateSyncing);
+  for (const button of document.querySelectorAll('#workspace-list .session-row, #workspace-list .group-new, .pane-tab, .add-tab, .add-tab-menu')) {
     button.disabled = loading || !!uncertain || uploads;
   }
   // A definition-trust answer is the exception: an explicit `/skill` send is
@@ -869,6 +865,12 @@ function controls() {
   // clicked; the global in-flight flag must not deadlock the waiter it awaits.
   for (const button of document.querySelectorAll('.takeover button')) {
     if (button.closest('.definition-trust-card')) continue;
+    if (button.closest('.clarification-card')) {
+      const blocked = button.dataset.uploadBlocked === 'true'
+        || (button.classList.contains('clarification-send') && button.dataset.noAnswer === 'true');
+      button.disabled = loading || !!uncertain || blocked;
+      continue;
+    }
     button.disabled = loading || !!uncertain;
   }
   $('conversation-status').textContent = openingTask || (loading && !composerSubmitting) ? '连接 Runtime…'
@@ -1277,6 +1279,7 @@ function appendPinnedGroup(list, tasks) {
 }
 
 function renderSidebar() {
+  if (sideMode) return;
   const list = $('workspace-list');
   list.replaceChildren();
   hideHoverCard();
@@ -2013,46 +2016,6 @@ function openSidebarSearch() {
 
 /* ---------------------------------------------------------------- header */
 
-function headerCountButton() {
-  const button = el('button', 'header-count-action');
-  button.type = 'button';
-  button.setAttribute('aria-haspopup', 'dialog');
-  button.setAttribute('aria-expanded', 'false');
-  button.append(
-    el('span', 'header-state-dot'),
-    el('span', 'header-count-label'),
-    iconNode('chevronDown', { size: 12, className: 'header-count-chevron' }),
-  );
-  return button;
-}
-
-function openSubagentPopover(anchor) {
-  openPopover({
-    anchor, width: 336, align: 'end', className: 'subagent-popover',
-    render: node => {
-      node.append(el('div', 'header-popover-title', '子智能体'));
-      const children = current?.children ?? [];
-      if (!children.length) node.append(el('div', 'header-popover-empty', '暂无子智能体'));
-      for (const child of children) {
-        const row = el('button', 'header-agent-row');
-        row.type = 'button';
-        const dot = el('span', 'header-state-dot');
-        dot.dataset.state = childIsSettled(child) ? (child.ok === false ? 'failed' : 'done') : 'running';
-        const copy = el('span', 'header-agent-copy');
-        copy.append(el('span', 'header-agent-name', child.nickname || child.title || child.id));
-        const secondary = [child.title && child.title !== child.nickname ? child.title : child.purpose, childIsSettled(child) ? (child.ok === false ? '失败' : '已完成') : (child.phase || '正在运行')].filter(Boolean).join(' · ');
-        if (secondary) copy.append(el('span', 'header-agent-meta', secondary));
-        const metrics = el('span', 'header-agent-metrics');
-        if (child.input_tokens || child.output_tokens) metrics.append(el('span', undefined, `${(child.input_tokens ?? 0) + (child.output_tokens ?? 0)} tok`));
-        row.append(dot, copy, metrics);
-        row.addEventListener('click', () => { closePopover(); openRightbarTab('subagent'); });
-        node.append(row);
-      }
-      node.append(el('div', 'header-popover-note', '这里只显示运行状态。打开子会话尚未接入。'));
-    },
-  });
-}
-
 function formatJobDuration(ms) {
   const seconds = Math.max(0, Math.floor((ms ?? 0) / 1000));
   if (seconds < 60) return `${seconds}秒`;
@@ -2061,13 +2024,18 @@ function formatJobDuration(ms) {
   return `${Math.floor(minutes / 60)}小时${minutes % 60}分`;
 }
 
-let jobsPopoverState = null;
-const expandedJobs = new Set();
-const clearedJobs = new Set();
+// Cleared settled rows belong to one chat: switching sessions never hides
+// another session's real history.
+const clearedJobsBySession = new Map();
+function clearedJobsFor(sessionId) {
+  const key = sessionId || '';
+  if (!clearedJobsBySession.has(key)) clearedJobsBySession.set(key, new Set());
+  return clearedJobsBySession.get(key);
+}
 /** One armed stop at a time: a second press within the window confirms. */
 let jobsArmed = null;
 let jobsArmTimer = null;
-let jobsClockTimer = null;
+let backgroundClockTimer = null;
 let settledOpen = true;
 const pendingJobStops = new Set();
 
@@ -2095,14 +2063,15 @@ function stopJob(job) {
     jobsArmTimer = setTimeout(() => {
       jobsArmTimer = null;
       jobsArmed = null;
-      if (jobsPopoverState?.node.isConnected) renderJobsInto(jobsPopoverState.node);
+      refreshBackgroundTab();
     }, 3000);
-    if (jobsPopoverState?.node.isConnected) renderJobsInto(jobsPopoverState.node);
+    refreshBackgroundTab();
     return;
   }
   disarmJob();
   pendingJobStops.add(job.task_id);
-  if (jobsPopoverState?.node.isConnected) renderJobsInto(jobsPopoverState.node);
+  refreshBackgroundTab();
+  if (!current?.session) return;
   deliver({ type: 'cancel_background_task', session_id: current.session.id, task_id: job.task_id }).then(result => {
     if (result?.ok === false) throw new Error(result.error?.message ?? '停止请求未被 Runtime 接受');
     toast('已请求停止后台任务', { tone: 'info', holdMs: 2200 });
@@ -2110,185 +2079,258 @@ function stopJob(job) {
     pendingJobStops.delete(job.task_id);
     toast(error?.message ?? '停止后台任务失败', { tone: 'error', holdMs: 4000 });
   }).finally(() => {
-    if (jobsPopoverState?.node.isConnected) renderJobsInto(jobsPopoverState.node);
+    refreshBackgroundTab();
   });
-}
-
-function jobChevron(expanded) {
-  const box = el('span', 'job-chevron-box');
-  box.append(iconNode('chevronDown', { size: 12, className: expanded ? 'job-chevron open' : 'job-chevron' }));
-  return box;
 }
 
 function jobPanel(job) {
   const panel = el('div', 'job-panel');
   panel.dataset.task = job.task_id;
   const output = el('pre', 'job-output', job.output || '尚无输出');
+  output.dataset.bgOutput = job.task_id;
   if (!job.output) output.dataset.empty = 'true';
   panel.append(output);
   return panel;
 }
 
-/** A live chunk updates the open panel in place, keeping its scroll position. */
-function updateJobsOutput(taskId) {
-  const node = jobsPopoverState?.node;
-  if (!node?.isConnected) return;
-  const panel = [...node.querySelectorAll('.job-panel')].find(candidate => candidate.dataset.task === taskId);
-  if (!panel) return;
+function updateBackgroundOutput(taskId) {
   const job = (current?.backgroundTasks ?? []).find(candidate => candidate.task_id === taskId);
   if (!job) return;
-  const output = panel.querySelector('.job-output');
-  if (!output) return;
-  const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-  output.textContent = job.output || '尚无输出';
-  output.dataset.empty = job.output ? 'false' : 'true';
-  if (stick) output.scrollTop = output.scrollHeight;
+  for (const output of document.querySelectorAll(`[data-bg-output="${CSS.escape(taskId)}"]`)) {
+    const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+    output.textContent = job.output || '尚无输出';
+    output.dataset.empty = job.output ? 'false' : 'true';
+    if (stick) output.scrollTop = output.scrollHeight;
+  }
 }
 
-function renderJobsInto(node) {
-  // Rebuilding on a live output chunk must not steal keyboard focus from the
-  // control the reader is using.
+function jobFocusKey(node) {
   const active = document.activeElement;
-  const focusKey = node.contains(active) ? active?.dataset?.jobFocus : null;
-  node.replaceChildren();
-  const jobs = current?.backgroundTasks ?? [];
-  const settled = (current?.settledBackgroundTasks ?? []).filter(job => !clearedJobs.has(job.task_id));
-  node.append(el('div', 'header-popover-title', '后台任务'));
-  if (!jobs.length && !settled.length) node.append(el('div', 'header-popover-empty', '暂无后台任务'));
-  if (jobs.length) node.append(el('div', 'job-section-label', '进行中'));
-  for (const job of jobs) {
-    const expanded = expandedJobs.has(job.task_id);
-    const card = el('div', 'job-live-card');
-    const row = el('button', 'job-row');
-    row.type = 'button';
-    row.dataset.jobFocus = `row:${job.task_id}`;
-    row.setAttribute('aria-expanded', String(expanded));
-    row.setAttribute('aria-label', `${expanded ? '收起' : '展开'}任务输出：${jobCommand(job)}`);
-    const dot = el('span', 'header-state-dot');
-    dot.dataset.state = 'running';
-    const main = el('span', 'job-main');
-    const primary = el('span', 'job-primary');
-    primary.append(el('span', 'job-label', jobCommand(job)));
-    const secondary = el('span', 'job-secondary');
-    secondary.append(el('span', 'job-kind', '命令'));
-    secondary.append(el('span', 'job-status', pendingJobStops.has(job.task_id) ? '正在停止' : '运行中'));
-    const duration = el('span', 'job-duration', jobDuration(job, true));
-    duration.dataset.live = job.task_id;
-    secondary.append(duration);
-    main.append(primary, secondary);
-    row.append(dot, main, jobChevron(expanded));
-    row.addEventListener('click', () => {
-      if (expanded) expandedJobs.delete(job.task_id); else expandedJobs.add(job.task_id);
-      renderJobsInto(node);
-    });
-    const stop = el('button', 'job-stop');
-    stop.type = 'button';
-    stop.dataset.jobFocus = `stop:${job.task_id}`;
-    stop.disabled = pendingJobStops.has(job.task_id);
-    const armed = jobsArmed === job.task_id;
-    stop.classList.toggle('job-stop-armed', armed);
-    stop.setAttribute('aria-label', armed ? `确认停止 ${jobCommand(job)}` : `停止 ${jobCommand(job)}`);
-    stop.title = armed ? '再次按下确认停止' : '停止后台任务';
-    stop.append(el('span', 'job-stop-glyph'));
-    if (armed) stop.append(el('span', 'job-stop-label', '确认停止'));
-    stop.addEventListener('click', () => stopJob(job));
-    card.append(row, stop);
-    node.append(card);
-    if (expanded) node.append(jobPanel(job));
+  return node.contains(active) ? active?.dataset?.jobFocus ?? active?.dataset?.bgFocus ?? null : null;
+}
+
+function restoreJobFocus(node, focusKey) {
+  if (!focusKey) return;
+  const target = [...node.querySelectorAll('[data-job-focus],[data-bg-focus]')].find(candidate =>
+    (candidate.dataset.jobFocus ?? candidate.dataset.bgFocus) === focusKey);
+  target?.focus({ preventScroll: true });
+}
+
+function updateBackgroundClock() {
+  const live = current?.backgroundTasks ?? [];
+  const views = document.querySelectorAll('.background-tasks-view');
+  if (!live.length || !views.length) {
+    if (backgroundClockTimer) { clearInterval(backgroundClockTimer); backgroundClockTimer = null; }
+    return;
   }
-  if (settled.length) {
-    const header = el('div', 'job-section-label job-settled-head');
-    const toggle = el('button', 'job-section-toggle');
-    toggle.type = 'button';
-    toggle.dataset.jobFocus = 'settled-toggle';
-    toggle.setAttribute('aria-expanded', String(settledOpen));
-    toggle.append(iconNode('chevronDown', { size: 12, className: settledOpen ? 'job-chevron open' : 'job-chevron' }));
-    toggle.append(el('span', undefined, `已结束 ${settled.length}`));
-    toggle.addEventListener('click', () => { settledOpen = !settledOpen; renderJobsInto(node); });
-    const clear = el('button', 'job-section-clear', '清除');
-    clear.type = 'button';
-    clear.dataset.jobFocus = 'settled-clear';
-    clear.addEventListener('click', () => {
-      for (const job of settled) clearedJobs.add(job.task_id);
-      renderHeader();
-      renderJobsInto(node);
-    });
-    header.append(toggle, clear);
-    node.append(header);
-    if (settledOpen) {
-      for (const job of [...settled].reverse()) {
-        const state = settledJobState(job);
-        const expanded = expandedJobs.has(job.task_id);
-        // A settled row with retained output is a disclosure; one without is
-        // read-only, like the reference settled tail.
-        const observable = Boolean(job.output);
-        const card = el('div', 'job-settled-card');
-        const row = el(observable ? 'button' : 'span', observable ? 'job-row job-row-settled' : 'job-row job-row-settled job-row-static');
-        if (observable) {
-          row.type = 'button';
-          row.dataset.jobFocus = `row:${job.task_id}`;
-          row.setAttribute('aria-expanded', String(expanded));
-          row.setAttribute('aria-label', `${expanded ? '收起' : '展开'}任务输出：${jobCommand(job)}`);
-        }
-        const dot = el('span', 'header-state-dot');
-        dot.dataset.state = state.dot;
-        row.append(dot, el('span', 'job-kind', '命令'), el('span', 'job-label job-label-settled', jobCommand(job)),
-          el('span', 'job-status', state.label), el('span', 'job-duration', jobDuration(job, false)));
-        if (observable) {
-          row.append(jobChevron(expanded));
-          row.addEventListener('click', () => {
-            if (expanded) expandedJobs.delete(job.task_id); else expandedJobs.add(job.task_id);
-            renderJobsInto(node);
-          });
-        }
-        card.append(row);
-        node.append(card);
-        if (expanded) node.append(jobPanel(job));
-      }
+  for (const job of live) {
+    for (const cell of document.querySelectorAll(`[data-live="${CSS.escape(job.task_id)}"]`)) {
+      cell.textContent = jobDuration(job, true);
     }
   }
-  if (focusKey) {
-    const target = [...node.querySelectorAll('[data-job-focus]')].find(candidate => candidate.dataset.jobFocus === focusKey);
-    target?.focus({ preventScroll: true });
-  }
-  startJobsClock();
-}
-
-function startJobsClock() {
-  const node = jobsPopoverState?.node;
-  if (!node || !node.isConnected) { if (jobsClockTimer) { clearInterval(jobsClockTimer); jobsClockTimer = null; } return; }
-  const live = current?.backgroundTasks ?? [];
-  if (!live.length) { if (jobsClockTimer) { clearInterval(jobsClockTimer); jobsClockTimer = null; } return; }
-  if (jobsClockTimer) return;
-  jobsClockTimer = setInterval(() => {
-    const host = jobsPopoverState?.node;
-    if (!host?.isConnected) { clearInterval(jobsClockTimer); jobsClockTimer = null; return; }
-    for (const job of current?.backgroundTasks ?? []) {
-      const cell = host.querySelector(`[data-live="${CSS.escape(job.task_id)}"]`);
-      if (cell) cell.textContent = jobDuration(job, true);
+  if (backgroundClockTimer) return;
+  backgroundClockTimer = setInterval(() => {
+    const jobs = current?.backgroundTasks ?? [];
+    if (!jobs.length || !document.querySelector('.background-tasks-view')) {
+      clearInterval(backgroundClockTimer); backgroundClockTimer = null; return;
+    }
+    for (const job of jobs) {
+      for (const cell of document.querySelectorAll(`[data-live="${CSS.escape(job.task_id)}"]`)) {
+        cell.textContent = jobDuration(job, true);
+      }
     }
   }, 1000);
 }
 
-function openJobsPopover(anchor) {
-  disarmJob();
-  openPopover({
-    anchor, width: 500, align: 'end', className: 'jobs-popover',
-    render: node => {
-      jobsPopoverState = { node, anchor };
-      node.addEventListener('keydown', event => trapTab(node, event));
-      renderJobsInto(node);
-    },
+function backgroundTaskRows(tab) {
+  const cleared = clearedJobsFor(current?.session?.id);
+  const active = current?.backgroundTasks ?? [];
+  const settled = (current?.settledBackgroundTasks ?? []).filter(job => !cleared.has(job.task_id));
+  return selectBackgroundTasks({ active, settled, filter: tab.filter ?? 'all', cleared });
+}
+
+function backgroundDetailJob(tab) {
+  if (!tab.taskId) return null;
+  const all = [...(current?.backgroundTasks ?? []), ...(current?.settledBackgroundTasks ?? [])];
+  return all.find(job => job.task_id === tab.taskId) ?? null;
+}
+
+function jobStopButton(job) {
+  const stop = el('button', 'job-stop');
+  stop.type = 'button';
+  stop.dataset.bgFocus = `stop:${job.task_id}`;
+  stop.disabled = pendingJobStops.has(job.task_id);
+  const armed = jobsArmed === job.task_id;
+  stop.classList.toggle('job-stop-armed', armed);
+  stop.setAttribute('aria-label', armed ? `确认停止 ${jobCommand(job)}` : `停止 ${jobCommand(job)}`);
+  stop.title = armed ? '再次按下确认停止' : '停止后台任务';
+  stop.append(el('span', 'job-stop-glyph'));
+  if (armed) stop.append(el('span', 'job-stop-label', '确认停止'));
+  stop.addEventListener('click', event => { event.stopPropagation(); stopJob(job); });
+  return stop;
+}
+
+function backgroundRow(job, active, tab, host) {
+  const state = active
+    ? { label: pendingJobStops.has(job.task_id) ? '正在停止' : '运行中', dot: 'running' }
+    : settledJobState(job);
+  const card = el('div', active ? 'job-live-card' : 'job-settled-card');
+  const row = el('button', active ? 'job-row' : 'job-row job-row-settled');
+  row.type = 'button';
+  row.dataset.bgFocus = `row:${job.task_id}`;
+  row.setAttribute('aria-label', `查看任务详情：${jobCommand(job)}`);
+  const dot = el('span', 'header-state-dot');
+  dot.dataset.state = state.dot;
+  const main = el('span', 'job-main');
+  const primary = el('span', 'job-primary');
+  primary.append(el('span', 'job-label', jobCommand(job)));
+  const secondary = el('span', 'job-secondary');
+  secondary.append(el('span', 'job-kind', '命令'));
+  secondary.append(el('span', 'job-status', state.label));
+  const duration = el('span', 'job-duration', jobDuration(job, active));
+  duration.dataset.live = job.task_id;
+  secondary.append(duration);
+  main.append(primary, secondary);
+  row.append(dot, main, iconNode('chevronRight', { size: 12 }));
+  row.addEventListener('click', () => {
+    tab.taskId = job.task_id;
+    persistRightbar();
+    renderBackgroundTasksInto(host, tab);
   });
+  card.append(row);
+  if (active) card.append(jobStopButton(job));
+  return card;
+}
+
+function backgroundListView(tab, host) {
+  const list = el('div', 'background-task-list');
+  const head = el('div', 'background-task-head');
+  head.append(el('strong', 'background-task-title', '后台任务'));
+  const filter = tab.filter ?? 'all';
+  const filters = el('div', 'background-filters');
+  filters.setAttribute('role', 'group');
+  filters.setAttribute('aria-label', '按状态筛选后台任务');
+  for (const item of BACKGROUND_FILTERS) {
+    const button = el('button', 'background-filter', item.label);
+    button.type = 'button';
+    button.dataset.bgFocus = `filter:${item.id}`;
+    button.setAttribute('aria-pressed', String(filter === item.id));
+    button.addEventListener('click', () => {
+      tab.filter = item.id;
+      persistRightbar();
+      renderBackgroundTasksInto(host, tab);
+    });
+    filters.append(button);
+  }
+  head.append(filters);
+  list.append(head);
+  const rows = backgroundTaskRows(tab);
+  if (!rows.active.length && !rows.settled.length) {
+    list.append(el('p', 'background-task-empty', filter === 'all' ? '暂无后台任务' : '当前筛选下没有任务'));
+    return list;
+  }
+  for (const job of rows.active) list.append(backgroundRow(job, true, tab, host));
+  if (rows.settled.length) {
+    const settledHead = el('div', 'job-section-label job-settled-head');
+    const toggle = el('button', 'job-section-toggle');
+    toggle.type = 'button';
+    toggle.dataset.bgFocus = 'settled-toggle';
+    toggle.setAttribute('aria-expanded', String(settledOpen));
+    toggle.append(iconNode('chevronDown', { size: 12, className: settledOpen ? 'job-chevron open' : 'job-chevron' }));
+    toggle.append(el('span', undefined, `已结束 ${rows.settled.length}`));
+    toggle.addEventListener('click', () => { settledOpen = !settledOpen; renderBackgroundTasksInto(host, tab); });
+    const clear = el('button', 'job-section-clear', '清除');
+    clear.type = 'button';
+    clear.dataset.bgFocus = 'settled-clear';
+    clear.addEventListener('click', () => {
+      const cleared = clearedJobsFor(current?.session?.id);
+      for (const job of current?.settledBackgroundTasks ?? []) cleared.add(job.task_id);
+      renderHeader();
+      if (summaryMode !== 'none') renderSummary();
+      renderBackgroundTasksInto(host, tab);
+    });
+    settledHead.append(toggle, clear);
+    list.append(settledHead);
+    if (settledOpen) {
+      for (const job of [...rows.settled].reverse()) list.append(backgroundRow(job, false, tab, host));
+    }
+  }
+  return list;
+}
+
+function backgroundDetailView(tab, job, host) {
+  const active = (current?.backgroundTasks ?? []).some(candidate => candidate.task_id === job.task_id);
+  const state = active
+    ? { label: pendingJobStops.has(job.task_id) ? '正在停止' : '运行中', dot: 'running' }
+    : settledJobState(job);
+  const view = el('div', 'background-task-detail');
+  const head = el('div', 'background-detail-head');
+  const back = el('button', 'background-detail-back');
+  back.type = 'button';
+  back.dataset.bgFocus = 'back';
+  back.append(iconNode('chevronLeft', { size: 14 }), el('span', undefined, '返回列表'));
+  back.addEventListener('click', () => {
+    tab.taskId = null;
+    persistRightbar();
+    renderBackgroundTasksInto(host, tab);
+  });
+  const status = el('span', 'background-detail-status');
+  const dot = el('span', 'header-state-dot');
+  dot.dataset.state = state.dot;
+  status.append(dot, el('span', undefined, state.label));
+  head.append(back, status);
+  view.append(head);
+  view.append(el('div', 'background-detail-command', jobCommand(job)));
+  const meta = el('div', 'background-detail-meta');
+  const duration = el('span', 'job-duration', jobDuration(job, active));
+  duration.dataset.live = job.task_id;
+  meta.append(el('span', undefined, '耗时'), duration);
+  if (!active && job.exit_code !== undefined && job.exit_code !== null) {
+    meta.append(el('span', undefined, `退出码 ${job.exit_code}`));
+  }
+  view.append(meta);
+  if (active) view.append(jobStopButton(job));
+  view.append(jobPanel(job));
+  return view;
+}
+
+function renderBackgroundTasksInto(host, tab) {
+  if (!host) return;
+  const focusKey = jobFocusKey(host);
+  host.replaceChildren();
+  const detail = backgroundDetailJob(tab);
+  if (tab.taskId && !detail) {
+    tab.taskId = null;
+    persistRightbar();
+  }
+  host.append(detail ? backgroundDetailView(tab, detail, host) : backgroundListView(tab, host));
+  restoreJobFocus(host, focusKey);
+  if (host.isConnected) updateBackgroundClock();
+}
+
+function backgroundTasksView(tab) {
+  const host = el('div', 'background-tasks-view');
+  host.dataset.tabId = tab.id ?? '';
+  renderBackgroundTasksInto(host, tab);
+  return host;
+}
+
+function refreshBackgroundTab() {
+  for (const host of document.querySelectorAll('.background-tasks-view')) {
+    const tab = rightbarTabs[host.dataset.tabId];
+    if (tab?.kind === 'background') renderBackgroundTasksInto(host, tab);
+  }
+  updateBackgroundClock();
 }
 
 function ensureHeaderActions() {
   const sessionActions = $('header-session-actions');
-  headerSubagentButton = headerCountButton();
-  headerJobsButton = headerCountButton();
-  sessionActions.append(headerSubagentButton, headerJobsButton);
-  headerSubagentButton.addEventListener('click', () => openSubagentPopover(headerSubagentButton));
-  headerJobsButton.addEventListener('click', () => openJobsPopover(headerJobsButton));
+  const sideQuestionButton = iconButton('chat', '新建旁问', {
+    size: 15, className: 'icon-button header-side-question', tooltip: '新建旁问',
+  });
+  sideQuestionButton.id = 'header-side-question';
+  sideQuestionButton.addEventListener('click', () => { void openSideQuestionTab(); });
+  sessionActions.append(sideQuestionButton);
   const sessionMenu = $('header-session-menu');
   if (sessionMenu && sessionMenu.dataset.bound !== 'true') {
     sessionMenu.dataset.bound = 'true';
@@ -2452,13 +2494,57 @@ function beginTitleEdit() {
 function renderHeaderCrumbs(text) {
   const nav = $('header-crumbs');
   if (!nav) return;
-  for (const node of [...nav.querySelectorAll('.header-crumb:not(#conversation-title)')]) node.remove();
+  for (const node of [...nav.querySelectorAll('.header-crumb:not(#conversation-title), .agent-crumbs, .agent-crumb-back, .agent-sibling-button, .agent-crumb-separator')]) node.remove();
   const title = $('conversation-title');
   title.textContent = text;
+  const controls = $('bot-controls');
+  const drilldown = !!(agentDrilldown && current && agentDrilldown.parentSessionId === current.session.id);
+  if (drilldown) {
+    title.hidden = true;
+    controls.hidden = true;
+    controls.replaceChildren();
+    const child = drilldownChild();
+    const parentTitle = agentDrilldown.parentTitle || current.session.title || current.session.goal || '会话';
+    const back = el('button', 'agent-crumb-back header-crumb');
+    back.type = 'button';
+    back.textContent = parentTitle;
+    back.title = `返回父会话：${parentTitle}`;
+    back.setAttribute('aria-label', `返回父会话 ${parentTitle}`);
+    back.addEventListener('click', closeAgentDrilldown);
+    const separator = el('span', 'agent-crumb-separator', '/');
+    separator.setAttribute('aria-hidden', 'true');
+    const siblings = current.children ?? [];
+    const currentName = child ? (child.nickname || child.title || child.id) : '已不可用';
+    const siblingButton = el('button', 'agent-sibling-button header-crumb-current');
+    siblingButton.type = 'button';
+    siblingButton.append(el('span', 'agent-sibling-name', currentName), iconNode('chevronDown', { size: 12 }));
+    siblingButton.title = currentName;
+    siblingButton.setAttribute('aria-haspopup', 'menu');
+    siblingButton.setAttribute('aria-label', `切换同级子智能体，当前：${currentName}`);
+    siblingButton.addEventListener('click', () => {
+      if (!siblings.length) return;
+      openMenu({
+        anchor: siblingButton, width: 280,
+        items: siblings.map(item => {
+          const name = item.nickname || item.title || item.id;
+          const settled = childIsSettled(item);
+          return {
+            label: name,
+            icon: 'bot',
+            badge: settled ? (item.ok === false ? '失败' : '已完成') : (item.phase || '运行中'),
+            checked: item.id === agentDrilldown?.childId,
+            onSelect: () => openAgentDrilldown(item.id),
+          };
+        }),
+      });
+    });
+    nav.append(back, separator, siblingButton);
+    return;
+  }
+  title.hidden = false;
   const binding = botNav.active();
   const owner = botNav.owner();
   const route = current && botReturn?.sessionId === current.session.id && botReturn.source === currentSource ? botReturn : null;
-  const controls = $('bot-controls');
   controls.hidden = !!openingTask || (!owner && !route);
   const add = (id, icon, label, handler) => {
     const button = $(id) || iconButton(icon, label, { size: 15 });
@@ -2469,7 +2555,7 @@ function renderHeaderCrumbs(text) {
     return button;
   };
   const buttons = [];
-  if (route?.origin || route?.view?.returnSession || route?.view?.view === 'needs') {
+  if (route?.origin || route?.view?.returnSession || route?.view?.view === 'needs' || route?.view?.view === 'tasks') {
     buttons.push(add('bot-back', 'arrowLeft', botText('返回', 'Back'), () => action(async () => {
       if (route.origin) {
         await openTask(route.origin);
@@ -2518,7 +2604,7 @@ function renderHeaderCrumbs(text) {
       selectedBot: owner.id, view: 'tasks', groupId: binding?.group.id,
     })));
     if (!binding) buttons.push(add('bot-history', 'history', botText('历史会话', 'History'), () => manage('history')));
-    buttons.push(add('bot-edit', 'settings', binding ? botText('群组设置', 'Group settings') : botText('编辑 Bot', 'Edit Bot'), edit));
+    buttons.push(add('bot-edit', 'settings', binding ? botText('群组设置', 'Group settings') : botText('管理助手', 'Manage assistant'), edit));
   }
   if (buttons.length !== controls.children.length || buttons.some((b, i) => b !== controls.children[i])) controls.replaceChildren(...buttons);
   title.className = 'header-crumb header-crumb-current';
@@ -2546,8 +2632,8 @@ function currentGoalStatus() {
 function renderGoalStatus() {
   const bar = $('goal-status');
   const model = currentGoalStatus();
-  bar.hidden = !model;
-  if (!model) return;
+  bar.hidden = !model || !!agentDrilldown;
+  if (!model || agentDrilldown) return;
   bar.dataset.phase = model.phase;
   const objective = $('goal-status-objective');
   const display = botMessageText(model.objective, botLocale());
@@ -2587,10 +2673,13 @@ function modelRejectionLabel(reason) {
 }
 
 function renderHeader() {
+  if (sideMode) return;
   publishMindspaceSession();
   paintSettingsRuntime();
   const home = isHome();
   const pageOpen = !$('entry-page').hidden;
+  releaseSideChatOnOwnerChange();
+  const drilldown = !!(agentDrilldown && current && agentDrilldown.parentSessionId === current.session.id);
   renderGoalStatus();
   document.body.classList.toggle('home', home && !pageOpen);
   document.body.classList.toggle('blank-session', home);
@@ -2598,7 +2687,7 @@ function renderHeader() {
   $('floating-right-toggle').hidden = !home || pageOpen || rightbarOpen;
   const tabs = $('view-tabs');
   if (tabs) {
-    tabs.hidden = home || pageOpen || !current;
+    tabs.hidden = home || pageOpen || !current || drilldown;
     for (const tab of tabs.querySelectorAll('[data-view]')) {
       const selected = tab.dataset.view === activeView;
       tab.setAttribute('aria-selected', String(selected));
@@ -2608,6 +2697,7 @@ function renderHeader() {
   if (!current) {
     if (!titleEditing) renderHeaderCrumbs('新建会话');
     $('conversation-status').textContent = '';
+    updateSummaryButtons();
     renderOpenInAppControls();
     return;
   }
@@ -2624,25 +2714,12 @@ function renderHeader() {
     : current.status === 'failed' ? 'error'
     : current.status === 'running' ? 'active' : current.approvals.length || current.clarifications.length ? 'waiting' : '';
   $('conversation-status').hidden = !stateSyncing;
-  const children = current.children ?? [];
-  const jobs = current.backgroundTasks ?? [];
-  const settledJobs = current.settledBackgroundTasks ?? [];
-  if (headerSubagentButton) {
-    headerSubagentButton.hidden = !children.length;
-    const running = children.some(child => !childIsSettled(child));
-    const failed = children.some(child => childIsSettled(child) && child.ok === false);
-    headerSubagentButton.querySelector('.header-count-label').textContent = `${children.length} 个子智能体${running ? '，正在运行' : ''}`;
-    headerSubagentButton.querySelector('.header-state-dot').dataset.state = running ? 'running' : failed ? 'failed' : 'done';
-    headerSubagentButton.setAttribute('aria-label', `${children.length} 个子智能体${running ? '，正在运行' : ''}`);
-  }
-  if (headerJobsButton) {
-    const badge = backgroundJobBadge(jobs, settledJobs, clearedJobs);
-    headerJobsButton.hidden = !badge;
-    if (badge) {
-      headerJobsButton.querySelector('.header-count-label').textContent = badge.label;
-      headerJobsButton.querySelector('.header-state-dot').dataset.state = badge.state;
-      headerJobsButton.setAttribute('aria-label', badge.label);
-    }
+  const sideQuestionButton = $('header-side-question');
+  if (sideQuestionButton) sideQuestionButton.hidden = home || pageOpen || !current;
+  updateSummaryButtons();
+  for (const id of ['header-mode-slot', 'header-session-actions', 'header-session-menu', 'open-in-app']) {
+    const node = $(id);
+    if (node) node.hidden = drilldown;
   }
   renderOpenInAppControls();
 }
@@ -2778,7 +2855,9 @@ function renderOpenInAppInto(host, value, kind) {
 }
 
 function renderOpenInAppControls() {
-  renderFileDirectoryControl($('open-in-app'), current?.session);
+  const host = $('open-in-app');
+  if (agentDrilldown) { host.hidden = true; host.replaceChildren(); return; }
+  renderFileDirectoryControl(host, current?.session);
 }
 
 function renderFileDirectoryControl(host, session) {
@@ -2851,7 +2930,7 @@ async function flushQueuedMessage(attempt = 0) {
 function placeModePicker() {
   const trigger = $('mode-picker');
   const headerSlot = $('header-mode-slot');
-  const composerTools = document.querySelector('.composer-tools');
+  const composerTools = document.querySelector('#composer-card .composer-tools');
   if (!trigger || !headerSlot || !composerTools) return;
   const target = isHome() ? composerTools : headerSlot;
   if (trigger.parentElement === target) return;
@@ -2862,12 +2941,15 @@ function placeModePicker() {
 function placeWorkspacePicker() {
   const trigger = $('workspace-picker');
   const homeSlot = $('home-context');
-  const tools = document.querySelector('.composer-tools');
+  const tools = document.querySelector('#composer-card .composer-tools');
   if (!trigger || !homeSlot || !tools) return;
-  const botSession = !!current && botNav.isBotSession(current.session.id);
-  const target = botSession ? tools : homeSlot;
+  const identity = current?.session?.identity;
+  const botSession = !!current && (identity?.kind === 'bot' || (!sideMode && botNav.isBotSession(current.session.id)));
+  const fixed = sideMode && !!current;
+  trigger.inert = fixed;
+  const target = fixed || botSession ? tools : homeSlot;
   if (trigger.parentElement === target) return;
-  if (botSession) tools.insertBefore(trigger, $('attachment-add'));
+  if (target === tools) tools.insertBefore(trigger, $('attachment-add'));
   else homeSlot.append(trigger);
 }
 
@@ -3148,10 +3230,12 @@ function renderStartupRecovery() {
 }
 
 function render() {
-  botNav.syncSession();
-  renderSidebar();
-  renderProviderSetup();
-  renderHeader();
+  if (!sideMode) {
+    botNav.syncSession();
+    renderSidebar();
+    renderProviderSetup();
+    renderHeader();
+  }
   renderComposerMeta();
   renderComposerDocks();
   renderBtw();
@@ -3305,6 +3389,26 @@ function openImageLightbox(refs, start = 0) {
   done.focus();
 }
 
+function clarificationAnswerNode(existing, item) {
+  const key = `clarification:${item.toolId}`;
+  let row = existing.get(key);
+  if (!row) {
+    row = el('article', 'message user flow-turn clarification-answer');
+    row.dataset.key = key;
+    row.dataset.toolId = item.toolId;
+    const bubble = el('div', 'bubble clarification-answer-bubble');
+    bubble.append(el('div', 'clarification-answer-question'), el('div', 'clarification-answer-reply'));
+    row.append(bubble);
+  }
+  const signature = JSON.stringify([item.question, item.answer]);
+  if (row.dataset.signature !== signature) {
+    row.dataset.signature = signature;
+    row.querySelector('.clarification-answer-question').textContent = item.question;
+    row.querySelector('.clarification-answer-reply').textContent = item.answer;
+  }
+  return row;
+}
+
 function userMessageNode(existing, message) {
   const key = `message:${message.id}`;
   let row = existing.get(key);
@@ -3315,20 +3419,21 @@ function userMessageNode(existing, message) {
     row.append(el('div', 'bubble'), el('div', 'message-actions'));
   }
   const bubble = row.querySelector('.bubble');
+  const displayText = sideMode ? displaySideMessage(message.text) : message.text;
   const span = composerCommandSpan(message.text, commandCatalog());
   const inBot = !span && message.text.startsWith('[') && botNav.isBotSession(current.session.id);
   const source = span ? `${message.text}\0${span.token}\0${span.enabled}`
-    : inBot ? botLocale() + '\0' + message.text : message.text;
+    : inBot ? botLocale() + '\0' + message.text : `${displayText}\0${message.text}`;
   if (renderedSources.get(bubble) !== source) {
     renderedSources.set(bubble, source);
     bubble.classList.toggle('markdown', !span);
     // Typed line breaks are kept: a user's single newline is a line break.
     if (!span) {
       const notice = botNotice(message.text, inBot);
-      const display = inBot ? botMessageText(message.text, botLocale()) : message.text;
+      const display = inBot ? botMessageText(message.text, botLocale()) : displayText;
       if (notice) bubble.replaceChildren();
       else renderMarkdown(bubble, display, { onLink: openMessageLink, breaks: true });
-      if (notice || display !== message.text) {
+      if (notice || (!sideMode && display !== message.text)) {
         const details = el('details', 'bot-notice');
         const title = notice ? botText('Worker 协作记录', 'Worker coordination') : botText('查看原文', 'Original message');
         details.append(el('summary', '', title), el('pre', '', message.text));
@@ -3470,11 +3575,10 @@ function renderRecapDetail(row, item) {
 }
 
 function renderUserExtras(row, message) {
-  const replyQuestion = clarificationReplies.get(String(message.text ?? '')) ?? null;
   const files = Array.isArray(message.files) ? message.files : [];
   const references = Array.isArray(message.references) ? message.references : [];
   const secretTokens = secretReferences(String(message.text ?? ''));
-  const signature = JSON.stringify([files, references, replyQuestion, secretTokens]);
+  const signature = JSON.stringify([files, references, secretTokens]);
   let extras = row.querySelector('.user-extras');
   if (!extras) {
     extras = el('div', 'user-extras');
@@ -3483,20 +3587,6 @@ function renderUserExtras(row, message) {
   if (extras.dataset.signature === signature) return;
   extras.dataset.signature = signature;
   extras.replaceChildren();
-  if (replyQuestion) {
-    const reply = el('div', 'question-reply');
-    const toggle = el('button', 'question-reply-toggle', '回答先前等待中的问题');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', 'false');
-    const detail = el('div', 'question-reply-detail', String(replyQuestion));
-    detail.hidden = true;
-    toggle.addEventListener('click', () => {
-      detail.hidden = !detail.hidden;
-      toggle.setAttribute('aria-expanded', String(!detail.hidden));
-    });
-    reply.append(toggle, detail);
-    extras.append(reply);
-  }
   for (const file of files) {
     const card = el('div', 'message-file-card');
     const name = String(file?.name ?? file?.path ?? '附件');
@@ -3574,7 +3664,14 @@ function decorateMessageActions(row, message, terminal = null) {
     if (task) action(() => forkTask(task));
     else toast('当前会话尚未进入任务列表', { tone: 'info', holdMs: 2200 });
   });
-  actions.replaceChildren(copy, branch);
+  const discuss = el('button', 'message-copy message-side-question');
+  discuss.type = 'button';
+  discuss.setAttribute('aria-label', '在旁问中讨论');
+  discuss.dataset.tooltip = '在旁问中讨论';
+  discuss.append(iconNode('chat', { size: 15 }));
+  discuss.addEventListener('click', () => { void openSideQuestionTab(message); });
+  const childContext = !!agentDrilldown;
+  actions.replaceChildren(copy, ...(sideMode || childContext ? [] : [discuss]), ...(childContext ? [] : [branch]));
   if (messageKind(message) === 'assistant') {
     const good = el('button', 'message-copy');
     good.type = 'button';
@@ -3588,7 +3685,15 @@ function decorateMessageActions(row, message, terminal = null) {
     bad.dataset.tooltip = '有问题的回答';
     bad.append(iconNode('thumbDown', { size: 15 }));
     bad.addEventListener('click', () => openFeedbackDialog({ category: '任务结果', detail: '有问题的回答：' }));
-    actions.replaceChildren(copy, good, bad, branch);
+    const toParent = sideMode ? el('button', 'message-copy side-chat-to-parent') : null;
+    if (toParent) {
+      toParent.type = 'button';
+      toParent.setAttribute('aria-label', '发送到主会话');
+      toParent.dataset.tooltip = '发送到主会话';
+      toParent.append(iconNode('arrowUp', { size: 15 }));
+      toParent.addEventListener('click', () => openSideParentPreview(String(message.text ?? '')));
+    }
+    actions.replaceChildren(copy, ...(toParent ? [toParent] : childContext ? [] : [discuss]), good, bad, ...(childContext ? [] : [branch]));
   }
   if (terminal?.usage) {
     const usage = terminal.usage;
@@ -3610,6 +3715,69 @@ function decorateMessageActions(row, message, terminal = null) {
     if (messageKind(message) === 'user') actions.prepend(stamp);
     else actions.append(stamp);
   }
+}
+
+function openSideParentPreview(text = '') {
+  if (!sideMode || !current) return;
+  if (document.querySelector('dialog.side-chat-parent-preview')) return;
+  const dialog = el('dialog', 'modal side-chat-parent-preview');
+  const card = el('div', 'modal-card');
+  const head = el('div', 'modal-head');
+  head.append(el('h2', undefined, '发送到主会话'));
+  const close = iconButton('close', '关闭', { size: 16, tooltip: '关闭' });
+  head.append(close);
+  const hint = el('p', 'confirm-body', '确认前可编辑内容；发送后会进入主会话，可能影响主任务。');
+  const input = el('textarea', 'side-chat-parent-preview-input');
+  input.rows = 4;
+  input.value = String(text ?? '').trim();
+  input.placeholder = '输入或编辑要发送到主会话的内容';
+  input.setAttribute('aria-label', '发送到主会话内容');
+  const error = el('p', 'composer-error', '');
+  error.hidden = true;
+  error.setAttribute('role', 'alert');
+  const actions = el('div', 'modal-actions');
+  const cancel = el('button', 'button secondary', '取消');
+  cancel.type = 'button';
+  const confirm = el('button', 'button primary side-chat-parent-preview-confirm', '确认发送到主会话');
+  confirm.type = 'button';
+  actions.append(cancel, confirm);
+  card.append(head, hint, input, error, actions);
+  dialog.append(card);
+  let sending = false;
+  const closeDialog = () => dialog.close();
+  close.addEventListener('click', closeDialog);
+  cancel.addEventListener('click', closeDialog);
+  confirm.addEventListener('click', async () => {
+    if (sending) return;
+    const value = input.value.trim();
+    if (!value) { error.textContent = '请输入要发送到主会话的内容'; error.hidden = false; input.focus(); return; }
+    sending = true;
+    confirm.disabled = true;
+    cancel.disabled = true;
+    error.hidden = true;
+    try {
+      await api.forwardToParent(value);
+      dialog.close();
+      toast('已发送到主会话', { tone: 'success', holdMs: 2200 });
+    } catch (failure) {
+      sending = false;
+      confirm.disabled = false;
+      cancel.disabled = false;
+      error.textContent = failure?.message ?? '发送到主会话失败';
+      error.hidden = false;
+    }
+  });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); if (!sending) closeDialog(); }, { once: true });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (document.activeElement === document.body) $('message')?.focus();
+    window.dispatchEvent(new Event('ui-overlay-change'));
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  window.dispatchEvent(new Event('ui-overlay-change'));
+  input.focus();
+  input.select();
 }
 
 function openTurnUsage(usage) {
@@ -3793,7 +3961,7 @@ function toolNode(existing, tool) {
       if (row.open) renderToolDetails(row, tool.id);
     });
   }
-  const waiting = current?.approvals.some(item => item.call_id === tool.id);
+  const waiting = activeTranscriptState()?.approvals.some(item => item.call_id === tool.id);
   const status = waiting ? 'waiting' : contractToolStatus(tool.status);
   row.dataset.status = status;
   row.dataset.kind = toolKind(tool.name);
@@ -3876,7 +4044,7 @@ function toolFileButton(tool, label = '打开文件') {
 }
 
 function renderToolDetails(row, id) {
-  const tool = current?.tools.find(item => item.id === id);
+  const tool = activeTranscriptState()?.tools.find(item => item.id === id);
   if (!tool) return;
   const kind = toolKind(tool.name);
   const args = toolArgs(tool);
@@ -4262,7 +4430,7 @@ function fillExecutionBody(node, view, existing) {
     children.push(files);
   }
   for (const id of view.tools) {
-    const tool = current?.tools.find(item => item.id === id);
+    const tool = activeTranscriptState()?.tools.find(item => item.id === id);
     if (tool) children.push(toolNode(existing, tool));
   }
   syncChildren(body, children);
@@ -4335,7 +4503,7 @@ function executionNode(existing, item) {
   node.dataset.tone = view.waiting ? 'warning' : view.running ? 'active' : view.failed ? 'error' : view.cancelled || view.unknown ? 'warning' : '';
   const summary = node.querySelector('.execution-summary');
   // Keep the activity mark separate from the trailing disclosure control.
-  const member = current?.tools.find(tool => tool.id === (view.liveToolId ?? view.tools[0]));
+  const member = activeTranscriptState()?.tools.find(tool => tool.id === (view.liveToolId ?? view.tools[0]));
   const glyph = view.failed && !view.running && !view.waiting ? 'alert' : member ? toolIconName(member) : 'wrench';
   summary.querySelector('.execution-glyph').replaceChildren(iconNode(glyph, { size: 14 }));
   // Paint a trailing "+N / -M" diffstat in the add/delete tones.
@@ -4407,7 +4575,7 @@ function visiblePlanDetail() {
 }
 
 function displayedConversationPlan() {
-  return openingTask || activeView !== 'chat' || !$('entry-page').hidden || visiblePlanDetail()
+  return openingTask || agentDrilldown || activeView !== 'chat' || !$('entry-page').hidden || visiblePlanDetail()
     ? null : conversationPlan(current);
 }
 
@@ -4587,6 +4755,26 @@ function renderConversation() {
     list.replaceChildren(status);
     return;
   }
+  const drilldown = !!(agentDrilldown && current && agentDrilldown.parentSessionId === current.session.id);
+  if (drilldown) {
+    document.body.classList.remove('home', 'blank-session');
+    if (agentDrilldown.historyError) {
+      const status = el('div', 'conversation-loading child-history-notice', `子 Agent 历史加载失败：${agentDrilldown.historyError}`);
+      status.setAttribute('role', 'alert');
+      list.replaceChildren(status);
+      return;
+    }
+    if (!agentDrilldown.historyLoaded) {
+      const status = el('div', 'conversation-loading', '正在读取子 Agent 独立会话历史…');
+      status.setAttribute('role', 'status');
+      list.replaceChildren(status);
+      return;
+    }
+    if (!agentDrilldown.history.length) {
+      list.replaceChildren(el('div', 'conversation-loading', '该子 Agent 尚无持久化对话历史。'));
+      return;
+    }
+  }
   if (!current) {
     list.replaceChildren();
     // No session owns a live clock; leaving the old start behind makes the
@@ -4600,12 +4788,13 @@ function renderConversation() {
   const home = isHome();
   document.body.classList.toggle('home', home);
   document.body.classList.toggle('blank-session', home);
+  const state = drilldown ? activeTranscriptState() : current;
   const existing = new Map([...list.querySelectorAll('[data-key]')].map(node => [node.dataset.key, node]));
   const nodes = [];
   // The renderer paints the presentation projection; it does not decide what
   // a message is, where a group begins, or whether a turn answered.
-  const items = conversationItems({ ...current, approvals: current.approvals ?? [] });
-  const binding = botNav.active();
+  const items = conversationItems({ ...state, approvals: state.approvals ?? [] });
+  const binding = drilldown ? null : botNav.active();
   const peers = binding ? botNav.messages().filter(m => m.member !== binding.member) : [];
   let peer = 0;
   function appendPeers(until) {
@@ -4620,7 +4809,7 @@ function renderConversation() {
   }
   const trailing = [];
   while (items.at(-1)?.kind === 'live_thought') trailing.unshift(items.pop());
-  const approvalIds = new Set((current.approvals ?? []).map(item => String(item.call_id ?? '')));
+  const approvalIds = new Set((state.approvals ?? []).map(item => String(item.call_id ?? '')));
   let hasLiveTool = false;
   let hasInlineToolStatus = false;
   let showsCommandProgress = false;
@@ -4635,6 +4824,8 @@ function renderConversation() {
       else delete bubble.dataset.recipient;
       node.classList.add('flow-turn');
       nodes.push(node);
+    } else if (item.kind === 'clarification_answer') {
+      nodes.push(clarificationAnswerNode(existing, item));
     } else if (item.kind === 'narration' || item.kind === 'final') {
       if (binding) nodes.push(el('div', 'group-speaker', botNav.memberName(binding.member)));
       const node = assistantTextNode(existing, item);
@@ -4654,31 +4845,34 @@ function renderConversation() {
       while (!run.at(-1).waiting && items[index + 1]?.kind === 'execution' && !items[index + 1].execution.waiting) {
         run.push(items[++index].execution);
       }
-      const view = run.length > 1 ? mergeExecutionViews(run, current.tools, approvalIds) : item.execution;
+      const view = run.length > 1 ? mergeExecutionViews(run, state.tools, approvalIds) : item.execution;
       hasLiveTool ||= view.running;
       hasInlineToolStatus ||= view.running || view.waiting;
-      showsCommandProgress ||= !!view.liveToolId && view.liveToolId === current.commandProgressCallId;
+      showsCommandProgress ||= !!view.liveToolId && view.liveToolId === state.commandProgressCallId;
       if (view.variant === 'tool') {
-        const tool = current.tools.find(candidate => candidate.id === view.tools[0]);
+        const tool = state.tools.find(candidate => candidate.id === view.tools[0]);
         if (tool) nodes.push(toolNode(existing, tool));
       } else {
         nodes.push(executionNode(existing, { ...item, execution: view }));
       }
     } else if (item.kind === 'turn_receipt') {
-      nodes.push(turnReceiptNode(existing, item));
+      if (!drilldown) nodes.push(turnReceiptNode(existing, item));
     } else if (item.kind === 'turn_error') {
       nodes.push(turnErrorNode(existing, item.error));
     }
   }
   appendPeers(Infinity);
-  if (!nodes.length && !items.length && botNav.owner()) nodes.push(botNav.welcome());
+  if (!nodes.length && !items.length && botNav.owner() && !drilldown) nodes.push(botNav.welcome());
   if (binding) nodes.push(...botNav.handoffs());
-  if (binding || botNav.owner()) nodes.push(botTasks.cards());
-  const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
-  const goal = currentGoalStatus();
-  const active = current.status === 'running' && !stateSyncing;
+  if ((binding || botNav.owner()) && !drilldown) nodes.push(botTasks.cards());
+  if (drilldown && agentDrilldown.historyReadOnly) {
+    nodes.push(el('div', 'conversation-loading child-history-notice', agentDrilldown.historyReason || '该子 Agent 没有独立会话历史或输入接口；此视图只读。'));
+  }
+  const maxTokens = drilldown ? null : maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
+  const goal = drilldown ? null : currentGoalStatus();
+  const active = !drilldown && state.status === 'running' && !stateSyncing;
   const running = active && !goal;
-  const activity = showsCommandProgress && current.activityElapsedMs != null ? '' : String(current.activity ?? '').trim();
+  const activity = showsCommandProgress && state.activityElapsedMs != null ? '' : String(state.activity ?? '').trim();
   const showThoughtElapsed = running && trailing.length > 0 && !hasInlineToolStatus && !activity && !modelRetry;
   const showRunningRow = running && (activity || modelRetry || (!hasInlineToolStatus && !showThoughtElapsed));
   let runningRow = null;
@@ -4706,8 +4900,10 @@ function renderConversation() {
     }, 1000);
   }
   if (!clockNeeded && runClockTimer) { clearInterval(runClockTimer); runClockTimer = null; }
-  for (const shell of current.session.user_shells ?? []) nodes.push(userShellNode(shell));
-  const presented = presentedFilesCard(); if (presented) nodes.push(presented);
+  if (!drilldown) {
+    for (const shell of current.session.user_shells ?? []) nodes.push(userShellNode(shell));
+    const presented = presentedFilesCard(); if (presented) nodes.push(presented);
+  }
   // Live analysis takes the place of generic progress, after the answer.
   for (const item of trailing) nodes.push(liveThoughtNode(existing, item.text, showThoughtElapsed));
   if (runningRow) nodes.push(runningRow);
@@ -5738,7 +5934,7 @@ function userShellNode(shell) {
 function renderTurnRail() {
   const rail = $('turn-rail');
   if (!rail) return;
-  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'chat';
+  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'chat' && !agentDrilldown;
   if (!active) { rail.hidden = true; return; }
   const turns = [...$('conversation').querySelectorAll('.message.user[data-message-id]')];
   if (turns.length < 2) { rail.hidden = true; return; }
@@ -5758,7 +5954,7 @@ function updateScrollBottom() {
   const button = $('scroll-bottom');
   if (!button) return;
   const scroller = $('conversation-scroll');
-  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'chat';
+  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'chat' && !agentDrilldown;
   const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   button.hidden = !active || distance < 160;
 }
@@ -5774,6 +5970,8 @@ const TRAJECTORY_IGNORED_EVENTS = new Set([
   'attachment_processing_failed', 'prompt_suggestion', 'project_rules_loaded',
   'context_updated', 'background_tasks_reconciled',
   'unfinished_goals_loaded', 'child_contribution_loaded',
+  'child_history_loaded', 'child_history_appended', 'child_input_accepted',
+  'child_followup_started', 'child_followup_finished',
 ]);
 
 /**
@@ -6294,7 +6492,7 @@ function trajectorySection(title, content) {
 
 function renderTrajectory() {
   const root = ensureTrajectoryDom();
-  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'trajectory';
+  const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'trajectory' && !agentDrilldown;
   root.hidden = !active;
   $('conversation-viewport').hidden = active;
   if (!active) {
@@ -6628,23 +6826,58 @@ function renderInteractions() {
   for (const requestId of [...clarificationDrafts.keys()]) {
     if (!liveClarifications.has(requestId)) clarificationDrafts.delete(requestId);
   }
+  for (const requestId of [...clarificationCollapsed]) {
+    if (!liveClarifications.has(requestId)) clarificationCollapsed.delete(requestId);
+  }
   for (const request of current?.clarifications ?? []) {
-    const card = el('div', 'interaction-card');
-    card.append(el('h3', undefined, '需要你的回答'));
+    const collapsed = clarificationCollapsed.has(request.id);
+    const card = el('div', 'interaction-card clarification-card');
+    card.dataset.requestId = request.id;
+    if (collapsed) card.classList.add('collapsed');
+    const head = el('div', 'clarification-head');
+    const kind = el('span', 'clarification-kind');
+    kind.append(iconNode('question', { size: 15 }), document.createTextNode('问题'));
+    const toggle = el('button', 'clarification-collapse', '×');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', collapsed ? '展开问题' : '收起问题');
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.addEventListener('click', () => {
+      if (clarificationCollapsed.has(request.id)) clarificationCollapsed.delete(request.id);
+      else clarificationCollapsed.add(request.id);
+      renderInteractions();
+    });
+    head.append(kind, toggle);
+    card.append(head);
+    const body = el('div', 'clarification-body');
+    body.hidden = collapsed;
     const questions = request.questions?.length ? request.questions : [{ question: request.question, options: request.options, kind: 'single', allow_other: true }];
     // A single question is already the fieldset legend; repeating the same
     // headline above it reads as two questions.
     if (request.question && (questions.length > 1 || questions[0]?.question !== request.question)) {
-      card.append(el('p', undefined, request.question));
+      body.append(el('p', undefined, request.question));
     }
     const fields = [];
     const draft = clarificationDrafts.get(request.id) ?? { texts: {}, picks: {} };
     clarificationDrafts.set(request.id, draft);
+    let submit = null;
+    const answerPresent = () => fields.some(({ input, picks }) =>
+      picks.some(item => item.checked) || String(input?.value ?? '').trim() !== '')
+      || clarificationItems(request.id).some(item => item.status === 'ready');
+    const refreshSend = () => {
+      if (!submit) return;
+      const uploadBlocked = clarificationItems(request.id).some(item => item.status === 'uploading');
+      const noAnswer = !answerPresent();
+      submit.dataset.uploadBlocked = String(uploadBlocked);
+      submit.dataset.noAnswer = String(noAnswer);
+      submit.disabled = loading || !!uncertain || uploadBlocked || noAnswer;
+    };
+    const singleQuestion = questions.length === 1;
+    let singleOtherRow = null;
     for (const [index, question] of questions.entries()) {
       const group = el('fieldset', 'interaction-question');
       group.append(el('legend', undefined, question.question));
       const picks = [];
-      for (const option of question.options ?? []) {
+      for (const [optionIndex, option] of (question.options ?? []).entries()) {
         const label = el('label', 'choice-row');
         const input = el('input');
         input.type = question.kind === 'multi' ? 'checkbox' : 'radio';
@@ -6653,22 +6886,29 @@ function renderInteractions() {
         input.checked = (draft.picks[index] ?? []).includes(option);
         input.addEventListener('change', () => {
           draft.picks[index] = picks.filter(item => item.checked).map(item => item.value);
+          refreshSend();
         });
-        label.append(input, document.createTextNode(option));
+        label.append(input, el('span', 'choice-number', String(optionIndex + 1)), el('span', 'choice-label', option));
         group.append(label);
         picks.push(input);
       }
       let input = null;
       if (question.kind === 'text' || question.allow_other) {
+        const otherRow = el('div', 'clarification-other-row');
         input = el('input', 'interaction-other');
         input.type = 'text';
         input.setAttribute('aria-label', question.question);
-        input.placeholder = question.kind === 'text' ? '输入回答' : '其他回答';
+        input.placeholder = question.kind === 'text' ? '输入回答' : '或自行撰写回复';
         input.value = draft.texts[index] ?? '';
-        input.addEventListener('input', () => { draft.texts[index] = input.value; });
-        group.append(input);
+        input.addEventListener('input', () => {
+          draft.texts[index] = input.value;
+          refreshSend();
+        });
+        otherRow.append(iconNode('edit', { size: 14, className: 'clarification-edit-icon' }), input);
+        if (singleQuestion) singleOtherRow = otherRow;
+        else group.append(otherRow);
       }
-      card.append(group);
+      body.append(group);
       fields.push({ question, input, picks });
     }
     // Pictures are part of this answer. They are staged per request, shown
@@ -6676,11 +6916,14 @@ function renderInteractions() {
     // fall back to the composer behind the card.
     const staged = clarificationItems(request.id);
     const attachRow = el('div', 'clarification-attachments');
-    const pickImage = el('button', 'button secondary', '添加图片');
+    const pickImage = el('button', 'icon-button clarification-add-image');
     pickImage.type = 'button';
+    pickImage.setAttribute('aria-label', '添加图片');
+    pickImage.title = '添加图片';
     pickImage.disabled = loading;
+    pickImage.append(iconNode('image', { size: 16 }));
     pickImage.addEventListener('click', () => void addClarificationImage(request.id));
-    attachRow.append(pickImage);
+    if (!singleQuestion) attachRow.append(pickImage);
     for (const item of staged) {
       const chip = el('span', 'clarification-attachment');
       chip.append(el('span', undefined, item.attachment?.name ?? (item.status === 'uploading' ? '上传中…' : '图片')));
@@ -6692,8 +6935,8 @@ function renderInteractions() {
       chip.append(remove);
       attachRow.append(chip);
     }
-    card.append(attachRow);
-    card.addEventListener('paste', event => {
+    if (!singleQuestion || staged.length) body.append(attachRow);
+    body.addEventListener('paste', event => {
       const files = [...(event.clipboardData?.files ?? [])];
       if (files.length) {
         event.preventDefault();
@@ -6711,10 +6954,11 @@ function renderInteractions() {
       }
     });
     const actions = el('div', 'interaction-actions');
-    const skip = el('button', 'button secondary', '跳过');
+    const skip = el('button', 'button secondary clarification-skip', '跳过');
     skip.type = 'button';
     skip.title = '跳过这个问题，让 Agent 按当前信息继续';
-    skip.disabled = loading || staged.some(item => item.status === 'uploading');
+    skip.dataset.uploadBlocked = String(staged.some(item => item.status === 'uploading'));
+    skip.disabled = loading || skip.dataset.uploadBlocked === 'true' || !!uncertain;
     skip.addEventListener('click', () => action(async () => {
       if (clarificationItems(request.id).length) {
         composerError('请先移除已添加的图片后再跳过');
@@ -6725,10 +6969,13 @@ function renderInteractions() {
       await deliver({ type: 'answer_clarification', request_id: request.id, answer: '', attachments: [] });
       clarificationAttachments.delete(request.id);
       clarificationDrafts.delete(request.id);
+      clarificationCollapsed.delete(request.id);
       await refreshMetadata();
     }));
-    const submit = el('button', 'button primary', '提交回答');
-    submit.disabled = loading || staged.some(item => item.status === 'uploading');
+    submit = el('button', 'button primary clarification-send', '发送');
+    submit.dataset.uploadBlocked = String(staged.some(item => item.status === 'uploading'));
+    submit.dataset.noAnswer = String(!answerPresent());
+    submit.disabled = loading || !!uncertain || submit.dataset.uploadBlocked === 'true' || submit.dataset.noAnswer === 'true';
     submit.addEventListener('click', () => action(async () => {
       const items = clarificationItems(request.id);
       if (items.some(item => ['uploading', 'queued', 'unknown'].includes(item.status))) {
@@ -6742,21 +6989,32 @@ function renderInteractions() {
       const answer = request.questions?.length
         ? fields.map(({ question }, index) => `${question.header || question.question}: ${answers[index]}`).join('\n')
         : answers[0];
-      for (const [index, value] of answers.entries()) {
-        const question = request.questions?.[index]?.question ?? request.question ?? '';
-        clarificationReplies.set(String(value ?? ''), question);
-      }
       await deliver({ type: 'answer_clarification', request_id: request.id, answer, attachments: refs });
       clarificationAttachments.delete(request.id);
+      clarificationDrafts.delete(request.id);
+      clarificationCollapsed.delete(request.id);
       await refreshMetadata();
     }));
-    actions.append(skip, submit);
-    card.append(actions);
+    if (singleQuestion) {
+      actions.append(pickImage, skip, submit);
+      const footer = el('div', 'clarification-footer');
+      if (singleOtherRow) footer.append(singleOtherRow);
+      footer.append(actions);
+      body.append(footer);
+    } else {
+      actions.append(skip, submit);
+      body.append(actions);
+    }
+    card.append(body);
     cards.push(card);
   }
   host.replaceChildren(...cards);
   host.hidden = !cards.length;
+  const clarificationOnly = cards.length > 0 && cards.every(card => card.classList.contains('clarification-card'));
   document.body.classList.toggle('composer-takeover', cards.length > 0);
+  document.body.classList.toggle('clarification-only', clarificationOnly);
+  const composerStack = $('composer-stack');
+  if (composerStack) composerStack.inert = clarificationOnly;
   controls();
 }
 
@@ -6958,6 +7216,7 @@ function applySecretCaptureEvent(event) {
  * ever sent to the Runtime that owns the session's host execution. */
 async function submitUserShellCommand(draftText, command) {
   if (composerSubmitting) return;
+  if (agentDrilldown) { composerError('此子 Agent 只读：Runtime 未提供独立会话输入接口'); return; }
   if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，命令未发送；请重试连接'); return; }
   if (!current) { composerError('请先打开或新建会话，再执行用户命令'); return; }
   if (uncertain) { composerError('上一个操作结果未知，请先刷新确认'); return; }
@@ -7432,6 +7691,11 @@ function commandCatalog() {
   // Commands implemented here remain discoverable even when their context
   // requirements are unmet. Terminal-only commands keep their instructions.
   const entries = [
+    ...(sideMode ? [
+      ['add', 'side-parent', '发送到主会话', !!current, 'arrowUp', null, sessionReason],
+      ['add', 'side-latest', '附加最新主进展', !!current, 'layers', null, sessionReason],
+      ['add', 'side-context', '移除引用上下文', !!current, 'close', null, sessionReason],
+    ] : []),
     ...(!botNav.owner() && !botNav.active() && current?.session.repository ? [
       ['add', 'bot-transfer', botText('交给 Bot', 'Hand off to a Bot'), true, 'bot', null, null],
     ] : []),
@@ -7815,6 +8079,25 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
     return;
   }
   if (id === 'btw' && botNav.needsRecipient()) { botNav.pickRecipient(); return; }
+  if (id === 'side-parent') {
+    openSideParentPreview($('message').value.trim());
+    return;
+  }
+  if (id === 'side-latest') {
+    action(async () => {
+      await api.includeLatest();
+      toast('下次发送将附带最新主进展', { tone: 'success', holdMs: 2200 });
+    }, { onError: composerError, clearGlobal: false });
+    return;
+  }
+  if (id === 'side-context') {
+    action(async () => {
+      const context = await api.sideContext();
+      await api.removeSideContext();
+      toast(context?.quote || context?.summary ? '已移除引用上下文' : '当前没有引用上下文', { tone: 'info', holdMs: 2200 });
+    }, { onError: composerError, clearGlobal: false });
+    return;
+  }
   if (!preserveDraft) {
     $('message').value = '';
     clearDraft();
@@ -8020,10 +8303,13 @@ function openThinkingMenu(anchor) {
 /* --------------------------------------------------------------- lifecycle */
 
 function dismissPage() {
-  if (!entryPage) return;
+  if (sideMode) return;
+  if (!entryPage && !botsPage.isManagerOpen()) return;
   if (entryPage === 'bots') {
     botsPage.close();
     $('entry-page').classList.remove('bot-entry');
+  } else if (botsPage.isManagerOpen()) {
+    botsPage.close();
   }
   entryPage = null;
   $('entry-page').hidden = true;
@@ -8032,6 +8318,7 @@ function dismissPage() {
 }
 
 async function newSession() {
+  if (sideMode) return;
   await ensureProviderState();
   if (providerConfigurationBlocksStart()) {
     composerError(providerSetupMessage());
@@ -8042,7 +8329,8 @@ async function newSession() {
   resetScheduleProjection();
   resetMcpForSessionChange();
   resetMemoryForSessionChange();
-  stashDraft();
+  if (!agentDrilldown) stashDraft();
+  clearAgentDrilldown();
   selection = null;
   current = null;
   skillRead = null;
@@ -8154,9 +8442,10 @@ async function createTaskInWorkspace(path) {
 
 async function openTask(task, { restoring = false, executionKind = null } = {}) {
   if (uploadPending()) throw new Error('附件处理尚未完成，请先处理当前上传');
-  dismissPage();
+  if (!sideMode) dismissPage();
   closeFind();
-  stashDraft();
+  if (!agentDrilldown) stashDraft();
+  clearAgentDrilldown();
   const version = ++opening;
   const priorSession = current;
   pendingReturnScroll = null;
@@ -8495,6 +8784,7 @@ function renderAttachments() {
 }
 
 async function uploadAttachment(previous = null, pasted = null) {
+  if (agentDrilldown) { composerError('子 Agent 续聊暂不支持附件'); return; }
   composerError('');
   await action(async () => {
     if (!current) await createTask();
@@ -9487,24 +9777,843 @@ let rightbarTabs = {};
 let rightbarPanes = [{ id: 'pane1', tabs: [], activeId: null }];
 let rightbarActivePane = 'pane1';
 let rightbarSeq = 1;
+let rightbarVisitOrder = [];
+const sideQuestionQuotes = new Map();
+function sideQuestionOwnerNow() {
+  return sideQuestionOwner(current?.session?.id, currentSource);
+}
+function sideQuestionSameOwner(left, right) {
+  return !!left && !!right && left.sessionId === right.sessionId && left.source === right.source;
+}
+function sideQuestionReport(error) {
+  const message = error?.message ?? (typeof error === 'string' ? error : '');
+  if (message) toast(message, { tone: 'error', holdMs: 4200 });
+}
+function sideQuestionPersist(chatTab) {
+  if (!chatTab || typeof chatTab.id !== 'string') return;
+  const tab = rightbarTabs[chatTab.id];
+  if (tab?.kind === 'side-question') {
+    if (typeof chatTab.sideId === 'string' && chatTab.sideId) tab.sideId = chatTab.sideId;
+    if (typeof chatTab.title === 'string' && chatTab.title) tab.title = chatTab.title;
+  }
+  if (typeof chatTab.quote === 'string' && chatTab.quote) sideQuestionQuotes.set(chatTab.id, chatTab.quote);
+  else sideQuestionQuotes.delete(chatTab.id);
+  persistRightbar();
+  renderRightbar();
+}
+function sideQuestionChatTabFor(tab) {
+  const quote = sideQuestionQuotes.get(tab.id)
+    ?? (typeof tab.quote === 'string' ? tab.quote : tab.quote?.text ?? '');
+  return sideQuestionChatTab(tab, quote);
+}
+function sideQuestionView(tab) {
+  if (!sideChats) return el('div', 'side-question-empty');
+  return sideChats.view(sideQuestionChatTabFor(tab));
+}
+function releaseSideQuestionTab(tab) {
+  if (!tab || tab.kind !== 'side-question') return;
+  sideQuestionQuotes.delete(tab.id);
+  if (sideChats) void sideChats.close(sideQuestionChatTabFor(tab));
+}
+function releaseSideChatOnOwnerChange() {
+  const owner = sideQuestionOwnerNow();
+  const pageOpen = !$('entry-page').hidden;
+  for (const tab of Object.values(rightbarTabs)) {
+    if (tab.kind !== 'side-question') continue;
+    if (!owner || pageOpen || !sideQuestionMatches(tab, owner)) releaseSideQuestionTab(tab);
+  }
+}
+function sideQuestionTitle(owner) {
+  const used = new Set(Object.values(rightbarTabs)
+    .filter(tab => tab.kind === 'side-question' && sideQuestionMatches(tab, owner))
+    .map(tab => tab.title));
+  let index = 1;
+  while (used.has(`旁问 ${index}`)) index += 1;
+  return `旁问 ${index}`;
+}
+function sideQuestionCreateTab(owner, { title, quote = '', sideId, ownerSource, replaceTab = null } = {}) {
+  if (sideMode || !owner) return null;
+  const source = typeof ownerSource === 'string' ? ownerSource : owner.source;
+  const nextTitle = typeof title === 'string' && title ? title : sideQuestionTitle(owner);
+  const active = activePane();
+  const activeTab = active?.activeId ? rightbarTabs[active.activeId] : null;
+  const replace = replaceTab ?? activeTab;
+  const reuse = replace && rightbarTabs[replace.id] === replace && isBlankTab(replace)
+    ? replace : null;
+  let tab;
+  if (reuse) {
+    tab = reuse;
+    Object.assign(tab, {
+      kind: 'side-question',
+      title: nextTitle,
+      ownerSessionId: owner.sessionId,
+      ownerSource: source,
+      parentId: owner.sessionId,
+      sourceId: source,
+    });
+    if (typeof sideId === 'string' && sideId) tab.sideId = sideId;
+    else delete tab.sideId;
+  } else {
+    tab = newTabRecord('side-question', {
+      title: nextTitle,
+      ownerSessionId: owner.sessionId,
+      ownerSource: source,
+      parentId: owner.sessionId,
+      sourceId: source,
+    });
+    if (typeof sideId === 'string' && sideId) tab.sideId = sideId;
+  }
+  if (typeof quote === 'string' && quote) sideQuestionQuotes.set(tab.id, quote);
+  let pane = rightbarPanes.find(candidate => candidate.tabs.includes(tab.id)) ?? null;
+  if (pane) {
+    rightbarFloats = rightbarFloats.filter(float => float.tabId !== tab.id);
+  } else {
+    const floating = rightbarFloats.find(float => float.tabId === tab.id);
+    if (floating) rightbarFloats = rightbarFloats.filter(item => item !== floating);
+    pane = ensureDockPane();
+    rightbarTabs[tab.id] = tab;
+    pane.tabs.push(tab.id);
+  }
+  pane.activeId = tab.id;
+  rightbarActivePane = pane.id;
+  noteTabVisit(tab.id);
+  rightbarOpen = true;
+  rightbarExpanded = false;
+  persistRightbar();
+  renderRightbar();
+  return tab;
+}
+async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
+  if (sideMode) return null;
+  const owner = sideQuestionOwnerNow();
+  if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
+  const quote = message ? sideQuestionQuote(message) : null;
+  return sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
+}
+function sideQuestionOpenHistory(entry, pane = null) {
+  if (sideMode) return null;
+  const owner = sideQuestionOwnerNow();
+  const item = sideQuestionHistoryEntry(entry, owner);
+  if (!owner || !item) return null;
+  const existing = sideQuestionFindTab(Object.values(rightbarTabs), item, owner);
+  if (existing) {
+    const located = rightbarPanes.find(candidate => candidate.tabs.includes(existing.id));
+    const target = (pane && rightbarPanes.includes(pane) ? pane : null) ?? located ?? ensureDockPane();
+    if (located && located !== target) {
+      located.tabs = located.tabs.filter(id => id !== existing.id);
+      if (located.activeId === existing.id) located.activeId = located.tabs[0] ?? null;
+      rightbarPanes = rightbarPanes.filter(candidate => candidate.tabs.length);
+    }
+    if (!target.tabs.includes(existing.id)) target.tabs.push(existing.id);
+    rightbarFloats = rightbarFloats.filter(float => float.tabId !== existing.id);
+    target.activeId = existing.id;
+    rightbarActivePane = target.id;
+    noteTabVisit(existing.id);
+    rightbarOpen = true;
+    persistRightbar();
+    renderRightbar();
+    const node = document.querySelector(`#right-panes .pane-tab[data-tab-id="${existing.id}"]`);
+    node?.focus?.();
+    return existing;
+  }
+  return sideQuestionCreateTab(owner, {
+    title: entry.title || '旁问',
+    sideId: entry.sideId,
+    ownerSource: entry.sourceId || owner.source,
+  });
+}
+function openBlankTab(pane = null) {
+  const target = pane ?? ensureDockPane();
+  const tab = newTabRecord('new-tab');
+  rightbarTabs[tab.id] = tab;
+  target.tabs.push(tab.id);
+  target.activeId = tab.id;
+  rightbarActivePane = target.id;
+  noteTabVisit(tab.id);
+  rightbarOpen = true;
+  rightbarExpanded = false;
+  persistRightbar();
+  renderRightbar();
+  return tab;
+}
+async function openSideQuestionMenu(anchor, pane = null) {
+  if (sideMode) return;
+  const owner = sideQuestionOwnerNow();
+  if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return; }
+  const currentSideId = pane?.activeId ? rightbarTabs[pane.activeId]?.sideId : null;
+  let entries = [];
+  try {
+    const history = await sideChats.list();
+    if (!sideQuestionSameOwner(owner, sideQuestionOwnerNow())) return;
+    entries = sideQuestionHistory(history, owner);
+  } catch (error) {
+    sideQuestionReport(error);
+    return;
+  }
+  const items = [
+    {
+      label: '打开工作区',
+      icon: 'compass',
+      onSelect: () => {
+        if (!sideQuestionSameOwner(owner, sideQuestionOwnerNow())) return;
+        const target = (pane && rightbarPanes.includes(pane) ? pane : null) ?? ensureDockPane();
+        const existing = rightbarPanes.flatMap(item => item.tabs)
+          .map(id => rightbarTabs[id])
+          .find(tab => tab && (tab.kind === 'start' || tab.kind === 'new-tab'));
+        if (!existing) { openBlankTab(target); return; }
+        const host = rightbarPanes.find(item => item.tabs.includes(existing.id)) ?? target;
+        host.activeId = existing.id;
+        rightbarActivePane = host.id;
+        noteTabVisit(existing.id);
+        rightbarOpen = true;
+        persistRightbar();
+        renderRightbar();
+      },
+    },
+    {
+      label: '新建旁问',
+      icon: 'plus',
+      onSelect: () => {
+        if (!sideQuestionSameOwner(owner, sideQuestionOwnerNow())) return;
+        const target = pane ?? activePane();
+        const tab = sideQuestionCreateTab(owner, {});
+        if (tab && pane && target && !target.tabs.includes(tab.id)) {
+          const current = activePane();
+          if (current && current !== target) {
+            current.tabs = current.tabs.filter(id => id !== tab.id);
+            if (current.activeId === tab.id) current.activeId = current.tabs.at(-1) ?? null;
+          }
+          target.tabs.push(tab.id);
+          target.activeId = tab.id;
+          rightbarActivePane = target.id;
+          persistRightbar();
+          renderRightbar();
+        }
+      },
+    },
+    ...(entries.length ? [{ divider: true }, { heading: '旁问历史' }] : []),
+    ...entries.map(entry => ({
+      label: entry.title || '旁问',
+      icon: 'chat',
+      checked: entry.sideId === currentSideId,
+      onSelect: () => {
+        if (!sideQuestionSameOwner(owner, sideQuestionOwnerNow())) return;
+        sideQuestionOpenHistory(entry, pane);
+      },
+    })),
+  ];
+  openMenu({ anchor, width: 220, items });
+}
+function sideQuestionParent() {
+  const identity = current?.session?.identity;
+  const botId = identity?.kind === 'bot' && typeof identity.id === 'string' && identity.id.trim()
+    ? identity.id
+    : current?.session?.id ? botNav.sessionOwner(current.session.id)?.id ?? null : null;
+  return {
+    parentId: current?.session?.id ?? '',
+    sourceId: currentSource ?? '',
+    botId,
+    messages: current?.messages ?? [],
+    status: current?.status,
+    model: current ? sessionModelState(current.session).configured : null,
+    workspace: current?.session.repository ?? null,
+    mode: current?.session.mode,
+    models: current?.session.available_models ?? [],
+    managed: !!current?.session.execution_workspace,
+  };
+}
+const sendToParent = async (tab, text) => {
+  if (!tab || !sideQuestionMatches(tab, sideQuestionOwnerNow())) {
+    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+  }
+  const owner = sideQuestionOwnerNow();
+  if (!owner) {
+    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+  }
+  if (!current || current.session.id !== owner.sessionId || (currentSource ?? '') !== owner.source) {
+    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+  }
+  const content = String(text ?? '').trim();
+  if (!content) throw new Error('请输入要发送到主会话的内容');
+  let scan;
+  try {
+    scan = await api.scanSecrets(content);
+  } catch (error) {
+    throw new Error(`凭据扫描失败，内容未发送：${error?.message ?? '未知错误'}`);
+  }
+  const ownerAfter = sideQuestionOwnerNow();
+  if (!ownerAfter || !sideQuestionMatches(tab, ownerAfter)
+    || !current || current.session.id !== owner.sessionId || (currentSource ?? '') !== owner.source) {
+    throw new Error('主会话已切换，拒绝跨会话发送');
+  }
+  if ((scan?.findings ?? []).length) {
+    throw new Error('内容包含疑似凭据，已拒绝发送到主会话；请移除凭据后重试');
+  }
+  if (!connectionUsable(connectionState)) {
+    throw new Error('Runtime 连接不可用，内容未发送；请重试连接');
+  }
+  const running = ['running', 'waiting_user'].includes(current.status);
+  const command = sideQuestionParentAction(tab, ownerAfter, content, running);
+  if (!command) throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+  let result;
+  try {
+    result = await api.deliver(commandEnvelope(ownerAfter.sessionId, command, current.session.last_sequence ?? 0));
+  } catch (error) {
+    throw new Error(`发送到主会话失败：${error?.message ?? '未知错误'}`);
+  }
+  if (!result?.ok) throw new Error(`发送到主会话失败：${result?.error?.message ?? 'Runtime 未接受'}`);
+  toast(running ? '已插话到主会话当前回合' : '已发送到主会话', { tone: 'success', holdMs: 2200 });
+};
+const sideChats = sideMode ? null : createSideChats({
+  api,
+  parent: () => sideQuestionParent(),
+  persist: sideQuestionPersist,
+  sendToParent: sendToParent,
+  report: sideQuestionReport,
+});
 let browserData = { tabs: [], selectedId: null };
 let browserError = null;
 let paneShare = 0.5;
 let rightbarFloats = [];
+let summaryOpen = false;
+let summaryMode = 'none';
+let summaryTemporary = false;
+let summaryPreferenceBeforeTemporary = null;
+let summaryClockTimer = null;
+const summaryCollapsed = new Set();
+const summaryShownAll = new Set();
+const summaryAggregateOpen = new Set();
+let renderedRightWidth = 0;
+let agentDrilldown = null;
+let childTranscriptCache = null;
+const agentDrilldownDrafts = new Map();
+// Child follow-ups are scoped by parent session + child id: drafts, history
+// deltas, pending acceptance and running state never cross children or the
+// parent composer.
+const childHistoryBuffers = new Map();
+const childFollowupStates = new Map();
+const childPendingSubmissions = new Map();
+
+function drilldownDraftKey(sessionId, childId) {
+  return `agent:${sessionId}:${childId}`;
+}
+
+function childHistorySignature(entry) {
+  return JSON.stringify([entry?.role ?? 'assistant', entry?.text ?? '', entry?.tool_name ?? null, !!entry?.is_error]);
+}
+
+function mergeChildHistoryEntries(existing, incoming) {
+  const list = [...(existing ?? [])];
+  const clean = (incoming ?? []).filter(entry => entry && typeof entry === 'object');
+  if (!clean.length) return list;
+  // Live deltas and a history answer can overlap; a repeated delta must not
+  // duplicate rows already at the tail of the child transcript.
+  let overlap = 0;
+  for (let size = Math.min(list.length, clean.length); size > 0; size -= 1) {
+    if (list.slice(-size).every((entry, index) => childHistorySignature(entry) === childHistorySignature(clean[index]))) {
+      overlap = size;
+      break;
+    }
+  }
+  for (const entry of clean.slice(overlap)) list.push({ ...entry, ordinal: list.length });
+  return list;
+}
+
+function bufferChildHistory(key, entries) {
+  const current = childHistoryBuffers.get(key) ?? [];
+  childHistoryBuffers.set(key, mergeChildHistoryEntries(current, entries));
+}
+
+function activeTranscriptState() {
+  if (!agentDrilldown || !current || agentDrilldown.parentSessionId !== current.session.id) return current;
+  if (childTranscriptCache
+    && childTranscriptCache.history === agentDrilldown.history
+    && childTranscriptCache.childId === agentDrilldown.childId
+    && childTranscriptCache.sessionId === current.session.id
+    && childTranscriptCache.loaded === agentDrilldown.historyLoaded) return childTranscriptCache.state;
+  const state = childConversationState(agentDrilldown, current);
+  childTranscriptCache = {
+    history: agentDrilldown.history,
+    childId: agentDrilldown.childId,
+    sessionId: current.session.id,
+    loaded: agentDrilldown.historyLoaded,
+    state,
+  };
+  return state;
+}
+
+function childFollowupRunning(sessionId, childId) {
+  const key = drilldownDraftKey(sessionId, childId);
+  if (childFollowupStates.get(key)?.running) return true;
+  if (!agentDrilldown || agentDrilldown.parentSessionId !== sessionId || agentDrilldown.childId !== childId) return false;
+  const child = drilldownChild();
+  return !!child && !childIsSettled(child);
+}
+
+function markChildFollowupRunning(sessionId, childId, running) {
+  const key = drilldownDraftKey(sessionId, childId);
+  if (running) childFollowupStates.set(key, { running: true });
+  else childFollowupStates.delete(key);
+}
+
+function noteChildPendingSubmission(sessionId, childId, content) {
+  const key = drilldownDraftKey(sessionId, childId);
+  const pending = childPendingSubmissions.get(key) ?? new Map();
+  pending.set(content, (pending.get(content) ?? 0) + 1);
+  childPendingSubmissions.set(key, pending);
+}
+
+function dropChildPendingSubmission(sessionId, childId, content) {
+  const key = drilldownDraftKey(sessionId, childId);
+  const pending = childPendingSubmissions.get(key);
+  if (!pending) return;
+  const count = pending.get(content) ?? 0;
+  if (count <= 1) pending.delete(content); else pending.set(content, count - 1);
+  if (!pending.size) childPendingSubmissions.delete(key);
+}
+
+function clearAcceptedChildDraft(sessionId, childId, acceptedText) {
+  const key = drilldownDraftKey(sessionId, childId);
+  const text = String(acceptedText ?? '').trim();
+  const stored = agentDrilldownDrafts.get(key);
+  if (text && (stored ?? '').trim() === text) agentDrilldownDrafts.delete(key);
+  if (agentDrilldown && agentDrilldown.parentSessionId === sessionId && agentDrilldown.childId === childId) {
+    if (text && $('message').value.trim() === text) {
+      $('message').value = '';
+      resizeComposer();
+      controls();
+    }
+  }
+}
+
+function summaryKey() {
+  return `${currentSource || ''}:${current?.session?.id ?? ''}`;
+}
+
+function summaryConfirmedChanges() {
+  const ids = (current?.tools ?? []).filter(tool => confirmedDiffOf(tool)).map(tool => tool.id);
+  return ids.length ? confirmedChangeFiles(ids, current.tools) : [];
+}
+
+function summarySources() {
+  if (!current) return [];
+  const label = current.session.repository ? workspaceDisplayName(current.session.repository)
+    : current.session.execution_workspace ? '会话工作目录' : '无项目';
+  return currentSource ? [{ id: currentSource, label }] : [{ id: 'local', label }];
+}
+
+function stopSummaryClock() {
+  if (summaryClockTimer) { clearInterval(summaryClockTimer); summaryClockTimer = null; }
+}
+
+function summaryAvailableWidth() {
+  // Match layout(): narrow sidebars overlay the main column, so only the
+  // wide sidebar consumes real space. Use the committed right width instead
+  // of an animating CSS box so resize and drag stay deterministic.
+  const sidebarWidth = innerWidth < 1024 ? 0 : (wideSidebarCollapsed ? 0 : 280);
+  const rightWidth = rightbarOpen ? (rightbarExpanded || document.body.classList.contains('rightbar-overlay') ? innerWidth : renderedRightWidth) : 0;
+  return Math.max(0, innerWidth - sidebarWidth - rightWidth);
+}
+
+function nextSummaryMode() {
+  return summaryPresentation({
+    summaryOpen,
+    availableWidth: summaryAvailableWidth(),
+    previousMode: summaryMode,
+    temporaryOpen: summaryTemporary,
+    sideMode,
+  });
+}
+
+function applySummaryMode(mode) {
+  summaryMode = mode;
+  if (mode === 'dock') {
+    summaryTemporary = false;
+    summaryPreferenceBeforeTemporary = null;
+  } else if (mode === 'none' && summaryTemporary) {
+    summaryTemporary = false;
+    summaryPreferenceBeforeTemporary = null;
+  }
+  const panel = $('summary-panel');
+  if (!panel) return;
+  const visible = mode !== 'none';
+  panel.hidden = !visible;
+  panel.classList.toggle('summary-dock', mode === 'dock');
+  panel.classList.toggle('summary-float', mode === 'float');
+  document.body.classList.toggle('summary-open', visible);
+  document.body.classList.toggle('summary-dock', mode === 'dock');
+  document.body.classList.toggle('summary-float', mode === 'float');
+  updateSummaryButtons();
+}
+
+function currentSummaryIndicator() {
+  if (!current) return { state: null, label: '打开会话摘要' };
+  const cleared = clearedJobsFor(current.session?.id);
+  return summaryIndicator({
+    session: { ...current.session, status: current.status ?? current.session?.status },
+    children: current.children ?? [],
+    backgroundTasks: current.backgroundTasks ?? [],
+    settledBackgroundTasks: (current.settledBackgroundTasks ?? []).filter(job => !cleared.has(job.task_id)),
+    userShells: current.session?.user_shells ?? [],
+  });
+}
+
+function updateSummaryButtons() {
+  const button = $('header-summary-toggle');
+  if (!button) return;
+  let dot = button.querySelector('.summary-state-dot');
+  if (!dot) {
+    dot = el('span', 'summary-state-dot');
+    button.prepend(dot);
+  }
+  const indicator = currentSummaryIndicator();
+  dot.dataset.state = indicator.state ?? '';
+  dot.hidden = !indicator.state;
+  const visible = summaryMode !== 'none';
+  button.setAttribute('aria-pressed', String(visible));
+  button.dataset.tooltip = visible ? '收起会话摘要' : indicator.label;
+  button.setAttribute('aria-label', visible ? '收起会话摘要' : indicator.label);
+}
+
+function closeTemporarySummary() {
+  if (!summaryTemporary) return;
+  const restore = summaryPreferenceBeforeTemporary;
+  summaryPreferenceBeforeTemporary = null;
+  summaryTemporary = false;
+  summaryOpen = restore === true;
+  renderSummary();
+  layout();
+}
+
+function afterSummaryNavigation() {
+  if (summaryMode === 'float') closeTemporarySummary();
+}
+
+function renderSummary() {
+  const panel = $('summary-panel');
+  if (!panel) return;
+  const mode = nextSummaryMode();
+  summaryMode = mode;
+  applySummaryMode(mode);
+  const visible = mode !== 'none';
+  if (!visible) { stopSummaryClock(); panel.replaceChildren(); return; }
+  const focused = panel.contains(document.activeElement)
+    ? document.activeElement.closest?.('[data-summary-focus]')?.dataset.summaryFocus : null;
+  panel.replaceChildren();
+  const head = el('div', 'summary-head');
+  head.append(el('strong', 'summary-title', '会话摘要'));
+  const close = iconButton('close', '关闭会话摘要', { size: 15, className: 'icon-button', tooltip: '关闭会话摘要' });
+  close.addEventListener('click', () => {
+    if (summaryMode === 'float') closeTemporarySummary();
+    else setSummaryOpen(false, { focusToggle: true });
+  });
+  head.append(close);
+  panel.append(head);
+  let sections = [];
+  const drilldownSummary = !!(agentDrilldown && current && agentDrilldown.parentSessionId === current.session.id);
+  if (drilldownSummary) {
+    const child = drilldownChild();
+    if (child) {
+      const name = child.nickname || child.title || child.id;
+      const settled = childIsSettled(child);
+      const status = settled ? (child.ok === false ? '失败' : '已完成') : child.state === 'interrupted' ? '已中断' : (child.phase || '运行中');
+      const tone = settled ? (child.ok === false ? 'error' : 'done') : child.state === 'interrupted' ? 'warning' : 'running';
+      const items = [{
+        id: child.id, label: name, title: name,
+        detail: child.purpose || child.phase || '', status, tone,
+        kind: 'child-info',
+      }];
+      if (child.summary) {
+        items.push({ id: `${child.id}:summary`, label: '结果摘要', title: child.summary, detail: child.summary, tone });
+      }
+      sections = [{ id: 'agent', title: '子 Agent', items, preview: items, total: items.length }];
+    }
+  } else if (current) {
+    const cleared = clearedJobsFor(current.session?.id);
+    sections = buildSummary({
+      session: current.session,
+      plan: current.plan,
+      diff: current.diff,
+      diffError: current.diffError,
+      confirmedChanges: summaryConfirmedChanges(),
+      children: current.children ?? [],
+      backgroundTasks: current.backgroundTasks ?? [],
+      settledBackgroundTasks: (current.settledBackgroundTasks ?? []).filter(job => !cleared.has(job.task_id)),
+      completionReport: current.session.completion_report ?? null,
+      userShells: current.session.user_shells ?? [],
+      sources: summarySources(),
+      now: Date.now(),
+    });
+  }
+  if (!sections.length) {
+    panel.append(el('p', 'summary-empty', '当前会话暂无可展示的摘要信息。'));
+  }
+  const keyBase = summaryKey();
+  const openTarget = item => {
+    if (item.kind === 'child') openAgentDrilldown(item.raw ?? item);
+    else if (item.kind === 'background') openRightbarTab('background', { taskId: item.id });
+    else if (item.kind === 'workspace') openRightbarTab('changes');
+    else if (item.kind === 'session') {
+      const ids = (current?.tools ?? []).filter(tool => confirmedDiffOf(tool)).map(tool => tool.id);
+      openRightbarTab('changes', { source: 'confirmed', toolIds: ids, title: '本次修改' });
+    } else if (item.kind === 'plan') openRightbarTab('plan');
+    afterSummaryNavigation();
+  };
+  const clickableKinds = new Set(['child', 'background', 'workspace', 'session', 'plan', 'aggregate']);
+  const summaryRow = (item, section, key, nested = false) => {
+    const clickable = clickableKinds.has(item.kind);
+    const row = el(clickable ? 'button' : 'div', nested ? 'summary-item summary-item-nested' : 'summary-item');
+    if (clickable) row.type = 'button';
+    row.dataset.tone = item.tone || '';
+    row.dataset.summaryFocus = `item:${section.id}:${item.id}`;
+    const label = el('span', 'summary-item-label', item.label);
+    label.title = item.title || item.label;
+    row.append(label);
+    if (item.detail) {
+      const detail = el('span', 'summary-item-detail', item.detail);
+      detail.title = item.title || item.detail;
+      row.append(detail);
+    }
+    if (item.status && item.kind !== 'aggregate') row.append(el('span', 'summary-item-status', item.status));
+    if (item.kind === 'aggregate') {
+      const aggregateKey = `${key}:${item.id}`;
+      const open = summaryAggregateOpen.has(aggregateKey);
+      row.setAttribute('aria-expanded', String(open));
+      row.addEventListener('click', () => {
+        if (open) summaryAggregateOpen.delete(aggregateKey); else summaryAggregateOpen.add(aggregateKey);
+        renderSummary();
+      });
+    } else if (clickable) {
+      row.addEventListener('click', () => openTarget(item));
+    } else {
+      row.dataset.clickable = 'false';
+    }
+    return row;
+  };
+  for (const section of sections) {
+    const key = `${keyBase}:${section.id}`;
+    const collapsed = summaryCollapsed.has(key);
+    const sectionNode = el('section', 'summary-section');
+    sectionNode.dataset.section = section.id;
+    const sectionHead = el('div', 'summary-section-head');
+    const toggle = el('button', 'summary-section-toggle');
+    toggle.type = 'button';
+    toggle.dataset.summaryFocus = `toggle:${section.id}`;
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-label', `${collapsed ? '展开' : '收起'}${section.title}`);
+    toggle.append(iconNode(collapsed ? 'chevronRight' : 'chevronDown', { size: 12 }));
+    toggle.addEventListener('click', () => {
+      if (collapsed) summaryCollapsed.delete(key); else summaryCollapsed.add(key);
+      renderSummary();
+    });
+    sectionHead.append(toggle);
+    if (section.action) {
+      const link = el('button', 'summary-section-link', section.title);
+      link.type = 'button';
+      link.dataset.summaryFocus = `link:${section.id}`;
+      link.title = section.action === 'background' ? '在右侧打开后台任务' : '在右侧打开协作分工总览';
+      link.addEventListener('click', () => {
+        if (section.action === 'background') openRightbarTab('background');
+        else openRightbarTab('subagent');
+        afterSummaryNavigation();
+      });
+      sectionHead.append(link);
+    } else {
+      sectionHead.append(el('span', 'summary-section-title', section.title));
+    }
+    if (!(drilldownSummary && section.id === 'agent')) {
+      sectionHead.append(el('span', 'summary-count', String(section.total)));
+    }
+    sectionNode.append(sectionHead);
+    if (!collapsed) {
+      const all = summaryShownAll.has(key);
+      const items = all ? section.items : section.preview;
+      const list = el('div', 'summary-items');
+      for (const item of items) {
+        list.append(summaryRow(item, section, key));
+        if (item.kind === 'aggregate' && summaryAggregateOpen.has(`${key}:${item.id}`)) {
+          for (const child of item.children ?? []) list.append(summaryRow(child, section, key, true));
+        }
+      }
+      sectionNode.append(list);
+      if (section.total > section.preview.length) {
+        const more = el('button', 'summary-more', all ? '收起' : `查看全部（${section.total}）`);
+        more.type = 'button';
+        more.dataset.summaryFocus = `more:${section.id}`;
+        more.addEventListener('click', () => {
+          if (summaryShownAll.has(key)) summaryShownAll.delete(key); else summaryShownAll.add(key);
+          renderSummary();
+        });
+        sectionNode.append(more);
+      }
+    }
+    panel.append(sectionNode);
+  }
+  if (focused) panel.querySelector(`[data-summary-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  const active = (current?.backgroundTasks ?? []).length > 0
+    || (current?.children ?? []).some(child => !childIsSettled(child));
+  if (active) {
+    if (!summaryClockTimer) summaryClockTimer = setInterval(() => { if (summaryMode !== 'none') renderSummary(); else stopSummaryClock(); }, 1000);
+  } else stopSummaryClock();
+}
+
+function setSummaryOpen(open = !summaryOpen, { focusToggle = false } = {}) {
+  summaryOpen = !!open;
+  summaryTemporary = false;
+  summaryPreferenceBeforeTemporary = null;
+  renderSummary();
+  layout();
+  if (focusToggle) $('header-summary-toggle')?.focus({ preventScroll: true });
+}
+
+function toggleSummary() {
+  if (summaryMode === 'float') { closeTemporarySummary(); return; }
+  if (summaryMode === 'dock') { setSummaryOpen(false, { focusToggle: true }); return; }
+  if (summaryAvailableWidth() < SUMMARY_CHAT_MIN + SUMMARY_DOCK_WIDTH) {
+    summaryPreferenceBeforeTemporary = summaryOpen;
+    summaryTemporary = true;
+    summaryOpen = true;
+    renderSummary();
+    layout();
+    return;
+  }
+  summaryOpen = true;
+  summaryTemporary = false;
+  summaryPreferenceBeforeTemporary = null;
+  renderSummary();
+  layout();
+}
+
+function stashDrilldownDraft() {
+  if (!agentDrilldown) return;
+  agentDrilldownDrafts.set(
+    drilldownDraftKey(agentDrilldown.parentSessionId, agentDrilldown.childId),
+    $('message').value,
+  );
+}
+
+function restoreDrilldownDraft() {
+  if (!agentDrilldown) return;
+  $('message').value = agentDrilldownDrafts.get(
+    drilldownDraftKey(agentDrilldown.parentSessionId, agentDrilldown.childId),
+  ) ?? '';
+  resizeComposer();
+  renderAttachments();
+  controls();
+}
+
+function requestChildHistory() {
+  const state = agentDrilldown;
+  if (!state || !current?.session) return;
+  childHistoryBuffers.delete(drilldownDraftKey(current.session.id, state.childId));
+  state.historyQueryId = crypto.randomUUID();
+  state.historyError = null;
+  deliver({
+    type: 'query_child_history',
+    session_id: current.session.id,
+    child_id: state.childId,
+    query_id: state.historyQueryId,
+  }).catch(error => {
+    if (agentDrilldown === state) {
+      state.historyError = error.message;
+      state.historyLoaded = true;
+      renderConversation();
+      controls();
+    }
+  });
+}
+
+function openAgentDrilldown(childOrId) {
+  if (!current?.session) return;
+  const id = typeof childOrId === 'string' ? childOrId : childOrId?.id;
+  if (!id) return;
+  if (agentDrilldown && agentDrilldown.parentSessionId === current.session.id) {
+    if (agentDrilldown.childId === id) return;
+    stashDrilldownDraft();
+    childHistoryBuffers.delete(drilldownDraftKey(agentDrilldown.parentSessionId, agentDrilldown.childId));
+    agentDrilldown = {
+      ...agentDrilldown,
+      childId: id,
+      history: [],
+      historyLoaded: false,
+      historyReadOnly: false,
+      historyReason: '',
+      historyError: null,
+      historyQueryId: null,
+    };
+    restoreDrilldownDraft();
+    requestChildHistory();
+    render();
+    return;
+  }
+  stashDraft();
+  agentDrilldown = {
+    parentSessionId: current.session.id,
+    parentSource: currentSource,
+    parentTitle: current.session.title || current.session.goal || '会话',
+    childId: id,
+    scroll: $('conversation-scroll')?.scrollTop ?? 0,
+    parentView: activeView,
+    history: [],
+    historyLoaded: false,
+    historyReadOnly: false,
+    historyReason: '',
+    historyError: null,
+    historyQueryId: null,
+  };
+  if (activeView !== 'chat') activeView = 'chat';
+  restoreDrilldownDraft();
+  closePopover();
+  requestChildHistory();
+  render();
+}
+
+function closeAgentDrilldown() {
+  if (!agentDrilldown) return;
+  stashDrilldownDraft();
+  const saved = agentDrilldown;
+  childHistoryBuffers.delete(drilldownDraftKey(saved.parentSessionId, saved.childId));
+  agentDrilldown = null;
+  if (activeView !== 'chat') activeView = 'chat';
+  if (current?.session) $('message').value = sessionDraft(draftKey(), current.session.id) ?? '';
+  render();
+  renderAttachments();
+  resizeComposer();
+  const scroller = $('conversation-scroll');
+  if (scroller) scroller.scrollTop = saved.scroll ?? 0;
+  $('message')?.focus({ preventScroll: true });
+}
+
+function clearAgentDrilldown() {
+  if (agentDrilldown) childHistoryBuffers.delete(drilldownDraftKey(agentDrilldown.parentSessionId, agentDrilldown.childId));
+  agentDrilldown = null;
+  $('message').disabled = false;
+  $('message').placeholder = '描述任务，/ 调用指令';
+  renderAttachments();
+}
+
+function drilldownChild() {
+  if (!agentDrilldown || !current) return null;
+  return (current.children ?? []).find(child => child.id === agentDrilldown.childId) ?? null;
+}
 
 function loadRightbar(sessionKey) {
+  if (sideMode) return;
+  for (const tab of Object.values(rightbarTabs)) releaseSideQuestionTab(tab);
   rightbarSessionKey = sessionKey;
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(RIGHT_KEY) || '{}'); } catch { saved = {}; }
   const layout = saved?.bySession?.[sessionKey];
-  if (layout && Array.isArray(layout.panes) && layout.panes.length) {
+  const savedOrder = [];
+  if (layout && Array.isArray(layout.panes)) {
     rightbarPanes = layout.panes.map(pane => ({ id: pane.id, tabs: [...(pane.tabs ?? [])], activeId: pane.activeId ?? null }));
     rightbarTabs = { ...(layout.tabs ?? {}) };
-    rightbarActivePane = layout.activePane && rightbarPanes.some(pane => pane.id === layout.activePane) ? layout.activePane : rightbarPanes[0].id;
+    rightbarActivePane = layout.activePane && rightbarPanes.some(pane => pane.id === layout.activePane) ? layout.activePane : (rightbarPanes[0]?.id ?? 'pane1');
     rightbarSeq = Number(layout.seq) || 1;
     rightbarExpanded = !!layout.expanded;
     paneShare = Number(layout.paneShare) >= .2 && Number(layout.paneShare) <= .8 ? Number(layout.paneShare) : .5;
     rightbarFloats = Array.isArray(layout.floats) ? layout.floats.filter(f => rightbarTabs[f.tabId]) : [];
+    if (Array.isArray(layout.visitOrder)) savedOrder.push(...layout.visitOrder.filter(id => typeof id === 'string'));
   } else {
     const tab = newTabRecord('start');
     rightbarPanes = [{ id: 'pane1', tabs: [tab.id], activeId: tab.id }];
@@ -9512,11 +10621,14 @@ function loadRightbar(sessionKey) {
     rightbarActivePane = 'pane1';
     rightbarExpanded = false;
     rightbarFloats = [];
+    savedOrder.push(tab.id);
   }
-  const singleton = new Set(['files', 'changes', 'plan', 'subagent', 'bot-tasks']);
+  const singleton = new Set(['files', 'changes', 'plan', 'subagent', 'bot-tasks', 'background']);
+  const sideOwner = sideQuestionOwnerNow();
   // A layout saved before a surface was removed must not resurrect it.
   for (const [id, tab] of Object.entries(rightbarTabs)) {
     if (!TAB_TITLES[tab.kind]) delete rightbarTabs[id];
+    if (tab.kind === 'side-question' && (!sideOwner || !sideQuestionMatches(tab, sideOwner))) delete rightbarTabs[id];
     // A composer terminal that never bound an execution id may or may not
     // have been admitted before the app closed. It is never re-delivered from
     // a restored layout: without an id there is no process to attach to.
@@ -9537,16 +10649,13 @@ function loadRightbar(sessionKey) {
   }
   for (const pane of rightbarPanes) if (!pane.activeId || !pane.tabs.includes(pane.activeId)) pane.activeId = pane.tabs[0] ?? null;
   rightbarPanes = rightbarPanes.filter(pane => pane.tabs.length);
-  // A closed start tab stays closed: the user's saved layout is the truth.
-  // A pane without a guide still has the add-tab control.
+  // A session whose last tab was closed persists an empty layout. Revisiting
+  // it while the dock is open must collapse instead of showing a blank dock.
   if (!rightbarPanes.length) {
-    const tab = newTabRecord('start');
-    // Floats own their tabs even when no dock pane survived the layout.
-    const floated = Object.fromEntries(Object.entries(rightbarTabs).filter(([id]) => rightbarFloats.some(float => float.tabId === id)));
-    rightbarPanes = [{ id: 'pane1', tabs: [tab.id], activeId: tab.id }];
-    rightbarTabs = { ...floated, [tab.id]: tab };
-    rightbarActivePane = 'pane1';
-  } else if (!rightbarPanes.some(pane => pane.id === rightbarActivePane)) {
+    rightbarOpen = false;
+    rightbarExpanded = false;
+  }
+  if (rightbarPanes.length && !rightbarPanes.some(pane => pane.id === rightbarActivePane)) {
     rightbarActivePane = rightbarPanes[0].id;
   }
   // A saved layout must not carry records whose view no longer exists: the
@@ -9556,6 +10665,17 @@ function loadRightbar(sessionKey) {
     if (!referenced.has(id) && !rightbarFloats.some(float => float.tabId === id)) delete rightbarTabs[id];
   }
   normalizePanes();
+  // Visit order is independent from tab positions and survives reload.
+  const ordered = [];
+  const addVisit = id => { if (id && rightbarTabs[id] && !ordered.includes(id)) ordered.push(id); };
+  const activePaneId = rightbarPanes.some(pane => pane.id === rightbarActivePane) ? rightbarActivePane : rightbarPanes[0]?.id;
+  addVisit(rightbarPanes.find(pane => pane.id === activePaneId)?.activeId);
+  for (const id of savedOrder) addVisit(id);
+  for (const pane of rightbarPanes) {
+    addVisit(pane.activeId);
+    for (const id of pane.tabs) addVisit(id);
+  }
+  rightbarVisitOrder = ordered;
 }
 
 function persistRightbar() {
@@ -9563,9 +10683,13 @@ function persistRightbar() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(RIGHT_KEY) || '{}'); } catch { saved = {}; }
   saved.bySession ??= {};
+  const tabs = Object.fromEntries(Object.entries(rightbarTabs).map(([id, tab]) => [
+    id, tab?.kind === 'side-question' ? sideQuestionPersistableTab(tab) : tab,
+  ]));
   saved.bySession[rightbarSessionKey] = {
-    panes: rightbarPanes, tabs: rightbarTabs, activePane: rightbarActivePane,
+    panes: rightbarPanes, tabs, activePane: rightbarActivePane,
     seq: rightbarSeq, expanded: rightbarExpanded, paneShare, floats: rightbarFloats,
+    visitOrder: rightbarVisitOrder,
   };
   try { localStorage.setItem(RIGHT_KEY, JSON.stringify(saved)); } catch { /* optional */ }
 }
@@ -9581,8 +10705,9 @@ function changesTabTitle() {
 }
 
 const TAB_TITLES = {
-  start: '开始', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
-  preview: '预览', plan: '计划', subagent: '子智能体', review: '审查', 'tool-output': '完整输出',
+  start: '开始', 'new-tab': '新标签页', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
+  preview: '预览', plan: '计划', subagent: '协作分工', background: '后台任务', review: '审查', 'tool-output': '完整输出',
+  'side-question': '旁问',
 };
 
 function tabTitle(kind, extra = {}) {
@@ -9599,6 +10724,25 @@ function ensureRightbarSession() {
   if (key !== rightbarSessionKey) loadRightbar(key);
 }
 function activePane() { return rightbarPanes.find(pane => pane.id === rightbarActivePane) ?? rightbarPanes[0]; }
+function isBlankTab(tab) { return tab?.kind === 'start' || tab?.kind === 'new-tab'; }
+function noteTabVisit(tabId) {
+  if (!tabId || !rightbarTabs[tabId]) return;
+  rightbarVisitOrder = [tabId, ...rightbarVisitOrder.filter(id => id !== tabId)];
+}
+function ensureDockPane() {
+  if (!rightbarPanes.length) {
+    rightbarPanes = [{ id: 'pane1', tabs: [], activeId: null }];
+    rightbarActivePane = 'pane1';
+  } else if (!rightbarPanes.some(pane => pane.id === rightbarActivePane)) {
+    rightbarActivePane = rightbarPanes[0].id;
+  }
+  return activePane();
+}
+function nextVisitedTab(pane, closingId) {
+  return rightbarVisitOrder.find(id => id !== closingId && pane.tabs.includes(id) && rightbarTabs[id])
+    ?? pane.tabs.find(id => id !== closingId)
+    ?? null;
+}
 
 // One dock pane is always pane1, and every pane id is unique. Closing the
 // left pane can leave pane2 alone, and a later split must not mint a second
@@ -9629,19 +10773,21 @@ function openRightbarTab(kind, extra = {}) {
   }
   const confirmed = kind === 'changes' && extra.source === 'confirmed';
   if (kind === 'changes' && !confirmed && !hasWorkspace()) { toast('当前会话没有工作区', { tone: 'warning' }); return null; }
-  const pane = activePane();
-  // Start is a pinned tab: opening something always adds a tab beside it
-  // instead of consuming it.
+  const pane = ensureDockPane();
   const reusable = kind === 'preview'
-    ? Object.values(rightbarTabs).find(tab => tab.kind === 'preview' && tab.path === extra.path && !rightbarFloats.some(float => float.tabId === tab.id))
+    ? Object.values(rightbarTabs).find(tab => tab.kind === 'preview' && tab.path === extra.path)
     : kind === 'tool-output'
-      ? Object.values(rightbarTabs).find(tab => tab.kind === 'tool-output' && tab.callId === extra.callId && !rightbarFloats.some(float => float.tabId === tab.id))
+      ? Object.values(rightbarTabs).find(tab => tab.kind === 'tool-output' && tab.callId === extra.callId)
       : kind === 'review'
-        ? Object.values(rightbarTabs).find(tab => tab.kind === 'review' && tab.reviewId === extra.reviewId && !rightbarFloats.some(float => float.tabId === tab.id))
-        : ['files', 'changes', 'plan', 'subagent', 'bot-tasks'].includes(kind)
-          ? Object.values(rightbarTabs).find(tab => tab.kind === kind && !rightbarFloats.some(float => float.tabId === tab.id)) : null;
+        ? Object.values(rightbarTabs).find(tab => tab.kind === 'review' && tab.reviewId === extra.reviewId)
+        : ['files', 'changes', 'plan', 'subagent', 'bot-tasks', 'background'].includes(kind)
+          ? Object.values(rightbarTabs).find(tab => tab.kind === kind) : null;
   const tab = reusable ?? newTabRecord(kind, extra);
   if (kind === 'bot-tasks') Object.assign(tab, extra);
+  if (kind === 'background') {
+    tab.filter = extra.filter ?? tab.filter ?? 'all';
+    tab.taskId = extra.taskId ?? null;
+  }
   if (kind === 'changes') {
     tab.workerSessionId = extra.workerSessionId ?? null;
     tab.workerFile = extra.workerFile ?? null;
@@ -9658,26 +10804,51 @@ function openRightbarTab(kind, extra = {}) {
     }
     if (extra.selected !== undefined && extra.selected !== null) tab.selected = extra.selected;
   }
+  const activeId = pane.activeId;
+  const activeTab = activeId ? rightbarTabs[activeId] : null;
+  const reuseBlank = kind !== 'start' && !reusable && isBlankTab(activeTab);
+  const consumeActiveBlank = kind !== 'start' && isBlankTab(activeTab);
+  const removeActiveBlank = () => {
+    const blankIndex = pane.tabs.indexOf(activeId);
+    if (blankIndex < 0) return;
+    pane.tabs.splice(blankIndex, 1);
+    delete rightbarTabs[activeId];
+    rightbarVisitOrder = rightbarVisitOrder.filter(id => id !== activeId);
+    if (pane.activeId === activeId) pane.activeId = nextVisitedTab(pane, activeId);
+  };
   if (reusable) {
     const owner = rightbarPanes.find(item => item.tabs.includes(reusable.id));
+    if (consumeActiveBlank && activeId !== reusable.id) removeActiveBlank();
     if (owner) {
       owner.activeId = reusable.id;
       rightbarActivePane = owner.id;
     } else {
+      const floating = rightbarFloats.find(item => item.tabId === reusable.id);
+      if (floating) rightbarFloats = rightbarFloats.filter(item => item !== floating);
       pane.tabs.push(reusable.id);
       pane.activeId = reusable.id;
       rightbarActivePane = pane.id;
     }
+    rightbarPanes = rightbarPanes.filter(item => item.tabs.length);
+    if (!rightbarPanes.some(item => item.id === rightbarActivePane)) rightbarActivePane = rightbarPanes[0]?.id ?? 'pane1';
   } else {
     rightbarTabs[tab.id] = tab;
-    pane.tabs.push(tab.id);
+    if (reuseBlank) {
+      pane.tabs.splice(pane.tabs.indexOf(activeId), 1, tab.id);
+      delete rightbarTabs[activeId];
+      rightbarVisitOrder = rightbarVisitOrder.filter(id => id !== activeId);
+    } else {
+      pane.tabs.push(tab.id);
+    }
     pane.activeId = tab.id;
     rightbarActivePane = pane.id;
   }
+  noteTabVisit(tab.id);
   rightbarOpen = true;
   rightbarExpanded = false;
   persistRightbar();
   renderRightbar();
+  layout();
   if (kind === 'changes' && tab.source !== 'confirmed' && !tab.workerSessionId) requestDiff();
   return tab;
 }
@@ -9685,26 +10856,34 @@ function openRightbarTab(kind, extra = {}) {
 function openRightbar(kind = null) {
   ensureRightbarSession();
   if (kind) { openRightbarTab(kind); return; }
+  if (!rightbarPanes.some(pane => pane.tabs.length)) {
+    const pane = ensureDockPane();
+    const tab = newTabRecord('start');
+    rightbarTabs[tab.id] = tab;
+    pane.tabs = [tab.id];
+    pane.activeId = tab.id;
+    rightbarActivePane = pane.id;
+    noteTabVisit(tab.id);
+  }
   rightbarOpen = true;
   if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
   persistRightbar();
   renderRightbar();
+  layout();
 }
 function closeRightbar() {
   rightbarOpen = false;
   rightbarExpanded = false;
   persistRightbar();
   renderRightbar();
+  layout();
   scheduleBrowserSurface();
 }
-// A tab close only removes a view. It is refused when it would leave the
-// workbench with no view at all: one pane whose last tab is the base start
-// view. Any other layout can lose this tab, and an emptied pane collapses.
+// Every tab is closable. Closing the last tab of the last pane collapses the
+// dock; closing the last tab of one split pane removes only that pane.
 function canCloseTab(pane, tabId) {
   const tab = rightbarTabs[tabId];
-  if (!tab || !pane?.tabs.includes(tabId)) return false;
-  if (pane.tabs.length > 1 || rightbarPanes.length > 1) return true;
-  return tab.kind !== 'start';
+  return !!(tab && pane?.tabs.includes(tabId));
 }
 
 async function closeTab(pane, tabId, keyboard = false) {
@@ -9721,21 +10900,20 @@ async function closeTab(pane, tabId, keyboard = false) {
   const current = pane.tabs.indexOf(tabId);
   if (current < 0 || rightbarTabs[tabId] !== closing) return;
   closeNativeBrowserTab(closing);
+  releaseSideQuestionTab(closing);
   pane.tabs.splice(current, 1);
   delete rightbarTabs[tabId];
+  rightbarVisitOrder = rightbarVisitOrder.filter(id => id !== tabId);
   // The loaded pages are per-tab memory; closing the tab releases them. An
   // in-flight answer for the closed tab is ignored by the tab-id check.
   toolOutputViews.delete(tabId);
-  if (pane.activeId === tabId) pane.activeId = pane.tabs[Math.max(0, current - 1)] ?? pane.tabs[0] ?? null;
+  if (pane.activeId === tabId) pane.activeId = nextVisitedTab(pane, tabId);
   if (!pane.tabs.length) {
     if (rightbarPanes.length > 1) {
       rightbarPanes = rightbarPanes.filter(item => item !== pane);
       if (!rightbarPanes.some(item => item.id === rightbarActivePane)) rightbarActivePane = rightbarPanes[0].id;
     } else {
-      const tab = newTabRecord('start');
-      rightbarTabs[tab.id] = tab;
-      pane.tabs.push(tab.id);
-      pane.activeId = tab.id;
+      pane.activeId = null;
       rightbarOpen = false;
       rightbarExpanded = false;
     }
@@ -9766,12 +10944,14 @@ function splitRightbar() {
       pane.tabs = pane.tabs.filter(id => id !== moving);
       second.tabs.push(moving);
       second.activeId = moving;
-      pane.activeId = pane.tabs[0] ?? null;
+      pane.activeId = nextVisitedTab(pane, moving);
+      if (pane.activeId) noteTabVisit(pane.activeId);
     } else {
       const tab = newTabRecord('start');
       rightbarTabs[tab.id] = tab;
       second.tabs.push(tab.id);
       second.activeId = tab.id;
+      noteTabVisit(tab.id);
     }
     rightbarPanes.push(second);
     rightbarActivePane = second.id;
@@ -9786,6 +10966,7 @@ function toggleRightbarFullscreen() {
 }
 
 function renderRightbar() {
+  if (sideMode) return;
   ensureRightbarSession();
   const bar = $('rightbar');
   const plan = displayedConversationPlan();
@@ -9802,10 +10983,14 @@ function renderRightbar() {
   document.body.classList.toggle('rightbar-expanded', rightbarOpen && rightbarExpanded);
   bar.hidden = !rightbarOpen;
   $('right-resize').hidden = !rightbarOpen || overlay || rightbarExpanded;
+  renderSummary();
   if (keepBottom) scroller.scrollTop = scroller.scrollHeight;
   updateRightbarButtons();
-  if (!rightbarOpen) { renderFloats(); scheduleBrowserSurface(); return; }
   const container = $('right-panes');
+  if (!rightbarOpen) {
+    if (!rightbarPanes.some(pane => pane.tabs.length)) container.replaceChildren();
+    renderFloats(); scheduleBrowserSurface(); return;
+  }
   container.replaceChildren();
   for (const pane of rightbarPanes) {
     const paneNode = el('section', 'right-pane');
@@ -9821,7 +11006,6 @@ function renderRightbar() {
     const strip = el('div', 'tab-strip');
     strip.setAttribute('role', 'tablist');
     const items = el('div', 'tab-items');
-    const hasGuide = pane.tabs.some(id => rightbarTabs[id]?.kind === 'start');
     for (const tabId of pane.tabs) {
       const tab = rightbarTabs[tabId];
       if (!tab) continue;
@@ -9829,7 +11013,7 @@ function renderRightbar() {
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(pane.activeId === tabId && rightbarActivePane === pane.id));
       button.tabIndex = 0;
-      button.draggable = tab.kind !== 'start';
+      button.draggable = true;
       button.dataset.tabId = tabId;
       const closable = canCloseTab(pane, tabId);
       button.append(tabIcon(tab), el('span', 'tab-title', tab.title));
@@ -9844,6 +11028,7 @@ function renderRightbar() {
       button.addEventListener('click', () => {
         pane.activeId = tabId;
         rightbarActivePane = pane.id;
+        noteTabVisit(tabId);
         persistRightbar();
         renderRightbar();
         void selectBrowserTab(rightbarTabs[tabId]);
@@ -9898,12 +11083,10 @@ function renderRightbar() {
       const target = event.target.closest('.pane-tab');
       let index = target ? pane.tabs.indexOf(target.dataset.tabId) : pane.tabs.length;
       if (index < 0) index = pane.tabs.length;
-      // Start is pinned first; a drop can never land before it.
-      const startIndex = pane.tabs.findIndex(id => rightbarTabs[id]?.kind === 'start');
-      if (startIndex >= 0 && index <= startIndex) index = startIndex + 1;
       pane.tabs.splice(index, 0, movedId);
       pane.activeId = movedId;
       rightbarActivePane = pane.id;
+      noteTabVisit(movedId);
       rightbarPanes = rightbarPanes.filter(item => item.tabs.length);
       if (!rightbarPanes.length) rightbarPanes = [pane];
       normalizePanes();
@@ -9911,23 +11094,20 @@ function renderRightbar() {
       renderRightbar();
     });
     strip.append(items);
-    if (!hasGuide) {
-      const add = el('button', 'add-tab');
-      add.type = 'button';
-      add.setAttribute('aria-label', '新标签页');
-      add.dataset.tooltip = '新标签页';
-      add.append(iconNode('plus', { size: 14 }));
-      add.addEventListener('click', () => {
-        const tab = newTabRecord('start');
-        rightbarTabs[tab.id] = tab;
-        pane.tabs.push(tab.id);
-        pane.activeId = tab.id;
-        rightbarActivePane = pane.id;
-        persistRightbar();
-        renderRightbar();
-      });
-      strip.append(add);
-    }
+    const add = el('button', 'add-tab');
+    add.type = 'button';
+    add.setAttribute('aria-label', '新标签页');
+    add.dataset.tooltip = '新标签页';
+    add.append(iconNode('plus', { size: 14 }));
+    add.addEventListener('click', () => { openBlankTab(pane); });
+    // The chevron keeps side-chat and workspace entries next to direct blank-tab creation.
+    const addMenu = el('button', 'add-tab-menu');
+    addMenu.type = 'button';
+    addMenu.setAttribute('aria-label', '更多标签页选项');
+    addMenu.dataset.tooltip = '更多标签页选项';
+    addMenu.append(iconNode('chevronDown', { size: 12 }));
+    addMenu.addEventListener('click', () => { void openSideQuestionMenu(addMenu, pane); });
+    strip.append(add, addMenu);
     strip.append(el('div', 'tab-strip-fill'));
     const chrome = el('div', 'pane-chrome');
     if (pane === rightbarPanes.at(-1)) {
@@ -9997,6 +11177,7 @@ function renderRightbar() {
     }
   }
   renderFloats();
+  updateBackgroundClock();
   scheduleBrowserSurface();
 }
 
@@ -10066,24 +11247,32 @@ function floatTab(pane, tabId) {
   const tab = rightbarTabs[tabId];
   if (!tab) return;
   pane.tabs = pane.tabs.filter(id => id !== tabId);
-  if (pane.activeId === tabId) pane.activeId = pane.tabs[0] ?? null;
+  if (pane.activeId === tabId) pane.activeId = nextVisitedTab(pane, tabId);
   if (!pane.tabs.length) {
-    const start = newTabRecord('start');
-    rightbarTabs[start.id] = start;
-    pane.tabs.push(start.id);
-    pane.activeId = start.id;
+    if (rightbarPanes.length > 1) {
+      rightbarPanes = rightbarPanes.filter(item => item !== pane);
+      if (!rightbarPanes.some(item => item.id === rightbarActivePane)) rightbarActivePane = rightbarPanes[0].id;
+    } else {
+      pane.activeId = null;
+      rightbarOpen = false;
+      rightbarExpanded = false;
+    }
   }
   rightbarFloats.push({ id: `float${rightbarSeq++}`, tabId, x: 160 + rightbarFloats.length * 24, y: 120 + rightbarFloats.length * 24, w: 380, h: 300, z: 1 });
+  normalizePanes();
   persistRightbar();
   renderRightbar();
   void selectBrowserTab(tab);
 }
 
 function dockFloat(float) {
-  const pane = activePane();
+  const pane = ensureDockPane();
   pane.tabs.push(float.tabId);
   pane.activeId = float.tabId;
+  rightbarActivePane = pane.id;
+  noteTabVisit(float.tabId);
   rightbarFloats = rightbarFloats.filter(item => item !== float);
+  rightbarOpen = true;
   persistRightbar();
   renderRightbar();
   void selectBrowserTab(rightbarTabs[float.tabId]);
@@ -10097,6 +11286,7 @@ async function removeFloat(float) {
     if (rightbarTabs[float.tabId] !== closing) return;
   }
   closeNativeBrowserTab(closing);
+  releaseSideQuestionTab(closing);
   rightbarFloats = rightbarFloats.filter(item => item !== float);
   delete rightbarTabs[float.tabId];
   persistRightbar();
@@ -10106,9 +11296,11 @@ async function removeFloat(float) {
 function updateRightbarButtons() {
   for (const id of ['header-right-toggle', 'floating-right-toggle']) {
     const button = $(id);
+    if (!button) continue;
     button.setAttribute('aria-expanded', String(rightbarOpen));
-    button.dataset.tooltip = rightbarOpen ? '收起侧边栏' : '打开侧边栏';
-    button.setAttribute('aria-label', rightbarOpen ? '收起右侧边栏' : '打开右侧边栏');
+    button.setAttribute('aria-pressed', String(rightbarOpen));
+    button.dataset.tooltip = rightbarOpen ? '收起右侧工作区' : '打开右侧工作区';
+    button.setAttribute('aria-label', rightbarOpen ? '收起右侧工作区' : '打开右侧工作区');
   }
   // The floating control exists only for the home surface with the dock
   // closed. Its hidden state must follow open/close immediately: otherwise
@@ -10118,7 +11310,7 @@ function updateRightbarButtons() {
 }
 
 function renderTabView(tab, pane) {
-  if (tab.kind === 'start') return startView();
+  if (tab.kind === 'start' || tab.kind === 'new-tab') return startView(tab);
   if (tab.kind === 'bot-tasks') return botTasks.view(tab);
   if (tab.kind === 'files') return filesView(tab);
   if (tab.kind === 'terminal') return terminalView(tab);
@@ -10128,11 +11320,13 @@ function renderTabView(tab, pane) {
   if (tab.kind === 'tool-output') return toolOutputView(tab);
   if (tab.kind === 'plan') return planView();
   if (tab.kind === 'subagent') return subagentView();
+  if (tab.kind === 'background') return backgroundTasksView(tab);
   if (tab.kind === 'review') return reviewDetailView(tab);
+  if (tab.kind === 'side-question') return sideQuestionView(tab);
   return startView();
 }
 
-function startView() {
+function startView(tab = null) {
   const guide = el('div', 'start-guide');
   const mark = el('span', 'start-guide-mark');
   mark.append(iconNode('compass', { size: 56, stroke: 1.1 }));
@@ -10140,20 +11334,33 @@ function startView() {
   const card = (icon, tone, title, description, shortcut, onClick) => {
     const button = el('button', 'start-card');
     button.type = 'button';
-    button.setAttribute('aria-keyshortcuts', shortcut === '⌘ P' ? 'Meta+P' : shortcut === '⌃ `' ? 'Control+`' : 'Meta+T');
+    if (shortcut) {
+      button.setAttribute('aria-keyshortcuts', shortcut === '⌘ P' ? 'Meta+P' : shortcut === '⌃ `' ? 'Control+`' : 'Meta+T');
+    }
     const iconWrap = el('span', `start-card-icon ${tone}`);
     iconWrap.append(iconNode(icon, { size: 26 }));
     const text = el('span', 'start-card-text');
     text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', description));
-    button.append(iconWrap, text, el('span', 'start-card-shortcut', shortcut));
+    button.append(iconWrap, text);
+    if (shortcut) button.append(el('span', 'start-card-shortcut', shortcut));
     button.addEventListener('click', onClick);
     return button;
   };
-  // Start is pinned: the cards open a tab beside it instead of consuming it.
+  const openSideChat = () => {
+    if (isBlankTab(tab)) { void openSideQuestionTab(null, { replaceTab: tab }); return; }
+    else { void openSideQuestionTab(); }
+  };
+  cards.append(card('chat', 'chat', '侧边聊天', '开启独立旁问', null, openSideChat));
   const launch = kind => openRightbarTab(kind);
-  cards.append(card('folder', 'folder', '工作区文件', '浏览会话工作区的文件', '⌘ P', () => launch('files')));
-  cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal')));
+  const workspace = typeof sessionFileRoot(current?.session) === 'string' && sessionFileRoot(current?.session) !== '';
+  if (workspace) {
+    cards.append(card('folder', 'folder', '工作区文件', '浏览会话工作区的文件', '⌘ P', () => launch('files')));
+    cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal')));
+  }
   cards.append(card('globe', 'globe', '浏览器', '浏览网页', '⌘ T', () => launch('browser')));
+  if (!cards.children.length) {
+    guide.append(el('p', 'start-empty-note', '当前没有可用的工作区工具；可从会话中输入命令或附件。'));
+  }
   guide.append(mark, cards);
   return guide;
 }
@@ -11453,12 +12660,12 @@ function planView() {
 
 function subagentView() {
   const children = current?.children ?? [];
+  const view = el('div', 'subagent-list');
   if (!children.length) {
     const empty = el('div', 'right-empty');
-    empty.append(el('h3', undefined, '暂无子智能体'), el('p', undefined, 'Agent 委派子任务后，这里会显示它们的运行状态。'));
-    return empty;
+    empty.append(el('h3', undefined, '暂无子智能体'), el('p', undefined, 'Agent 委派子任务后，这里会显示协作分工总览。'));
+    view.append(empty);
   }
-  const view = el('div', 'subagent-list');
   for (const child of children) {
     const card = el('div', 'subagent-card');
     const name = child.nickname || child.title || child.id;
@@ -11477,7 +12684,7 @@ function subagentView() {
     const badge = el('span', 'subagent-state', state);
     badge.dataset.status = childIsSettled(child) ? child.ok === false ? 'failed' : 'done' : 'running';
     head.append(badge);
-    head.append(iconNode('chevronDown', { size: 12, className: 'subagent-expand' }));
+    head.append(iconNode('chevronRight', { size: 12, className: 'subagent-expand' }));
     card.append(head);
     const detail = childIsSettled(child) ? child.role : child.phase || child.tool || child.preview || child.detail || child.role;
     if (detail) card.append(el('div', 'subagent-detail', String(detail)));
@@ -11492,16 +12699,40 @@ function subagentView() {
     const readonly = el('div', 'subagent-readonly');
     readonly.setAttribute('role', 'status');
     readonly.append(
-      el('strong', undefined, '此子智能体只读'),
-      el('span', undefined, '桌面端未提供子会话输入接口；可在这里查看执行状态。'),
+      el('strong', undefined, '主对话只读下钻'),
+      el('span', undefined, '点击在主对话中查看委派事实；Runtime 未提供子会话输入接口。'),
     );
     extra.append(readonly);
     card.append(extra);
-    head.addEventListener('click', () => {
-      const open = card.classList.toggle('expanded');
-      head.setAttribute('aria-expanded', String(open));
-    });
+    head.addEventListener('click', () => { openAgentDrilldown(child); });
     view.append(card);
+  }
+  const binding = botNav.active();
+  const group = binding?.group;
+  if (group) {
+    const section = el('section', 'collab-bot-members');
+    section.append(el('h3', 'collab-bot-title', 'Bot 协作者'));
+    for (const member of group.members ?? []) {
+      const bot = botNav.bots().find(item => item.id === member);
+      const name = botNav.memberName(member);
+      const sid = group.sessions?.[member];
+      const row = el('button', 'collab-bot-row');
+      row.type = 'button';
+      const [state, tone] = sid ? ['已绑定独立会话', 'done'] : ['尚无独立会话', 'warning'];
+      row.append(iconNode('bot', { size: 15 }), el('span', 'collab-bot-name', name), el('span', 'collab-bot-state', state));
+      row.dataset.tone = tone;
+      row.disabled = !sid || !bot;
+      if (sid && bot) {
+        row.addEventListener('click', () => {
+          void openBotSession(sid, group.workspace ?? current?.session.repository ?? null, {
+            shortcut: true, valid: () => current?.session.id !== sid || true, kind: currentExecutionKind || 'project',
+            source: botNav.source(), label: name, view: { selectedBot: bot.id, groupId: group.id },
+          });
+        });
+      }
+      section.append(row);
+    }
+    view.append(section);
   }
   return view;
 }
@@ -11517,17 +12748,21 @@ function layout() {
   $('sidebar').setAttribute('aria-hidden', String(sidebarCollapsed));
   const sidebarWidth = sidebarCollapsed ? 0 : 280;
   $('leading-seat').hidden = !sidebarCollapsed;
-  const mainWidth = $('main').clientWidth;
-  const chatWidth = Math.round(Math.min(920, Math.max(320, Math.min(Math.max(680, mainWidth * 0.64), mainWidth - 32))));
-  root.style.setProperty('--chat-width', `${chatWidth}px`);
   const available = innerWidth - sidebarWidth - 400;
   const overlay = innerWidth < 768 || available < 300;
   document.body.classList.toggle('rightbar-overlay', overlay && rightbarOpen && !rightbarExpanded);
   const preferredWidth = Math.max(300, rightbarWidth ?? Math.round(innerWidth * 0.45));
   const renderedWidth = overlay ? innerWidth : Math.max(300, Math.min(preferredWidth, Math.min(available, Math.round(innerWidth * 0.7))));
+  renderedRightWidth = rightbarOpen ? renderedWidth : 0;
   root.style.setProperty('--right-width', `${overlay && rightbarOpen ? innerWidth : renderedWidth}px`);
   $('right-resize').hidden = !rightbarOpen || overlay || rightbarExpanded;
   $('rightbar').hidden = !rightbarOpen;
+  const nextMode = nextSummaryMode();
+  if (nextMode !== summaryMode) renderSummary();
+  else updateSummaryButtons();
+  const mainWidth = $('main').clientWidth;
+  const chatWidth = Math.round(Math.min(920, Math.max(320, Math.min(Math.max(680, mainWidth * 0.64), mainWidth - 32))));
+  root.style.setProperty('--chat-width', `${chatWidth}px`);
   positionContextOverview();
   scheduleBrowserSurface();
 }
@@ -11786,6 +13021,7 @@ function fontFamilyControl(value, onChange, label) {
 let updateState = { phase: 'idle' };
 
 function checkForUpdate() {
+  if (sideMode) return;
   if (updateState.phase === 'checking') return;
   updateState = { phase: 'checking' };
   paintUpdateControl();
@@ -12665,6 +13901,7 @@ function providerContextKey(context) {
 /** Read the effective provider configuration from the host.
  * The renderer stores only this projection: masked facts and model refs. */
 async function refreshProviders({ quiet = false } = {}) {
+  if (sideMode) return providerState;
   const context = providerContextNow();
   const request = ++providerState.request;
   if (!quiet && providerState.status !== 'ready') providerState = { ...providerState, status: 'loading' };
@@ -12711,6 +13948,7 @@ function providerSetupMessage() {
 }
 
 function renderProviderSetup() {
+  if (sideMode) return;
   const node = $('provider-setup');
   if (!node) return;
   const guidance = setupGuidance(providerState);
@@ -15453,6 +16691,11 @@ function skillDetailPanel() {
 /* -------------------------------------------------------------- entry pages */
 
 function openPage(kind, route) {
+  if (sideMode) return;
+  if (kind === 'bots' && route?.selectedBot) {
+    void botsPage.openManager(route);
+    return;
+  }
   if (kind === 'knowledge') {
     if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
     api.openMindspace?.().catch(error => toast(`无法打开 MindSpace：${error?.message ?? error}`, { tone: 'error', holdMs: 4000 }));
@@ -15526,7 +16769,7 @@ async function openBotSession(sessionId, workspace, route) {
       id: sessionId, title: route.label, source_id: source, primary_workspace: workspace,
     });
     if (!task) { toast('无法定位 Bot 会话的来源工作区', { tone: 'error', holdMs: 4000 }); return; }
-    if (route.shortcut ? !route.valid() : entryPage !== 'bots') return;
+    if (route.shortcut ? !route.valid() : (entryPage !== 'bots' && !botsPage.isManagerOpen())) return;
     const origin = route.transfer;
     if (origin && (origin.id !== current?.session.id || origin.source !== currentSource || origin.workspace !== workspace)) return;
     const parent = route.view?.returnSession && route.view.returnSession === botReturn?.sessionId ? botReturn : null;
@@ -17777,14 +19020,16 @@ function openMcpEditor(server) {
 /* ------------------------------------------------------------ event stream */
 
 api.onEvent(frame => {
-  if (frame.event === 'bots_changed' || frame.event === 'connection') botNav.invalidate(frame);
-  if (frame.event === 'bots_changed') return;
-  if (knowledge.consumeEvent(frame)) return;
-  if (frame.event === 'runtime' && frame.session_id === current?.session?.id
-    && terminalEvents.has(frame.data?.type)) {
-    knowledge.onTurnSettled();
+  if (!sideMode) {
+    if (frame.event === 'bots_changed' || frame.event === 'connection') botNav.invalidate(frame);
+    if (frame.event === 'bots_changed') return;
+    if (knowledge.consumeEvent(frame)) return;
+    if (frame.event === 'runtime' && frame.session_id === current?.session?.id
+      && terminalEvents.has(frame.data?.type)) {
+      knowledge.onTurnSettled();
+    }
+    knowledge.onRuntimeEvent(frame);
   }
-  knowledge.onRuntimeEvent(frame);
   if (frame.event === 'session_syncing') {
     if (!current?.session?.id || frame.session_id === current.session.id) {
       setStateSyncing(true);
@@ -17797,7 +19042,7 @@ api.onEvent(frame => {
   if (consumeSkillEvent(frame)) return;
   if (consumeMemoryEvent(frame)) return;
   if (consumeReviewEvent(frame)) return;
-  if (frame.event === 'connection') { applyConnection(frame); knowledge.onConnection(frame); return; }
+  if (frame.event === 'connection') { applyConnection(frame); if (!sideMode) knowledge.onConnection(frame); return; }
   if (frame.event === 'restored') {
     // The Main process reopened the confirmed session after a bridge loss.
     // Apply the fresh snapshot; history stays authoritative and is reloaded.
@@ -17836,7 +19081,7 @@ api.onEvent(frame => {
     // A reconnect is where a settlement this client missed becomes visible.
     requestReviews();
     refreshTasks();
-    knowledge.onSessionChanged();
+    if (!sideMode) knowledge.onSessionChanged();
     return;
   }
   if (attachmentEarly && frame.session_id === attachmentEarly.sessionId && frame.event === 'runtime'
@@ -17922,7 +19167,7 @@ api.onEvent(frame => {
     if (!frame.data.diff) current.diffError = diffError;
     reconcileUserShellTabs();
     render();
-    knowledge.onSessionChanged();
+    if (!sideMode) knowledge.onSessionChanged();
     if (modelChanged) setTimeout(refreshContextUsage, 0);
     return;
   }
@@ -18107,18 +19352,120 @@ api.onEvent(frame => {
     renderGoalStatus();
     return;
   }
+  if (event.type === 'child_history_loaded') {
+    const sessionId = event.session_id ?? current?.session?.id;
+    if (current?.session.id === sessionId
+      && agentDrilldown
+      && agentDrilldown.parentSessionId === sessionId
+      && agentDrilldown.childId === event.child_id
+      && (!agentDrilldown.historyQueryId || !event.query_id || agentDrilldown.historyQueryId === event.query_id)) {
+      const key = drilldownDraftKey(sessionId, event.child_id);
+      const buffered = childHistoryBuffers.get(key) ?? [];
+      childHistoryBuffers.delete(key);
+      agentDrilldown.history = mergeChildHistoryEntries(event.entries ?? [], buffered);
+      agentDrilldown.historyLoaded = true;
+      agentDrilldown.historyReadOnly = !!event.read_only;
+      agentDrilldown.historyReason = event.reason ?? '';
+      agentDrilldown.historyError = null;
+      scheduleConversation();
+      controls();
+    }
+    return;
+  }
+  if (event.type === 'child_history_appended') {
+    const sessionId = event.session_id;
+    if (!current?.session || current.session.id !== sessionId || !event.child_id) return;
+    const entries = Array.isArray(event.entries) ? event.entries : [];
+    if (!entries.length) return;
+    if (agentDrilldown
+      && agentDrilldown.parentSessionId === sessionId
+      && agentDrilldown.childId === event.child_id) {
+      if (agentDrilldown.historyLoaded) {
+        agentDrilldown.history = mergeChildHistoryEntries(agentDrilldown.history, entries);
+        scheduleConversation();
+        controls();
+      } else {
+        bufferChildHistory(drilldownDraftKey(sessionId, event.child_id), entries);
+      }
+    }
+    return;
+  }
+  if (event.type === 'child_input_accepted') {
+    const sessionId = event.session_id;
+    if (!current?.session || current.session.id !== sessionId || !event.child_id) return;
+    const text = String(event.text ?? '').trim();
+    const key = drilldownDraftKey(sessionId, event.child_id);
+    const pending = text ? (childPendingSubmissions.get(key)?.get(text) ?? 0) : 0;
+    if (pending > 0) {
+      dropChildPendingSubmission(sessionId, event.child_id, text);
+      clearAcceptedChildDraft(sessionId, event.child_id, text);
+    }
+    if (agentDrilldown
+      && agentDrilldown.parentSessionId === sessionId
+      && agentDrilldown.childId === event.child_id) {
+      scheduleConversation();
+      controls();
+    }
+    return;
+  }
+  if (event.type === 'child_followup_started') {
+    const sessionId = event.session_id;
+    if (!current?.session || current.session.id !== sessionId || !event.child_id) return;
+    markChildFollowupRunning(sessionId, event.child_id, true);
+    const child = (current.children ?? []).find(item => item.id === event.child_id);
+    if (child) {
+      child.state = 'running';
+      child.done = false;
+      child.ok = false;
+    }
+    renderHeader();
+    if (summaryMode !== 'none') renderSummary();
+    if (agentDrilldown
+      && agentDrilldown.parentSessionId === sessionId
+      && agentDrilldown.childId === event.child_id) {
+      scheduleConversation();
+      controls();
+    }
+    return;
+  }
+  if (event.type === 'child_followup_finished') {
+    const sessionId = event.session_id;
+    if (!current?.session || current.session.id !== sessionId || !event.child_id) return;
+    markChildFollowupRunning(sessionId, event.child_id, false);
+    childPendingSubmissions.delete(drilldownDraftKey(sessionId, event.child_id));
+    const child = (current.children ?? []).find(item => item.id === event.child_id);
+    if (child) {
+      child.state = 'settled';
+      child.done = true;
+      child.ok = !!event.ok;
+      child.summary = event.summary ?? child.summary;
+    }
+    renderHeader();
+    if (summaryMode !== 'none') renderSummary();
+    if (agentDrilldown
+      && agentDrilldown.parentSessionId === sessionId
+      && agentDrilldown.childId === event.child_id) {
+      scheduleConversation();
+      controls();
+    }
+    if (rightbarOpen) renderRightbar();
+    return;
+  }
   if (event.type.startsWith('sub_agent_')) {
     current = applySubagentEvent(current, event);
     renderHeader();
+    if (summaryMode !== 'none') renderSummary();
     if (rightbarOpen) renderRightbar();
     return;
   }
   if (event.type.startsWith('background_task_') || event.type === 'background_tasks_reconciled') {
     current = applyBackgroundEvent(current, event);
     renderHeader();
-    if (jobsPopoverState?.node.isConnected) {
-      if (event.type === 'background_task_output') updateJobsOutput(event.task_id);
-      else renderJobsInto(jobsPopoverState.node);
+    if (event.type === 'background_task_output') {
+      updateBackgroundOutput(event.task_id);
+    } else {
+      refreshBackgroundTab();
+      if (summaryMode !== 'none') renderSummary();
     }
     return;
   }
@@ -18320,7 +19667,11 @@ function applySubagentEvent(state, event) {
     detail: event.detail, background: event.background, scope: event.scope, outcome: event.outcome,
     ...(event.done ? { summary: event.detail } : {}),
   });
-  if (event.type === 'sub_agent_state_changed') next.state = event.state;
+  if (event.type === 'sub_agent_state_changed') {
+    next.state = event.state;
+    if (event.state === 'settled') next.done = true;
+    else if (event.state === 'running' || event.state === 'interrupted') next.done = false;
+  }
   if (event.type === 'sub_agent_progress') Object.assign(next, { input_tokens: event.input_tokens, output_tokens: event.output_tokens, cached_input_tokens: event.cached_input_tokens });
   if (event.type === 'sub_agent_activity') Object.assign(next, { phase: event.phase, tool: event.tool, preview: event.preview, is_error: event.is_error });
   if (index >= 0) children[index] = next; else children.push(next);
@@ -18459,7 +19810,7 @@ function boot() {
   $('leading-new').append(iconNode('compose', { size: 16 }));
   $('new-session').querySelector('.new-session-content').append(iconNode('compose', { size: 16 }), el('span', undefined, '新会话'));
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
-  botNav.init();
+  if (!sideMode) botNav.init();
   const knowledgeCount = el('span', 'panel-count');
   knowledgeCount.id = 'nav-knowledge-count';
   knowledgeCount.hidden = true;
@@ -18471,9 +19822,10 @@ function boot() {
   $('add-workspace').append(iconNode('folderPlus', { size: 14 }));
   $('account-menu').querySelector('.account-icon').append(iconNode('settings', { size: 16 }));
   $('sidebar-update').addEventListener('click', () => openSettings('general'));
-  checkForUpdate();
+  if (!sideMode) checkForUpdate();
   $('floating-right-toggle').append(iconNode('panelRight', { size: 16 }));
   $('header-session-menu').append(iconNode('more', { size: 16 }));
+  $('header-summary-toggle').append(iconNode('fileText', { size: 16 }));
   $('header-right-toggle').append(iconNode('panelRight', { size: 16 }));
   $('find-bar').querySelector('.find-icon').append(iconNode('search', { size: 14 }));
   $('find-prev').append(iconNode('chevronUp', { size: 14 }));
@@ -18502,9 +19854,11 @@ function boot() {
     paintSettingsRuntime();
   }).catch(() => {});
   api.connectionStatus?.().then(applyConnection).catch(() => {});
-  void refreshProviders();
-  void migrateLegacyDrafts();
-  api.onBrowserState(data => {
+  if (!sideMode) {
+    void refreshProviders();
+    void migrateLegacyDrafts();
+  }
+  if (!sideMode) api.onBrowserState(data => {
     browserData = data;
     for (const tab of Object.values(rightbarTabs)) {
       if (tab.kind !== 'browser' || !tab.browserId) continue;
@@ -18527,8 +19881,8 @@ function boot() {
       } else renderRightbar();
     } else scheduleBrowserSurface();
   });
-  api.onOpenSettings?.(() => openSettings('general'));
-  api.onQuitInspect?.(() => {
+  if (!sideMode) api.onOpenSettings?.(() => openSettings('general'));
+  if (!sideMode) api.onQuitInspect?.(() => {
     const active = status => ['running', 'waiting_user'].includes(status);
     // `loading` also covers passive refreshes that follow a completed turn;
     // it is not evidence that a task would be interrupted. Only a submit in
@@ -18569,7 +19923,17 @@ function boot() {
     else openCommandMenu();
   });
   $('send').addEventListener('click', () => submitComposer(false));
-  $('stop').addEventListener('click', () => action(() => deliver({ type: 'interrupt_current_turn', session_id: current.session.id, start_next: true })));
+  $('stop').addEventListener('click', () => {
+    if (agentDrilldown) {
+      const sessionId = agentDrilldown.parentSessionId;
+      const childId = agentDrilldown.childId;
+      if (!childFollowupRunning(sessionId, childId)) return;
+      action(() => deliver({ type: 'cancel_child', session_id: sessionId, child_id: childId }), { onError: composerError, clearGlobal: false });
+      return;
+    }
+    action(() => deliver({ type: 'interrupt_current_turn', session_id: current.session.id, start_next: true }));
+  });
+  $('header-summary-toggle').addEventListener('click', () => toggleSummary());
   $('header-right-toggle').addEventListener('click', () => (rightbarOpen ? closeRightbar() : openRightbar()));
   $('floating-right-toggle').addEventListener('click', () => (rightbarOpen ? closeRightbar() : openRightbar()));
   $('find-input').addEventListener('input', () => { findSelected = 0; updateFind(true); });
@@ -18735,7 +20099,14 @@ function boot() {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p' && current) { event.preventDefault(); openRightbarTab('files'); }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't' && !event.altKey) { event.preventDefault(); openRightbarTab('browser'); }
     if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); rightbarOpen ? closeRightbar() : openRightbar(); }
+    if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 's') { event.preventDefault(); toggleSummary(); }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); toggleSidebar(); }
+    if (event.key === 'Escape' && summaryMode === 'float' && !document.querySelector('dialog[open], .menu')) {
+      event.preventDefault();
+      closeTemporarySummary();
+      $('header-summary-toggle')?.focus({ preventScroll: true });
+      return;
+    }
     if (event.key === 'Escape' && document.body.classList.contains('rightbar-expanded')) { event.preventDefault(); toggleRightbarFullscreen(); }
     if (event.key === 'Escape' && current && ['running', 'waiting_user'].includes(current.status)
       && !document.querySelector('dialog[open], .menu')) {
@@ -18745,6 +20116,12 @@ function boot() {
     }
     if (event.key === 'Tab' && document.body.classList.contains('rightbar-overlay') && rightbarOpen) trapTab($('rightbar'), event);
   });
+  document.addEventListener('pointerdown', event => {
+    if (summaryMode !== 'float') return;
+    if (event.target.closest?.('#summary-panel, .conversation-header')) return;
+    if (document.querySelector('dialog[open], .menu')) return;
+    closeTemporarySummary();
+  }, true);
   document.addEventListener('dragover', event => {
     if (event.dataTransfer?.types.includes('text/plain') && !event.target.closest?.('#rightbar,#float-layer')) event.preventDefault();
   });
@@ -18770,6 +20147,7 @@ function boot() {
 }
 
 function toggleSidebar() {
+  if (sideMode) return;
   if (innerWidth < 1024) document.body.classList.toggle('sidebar-open');
   else {
     wideSidebarCollapsed = !wideSidebarCollapsed;
@@ -18796,6 +20174,7 @@ function applyComposerEdit(command, selection) {
 }
 
 function receiveMindspaceQuestion(request) {
+  if (sideMode) return false;
   const input = $('message');
   if (openingTask || loading || composerSubmitting || pendingSubmit || composingCommand
       || uncertain || document.querySelector('dialog[open]')) {
@@ -18829,10 +20208,18 @@ function receiveMindspaceQuestion(request) {
 }
 
 function syncComposerDraft() {
+  if (sideMode && !sideReady) return;
   composerError('');
   resizeComposer();
   controls();
   const value = $('message').value;
+  if (agentDrilldown) {
+    agentDrilldownDrafts.set(
+      drilldownDraftKey(agentDrilldown.parentSessionId, agentDrilldown.childId),
+      value,
+    );
+    return;
+  }
   drafts.set(draftKey(), value);
   saveDrafts();
   queueDraftScan(draftKey(), value);
@@ -18864,7 +20251,43 @@ function paintComposerCommand() {
 
 async function submitComposer(complement = false) {
   if (composerSubmitting) return;
+  if (sideMode && !sideReady) return;
+  if (current?.clarifications?.length) return;
   const content = $('message').value.trim();
+  if (agentDrilldown) {
+    const child = drilldownChild();
+    if (!agentDrilldown.historyLoaded) { composerError('正在读取子 Agent 历史，请稍候'); return; }
+    if (agentDrilldown.historyReadOnly) { composerError('此子 Agent 只读：没有独立会话历史'); return; }
+    if (!child) { composerError('该子 Agent 已不可用'); return; }
+    if (!content) return;
+    if (content.startsWith('!')) { composerError('子 Agent 续聊不支持 ! 命令；命令不会发送给模型'); return; }
+    const sessionId = agentDrilldown.parentSessionId;
+    const childId = agentDrilldown.childId;
+    if (current?.session.id !== sessionId) return;
+    if (childFollowupRunning(sessionId, childId)) { composerError('子 Agent 续聊正在进行中，请等待结束或先停止'); return; }
+    if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，消息未发送；请重试连接'); return; }
+    composerError('');
+    composerSubmitting = true;
+    controls();
+    noteChildPendingSubmission(sessionId, childId, content);
+    try {
+      await deliver({
+        type: 'submit_child_message',
+        session_id: sessionId,
+        child_id: childId,
+        content,
+      });
+      // The command receipt is not acceptance: the draft stays until the
+      // matching ChildInputAccepted event names this session and child.
+    } catch (error) {
+      dropChildPendingSubmission(sessionId, childId, content);
+      composerError(error.message);
+    } finally {
+      composerSubmitting = false;
+      controls();
+    }
+    return;
+  }
   // `!command` is direct user execution, never a model message. It is routed
   // before slash intent, so a command that happens to look like `/x` stays a
   // shell command.
@@ -18988,19 +20411,46 @@ function setupRightResize() {
 try {
   wideSidebarCollapsed = localStorage.getItem('codeleveler.sidebar.collapsed') === 'true';
 } catch { /* optional */ }
+window.addEventListener('pagehide', () => sideChats?.dispose());
+
+async function startSideChat() {
+  try {
+    controls();
+    const boot = await api.sideBootstrap();
+    const session = boot?.session;
+    const source_id = boot?.source_id;
+    if (!session?.id || !source_id) throw new Error('旁问会话不可用');
+    draftsKey = sideDraftsKey(source_id, session.id);
+    loadDrafts();
+    if (legacyDrafts.size) void migrateLegacyDrafts();
+    await openTask({ id: session.id, source_id, primary_workspace: session.repository }, { restoring: true });
+    if (current?.session?.id !== session.id || currentSource !== source_id) throw new Error('旁问会话未绑定到当前会话');
+    sideReady = true;
+    controls();
+    saveDrafts();
+  } catch (error) {
+    sideReady = false;
+    controls();
+    showError(error?.message ?? '旁问会话启动失败');
+  }
+}
 
 boot();
-loadRightbar('new-session');
-render();
-refreshTasks().then(async () => {
+if (sideMode) {
+  startSideChat();
+} else {
+  loadRightbar('new-session');
   render();
-  if (current) return;
-  try {
-    const remembered = await api.lastSession?.();
-    const matches = remembered ? tasks.filter(item => item.id === remembered) : [];
-    if (matches.length === 1 && !current && !openingTask) await openTask(matches[0], { restoring: true });
-  } catch { /* remembered session may no longer exist */ }
-}).catch(error => showError(error.message)).finally(() => {
-  // Accept quotations after the restored conversation has populated its draft.
-  api.onMindspaceQuestion?.(receiveMindspaceQuestion).catch(() => showError('知识空间提问入口暂不可用。'));
-});
+  refreshTasks().then(async () => {
+    render();
+    if (current) return;
+    try {
+      const remembered = await api.lastSession?.();
+      const matches = remembered ? tasks.filter(item => item.id === remembered) : [];
+      if (matches.length === 1 && !current && !openingTask) await openTask(matches[0], { restoring: true });
+    } catch { /* remembered session may no longer exist */ }
+  }).catch(error => showError(error.message)).finally(() => {
+    // Accept quotations after the restored conversation has populated its draft.
+    api.onMindspaceQuestion?.(receiveMindspaceQuestion).catch(() => showError('知识空间提问入口暂不可用。'));
+  });
+}

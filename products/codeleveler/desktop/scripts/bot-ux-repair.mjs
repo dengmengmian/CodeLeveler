@@ -141,6 +141,7 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
   await page.locator('#message').fill('Ask Verifier to diagnose double, then ask Repairer to fix it and verify in an isolated workspace.');
   await page.locator('#send').click();
   let timer;
+  let card;
   try {
     await Promise.race([rejected.promise, new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('Missing completion refusal: ' + evidence.tools.join(', '))), 30000);
@@ -156,7 +157,7 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
     record('N23 Failed verification with an autonomous repair path requires no human action.');
     evidence.before = { task: task.state, verifier: check.state, verification: check.result.verification?.status };
     record('J09 a completed verifier observed a genuine failure. Host rejected premature completion.');
-    const card = page.locator('.bot-task-card[data-id="' + taskId + '"]');
+    card = page.locator('.bot-task-card[data-id="' + taskId + '"]');
     await card.waitFor();
     assert.equal(await card.count(), 1);
     await screenshot('verification-card');
@@ -190,6 +191,7 @@ await botJourney('repair', script, async ({ page, workspace, git, project, query
   await page.locator('[data-bot-act="open-worker"][data-id="' + repairId + '"]').click();
   await page.locator('.bot-worker-detail .bot-verification[data-status="verified"]').waitFor();
   await screenshot('repaired-worker');
-  assert.equal(await page.locator('.bot-task-card[data-id="' + taskId + '"]').count(), 1);
+  await card.waitFor({ state: 'detached' });
+  assert.equal(await card.count(), 0);
   record('J09 isolated repair passed the exact command and Host settled Done. Main project unchanged.');
 });

@@ -4,23 +4,186 @@
 //! other reader uses, so a client that reconnects renders exactly what the
 //! runtime recorded rather than what a live stream it missed would have said.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use leveler_client_protocol::{UiChildAgent, UiChildState};
+use leveler_client_protocol::{UiChildAgent, UiChildHistoryEntry, UiChildState};
 use leveler_core::SessionId;
 use leveler_engine::EngineEvent;
+use leveler_model::{ContentPart, Message, Role};
 use leveler_storage::{Database, EventStore, ModelRequestStore};
 
 use crate::AppError;
+
+/// Durable facts about one delegated child needed to show its history and
+/// start a follow-up turn in the same child identity.
+pub(crate) struct ChildSessionRecord {
+    pub(crate) role: String,
+    pub(crate) spec: Option<leveler_coding_workflow::ChildSpawnSpec>,
+    pub(crate) prior: Vec<Message>,
+    /// The child has no resumable session identity/history (legacy row).
+    pub(crate) read_only: bool,
+    /// The `read_only` flag recorded at spawn, checked against role/spec.
+    pub(crate) declared_read_only: bool,
+    /// Last activation is still open (started/interrupted without finish).
+    pub(crate) original_open: bool,
+    /// A follow-up activation started without a terminal.
+    pub(crate) followup_open: bool,
+}
+
+/// Load one child's durable session record, scoped to `session_id`.
+/// Returns `None` when the session has no such child: ownership is checked
+/// against the durable `SubAgentStarted` record, never against a client claim.
+pub(crate) async fn load_child_session(
+    db: &Database,
+    session_id: &SessionId,
+    child_id: &str,
+) -> Result<Option<ChildSessionRecord>, AppError> {
+    let rows = db
+        .load_by_types(
+            session_id,
+            &[
+                "sub_agent_started",
+                "sub_agent_finished",
+                "sub_agent_transcript_appended",
+                "sub_agent_followup_started",
+                "sub_agent_followup_finished",
+            ],
+        )
+        .await
+        .map_err(AppError::from)?;
+    let mut record: Option<ChildSessionRecord> = None;
+    for row in &rows {
+        let event =
+            EngineEvent::from_payload(&row.payload).map_err(|e| AppError::Engine(e.to_string()))?;
+        match event {
+            EngineEvent::SubAgentStarted {
+                id,
+                role,
+                spec,
+                read_only,
+                ..
+            } if id == child_id => {
+                record = Some(ChildSessionRecord {
+                    role,
+                    spec,
+                    prior: Vec::new(),
+                    read_only: false,
+                    declared_read_only: read_only,
+                    original_open: true,
+                    followup_open: false,
+                });
+            }
+            EngineEvent::SubAgentFinished { id, .. } if id == child_id => {
+                if let Some(child) = record.as_mut() {
+                    child.original_open = false;
+                }
+            }
+            EngineEvent::SubAgentTranscriptAppended { id, messages } if id == child_id => {
+                if let Some(child) = record.as_mut() {
+                    child.prior.extend(messages);
+                }
+            }
+            EngineEvent::SubAgentFollowupStarted { id } if id == child_id => {
+                if let Some(child) = record.as_mut() {
+                    child.followup_open = true;
+                }
+            }
+            EngineEvent::SubAgentFollowupFinished { id, .. } if id == child_id => {
+                if let Some(child) = record.as_mut() {
+                    child.followup_open = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(child) = record.as_mut() {
+        child.read_only = child.spec.is_none() || child.prior.is_empty();
+    }
+    Ok(record)
+}
+
+/// Project a child's persisted transcript into display entries, oldest first.
+/// System context is never projected, and text/tool fields pass through the
+/// same model-visible secret redaction as the parent transcript.
+pub(crate) fn history_entries(
+    session_id: &SessionId,
+    messages: &[Message],
+) -> Vec<UiChildHistoryEntry> {
+    let sanitize = |text: &str| {
+        let (sanitized, _) = leveler_core::sanitize_model_visible(text);
+        leveler_core::scrub_registered_secrets(session_id.as_str(), &sanitized)
+    };
+    let mut entries = Vec::new();
+    for message in messages {
+        if message.role == Role::System {
+            continue;
+        }
+        let role = match message.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::Tool => "tool",
+            Role::System => unreachable!("system messages are not projected"),
+        };
+        for part in &message.content {
+            match part {
+                ContentPart::Text { text } => {
+                    if !text.is_empty() {
+                        entries.push(UiChildHistoryEntry {
+                            ordinal: entries.len() as u64,
+                            role: role.to_string(),
+                            text: sanitize(text),
+                            tool_name: None,
+                            is_error: None,
+                        });
+                    }
+                }
+                ContentPart::ToolCall { call } => {
+                    let raw = serde_json::to_string(&call.arguments)
+                        .unwrap_or_else(|_| call.arguments.to_string());
+                    entries.push(UiChildHistoryEntry {
+                        ordinal: entries.len() as u64,
+                        role: "assistant".to_string(),
+                        text: sanitize(&raw),
+                        tool_name: Some(call.name.clone()),
+                        is_error: None,
+                    });
+                }
+                ContentPart::ToolResult { result } => {
+                    entries.push(UiChildHistoryEntry {
+                        ordinal: entries.len() as u64,
+                        role: "tool".to_string(),
+                        text: sanitize(&result.content),
+                        tool_name: None,
+                        is_error: Some(result.is_error),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    entries
+}
 
 /// Every child of `session_id`, oldest first. `turn_live` says whether this
 /// runtime holds a live turn for the session: without one, no activation can
 /// be running, and a child the log still shows as running is reported as
 /// interrupted — the state the next turn will record for it.
+#[cfg(test)]
 pub(crate) async fn project_children(
     db: &Database,
     session_id: &SessionId,
     turn_live: bool,
+) -> Result<Vec<UiChildAgent>, AppError> {
+    project_children_with_live(db, session_id, turn_live, &HashSet::new()).await
+}
+
+/// [`project_children`] with the set of children whose follow-up activation
+/// is live in this process (a follow-up is not tied to a parent turn).
+pub(crate) async fn project_children_with_live(
+    db: &Database,
+    session_id: &SessionId,
+    turn_live: bool,
+    live_followups: &HashSet<String>,
 ) -> Result<Vec<UiChildAgent>, AppError> {
     let rows = db
         .load_by_types(
@@ -30,6 +193,8 @@ pub(crate) async fn project_children(
                 "sub_agent_finished",
                 "sub_agent_interrupted",
                 "sub_agent_resumed",
+                "sub_agent_followup_started",
+                "sub_agent_followup_finished",
             ],
         )
         .await
@@ -108,13 +273,32 @@ pub(crate) async fn project_children(
                     child.resumes = child.resumes.max(attempt);
                 }
             }
+            EngineEvent::SubAgentFollowupStarted { id } => {
+                if let Some(child) = children.iter_mut().find(|c| c.id == id) {
+                    child.state = UiChildState::Running;
+                    child.ok = false;
+                }
+            }
+            EngineEvent::SubAgentFollowupFinished {
+                id,
+                ok,
+                summary,
+                stop,
+            } => {
+                if let Some(child) = children.iter_mut().find(|c| c.id == id) {
+                    child.state = UiChildState::Settled;
+                    child.ok = ok;
+                    child.summary = Some(summary);
+                    child.stop = stop.map(crate::event_bridge::project_child_stop);
+                }
+            }
             _ => {}
         }
     }
     if !turn_live {
         for child in children
             .iter_mut()
-            .filter(|c| c.state == UiChildState::Running)
+            .filter(|c| c.state == UiChildState::Running && !live_followups.contains(&c.id))
         {
             child.state = UiChildState::Interrupted;
         }
@@ -342,5 +526,198 @@ mod tests {
             "no live turn: an open child cannot be running"
         );
         assert_eq!(dead[2].state, UiChildState::Interrupted);
+    }
+
+    #[tokio::test]
+    async fn a_child_followup_projects_activity_without_re_settling_the_delegation() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let rec = SessionRecord::new("/repo", "children", "mock/m", now());
+        let sid = SessionId::new(rec.id.clone());
+        SessionRepository::new(&db).create(&rec).await.unwrap();
+        persist(&db, &sid, started("c1", "Euclid", false, &[])).await;
+        persist(
+            &db,
+            &sid,
+            EngineEvent::SubAgentFinished {
+                id: "c1".into(),
+                nickname: "Euclid".into(),
+                ok: true,
+                summary: "done".into(),
+                contribution: None,
+                outcome: None,
+                stop: Some(leveler_lifecycle::ChildStop::Completed),
+                limit: None,
+            },
+        )
+        .await;
+        persist(
+            &db,
+            &sid,
+            EngineEvent::SubAgentFollowupStarted { id: "c1".into() },
+        )
+        .await;
+        let live: HashSet<String> = ["c1".to_string()].into_iter().collect();
+        let running = project_children_with_live(&db, &sid, false, &live)
+            .await
+            .unwrap();
+        assert_eq!(running[0].state, UiChildState::Running);
+        let stale = project_children(&db, &sid, false).await.unwrap();
+        assert_eq!(stale[0].state, UiChildState::Interrupted);
+        persist(
+            &db,
+            &sid,
+            EngineEvent::SubAgentFollowupFinished {
+                id: "c1".into(),
+                ok: false,
+                summary: "follow-up failed".into(),
+                stop: Some(leveler_lifecycle::ChildStop::Failed),
+            },
+        )
+        .await;
+        let settled = project_children(&db, &sid, false).await.unwrap();
+        assert_eq!(settled[0].state, UiChildState::Settled);
+        assert_eq!(settled[0].ok, false);
+        assert_eq!(settled[0].summary.as_deref(), Some("follow-up failed"));
+        // The original delegation terminal is still the only one in the log.
+        let finished = db
+            .load_by_types(&sid, &["sub_agent_finished"])
+            .await
+            .unwrap();
+        assert_eq!(finished.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn child_history_hides_system_messages_and_redacts_sensitive_tool_arguments() {
+        let sid = SessionId::new("history-owner");
+        leveler_core::register_session_secrets(
+            sid.as_str(),
+            &[leveler_core::DetectedSecret {
+                value: "registeredsecretvalue123".into(),
+                key: "captured".into(),
+            }],
+        );
+        let messages = vec![
+            Message::text(Role::System, "internal system prompt"),
+            Message::from_parts(
+                Role::Assistant,
+                vec![ContentPart::ToolCall {
+                    call: leveler_model::ToolCall {
+                        id: leveler_core::ToolCallId::new("c1"),
+                        name: "write".into(),
+                        arguments: serde_json::json!({
+                            "api_key": "supersecretvalue99",
+                            "content": "token=registeredsecretvalue123"
+                        }),
+                    },
+                }],
+                None,
+            ),
+            Message::from_parts(
+                Role::Tool,
+                vec![ContentPart::ToolResult {
+                    result: leveler_model::ToolResultContent {
+                        call_id: leveler_core::ToolCallId::new("c1"),
+                        content: "api_key=supersecretvalue99 value=registeredsecretvalue123".into(),
+                        is_error: false,
+                    },
+                }],
+                None,
+            ),
+        ];
+        let entries = history_entries(&sid, &messages);
+        assert!(
+            entries.iter().all(|entry| entry.role != "system"),
+            "system context must never leak into child history: {entries:?}"
+        );
+        for entry in &entries {
+            assert!(!entry.text.contains("internal system prompt"), "{entry:?}");
+            assert!(!entry.text.contains("supersecretvalue99"), "{entry:?}");
+            assert!(
+                !entry.text.contains("registeredsecretvalue123"),
+                "{entry:?}"
+            );
+        }
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].ordinal, 0);
+        assert_eq!(entries[1].ordinal, 1);
+    }
+
+    #[tokio::test]
+    async fn child_history_is_scoped_to_the_owning_session_and_legacy_children_are_read_only() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let owner = SessionRecord::new("/repo", "owner", "mock/m", now());
+        let other = SessionRecord::new("/repo", "other", "mock/m", now());
+        let owner_id = SessionId::new(owner.id.clone());
+        let other_id = SessionId::new(other.id.clone());
+        SessionRepository::new(&db).create(&owner).await.unwrap();
+        SessionRepository::new(&db).create(&other).await.unwrap();
+        persist(&db, &owner_id, started("c1", "Euclid", false, &[])).await;
+        persist(
+            &db,
+            &owner_id,
+            EngineEvent::SubAgentFinished {
+                id: "c1".into(),
+                nickname: "Euclid".into(),
+                ok: true,
+                summary: "done".into(),
+                contribution: None,
+                outcome: None,
+                stop: Some(leveler_lifecycle::ChildStop::Completed),
+                limit: None,
+            },
+        )
+        .await;
+        persist(
+            &db,
+            &owner_id,
+            EngineEvent::SubAgentTranscriptAppended {
+                id: "c1".into(),
+                messages: vec![
+                    Message::user_input("look here"),
+                    Message::text(Role::Assistant, "found it"),
+                ],
+            },
+        )
+        .await;
+        assert!(
+            load_child_session(&db, &other_id, "c1")
+                .await
+                .unwrap()
+                .is_none(),
+            "another session cannot read a child it does not own"
+        );
+        let record = load_child_session(&db, &owner_id, "c1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!record.read_only);
+        assert!(!record.original_open);
+        assert_eq!(record.prior.len(), 2);
+        let entries = history_entries(&owner_id, &record.prior);
+        assert_eq!(entries[0].role, "user");
+        assert_eq!(entries[0].text, "look here");
+        assert_eq!(entries[1].role, "assistant");
+
+        // A legacy child with no spec/history is explicitly read-only.
+        persist(
+            &db,
+            &owner_id,
+            EngineEvent::SubAgentStarted {
+                id: "legacy".into(),
+                nickname: "Old".into(),
+                role: "explorer".into(),
+                task: "legacy task".into(),
+                profile_id: None,
+                profile_role: None,
+                read_only: true,
+                spec: None,
+            },
+        )
+        .await;
+        let legacy = load_child_session(&db, &owner_id, "legacy")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(legacy.read_only);
     }
 }

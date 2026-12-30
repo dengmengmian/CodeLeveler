@@ -29,14 +29,20 @@ const server = createServer(async (request, response) => {
     return;
   }
   const messages = body.messages ?? [];
-  const lastUserIndex = messages.findLastIndex(message => message.role === 'user');
-  const toolResults = messages.slice(lastUserIndex + 1).filter(message => message.role === 'tool').length;
   // A finished background job injects a continuation turn as a user message;
   // the fixture must answer the original BG_ request, not the continuation.
   const userText = message => typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content ?? '');
-  const lastUser = [...(body.messages ?? [])].reverse().find(message => message.role === 'user' && /(^|\s)(BG_|SEED)/.test(userText(message)))
-    ?? [...(body.messages ?? [])].reverse().find(message => message.role === 'user');
+  const userEntries = messages
+    .map((message, index) => ({ message, index }))
+    .filter(entry => entry.message.role === 'user');
+  const bgRequest = [...userEntries].reverse().find(entry => /(^|\s)(BG_|SEED)/.test(userText(entry.message)));
+  const lastUser = bgRequest?.message ?? [...userEntries].reverse()[0]?.message;
   const lastText = userText(lastUser);
+  const requestIndex = bgRequest?.index ?? messages.findLastIndex(message => message.role === 'user');
+  // Count only what follows the BG_ request: a continuation notice adds a new
+  // user message after the tool result, and reusing the last user message as
+  // the window would look like an unstarted request and start a second task.
+  const toolResults = messages.slice(requestIndex + 1).filter(message => message.role === 'tool').length;
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   const chunk = (delta, finish) => JSON.stringify({ id: 'bg', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] });
   if (lastText.startsWith('SEED')) {
@@ -46,11 +52,11 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (!toolResults) {
-    const program = lastText.includes('BG_COMPLETE') ? ['-c', 'echo complete-ok']
-      : lastText.includes('BG_FAIL') ? ['-c', 'echo failing-line; exit 7']
-        : ['-c', 'i=0; while true; do i=$((i+1)); echo tick-$i; sleep 1; done'];
-    const args = { program: '/bin/sh', args: program, background: true, background_lifetime: 'runtime' };
-    response.write(`data: ${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `bg-${Date.now()}`, type: 'function', function: { name: 'run_command', arguments: JSON.stringify(args) } }] }, null)}\n\n`);
+    const command = lastText.includes('BG_COMPLETE') ? 'echo complete-ok'
+      : lastText.includes('BG_FAIL') ? 'echo failing-line; exit 7'
+        : 'i=0; while true; do i=$((i+1)); echo tick-$i; sleep 1; done';
+    const args = { command, background: true, background_lifetime: 'runtime' };
+    response.write(`data: ${chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `bg-${Date.now()}`, type: 'function', function: { name: 'command', arguments: JSON.stringify(args) } }] }, null)}\n\n`);
     response.write(`data: ${chunk({}, 'tool_calls')}\n\n`);
   } else {
     response.write(`data: ${chunk({ role: 'assistant', content: `BG_DONE_${lastText.includes('BG_FAIL') ? 'FAIL' : lastText.includes('BG_COMPLETE') ? 'COMPLETE' : 'RUN'}` }, null)}\n\n`);
@@ -70,10 +76,16 @@ const tickPids = () => {
 };
 const waitBgExit = ok => page.waitForFunction(expected => globalThis.__bgEvents.some(event => event.type === 'background_task_exited' && event.ok === expected), ok, { timeout: 15000 });
 const openJobs = async () => {
-  const button = page.locator('#header-session-actions .header-count-action').filter({ hasText: '后台任务' }).first();
-  await button.click();
-  await page.waitForSelector('.jobs-popover');
-  return page.locator('.jobs-popover');
+  if (await page.locator('#summary-panel').evaluate(node => node.hidden)) {
+    await page.locator('#header-summary-toggle').click();
+  }
+  await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
+  const link = page.locator('#summary-panel .summary-section-link').filter({ hasText: '后台任务' }).first();
+  await link.waitFor();
+  await link.click();
+  await page.waitForFunction(() => !document.querySelector('#rightbar').hidden
+    && !!document.querySelector('.background-tasks-view'));
+  return page.locator('.background-tasks-view');
 };
 const send = async text => {
   await page.locator('#message').fill(text);
@@ -104,77 +116,53 @@ try {
   await page.waitForFunction(async id => (await window.desktop.snapshot(id)).mode === 'full_access', await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'));
   await send('BG_COMPLETE');
   await waitBgExit(true);
-  await page.waitForFunction(() => document.querySelector('#header-session-actions')?.innerText.includes('后台任务'));
-  let popover = await openJobs();
-  assert.match(await popover.innerText(), /已完成/);
-  assert.match(await popover.innerText(), /echo complete-ok/);
-  await page.keyboard.press('Escape');
+  let view = await openJobs();
+  assert.match(await view.innerText(), /已完成/);
+  assert.match(await view.innerText(), /echo complete-ok/);
   evidence.completed_job_visible = true;
   await send('BG_FAIL');
   await waitBgExit(false);
-  await page.waitForFunction(() => document.querySelector('#header-session-actions')?.innerText.includes('后台任务'));
-  popover = await openJobs();
-  assert.match(await popover.innerText(), /已失败/);
-  assert.match(await popover.innerText(), /exit 7/);
-  await page.keyboard.press('Escape');
+  view = await openJobs();
+  assert.match(await view.innerText(), /已失败/);
+  assert.match(await view.innerText(), /exit 7/);
   evidence.failed_job_visible = true;
+  await page.evaluate(() => { globalThis.__bgEvents = []; });
   await send('BG_RUN');
-  await page.waitForFunction(() => document.querySelector('#header-session-actions')?.innerText.includes('后台任务运行中'));
-  // The header is a window drag region; the count controls must opt out or
-  // macOS consumes their real mouse events before the page sees them.
+  await page.waitForFunction(() => globalThis.__bgEvents.some(event =>
+    event.type === 'background_task_started' && event.args?.some(arg => arg.includes('tick-'))), null, { timeout: 15000 });
+  // The header is a window drag region; the controls must opt out or macOS
+  // consumes their real mouse events before the page sees them.
   assert.equal(
     await page.locator('#header-session-actions').evaluate(node => getComputedStyle(node).webkitAppRegion),
     'no-drag',
   );
-  popover = await openJobs();
-  assert.match(await popover.innerText(), /进行中/);
-  assert.match(await popover.innerText(), /运行中/);
+  view = await openJobs();
+  assert.match(await view.innerText(), /进行中/);
+  assert.match(await view.innerText(), /运行中/);
   await page.waitForTimeout(3000);
-  // The whole live row is the disclosure: it opens the runtime-reported output.
-  await popover.locator('.job-row').first().click();
-  await popover.locator('.job-output').waitFor({ timeout: 5000 });
-  assert.match(await popover.locator('.job-output').innerText(), /\[stdout\] tick-/);
+  // Selecting a task opens its real Runtime output detail.
+  await view.locator('.job-row').first().click();
+  await view.locator('.job-output').waitFor({ timeout: 5000 });
+  assert.match(await view.locator('.job-output').innerText(), /\[stdout\] tick-/);
   await page.screenshot({ path: path.join(output, 'background-tasks-live-output.png') });
   const pids = tickPids();
   assert.ok(pids.length > 0, 'the Runtime background process is alive before stop');
   // The stop control confirms on a second press; the first press only arms it.
-  await popover.locator('.job-stop').first().click();
-  assert.match(await popover.locator('.job-stop').first().innerText(), /确认停止/);
+  await view.locator('.job-stop').first().click();
+  assert.match(await view.locator('.job-stop').first().innerText(), /确认停止/);
   await page.screenshot({ path: path.join(output, 'background-tasks-stop-armed.png') });
   await page.waitForTimeout(200);
   assert.ok(tickPids().length > 0, 'the armed first press must not stop the process');
-  await popover.locator('.job-stop').first().click();
-  await page.waitForFunction(() => !document.querySelector('.jobs-popover .job-live-card'), null, { timeout: 15000 });
-  assert.match(await popover.innerText(), /已停止/);
+  await view.locator('.job-stop').first().click();
+  await page.waitForFunction(() => document.querySelector('.background-detail-status')?.textContent?.includes('已停止'), null, { timeout: 15000 });
+  assert.match(await view.innerText(), /已停止/);
   for (let index = 0; index < 40 && tickPids().length; index += 1) await page.waitForTimeout(100);
   assert.deepEqual(tickPids(), []);
   evidence.stop_killed_process = { before: pids, after: [] };
-  // A Workbench on the right leaves a narrow conversation pane: the panel must
-  // shrink to the anchor's available width, never drift right over the pane.
-  await page.keyboard.press('Escape');
-  await page.locator('#header-right-toggle').click();
-  await page.waitForFunction(() => !document.querySelector('#rightbar').hidden);
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1200, 800));
-  await page.waitForFunction(() => innerWidth === 1200);
-  await page.waitForTimeout(300);
-  popover = await openJobs();
-  evidence.popoverAnchoring = await page.evaluate(() => {
-    const trigger = [...document.querySelectorAll('#header-session-actions .header-count-action')]
-      .find(node => node.textContent.includes('后台任务'));
-    const panel = document.querySelector('.jobs-popover');
-    return {
-      triggerRight: Math.round(trigger.getBoundingClientRect().right),
-      panelRight: Math.round(panel.getBoundingClientRect().right),
-      panelLeft: Math.round(panel.getBoundingClientRect().left),
-      panelWidth: Math.round(panel.getBoundingClientRect().width),
-    };
-  });
-  assert.ok(
-    Math.abs(evidence.popoverAnchoring.triggerRight - evidence.popoverAnchoring.panelRight) <= 2,
-    `the jobs panel drifted from its trigger: ${JSON.stringify(evidence.popoverAnchoring)}`,
-  );
-  await page.screenshot({ path: path.join(output, 'background-tasks-narrow-pane.png') });
-  await page.keyboard.press('Escape');
+  // Back returns to the list without losing other tasks.
+  await view.locator('.background-detail-back').click();
+  await view.locator('.background-task-list').waitFor();
+  evidence.detail_back = true;
   const snapshotId = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
   const snapshot = await page.evaluate(id => window.desktop.snapshot(id), snapshotId);
   assert.deepEqual(snapshot.active_background_tasks ?? [], []);

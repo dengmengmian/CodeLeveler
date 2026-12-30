@@ -181,6 +181,22 @@ pub struct UiChildAgent {
     pub cost_usd_micros: Option<u64>,
 }
 
+/// One persisted entry of a delegated child's own transcript, ordered oldest
+/// first. A projection of durable child-session facts, never model prose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiChildHistoryEntry {
+    /// Append order within the child session.
+    pub ordinal: u64,
+    /// `user`, `assistant`, `tool` or `system`.
+    pub role: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+}
+
 /// One fact of a past turn, as the live stream carried it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1022,6 +1038,55 @@ pub enum RuntimeEvent {
         tool: String,
         preview: String,
         is_error: bool,
+    },
+    /// Result of [`crate::ClientCommand::QueryChildHistory`]. Read-only: the
+    /// real persisted entries of the child's own session, or an explicit
+    /// `read_only` verdict for legacy children with no session history.
+    ChildHistoryLoaded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<leveler_core::CommandId>,
+        session_id: leveler_core::SessionId,
+        child_id: String,
+        #[serde(default)]
+        entries: Vec<crate::UiChildHistoryEntry>,
+        /// True when this child has no persisted session history and cannot
+        /// accept a new turn (legacy child).
+        #[serde(default)]
+        read_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// A follow-up user turn for a delegated child was admitted after its user
+    /// message became durable in that child's own session. Never a parent
+    /// message and never projected into the parent transcript.
+    ChildInputAccepted {
+        session_id: leveler_core::SessionId,
+        child_id: String,
+        message_id: crate::MessageId,
+        text: String,
+    },
+    /// New persisted entries appended to a child's own transcript. Scoped to
+    /// the owning parent session and the child session; clients must never
+    /// merge these into the parent conversation or another session's child.
+    ChildHistoryAppended {
+        session_id: leveler_core::SessionId,
+        child_id: String,
+        entries: Vec<crate::UiChildHistoryEntry>,
+    },
+    /// One follow-up activation of a delegated child started in its own
+    /// session. Scoped to the owning parent session and child id.
+    ChildFollowupStarted {
+        session_id: leveler_core::SessionId,
+        child_id: String,
+    },
+    /// One follow-up activation of a delegated child ended.
+    ChildFollowupFinished {
+        session_id: leveler_core::SessionId,
+        child_id: String,
+        ok: bool,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<ChildStop>,
     },
     /// Result of [`crate::ClientCommand::QueryChildContribution`]. Read-only:
     /// a snapshot of the ledger, never a mutation.
@@ -1879,6 +1944,42 @@ mod tests {
         );
         let back: RuntimeEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back, event);
+    }
+
+    #[test]
+    fn child_followup_events_roundtrip_with_session_scope() {
+        let session = leveler_core::SessionId::new("owner");
+        roundtrip(
+            RuntimeEvent::ChildHistoryAppended {
+                session_id: session.clone(),
+                child_id: "c1".into(),
+                entries: vec![crate::UiChildHistoryEntry {
+                    ordinal: 0,
+                    role: "user".into(),
+                    text: "hello".into(),
+                    tool_name: None,
+                    is_error: None,
+                }],
+            },
+            "child_history_appended",
+        );
+        roundtrip(
+            RuntimeEvent::ChildFollowupStarted {
+                session_id: session.clone(),
+                child_id: "c1".into(),
+            },
+            "child_followup_started",
+        );
+        roundtrip(
+            RuntimeEvent::ChildFollowupFinished {
+                session_id: session,
+                child_id: "c1".into(),
+                ok: false,
+                summary: "lost".into(),
+                stop: Some(ChildStop::Lost),
+            },
+            "child_followup_finished",
+        );
     }
 
     #[test]

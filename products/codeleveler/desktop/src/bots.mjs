@@ -1,14 +1,15 @@
 /* global document */
 // Desktop Bots page. Projection over the trusted-local `ManageBots` command;
 // no Bot business state is stored here beyond view selection and form drafts.
-import { iconNode, toast, trapTab } from './ui.mjs';
+import { el, iconNode, toast, trapTab } from './ui.mjs';
+import { createBotTasks } from './bot-tasks.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
 import { workspaceLabel } from './presentation.mjs';
 import {
   suggestedBotName, createBotInput, createBotDialog, editorHtml, settingsFor,
-  configUpdate,
+  configUpdate, managerEditorHtml, managerTabLabel,
 } from './bot-editor.mjs';
 let language;
 const stateLabel = (zh, en) => ((language || ctx.locale()) === 'en' ? en : zh);
@@ -64,10 +65,37 @@ let generation = 0;
 let snapshot = 0;
 let unsubscribe;
 let refreshTimer;
+let taskBoard;
+let taskBoardTab;
+let taskBoardHost;
+let taskBoardLists;
+let taskBoardFresh = false;
 let subscription = Promise.resolve();
 // Keep the command identity only for an unresolved transport outcome.
 const uncertain = new Map();
 let fingerprint = '';
+let managerDialog = null;
+let managerReturnFocus = null;
+let managerOpened = false;
+let closeManagerDialog = () => {};
+
+const MANAGER_TABS = [
+  ['basics', 'bot'], ['model', 'shield'], ['identity', 'edit'],
+  ['tasks', 'list'], ['automations', 'automation'], ['history', 'history'],
+];
+const managerTab = () => state.view === 'settings' ? (state.settingsTab || 'basics') : state.view;
+const managerDirty = () => !!(state.configDirty || state.soulDirty);
+const MANAGER_EDITOR_TABS = ['basics', 'model', 'identity'];
+function managerRoute(route = {}) {
+  const requested = route.tab || route.view;
+  if (MANAGER_EDITOR_TABS.includes(requested)) {
+    return { ...route, view: 'settings', settingsTab: requested };
+  }
+  if (requested === 'settings' || requested == null) {
+    return { ...route, view: 'settings', settingsTab: route.settingsTab || 'basics' };
+  }
+  return { ...route, view: requested };
+}
 
 const ui = (zh, en) => stateLabel(zh, en);
 const { badge, fmtTime, permLabel, confirm: confirmDialog } = botDisplay(ui);
@@ -148,7 +176,7 @@ function resetViewForBot(bot) {
   keepDraft();
   setState({
     selectedBot: bot?.id || null, view: 'history', taskId: null, ruleId: null,
-    tasks: null, rules: null, runs: null, search: '', filter: '',
+    tasks: null, rules: null, runs: null, search: '', filter: '', taskRoute: null,
     modal: null, error: null, notice: null, settings: null,
     configDirty: false, soulDirty: false,
   });
@@ -213,6 +241,12 @@ async function load({ silent = false } = {}) {
       state.runId = null;
     }
     paint(silent);
+    if (state.view === 'tasks' && taskBoardHost?.isConnected) {
+      if (!taskBoardFresh) {
+        taskBoardLists?.clear();
+        taskBoard.reloadBoard?.();
+      } else taskBoardFresh = false;
+    }
   } catch (error) {
     if (token !== snapshot) return;
     const message = error.message.startsWith('Runtime request timed out')
@@ -229,7 +263,7 @@ function paint(silent = false) {
   fingerprint = next;
   const focused = document.activeElement;
   const field = host.contains(focused) && focused.dataset.botField;
-  const positions = ['.bots-main-scroll', '.bot-task-list', '.bot-modal'].map(selector => [selector, host.querySelector(selector)?.scrollTop || 0]);
+  const positions = ['.bots-main-scroll', '.bot-manager-scroll', '.bot-task-list', '.bot-modal'].map(selector => [selector, host.querySelector(selector)?.scrollTop || 0]);
   const advancedOpen = host.querySelector('.bot-modal details')?.open;
   host.innerHTML = next;
   const modal = host.querySelector('.bot-modal');
@@ -238,7 +272,7 @@ function paint(silent = false) {
     advanced.open = advancedOpen ?? !!state.modal.advanced;
     advanced.addEventListener('toggle', () => { if (advanced.isConnected && state.modal) state.modal.advanced = advanced.open; });
   }
-  for (const node of host.querySelectorAll('.bot-body, .bot-top')) node.inert = !!modal;
+  for (const node of host.querySelectorAll('.bot-body, .bot-top, .bot-manager-nav, .bot-manager-main')) node.inert = !!modal;
   if (modal) {
     if (state.error || state.disconnected) modal.prepend(host.querySelector('.bot-error').cloneNode(true));
     modal.setAttribute('role', 'dialog');
@@ -257,12 +291,17 @@ function paint(silent = false) {
     if (focused.selectionStart != null) restored.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     restored.scrollTop = focused.scrollTop;
   } else if (modal) (modal.querySelector('[autofocus]') || modal.querySelector('button'))?.focus({ preventScroll: true });
-  else if (state.view === 'needs' && !silent) host.querySelector('[data-bot-act="close-bots"]')?.focus({ preventScroll: true });
+  else if (state.manager && (managerOpened || state.focusHeading)) {
+    managerOpened = false;
+    state.focusHeading = false;
+    host.querySelector('#bot-manager-heading')?.focus({ preventScroll: true });
+  } else if (state.view === 'needs' && !silent) host.querySelector('[data-bot-act="close-bots"]')?.focus({ preventScroll: true });
   for (const [selector, top] of positions) {
     const node = host.querySelector(selector);
     if (node) node.scrollTop = top;
   }
   const selected = selectedBot();
+  if (state.view === 'tasks' && selected) ensureTasksBoard();
   if (selected && selected.lifecycle !== 'active') {
     const blocked = ['chat-bot', 'new-rule', 'rule-trigger'];
     for (const button of host.querySelectorAll('[data-bot-act]')) {
@@ -275,18 +314,76 @@ function paint(silent = false) {
     const reopen = state.modal?.type === 'new-bot' && state.modal.created?.id && state.modal.openError;
     for (const button of host.querySelectorAll('[data-bot-act]')) {
       if (reopen && button.dataset.botAct === 'create-bot') continue;
-      if (!['refresh', 'close-bots', 'close-modal', 'view'].includes(button.dataset.botAct)) button.disabled = true;
+      if (!['refresh', 'close-bots', 'close-modal', 'view', 'manager-tab', 'manager-close'].includes(button.dataset.botAct)) button.disabled = true;
     }
   }
 }
 
+function managerPageHtml(bot) {
+  const tab = managerTab();
+  const title = managerTabLabel(tab, ui);
+  const avatarText = esc((entryName(bot) || 'B').trim().slice(0, 1).toUpperCase());
+  const tabs = MANAGER_TABS.map(([id, icon]) => {
+    const active = tab === id;
+    return `${id === 'tasks' ? '<hr class="bot-manager-divider" aria-hidden="true">' : ''}<button class="bot-manager-tab${active ? ' active' : ''}" type="button" data-bot-act="manager-tab" data-tab="${id}"${active ? ' aria-current="page"' : ''}>${iconNode(icon, { size: 17 }).outerHTML}<span>${esc(managerTabLabel(id, ui))}</span></button>`;
+  }).join('');
+  const body = !bot ? ''
+    : tab === 'tasks' ? tasksHtml()
+    : tab === 'automations' ? automationsHtml(bot)
+    : tab === 'history' ? historyHtml(bot)
+    : managerEditorHtml(bot, state, ui, tab);
+  const editing = state.view === 'settings' && !!bot;
+  const editorTab = editing && MANAGER_EDITOR_TABS.includes(tab);
+  const dirty = managerDirty();
+  const note = dirty ? ui('有未保存的修改', 'Unsaved changes')
+    : ui('更改需显式保存', 'Changes require explicit save');
+  const footer = `<footer class="bot-manager-footer">
+    ${editing ? `<span class="bot-manager-note${dirty ? ' dirty' : ''}" role="status">${esc(note)}</span>` : ''}
+    <div class="bot-manager-footer-actions">
+      <button class="button secondary bot-manager-cancel" type="button" data-bot-act="manager-close">${esc(ui('取消', 'Cancel'))}</button>
+      ${editorTab ? `<button class="button secondary" type="button" data-bot-act="discard-settings">${esc(ui('撤销修改', 'Discard changes'))}</button>` : ''}
+      ${editorTab && tab === 'identity' ? `<button class="button primary" type="button" data-bot-act="save-soul" data-id="${esc(bot.id)}">${esc(ui('保存 SOUL', 'Save SOUL'))}</button>` : ''}
+      ${editorTab && tab !== 'identity' ? `<button class="button primary" type="button" data-bot-act="save-config" data-id="${esc(bot.id)}">${esc(ui('保存配置', 'Save configuration'))}</button>` : ''}
+    </div>
+  </footer>`;
+  return `<div class="bot-page bot-manager-page">
+    <nav class="bot-manager-nav" aria-label="${esc(ui('助手管理栏目', 'Assistant management sections'))}">
+      <div class="bot-manager-identity">
+        <span class="bot-avatar bot-manager-avatar" aria-hidden="true">${avatarText}</span>
+        <span class="bot-manager-identity-copy"><b class="bot-manager-name">${esc(entryName(bot) || '')}</b><small>${esc(ui('管理助手', 'Manage assistant'))}</small></span>
+      </div>
+      <div class="bot-manager-tabs">${tabs}</div>
+    </nav>
+    <section class="bot-manager-main" aria-labelledby="bot-manager-heading">
+      <header class="bot-manager-top">
+        <h2 id="bot-manager-heading" tabindex="-1">${esc(title)}</h2>
+        <div class="bot-manager-top-actions">
+          <button class="button ghost small" type="button" data-bot-act="refresh">${esc(ui('刷新', 'Refresh'))}</button>
+          <button class="button ghost small" type="button" data-bot-act="language">${esc(ui('EN', '中文'))}</button>
+          <button class="icon-button bot-manager-close" type="button" data-bot-act="close-bots" aria-label="${esc(ui('关闭', 'Close'))}" data-tooltip="${esc(ui('关闭', 'Close'))}">${iconNode('close', { size: 18 }).outerHTML}</button>
+        </div>
+      </header>
+      <div class="bot-manager-alerts">
+        ${state.disconnected ? `<div class="bot-error warn" role="status">${esc(ui('连接中断，正在重新同步…', 'Disconnected. Resynchronizing…'))}</div>` : ''}
+        ${state.error ? `<div class="bot-error" role="alert"><span>${esc(state.error)}</span></div>` : ''}
+        ${state.notice && !state.error ? `<div class="bot-error warn" role="status">${esc(state.notice)}</div>` : ''}
+      </div>
+      <div class="bot-manager-scroll">${body}</div>
+      ${footer}
+    </section>
+    ${state.modal ? modalHtml() : ''}
+  </div>`;
+}
+
 function pageHtml() {
-  if (state.loading && !state.bots.length) return `<div class="bot-page"><div class="bot-loading">${esc(ui('正在读取 Bot…', 'Loading Bots…'))}</div></div>`;
+  if (state.loading && !state.bots.length) return `<div class="bot-page${state.manager ? ' bot-manager-page' : ''}"><div class="bot-loading">${esc(ui('正在读取 Bot…', 'Loading Bots…'))}</div></div>`;
   const bot = selectedBot();
+  if (state.manager) return managerPageHtml(bot);
   const title = state.view === 'needs' ? ui('待我处理', 'Needs you')
     : state.modal?.type === 'new-bot' ? ui('创建 Bot', 'Create Bot')
     : state.view === 'settings' ? ui('编辑 Bot', 'Edit Bot')
-    : state.view === 'automations' ? ui('自动化', 'Automations') : ui('历史会话', 'Conversations');
+    : state.view === 'automations' ? ui('自动化', 'Automations')
+    : state.view === 'tasks' ? ui('任务', 'Tasks') : ui('历史会话', 'Conversations');
   return `<div class="bot-page${state.view === 'needs' ? ' bot-inbox' : ''}">
     <header class="bot-top"><div><div class="bot-page-title">${esc(title)}</div></div>
       <div class="bot-top-actions"><button class="button secondary" data-bot-act="language">${ui('EN', '中文')}</button><button class="button secondary" data-bot-act="refresh">${esc(ui('刷新', 'Refresh'))}</button><button class="button secondary" data-bot-act="close-bots">${esc(ui('关闭', 'Close'))}</button></div></header>
@@ -305,7 +402,78 @@ function botMainHtml(bot) {
     ${bot.lifecycle !== 'active' ? `<button class="button primary" data-bot-act="resume-bot" data-id="${esc(bot.id)}">${esc(ui('恢复', 'Resume'))}</button>` : `<button class="button primary" data-bot-act="chat-bot" data-id="${esc(bot.id)}">${esc(ui('开始对话', 'Start chat'))}</button><button class="button secondary" data-bot-act="pause-bot" data-id="${esc(bot.id)}">${esc(ui('暂停', 'Pause'))}</button>`}
     </div></div>
     <nav class="bot-tabs">${tabs.map(([id, label]) => `<button class="bot-tab ${state.view === id ? 'active' : ''}" data-bot-act="view" data-view="${id}">${esc(label)}</button>`).join('')}</nav></div>
-    <div class="bots-main-scroll">${state.view === 'history' ? historyHtml(bot) : state.view === 'automations' ? automationsHtml(bot) : editorHtml(bot, state, ui)}</div>`;
+    <div class="bots-main-scroll">${state.view === 'history' ? historyHtml(bot) : state.view === 'automations' ? automationsHtml(bot) : state.view === 'tasks' ? tasksHtml() : editorHtml(bot, state, ui)}</div>`;
+}
+function tasksHtml() {
+  return '<div class="bot-pane bot-tasks-pane" data-bot-tasks-board></div>';
+}
+function boardSession() {
+  const route = state.taskRoute || {};
+  const group = route.groupId ? ctx.group?.(route.groupId) : null;
+  if (group) return group.sessions?.[route.selectedBot] || Object.values(group.sessions || {})[0] || null;
+  return ctx.session?.()?.id ?? null;
+}
+function boardScope() {
+  const route = state.taskRoute || {};
+  return {
+    bots: state.bots, group: route.groupId ? ctx.group?.(route.groupId) : null,
+    sourceId: state.source, member: route.member, sessionId: boardSession(),
+  };
+}
+async function boardOpenSession(sessionId, workspace, choices = {}) {
+  const bot = state.bots.find(item => item.id === (state.taskRoute?.selectedBot || state.selectedBot)) || selectedBot();
+  if (!bot) throw new Error(ui('此会话不可用。', 'Session unavailable.'));
+  await openSession(bot, sessionId, {
+    ...choices, workspace,
+    diff: choices.diff === true || choices.diff === '1' ? '1' : undefined,
+    file: choices.preview || choices.workerFile,
+  });
+}
+function boardTarget(bot) {
+  const route = state.taskRoute || {};
+  const sessionId = boardSession();
+  const source = state.source;
+  const session = bot?.sessions?.find(item => item.session_id === sessionId && !item.worker_id && !item.archived &&
+    (!source || !item.source_id || item.source_id === source));
+  if (session) {
+    const workspace = session.workspace_kind === 'project' && session.workspace ? session.workspace : null;
+    return { workspace, workspace_kind: workspace ? 'project' : 'projectless', ...(route.groupId ? { session_id: session.session_id } : {}) };
+  }
+  if (route.groupId && sessionId) return { workspace: null, workspace_kind: 'project', session_id: sessionId };
+  if (route.workspace !== undefined) {
+    return route.workspace
+      ? { workspace: route.workspace, workspace_kind: route.workspaceKind === 'projectless' ? 'projectless' : 'project' }
+      : { workspace: null, workspace_kind: route.workspaceKind || 'projectless' };
+  }
+  const workspace = bot?.config?.default_workspace || null;
+  return workspace ? { workspace, workspace_kind: 'project' } : { workspace: null, workspace_kind: 'projectless' };
+}
+function ensureTasksBoard() {
+  if (!host || state.view !== 'tasks' || !selectedBot()) return;
+  const slot = host.querySelector('[data-bot-tasks-board]');
+  if (!slot) return;
+  const route = state.taskRoute || (state.taskRoute = { selectedBot: state.selectedBot, taskId: null, workerId: null, groupId: null });
+  if (!taskBoard) {
+    taskBoard = createBotTasks({
+      api: ctx.api, locale: ctx.locale, session: boardSession,
+      workspace: () => ctx.workspace?.() ?? '', openSession: boardOpenSession,
+      openTab() {}, preview() {}, persist() {}, close: () => ctx.close?.(),
+    });
+  }
+  if (!taskBoardTab || taskBoardTab.taskRoute !== route) {
+    taskBoardLists = new Map();
+    taskBoardHost = el('div', 'bot-task-panel bot-tasks-board');
+    taskBoardTab = { taskRoute: route };
+    taskBoardFresh = true;
+  }
+  const node = taskBoard.boardView(taskBoardTab, {
+    host: taskBoardHost, scope: boardScope, session: boardSession(), lists: taskBoardLists,
+    isVisible: () => !!taskBoardHost?.isConnected && state.view === 'tasks',
+    valid: () => !!taskBoardHost?.isConnected && state.view === 'tasks' && state.taskRoute === route,
+    persist: () => {},
+    target: boardTarget,
+  });
+  if (node !== slot.firstElementChild || slot.childElementCount !== 1) slot.replaceChildren(node);
 }
 
 
@@ -574,7 +742,8 @@ async function openSession(bot, sessionId, options = {}) {
   const item = bot.attention?.find(n => n.session_id === sessionId && (!options.source || n.source_id === options.source));
   const run = state.modal?.run || state.runs?.find(r => r.session_id === sessionId);
   const view = state.view === 'needs' ? { view: 'needs', attentionOwner: state.attentionOwner } :
-    { selectedBot: bot.id, view: state.view, ruleId: run?.automation_id || state.ruleId, runId: state.modal?.run?.id };
+    { selectedBot: bot.id, view: state.view, ruleId: run?.automation_id || state.ruleId, runId: state.modal?.run?.id,
+      taskId: state.taskRoute?.taskId, workerId: state.taskRoute?.workerId, groupId: state.taskRoute?.groupId };
   const label = [bot.name, attentionText(item?.task_title), attentionText(item?.worker_title),
     run && [run.automation_name, fmtTime(run.created_at)].join(' · '),
     !run && !item?.task_title && (state.view === 'needs' ? ui('待我处理', 'Needs you') : ui('主会话', 'Home chat'))].filter(Boolean).join(' / ');
@@ -587,11 +756,16 @@ async function openSession(bot, sessionId, options = {}) {
     : (sessionView?.workspace ?? null);
   const source = options.source || sessionView?.source_id;
   const kind = options.kind || sessionView?.workspace_kind || (workspace ? 'project' : 'projectless');
+  const openedPage = generation;
   const opened = await ctx.openSession(sessionId, workspace, {
     label, view, diff, source, kind,
     preview: diff ? undefined : options.file, workerFile: diff ? options.file : undefined,
   });
-  if (opened) ctx.recordBotContext?.(bot.id, sessionId, workspace, kind, source);
+  if (opened) {
+    ctx.recordBotContext?.(bot.id, sessionId, workspace, kind, source);
+    if (openedPage === generation && state.manager) closeManagerDialog();
+  }
+  return opened;
 }
 
 async function act(name, data, anchor) {
@@ -600,8 +774,24 @@ async function act(name, data, anchor) {
     const bot = selectedBot();
     if (name === 'language') { language = ui('en', 'zh'); ctx.onLanguage?.(language); paint(); return; }
     if (name === 'refresh') { await subscribe(); await load(); return; }
-    if (name === 'close-bots') { ctx.close(); return; }
-    if (name === 'select-bot-task' || name === 'open-task' || (name === 'view' && data.view === 'tasks')) {
+    if (name === 'manager-close' || name === 'close-bots') {
+      if (state.manager || name === 'manager-close') closeManagerDialog();
+      else ctx.close();
+      return;
+    }
+    if (name === 'manager-tab') {
+      const tab = data.tab;
+      if (MANAGER_EDITOR_TABS.includes(tab)) {
+        setState({ view: 'settings', settingsTab: tab, modal: null, error: null });
+        paint(); return;
+      }
+      setState({
+        view: tab, modal: null, error: null,
+        ...(tab === 'tasks' && bot ? { taskRoute: { selectedBot: bot.id, taskId: null, workerId: null, groupId: null } } : {}),
+      });
+      await load(); return;
+    }
+    if (name === 'select-bot-task' || name === 'open-task') {
       const route = { selectedBot: data.bot || bot.id, taskId: data.id, workerId: data.worker || undefined, groupId: data.group || undefined };
       if (Object.hasOwn(data, 'workspace')) {
         route.workspace = data.workspace || null;
@@ -611,13 +801,15 @@ async function act(name, data, anchor) {
         route.member = data.member || undefined;
         route.sessionId = data.session || undefined;
       }
-      // openTasks resolves the owner and routes the Host in one navigation.
-      // Pre-routing can clear the directory before it has captured the owner.
-      await ctx.openTasks(route);
+      setState({ view: 'tasks', modal: null, error: null, taskRoute: route, selectedBot: route.selectedBot });
+      await load();
       return;
     }
     if (name === 'view') {
-      setState({ view: data.view, error: null, modal: null });
+      setState({
+        view: data.view, error: null, modal: null,
+        ...(data.view === 'tasks' && bot ? { taskRoute: { selectedBot: bot.id, taskId: null, workerId: null, groupId: null } } : {}),
+      });
       await load(); return;
     }
     if (name === 'select-bot-rule') {
@@ -841,7 +1033,7 @@ async function act(name, data, anchor) {
     }
     if (name === 'save-soul') {
       const s = state.settings;
-      const soul = input('soul');
+      const soul = state.settings.soul ?? '';
       await verifyEditorText(soul);
       const saved = await call({ type: 'set_soul', bot_ref: data.id, expected_version: s.soulBaseVersion, expected_soul_sha256: s.soulSha, soul });
       if (saved.bot && s.configVersion === s.soulBaseVersion) s.configVersion = saved.bot.config_version;
@@ -867,6 +1059,7 @@ async function act(name, data, anchor) {
 }
 
 function readDraft(event) {
+  if (event.target.closest?.('[data-bot-tasks-board]')) return;
   const node = event.target.closest?.('[data-bot-field]');
   if (!node || !host) return;
   const key = node.dataset.botField;
@@ -897,6 +1090,11 @@ function readDraft(event) {
   } else if (state.view === 'settings') {
     state.settings[key] = node.value;
     state[key === 'soul' ? 'soulDirty' : 'configDirty'] = true;
+    const note = host.querySelector('.bot-manager-note');
+    if (note) {
+      note.textContent = ui('有未保存的修改', 'Unsaved changes');
+      note.classList.add('dirty');
+    }
   }
 }
 
@@ -991,12 +1189,13 @@ function keyboard(event) {
 
 export function createBotsPage(context) {
   ctx = context;
-  return {
+  const page = {
     async open(targetHost, route = {}) {
       if (host) this.close();
-      const page = ++generation;
+      const current = ++generation;
       host = targetHost;
       state = { source: ctx.source(), bots: [], selectedBot: null, view: 'history', loading: true, ...route };
+      if (route.view === 'tasks' && route.selectedBot) state.taskRoute = { ...route };
       host.addEventListener('click', click);
       host.addEventListener('keydown', keyboard);
       host.addEventListener('input', readDraft);
@@ -1004,12 +1203,13 @@ export function createBotsPage(context) {
       unsubscribe = ctx.api.onEvent(changed);
       paint();
       await subscribe();
-      if (page === generation) await load();
-      if (page === generation && route.lifecycleAction && selectedBot()) {
+      if (current === generation) await load();
+      if (current === generation && route.lifecycleAction && selectedBot()) {
         await act(route.lifecycleAction, { id: route.selectedBot });
       }
     },
     close() {
+      if (host && host === managerDialog) { closeManagerDialog(); return; }
       keepDraft();
       ++generation;
       ++snapshot;
@@ -1023,11 +1223,53 @@ export function createBotsPage(context) {
       host?.removeEventListener('change', readDraft);
       fingerprint = '';
       state = {};
+      taskBoard = null;
+      taskBoardTab = null;
+      taskBoardHost = null;
+      taskBoardLists = null;
       host?.replaceChildren();
       host = null;
       uncertain.clear();
       return subscription;
     },
+    async openManager(route = {}) {
+      if (managerDialog) closeManagerDialog();
+      const active = document.activeElement;
+      managerReturnFocus = active && active !== document.body && active !== document.documentElement && typeof active.focus === 'function'
+        ? active : document.querySelector('#message');
+      const dialog = document.createElement('dialog');
+      dialog.className = 'bot-manager-dialog';
+      dialog.setAttribute('aria-modal', 'true');
+      dialog.setAttribute('aria-label', ui('助手管理', 'Assistant management'));
+      dialog.addEventListener('cancel', event => {
+        event.preventDefault();
+        if (state.modal) closeModal();
+        else closeManagerDialog();
+      });
+      (document.body || document.documentElement).append(dialog);
+      managerDialog = dialog;
+      managerOpened = true;
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+      await page.open(dialog, { ...managerRoute(route), manager: true });
+    },
+    isManagerOpen() { return !!managerDialog; },
+    closeManager() { closeManagerDialog(); },
     refresh() { return load({ silent: true }); },
   };
+  closeManagerDialog = () => {
+    const dialog = managerDialog;
+    if (!dialog) return;
+    managerDialog = null;
+    const restore = managerReturnFocus;
+    managerReturnFocus = null;
+    managerOpened = false;
+    page.close();
+    if (dialog.open) dialog.close();
+    dialog.remove();
+    const focus = restore && restore.isConnected && restore !== document.body && restore !== document.documentElement && typeof restore.focus === 'function'
+      ? restore : document.querySelector('#message');
+    focus?.focus({ preventScroll: true });
+  };
+  return page;
 }

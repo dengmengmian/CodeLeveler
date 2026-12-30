@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { shortcut } from './shortcut.mjs';
 
 import os from 'node:os';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -128,9 +129,15 @@ try {
     const filesTab = page.locator('.pane-tab').filter({ hasText: /^文件$/ });
     if (await filesTab.count()) await filesTab.first().click();
     else {
-      if (!(await page.locator('.start-card').count())) await page.locator('.pane-tab').filter({ hasText: /^开始$/ }).first().click();
+      if (!(await page.locator('.start-card').count())) {
+        const activeAdd = page.locator('.right-pane:has(.pane-tab[aria-selected="true"]) .add-tab').first();
+        if (await activeAdd.count()) await activeAdd.click();
+        else await page.locator('.right-pane .add-tab').first().click();
+      }
       await page.waitForSelector('.start-card');
-      await mouseClick(page.locator('.start-card').filter({ hasText: '工作区文件' }));
+      const workspaceCard = page.locator('.start-card').filter({ hasText: '工作区文件' });
+      if (await workspaceCard.count()) await mouseClick(workspaceCard);
+      else await page.keyboard.press(shortcut('p'));
     }
     await page.waitForSelector('.files-view');
   };
@@ -267,7 +274,7 @@ try {
     await tab.locator('.tab-close').click();
   };
   const openStart = async () => {
-    await page.locator('.pane-tab').filter({ hasText: /^开始$/ }).first().click();
+    await page.locator('.right-pane .add-tab').first().click();
     await page.waitForSelector('.start-card');
   };
   await openStart();

@@ -163,7 +163,7 @@ async function handle(command) {
     case 'clarify-attach':
       return await clarifyAttach(command.path);
     case 'clarify-answer': {
-      await page.getByRole('button', { name: '提交回答', exact: true }).click();
+      await page.locator('.clarification-card .clarification-send').click();
       return { ok: true };
     }
     case 'stop': {

@@ -122,6 +122,13 @@ async function waitForAnswer(content) {
 }
 const sessionId = () => page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
 const toggleDock = () => page.keyboard.press(shortcut('Alt+b'));
+async function addBlankTab() {
+  const pane = page.locator('.right-pane').first();
+  const before = await pane.locator('.pane-tab').count();
+  await pane.locator('.add-tab').click();
+  await page.waitForFunction(count => document.querySelectorAll('.pane-tab').length === count + 1, before);
+  await page.waitForFunction(() => document.querySelector('.pane-tab[aria-selected="true"] .tab-title')?.textContent === '新标签页');
+}
 const planEvents = id => page.evaluate(id => globalThis.__viewsEvents.filter(frame =>
   frame.session_id === id && frame.data?.type === 'plan_updated').map(frame => frame.data.plan), id);
 
@@ -242,16 +249,18 @@ try {
   await capture('04-plan-detail-open');
   // Switch the active dock tab, then return to the same existing plan tab.
   const planTab = page.locator('.pane-tab').filter({hasText:/^计划$/});
-  const startTab = page.locator('.pane-tab').filter({hasText:/^开始$/});
-  await startTab.first().click();
+  const blankTab = page.locator('.pane-tab').filter({hasText:/^新标签页$/});
+  await addBlankTab();
   await visiblePlan().waitFor();
   await visiblePlan().click();
   await page.locator('.plan-view').waitFor();
   assert.equal(await planTab.count(), 1);
+  await addBlankTab();
+  await planTab.click();
   await planTab.click({button:'right'});
   await page.getByRole('menuitem', {name:'向右分栏'}).click();
   await page.locator('.right-pane').nth(1).locator('.plan-view').waitFor();
-  await startTab.first().click();
+  await blankTab.first().click();
   assert.equal(await page.locator('.plan-view').count(), 1);
   assert.equal(await visiblePlan().count(), 0, 'the plan remains visible in the other dock pane');
   await planTab.press('Delete');

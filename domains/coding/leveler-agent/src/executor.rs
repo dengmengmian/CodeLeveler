@@ -2588,6 +2588,24 @@ impl Executor {
         child
     }
 
+    /// Apply the recorded spawn spec's model and round cap to a follow-up
+    /// activation without recreating the role contract.
+    pub(crate) async fn prepare_child_followup(
+        &mut self,
+        role: AgentRole,
+        spec: &leveler_coding_workflow::ChildSpawnSpec,
+    ) -> Result<(), leveler_engine::EngineError> {
+        if let Some(model) = spec.model.as_deref().and_then(ModelRef::parse) {
+            let profile = self.runtime.profile(&model).await.map_err(|e| {
+                leveler_engine::EngineError::Config(format!("cannot read child model profile: {e}"))
+            })?;
+            self.model = model;
+            self.apply_pinned_model_profile(role, &profile);
+        }
+        self.apply_child_round_limit(spec.max_rounds);
+        Ok(())
+    }
+
     /// Whether THIS executor may start a child. Depth owns the ordinary rule;
     /// the Lead Reviewer has one additional, role-scoped level for read-only
     /// investigations. An investigation is already at that second level and

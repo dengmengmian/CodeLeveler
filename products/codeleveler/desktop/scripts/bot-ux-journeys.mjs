@@ -53,7 +53,11 @@ await botJourney('journeys', script, async fixture => {
     const tab = page.locator('.pane-tab').filter({ hasText: /^文件$/ });
     if (await tab.count()) await tab.first().click();
     else {
-      if (!await page.locator('.start-card').count()) await page.locator('.pane-tab').filter({ hasText: /^开始$/ }).first().click();
+      if (!await page.locator('.start-card').count()) {
+        const add = page.locator('.right-pane:has(.pane-tab[aria-selected="true"]) .add-tab').first();
+        if (await add.count()) await add.click();
+        else await page.locator('.right-pane .add-tab').first().click();
+      }
       await page.locator('.start-card').filter({ hasText: '工作区文件' }).click();
     }
     await page.locator('.files-row[data-path="README.md"]').click();

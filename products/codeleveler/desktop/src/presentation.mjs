@@ -90,6 +90,73 @@ export function toolFailureReason(tool){
   const chars=Array.from(line.replace(/\s+/g,' '));
   return chars.length>120?`${chars.slice(0,120).join('')}…`:chars.join('');
 }
+/** Whether a tool asks the user a clarification question.
+ * @param {unknown} name */
+function isClarificationTool(name) {
+  return name === 'request_user_input' || name === 'ask_user';
+}
+
+/** The original question text carried by a clarification tool's arguments.
+ * @param {unknown} args @returns {string} */
+function clarificationQuestionText(args) {
+  if (!args || typeof args !== 'object') return '';
+  /** @type {string[]} */
+  const lines = [];
+  /** @param {unknown} value */
+  const add = value => {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (text && !lines.includes(text)) lines.push(text);
+  };
+  add(/** @type {Record<string, unknown>} */ (args).question);
+  const questions = Array.isArray(/** @type {Record<string, unknown>} */ (args).questions)
+    ? /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (args).questions)
+    : [];
+  for (const item of questions) {
+    if (typeof item === 'string') add(item);
+    else {
+      const entry = /** @type {{question?: unknown, header?: unknown}} */ (item);
+      add(entry?.question);
+      if (!entry?.question) add(entry?.header);
+    }
+  }
+  return lines.join('\n');
+}
+
+const CLARIFICATION_NOT_ANSWERS = new Set([
+  'The user saw this question and chose to skip it; proceed using your best judgment.',
+  'No user is available to answer in this unattended run — this is NOT a user reply. Continue only if the task can be completed without this information; otherwise finish what is safely possible and state explicitly what is missing instead of guessing.',
+  'The user did not respond in time — this is NOT a user reply. Continue only if the task can proceed without the answer; otherwise finish what is safely possible and state explicitly what is missing instead of guessing.',
+]);
+const CLARIFICATION_ATTACHMENT_ONLY = /^The user answered with \d+ image attachments?; the attached pictures? (?:is|are) their answer\.$/;
+
+/** An answered clarification rendered in the transcript as the person's own
+ * reply, keyed by the runtime tool call id. Skips, attachment-only answers,
+ * cancellations, failures and tool rows with archived images keep the tool row
+ * so their real semantics stay visible. @param {any} tool */
+export function clarificationAnswerEntry(tool) {
+  if (!isClarificationTool(tool?.name)) return null;
+  if (contractToolStatus(tool?.status ?? '') !== 'ok') return null;
+  if (Array.isArray(tool.images) && tool.images.length > 0) return null;
+  if (tool.imagesError) return null;
+  const answer = typeof tool.preview === 'string' ? tool.preview.trim() : '';
+  if (!answer) return null;
+  const normalized = answer.replace(/\s+/g, ' ');
+  if (CLARIFICATION_NOT_ANSWERS.has(normalized) || CLARIFICATION_ATTACHMENT_ONLY.test(normalized)) return null;
+  const args = toolArgumentObject(tool);
+  const question = clarificationQuestionText(args);
+  if (!question) return null;
+  let display = answer;
+  const questions = Array.isArray(args?.questions) ? args.questions : [];
+  if (questions.length === 1 && questions[0] && typeof questions[0] === 'object') {
+    const item = questions[0];
+    const prefix = item.header || item.question;
+    if (typeof prefix === 'string' && prefix && display.startsWith(`${prefix}: `)) {
+      display = display.slice(prefix.length + 2);
+    }
+  }
+  return { toolId: tool.id, question, answer: display };
+}
+
 /** @param {ToolProjection} tool */
 export function browserActivity(tool){return tool.name?.startsWith('browser_')?{id:tool.id,label:toolLabel(tool),target:toolTarget(tool),preview:tool.preview??'',status:tool.status??'unknown'}:null;}
 /** @param {{message:string}[]} errors */
@@ -1250,6 +1317,11 @@ export function conversationItems(state) {
     .sort((a, b) => a.seq - b.seq);
   const approvalIds = new Set((state.approvals ?? []).map(request => String(request.call_id ?? '')));
   const userSeqs = messages.filter(message => messageKind(message) === 'user').map(message => message.seq);
+  const clarificationAnswers = new Map();
+  for (const tool of tools) {
+    const entry = clarificationAnswerEntry(tool);
+    if (entry) clarificationAnswers.set(tool.id, entry);
+  }
   const segments = [];
   let start = -Infinity;
   for (const seq of userSeqs) {
@@ -1265,6 +1337,7 @@ export function conversationItems(state) {
     const inSegment = entry => entry.seq >= segment.start && entry.seq < segment.end;
     const turnMessages = messages.filter(inSegment);
     const turnTools = tools.filter(inSegment);
+    const displayTools = turnTools.filter(tool => !clarificationAnswers.has(tool.id));
     const turnFilePaths = [...new Set(confirmedChangeFiles(turnTools.map(tool => tool.id), turnTools).map(file => file.path))];
     const terminalRecord = terminals.filter(inSegment).at(-1) ?? null;
     const terminalStatus = terminalRecord?.status ?? null;
@@ -1273,7 +1346,7 @@ export function conversationItems(state) {
       && typeof state.deliverySeq === 'number'
       && state.deliverySeq >= segment.start && state.deliverySeq < segment.end
       ? state.deliveryText : null;
-    const projected = projectTurn(turnMessages, turnTools, endedWithAnswer, segmentDelivery);
+    const projected = projectTurn(turnMessages, displayTools, endedWithAnswer, segmentDelivery);
     /** @type {ExecutionRoundView[]} */
     const rounds = [];
     for (const item of projected) {
@@ -1300,6 +1373,10 @@ export function conversationItems(state) {
         if (label) items.push({ kind: 'notice', seq: message.seq, message, text: message.text, label });
       }
       else if (kind === 'summary') items.push({ kind: 'summary', seq: message.seq, message, text: compactionBody(message.text) });
+    }
+    for (const tool of turnTools) {
+      const answer = clarificationAnswers.get(tool.id);
+      if (answer) items.push({ kind: 'clarification_answer', seq: tool.seq, ...answer });
     }
     for (const thought of foldedThoughts(state.thoughts ?? [])) {
       if (!inSegment(thought)) continue;
@@ -1334,7 +1411,7 @@ export function conversationItems(state) {
       }
       const receiptSeq = Number.isFinite(segment.end) ? segment.end - 0.5 : Number.MAX_SAFE_INTEGER - 3;
       const hasInlineFailure = status === 'failed' && turnErrors.length > 0;
-      items.push({
+      if (!terminalRecord.derived) items.push({
         kind: 'turn_receipt',
         seq: receiptSeq,
         terminal: {
@@ -1353,4 +1430,290 @@ export function conversationItems(state) {
     }
   }
   return items.sort((a, b) => a.seq - b.seq);
+}
+
+/** A side question belongs to one main session id + source. The desktop
+ *  right-dock tab only persists this ownership identity, never its transcript.
+ *  @param {string} sessionId
+ *  @param {unknown} source
+ *  @returns {{sessionId: string, source: string} | null} */
+export function sideQuestionOwner(sessionId, source) {
+  if (typeof sessionId !== 'string' || !sessionId) return null;
+  return { sessionId, source: source == null ? '' : String(source) };
+}
+
+/**
+ * Project a child's persisted history entries onto the same fact shape the
+ * main conversation paints: messages for bubbles/Markdown, tool rows for
+ * folding. Derived turn boundaries only classify the closing answer; the
+ * renderer suppresses receipt rows for child context.
+ * @param {{history?: any[], childId: string}} state
+ * @param {{session: any, children?: any[]}} parent
+ */
+export function childConversationState(state, parent) {
+  const entries = (state.history ?? []).filter(entry => entry && typeof entry === 'object');
+  const messages = [];
+  const tools = [];
+  const turnTerminals = [];
+  /** @type {Array<{tool: any, callId: string | null}>} */
+  let pendingTools = [];
+  const base = `child:${parent.session.id}:${state.childId}`;
+  /** @param {any} entry @returns {string | null} */
+  const callIdOf = entry => {
+    const value = entry?.call_id ?? entry?.tool_call_id;
+    return typeof value === 'string' && value ? value : null;
+  };
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const seq = Number.isFinite(entry.ordinal) ? entry.ordinal : index;
+    const role = entry.role ?? 'assistant';
+    if (role === 'user') {
+      pendingTools = [];
+      messages.push({ id: `${base}:m:${seq}`, role: 'user', text: String(entry.text ?? ''), seq });
+    } else if (role === 'assistant' && entry.tool_name) {
+      const tool = {
+        id: `${base}:t:${seq}`,
+        name: entry.tool_name,
+        arguments: String(entry.text ?? ''),
+        preview: '',
+        status: 'unknown',
+        seq,
+      };
+      tools.push(tool);
+      pendingTools.push({ tool, callId: callIdOf(entry) });
+    } else if (role === 'tool') {
+      const callId = callIdOf(entry);
+      const toolName = typeof entry.tool_name === 'string' && entry.tool_name ? entry.tool_name : null;
+      let matchIndex = -1;
+      if (callId) {
+        const matches = pendingTools
+          .map((pending, position) => pending.callId === callId ? position : -1)
+          .filter(position => position >= 0);
+        if (matches.length === 1) matchIndex = matches[0];
+      } else if (toolName) {
+        const matches = pendingTools
+          .map((pending, position) => pending.tool.name === toolName ? position : -1)
+          .filter(position => position >= 0);
+        if (matches.length === 1) matchIndex = matches[0];
+      } else if (pendingTools.length === 1) {
+        matchIndex = 0;
+      }
+      if (matchIndex >= 0) {
+        const target = pendingTools[matchIndex].tool;
+        target.preview = String(entry.text ?? '');
+        target.status = entry.is_error ? 'failed' : 'success';
+        pendingTools.splice(matchIndex, 1);
+      } else {
+        tools.push({
+          id: `${base}:t:${seq}`,
+          name: entry.tool_name || 'tool',
+          arguments: '',
+          preview: String(entry.text ?? ''),
+          status: entry.is_error ? 'failed' : 'success',
+          seq,
+        });
+      }
+    } else if (role === 'assistant') {
+      pendingTools = [];
+      messages.push({ id: `${base}:m:${seq}`, role: 'assistant', text: String(entry.text ?? ''), seq });
+    }
+  }
+  const child = (Array.isArray(parent?.children) ? parent.children : [])
+    .find((/** @type {any} */ item) => item && item.id === state.childId) ?? null;
+  const settled = child?.done === true || child?.state === 'settled';
+  const status = settled
+    ? (child.ok === false ? 'failed' : 'completed')
+    : child?.state === 'interrupted' ? 'interrupted'
+      : child ? 'running' : 'unknown';
+  let lastUserSeq = null;
+  for (const message of messages) {
+    if (message.role === 'user' && (lastUserSeq === null || message.seq > lastUserSeq)) {
+      lastUserSeq = message.seq;
+    }
+  }
+  if (settled && lastUserSeq !== null) {
+    let maxSeq = lastUserSeq;
+    for (const message of messages) {
+      if (message.seq >= lastUserSeq && message.seq > maxSeq) maxSeq = message.seq;
+    }
+    for (const tool of tools) {
+      if (tool.seq >= lastUserSeq && tool.seq > maxSeq) maxSeq = tool.seq;
+    }
+    turnTerminals.push({
+      seq: maxSeq + 0.5,
+      status,
+      derived: true,
+    });
+  }
+  return {
+    session: parent.session,
+    messages,
+    tools,
+    turnTerminals,
+    approvals: [],
+    thoughts: [],
+    reviews: [],
+    turnErrors: [],
+    reasoning: '',
+    status,
+    streamingMessageId: null,
+    lastTerminal: null,
+    activity: '',
+    activityElapsedMs: null,
+    deliveryText: null,
+    deliverySeq: null,
+    plan: null,
+    diff: null,
+    children: [],
+    backgroundTasks: [],
+    settledBackgroundTasks: [],
+  };
+}
+
+/** @param {any} message @returns {{id: string, text: string} | null} */
+export function sideQuestionQuote(message) {
+  if (!message || typeof message !== 'object') return null;
+  const id = message.id == null ? '' : String(message.id);
+  const text = message.text == null ? '' : String(message.text);
+  if (!id && !text) return null;
+  return { id, text };
+}
+
+/** Build the independent split-view record consumed by sideChats.view.
+ *  The record never carries a draft or transcript; the child iframe owns it.
+ *  @param {string} id
+ *  @param {{sessionId: string, source: string} | null} owner
+ *  @param {{title?: string, quote?: string, sideId?: string}} [options]
+ *  @returns {{id: string, parentId: string, sourceId: string, title: string, quote: string, sideId?: string} | null} */
+export function sideQuestionRecord(id, owner, { title = '旁问', quote = '', sideId } = {}) {
+  if (typeof id !== 'string' || !id || !owner?.sessionId) return null;
+  /** @type {{id: string, parentId: string, sourceId: string, title: string, quote: string, sideId?: string}} */
+  const record = {
+    id,
+    parentId: String(owner.sessionId),
+    sourceId: owner.source == null ? '' : String(owner.source),
+    title: typeof title === 'string' && title ? title : '旁问',
+    quote: typeof quote === 'string' ? quote : '',
+  };
+  if (typeof sideId === 'string' && sideId) record.sideId = sideId;
+  return record;
+}
+
+/** @param {any} tab @param {{sessionId: string, source: string} | null} owner */
+export function sideQuestionMatches(tab, owner) {
+  if (!tab || typeof tab !== 'object') return false;
+  if (tab.kind !== undefined && tab.kind !== 'side-question') return true;
+  if (!owner) return false;
+  const sessionId = tab.ownerSessionId ?? tab.parentId;
+  const source = tab.ownerSource ?? tab.sourceId ?? '';
+  return sessionId === owner.sessionId && String(source) === owner.source;
+}
+
+/** Project a right-dock tab onto the side-chat record consumed by
+ *  sideChats.view. Transient draft/body text never crosses this seam.
+ *  @param {any} tab @param {string} [quote]
+ *  @returns {{id: string, parentId: string, sourceId: string, sideId?: string, title: string, quote?: string} | null} */
+export function sideQuestionChatTab(tab, quote) {
+  if (!tab || typeof tab !== 'object' || typeof tab.id !== 'string' || !tab.id) return null;
+  const parentId = tab.ownerSessionId ?? tab.parentId;
+  if (typeof parentId !== 'string' || !parentId) return null;
+  /** @type {{id: string, parentId: string, sourceId: string, title: string, sideId?: string, quote?: string}} */
+  const record = {
+    id: tab.id,
+    parentId,
+    sourceId: String(tab.ownerSource ?? tab.sourceId ?? ''),
+    title: typeof tab.title === 'string' && tab.title ? tab.title : '旁问',
+  };
+  if (typeof tab.sideId === 'string' && tab.sideId) record.sideId = tab.sideId;
+  const quoteText = typeof quote === 'string'
+    ? quote
+    : typeof tab.quote === 'string' ? tab.quote : tab.quote?.text ?? '';
+  if (typeof quoteText === 'string' && quoteText) record.quote = quoteText;
+  return record;
+}
+
+/** Find an already open side-question tab for a history item, scoped to the
+ *  current owner so another main session can never be reused.
+ *  @param {any[] | Record<string, any>} tabs
+ *  @param {{sideId: string}} item
+ *  @param {{sessionId: string, source: string} | null} owner */
+export function sideQuestionFindTab(tabs, item, owner) {
+  const list = Array.isArray(tabs) ? tabs : Object.values(tabs ?? {});
+  const sideId = typeof item?.sideId === 'string' ? item.sideId : '';
+  if (!sideId || !owner) return null;
+  return list.find(tab => tab
+    && tab.kind === 'side-question'
+    && tab.sideId === sideId
+    && sideQuestionMatches(tab, owner)) ?? null;
+}
+
+/** Only identity fields reach the saved right-dock layout: no draft, body or
+ *  quote transcript. @param {any} tab */
+export function sideQuestionPersistableTab(tab) {
+  /** @type {Record<string, any>} */
+  const record = {
+    id: tab.id,
+    kind: 'side-question',
+    title: typeof tab.title === 'string' && tab.title ? tab.title : '旁问',
+    ownerSessionId: String(tab.ownerSessionId ?? tab.parentId ?? ''),
+    ownerSource: String(tab.ownerSource ?? tab.sourceId ?? ''),
+  };
+  if (typeof tab.sideId === 'string' && tab.sideId) record.sideId = tab.sideId;
+  return record;
+}
+
+/** Only history rows belonging to the selected main source are reopenable.
+ *  @param {any} item
+ *  @param {any} owner
+ *  @returns {{sideId: string, title: string, sessionId: string, sourceId: string} | null} */
+export function sideQuestionHistoryEntry(item, owner) {
+  if (!item || typeof item !== 'object') return null;
+  const sideId = typeof item.sideId === 'string' ? item.sideId : '';
+  if (!sideId) return null;
+  const sourceId = item.sourceId == null ? '' : String(item.sourceId);
+  if (owner && sourceId && sourceId !== owner.source) return null;
+  return {
+    sideId,
+    title: typeof item.title === 'string' && item.title ? item.title : '旁问',
+    sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
+    sourceId,
+  };
+}
+
+/** Owner-scoped history, newest first, deduped by sideId. The first entry is
+ *  the most recent conversation a reopen should restore.
+ *  @param {any[]} items
+ *  @param {any} owner
+ *  @returns {Array<{sideId: string, title: string, sessionId: string, sourceId: string}>} */
+export function sideQuestionHistory(items, owner) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const entries = [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const entry = sideQuestionHistoryEntry(items[index], owner);
+    if (!entry || seen.has(entry.sideId)) continue;
+    seen.add(entry.sideId);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** Forwarded content carries its origin so the main transcript stays traceable.
+ *  @param {any} tab @param {any} text @returns {string} */
+export function sideQuestionParentText(tab, text) {
+  const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : '旁问';
+  return `来自旁问 · ${title}\n\n${String(text ?? '')}`;
+}
+
+/** Build the main-session command for a forwarded side-chat message. Owner
+ *  mismatch yields null; a running turn receives a steer, an idle session a
+ *  normal submit, and both carry the side-chat origin.
+ *  @param {any} tab @param {any} owner @param {any} content @param {boolean} running
+ *  @returns {{type: string, session_id: string, content: string} | null} */
+export function sideQuestionParentAction(tab, owner, content, running) {
+  if (!owner || !tab || tab.parentId !== owner.sessionId || (tab.sourceId ?? '') !== owner.source) return null;
+  const text = String(content ?? '');
+  return running
+    ? { type: 'steer_current_turn', session_id: owner.sessionId, content: sideQuestionParentText(tab, text) }
+    : { type: 'submit_message', session_id: owner.sessionId, content: sideQuestionParentText(tab, text) };
 }

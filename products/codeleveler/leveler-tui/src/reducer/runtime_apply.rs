@@ -1407,6 +1407,14 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // checkpoint_id inside push_goal_recap.
             state.transcript.push_goal_recap(recap);
         }
+        // Child drill-down history and follow-up lifecycle are rendered by the
+        // surfaces that own child sessions; the main transcript never merges
+        // them. Keep the exhaustive match here.
+        RuntimeEvent::ChildHistoryLoaded { .. }
+        | RuntimeEvent::ChildInputAccepted { .. }
+        | RuntimeEvent::ChildHistoryAppended { .. }
+        | RuntimeEvent::ChildFollowupStarted { .. }
+        | RuntimeEvent::ChildFollowupFinished { .. } => {}
         RuntimeEvent::ChildContributionLoaded { query_id, detail } => {
             let ours = query_id.is_some() && query_id == state.child_contribution_query;
             if !ours {

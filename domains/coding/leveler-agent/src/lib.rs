@@ -29,6 +29,7 @@ mod update_plan;
 // The kernel owns these: one definition of what a spent budget is, shared by
 // the loop that enforces it and the outcome that reports it.
 pub use child_profile::child_profile_trace;
+pub use child_profile::validate_child_activation;
 pub use executor::DelegatedChildResult;
 pub use executor::host::{PriorlyAdmitted, reconcile};
 pub use executor::{

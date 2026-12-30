@@ -184,7 +184,7 @@ await botJourney('joint', script, async f => {
     await send('Answer a question');
     await locate('.interaction-question input[value="Alpha"]').check();
     await screenshot('clarification');
-    await locate('.interaction-actions').getByText('提交回答', { exact: true }).click();
+    await locate('.clarification-card .clarification-send').click();
     await reply('SETTLED_clarify');
     assert.ok((await decisions()).some(row => row.state === 'answered'));
     const task = await cli('task', 'create', initial.id, '--title', 'Old title', '--project', workspace);

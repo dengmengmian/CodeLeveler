@@ -812,6 +812,24 @@ pub enum ClientCommand {
         /// BLAKE3 from [`crate::UiMemoryFile::content_hash`].
         content_hash: String,
     },
+    /// Read one delegated child's real persisted session history.
+    ///
+    /// Scoped to the owning parent session; a child of another session is
+    /// refused. Answers with [`crate::RuntimeEvent::ChildHistoryLoaded`].
+    QueryChildHistory {
+        session_id: SessionId,
+        child_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+    },
+    /// Send a new user turn to a settled/stopped/failed delegated child in its
+    /// own session context. Never forwarded to the parent session and never
+    /// restarts the parent task.
+    SubmitChildMessage {
+        session_id: SessionId,
+        child_id: String,
+        content: String,
+    },
     /// Load one child's findings for the Contribution Inspector.
     ///
     /// A query, not a subscription: findings live in the ledger, and pushing
@@ -1677,6 +1695,8 @@ impl ClientCommand {
             | ClientCommand::QueryReviewScopes { session_id, .. }
             | ClientCommand::Recap { session_id }
             | ClientCommand::QueryChildContribution { session_id, .. }
+            | ClientCommand::QueryChildHistory { session_id, .. }
+            | ClientCommand::SubmitChildMessage { session_id, .. }
             | ClientCommand::ListUnfinishedGoals { session_id, .. }
             | ClientCommand::QuerySessionHistory { session_id, .. }
             | ClientCommand::QueryToolOutput { session_id, .. }
@@ -2032,6 +2052,22 @@ mod tests {
                 child_id: "c1".to_string(),
             },
             "cancel_child",
+        );
+        roundtrip(
+            ClientCommand::QueryChildHistory {
+                session_id: SessionId::new("s1"),
+                child_id: "c1".to_string(),
+                query_id: None,
+            },
+            "query_child_history",
+        );
+        roundtrip(
+            ClientCommand::SubmitChildMessage {
+                session_id: SessionId::new("s1"),
+                child_id: "c1".to_string(),
+                content: "继续".to_string(),
+            },
+            "submit_child_message",
         );
     }
 

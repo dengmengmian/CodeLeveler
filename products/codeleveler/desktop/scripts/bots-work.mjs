@@ -103,14 +103,21 @@ export function createWorkProbe(evidence, scenario) {
     await card.filter({ hasText: '正在处理' }).waitFor();
     assert.equal(task.state, 'working');
     assert.ok(task.execution_session_id);
+    await card.click();
+    await page.locator('.bot-task-detail[data-state="working"]').waitFor();
     phase = 'direct';
     await page.locator('#message').fill('Write the report and complete the task with workspace evidence.');
     await page.locator('#send').click();
     await page.locator('.message.assistant').filter({ hasText: 'Fixture response settled.' }).first().waitFor();
-    await card.filter({ hasText: '已完成' }).waitFor();
-    assert.equal(await card.count(), 1);
+    await page.locator('.bot-task-detail[data-state="done"]').waitFor();
+    await card.waitFor({ state: 'detached' });
+    assert.equal(await card.count(), 0);
     await page.locator('#message').fill('Preserve me through task details.');
-    await card.click();
+    await page.locator('#rightbar [data-bot-act="task-list"]').click();
+    const row = page.locator('.bot-task-row[data-id="' + task.id + '"]');
+    await row.filter({ hasText: '已完成' }).waitFor();
+    assert.equal(await row.count(), 1);
+    await row.click();
     await action('task-reopen').waitFor();
     assert.equal(await page.locator('#message').inputValue(), 'Preserve me through task details.');
     task = (await tasks())[0];
@@ -130,6 +137,7 @@ export function createWorkProbe(evidence, scenario) {
     assert.equal(await page.locator('#message').inputValue(), 'Preserve me through task details.');
     await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
     await view('settings');
+    await page.locator('dialog.bot-manager-dialog [data-bot-act="manager-tab"][data-tab="model"]').click();
     await action('bot-permission').click();
     await page.getByText('请求批准', { exact: true }).click();
     await action('save-config').click();
@@ -149,7 +157,7 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('.bot-worker-detail[data-state="waiting_user"]').waitFor();
     await page.locator('.bot-worker-detail [data-pending=approval]').waitFor();
     await screenshot(phase + '-detail');
-    await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
     await page.locator('#nav-needs').click();
     await page.locator('.bot-need-row [data-bot-act=open-session]').first().waitFor();
     const attention = async () => {
@@ -189,7 +197,7 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('.bot-worker-detail[data-state="waiting_user"]').waitFor();
     await page.locator('.bot-worker-detail [data-pending=clarification]').waitFor();
     await screenshot(phase + '-detail');
-    await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
     await page.locator('#nav-needs').click();
     try {
       await page.locator('.bot-need-row [data-bot-act=open-session]').first().click();
@@ -205,7 +213,7 @@ export function createWorkProbe(evidence, scenario) {
     const clarification = (await attention()).find(n => n.kind === 'clarification');
     assert.ok(clarification);
     await page.locator('.interaction-question input[value="Alpha"]').check();
-    await page.locator('.interaction-actions').getByText('提交回答', { exact: true }).click();
+    await page.locator('.clarification-card .clarification-send').click();
     const allow = page.locator('.approval-card').getByText('允许一次', { exact: true });
     await allow.waitFor();
     const requests = await attention();
@@ -280,6 +288,7 @@ export function createWorkProbe(evidence, scenario) {
     assert.notEqual(list[0].workspace.path, list[1].workspace.path);
     await row(7).click();
     await page.locator('.bot-worker-detail').getByText('独立工作区成果').waitFor();
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
     const notice = page.locator('.message.user details.bot-notice').last();
     await notice.waitFor();
     assert.equal(await notice.locator('pre').isVisible(), false);
@@ -290,6 +299,10 @@ export function createWorkProbe(evidence, scenario) {
     record('Bot coordination text is collapsed by default and remains inspectable');
     await screenshot('isolated');
     await page.locator('#message').fill('Keep this parent draft through both diff visits.');
+    await view('tasks');
+    await page.locator('.bot-task-row').filter({ hasText: 'Review two implementations' }).click();
+    await row(7).click();
+    await page.locator('.bot-worker-detail').filter({ hasText: 'Implementation 7' }).waitFor();
     await page.locator('.bot-worker-detail [data-file="' + filename(7) + '"]').click();
     await page.locator('.review-path').filter({ hasText: filename(7) }).waitFor();
     await page.locator('.review-scope').filter({ hasText: '历史补丁' }).waitFor();

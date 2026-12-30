@@ -78,6 +78,73 @@ export function createBotDialog(m, ui, fixedWorkspace = false) {
     </div></div></div>`;
 }
 
+export function managerTabLabel(tab, ui) {
+  return {
+    basics: ui('基本信息', 'Basics'),
+    model: ui('模型与权限', 'Model & permissions'),
+    identity: ui('身份与职责', 'Identity & instructions'),
+    tasks: ui('任务', 'Tasks'),
+    automations: ui('自动化', 'Automations'),
+    history: ui('历史会话', 'Conversations'),
+  }[tab] || ui('基本信息', 'Basics');
+}
+
+export function managerEditorHtml(bot, state, ui, tab = 'basics') {
+  const s = state.settings;
+  const { permLabel } = botDisplay(ui);
+  const conflict = (state.configDirty && s.configVersion !== bot.config_version)
+    || (state.soulDirty && (s.soulBaseVersion !== bot.config_version || s.soulSha !== bot.soul_sha256));
+  const alert = conflict ? `<div class="bot-error warn" role="alert">${ui('其他窗口已更新此 Bot。草稿已保留，请重新加载后再保存。', 'Another window updated this Bot. Your draft is kept. Reload before saving.')}
+      <button class="button secondary small" data-bot-act="reload-settings">${ui('重新加载', 'Reload')}</button></div>` : '';
+  if (tab === 'basics') return `<div class="bot-pane bot-editor bot-manager-pane" data-manager-tab="basics">
+    ${alert}
+    ${field('name', ui('名称', 'Name'), s.name)}
+    <div class="bot-field"><label>${ui('职责描述', 'Responsibility')}<textarea rows="2" data-bot-field="description">${esc(s.description)}</textarea></label>
+      <small>${ui('编辑描述不会覆盖身份指令。要改变工作方式，请修改身份与职责中的 SOUL。', 'The description does not replace instructions. Edit SOUL under Identity & instructions to change behavior.')}</small></div>
+    <div class="bot-field"><label>${ui('默认项目', 'Default project')}</label>
+      <div class="bot-actions">
+        <button class="button secondary" data-bot-act="choose-bot-folder" title="${esc(s.workspace)}">${esc(s.workspace || ui('无项目', 'No project'))}</button>
+        ${s.workspace ? `<button class="button secondary" data-bot-act="clear-bot-default-workspace">${ui('清除默认项目', 'Clear default project')}</button>` : ''}
+      </div>
+      <small>${ui('用于新对话的默认项目；已有会话、任务和自动化保持不变，且不会授予项目权限。', 'Used only to preselect new conversations. Existing sessions, tasks and automations keep their own targets; this grants no project access.')}</small></div>
+    <section class="bot-danger-row"><div><strong>${ui('删除 Bot', 'Delete Bot')}</strong>
+      <small>${ui('删除记录与 SOUL，保留工作区。', 'Delete records and SOUL. Keep workspace files.')}</small></div>
+      <div class="bot-actions">
+        ${bot.lifecycle === 'active'
+          ? `<button class="button secondary" data-bot-act="pause-bot" data-id="${esc(bot.id)}">${ui('暂停', 'Pause')}</button>`
+          : `<button class="button secondary" data-bot-act="resume-bot" data-id="${esc(bot.id)}">${ui('恢复', 'Resume')}</button>`}
+        <button class="button danger" data-bot-act="delete-bot" data-id="${esc(bot.id)}">${ui('删除', 'Delete')}</button>
+      </div>
+    </section>
+  </div>`;
+  if (tab === 'model') {
+    const impact = s.permission === 'full_access'
+      ? ui('跳过权限审批和沙箱限制。显式运行限制仍生效。', 'Bypass approvals and sandbox limits. Explicit run limits remain.')
+      : s.permission === 'assisted'
+        ? ui('常规操作自动批准，高风险操作先询问。', 'Allow routine actions automatically. Ask before high-risk actions.')
+        : ui('超出已授权范围时请求批准。', 'Ask for approval outside the granted scope.');
+    return `<div class="bot-pane bot-editor bot-manager-pane" data-manager-tab="model">
+    ${alert}
+    <div class="bot-field-row">
+      <div class="bot-field"><label>${ui('模型', 'Model')}</label>
+        <button class="button secondary" data-bot-act="bot-model" aria-haspopup="menu">${esc(s.model ? s.model.model + ' · ' + s.model.provider : ui('跟随默认模型', 'Use default model'))}</button></div>
+      <div class="bot-field"><label>${ui('权限', 'Permission')}</label>
+        <button class="button secondary" data-bot-act="bot-permission" aria-haspopup="menu">${esc(permLabel(s.permission))}</button>
+        <small>${impact}</small></div>
+    </div>
+    <p class="bot-muted">${ui('模型与权限跟随普通 Agent 的能力和准入规则；这里只设置此 Bot 的默认选择。', 'Model and permission follow the ordinary Agent surface; this only sets defaults for this Bot.')}</p>
+  </div>`;
+  }
+  return `<div class="bot-pane bot-editor bot-manager-pane" data-manager-tab="identity">
+    ${alert}
+    <section><h4>${ui('身份与长期指令', 'Identity & instructions')} · SOUL v${esc(bot.soul_version)}</h4>
+      ${bot.soul_error ? `<p class="bot-error">${esc(bot.soul_error)}</p>` : ''}
+      <div class="bot-field"><textarea rows="8" aria-label="SOUL" class="bot-code" data-bot-field="soul">${esc(s.soul)}</textarea>
+        <small>${ui('SOUL 单独保存，从下次对话轮次生效。', 'Save SOUL separately. It takes effect on the next turn.')}</small></div>
+    </section>
+  </div>`;
+}
+
 export function editorHtml(bot, state, ui) {
   const s = state.settings;
   const { permLabel } = botDisplay(ui);

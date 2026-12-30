@@ -1,6 +1,6 @@
-// Real Electron acceptance for right-dock tab and pane lifecycle: a start tab
-// closes whenever the layout has another view, an emptied pane collapses, and
-// closing a view never touches the session or its running turn.
+// Real Electron acceptance for right-dock tab and pane lifecycle: blank tabs
+// are closable, closing the last tab collapses the dock, an emptied pane
+// collapses, and closing a view never touches the session or its running turn.
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -88,7 +88,9 @@ const closeMenu = async () => {
   await page.waitForFunction(() => !document.querySelector('.menu'));
 };
 const split = async () => {
-  await openTabMenu(0, '开始');
+  const active = page.locator('.right-pane').first().locator('.pane-tab[aria-selected="true"]');
+  await active.click({ button: 'right' });
+  await page.waitForSelector('.menu');
   await menuItem('向右分栏').click();
   await page.waitForFunction(() => document.querySelectorAll('.right-pane').length === 2);
 };
@@ -96,10 +98,12 @@ const closeViaMenu = async (paneIndex, title) => {
   await openTabMenu(paneIndex, title);
   await menuItem('关闭').click();
 };
-const addStart = async paneIndex => {
-  await page.locator('.right-pane').nth(paneIndex).locator('.add-tab').click();
-  await page.waitForFunction(index => [...document.querySelectorAll('.right-pane')[index].querySelectorAll('.pane-tab')]
-    .some(tab => tab.querySelector('.tab-title')?.textContent === '开始'), paneIndex);
+const addBlank = async paneIndex => {
+  const pane = page.locator('.right-pane').nth(paneIndex);
+  const before = await pane.locator('.pane-tab').count();
+  await pane.locator('.add-tab').click();
+  await page.waitForFunction(({ index, count }) => document.querySelectorAll('.right-pane')[index]?.querySelectorAll('.pane-tab').length === count + 1, { index: paneIndex, count: before });
+  await page.waitForFunction(index => document.querySelectorAll('.right-pane')[index]?.querySelector('.pane-tab[aria-selected="true"] .tab-title')?.textContent === '新标签页', paneIndex);
 };
 const openFiles = async () => {
   await openDock();
@@ -109,7 +113,9 @@ const openFiles = async () => {
     return;
   }
   if (!(await page.locator('.start-card').count())) {
-    await page.locator('.pane-tab').filter({ hasText: /^开始$/ }).first().click();
+    const add = page.locator('.right-pane:has(.pane-tab[aria-selected="true"]) .add-tab').first();
+    if (await add.count()) await add.click();
+    else await page.locator('.right-pane .add-tab').first().click();
   }
   await page.waitForSelector('.start-card');
   await page.locator('.start-card').filter({ hasText: '工作区文件' }).click();
@@ -140,23 +146,27 @@ try {
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await waitConnected();
 
-  // T01: one start is the base view; it cannot be closed.
+  // T01: one start is a closable blank page; closing it collapses the dock.
   await openDock();
   const initial = await paneState();
   assert.equal(initial.length, 1);
   assert.deepEqual(initial[0].tabs, ['开始']);
   assert.equal(initial[0].selected, '开始');
+  const firstStart = await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
   await openTabMenu(0, '开始');
   let items = await menuState();
-  assert.equal(items.find(item => item.label === '关闭')?.disabled, true, 'the only start stays as the base view');
-  await page.screenshot({ path: path.join(output, 'single-start-close-disabled.png') });
+  assert.equal(items.find(item => item.label === '关闭')?.disabled, false, 'the lone blank tab is closable');
+  assert.equal(items.find(item => item.label === '关闭其他')?.disabled, true);
+  await page.screenshot({ path: path.join(output, 'single-start-close-enabled.png') });
   await closeMenu();
-  // Deleting the keyboard target follows the same rule as the menu.
   await tabIn(0, '开始').focus();
   await page.keyboard.press('Delete');
-  await page.waitForTimeout(150);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
-  cases.single_start_base_view = true;
+  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
+  await openDock();
+  const afterCollapse = await paneState();
+  assert.deepEqual(afterCollapse.map(pane => pane.tabs), [['开始']]);
+  assert.notEqual(await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id'), firstStart, 'reopening creates a fresh blank page');
+  cases.single_start_closable_and_collapses = true;
 
   // T02: two start panes; the left one closes and the right one fills.
   await split();
@@ -199,10 +209,13 @@ try {
   await page.screenshot({ path: path.join(output, 'after-restart.png') });
   cases.restart_does_not_resurrect_pane = true;
 
-  // T06: a single pane with multiple tabs closes the start without refusing.
+  // T06: opening a view reuses the active blank; a fresh blank closes beside it.
   await openFiles();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始', '文件']]);
-  await closeViaMenu(0, '开始');
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件']], 'opening files reuses the blank start page');
+  await addBlank(0);
+  await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 2);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件', '新标签页']]);
+  await closeViaMenu(0, '新标签页');
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
   assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件']]);
   await page.waitForSelector('.pane-body .files-row[data-path="README.md"]');
@@ -220,53 +233,58 @@ try {
   cases.closed_start_stays_closed = true;
 
   // The tab close button follows the same rule: it exists when close is legal.
-  await addStart(0);
+  await addBlank(0);
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 2);
-  assert.equal(await tabIn(0, '开始').locator('.tab-close').count(), 1);
-  await tabIn(0, '开始').focus();
+  assert.equal(await tabIn(0, '新标签页').locator('.tab-close').count(), 1);
+  await tabIn(0, '新标签页').focus();
   await page.keyboard.press('Delete');
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
   assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件']]);
   await page.waitForSelector('.pane-body .files-view');
-  await addStart(0);
+  await addBlank(0);
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 2);
   await tabIn(0, '文件').locator('.tab-close').click();
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
-  assert.equal((await paneState())[0].selected, '开始');
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
+  assert.equal((await paneState())[0].selected, '新标签页');
   await page.waitForSelector('.pane-body .start-guide');
   cases.close_non_last_tab = true;
 
   // T04/T05: the last tab of one pane closes and the pane collapses.
   await openFiles();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始', '文件']]);
-  await tabIn(0, '开始').click();
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件']]);
+  await addBlank(0);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件', '新标签页']]);
   await split();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['新标签页']]);
   await tabIn(0, '文件').locator('.tab-close').click();
   await page.waitForFunction(() => document.querySelectorAll('.right-pane').length === 1);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
   await page.waitForSelector('.pane-body .start-guide');
   await page.screenshot({ path: path.join(output, 'pane-collapse-last-tab.png') });
   cases.empty_pane_collapses = true;
 
   // T07/T08: close-others is scoped to the current pane, including its start.
   await openFiles();
+  await addBlank(0);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件', '新标签页']]);
   await openTabMenu(0, '文件');
   items = await menuState();
   assert.equal(items.find(item => item.label === '关闭其他')?.disabled, false);
   await menuItem('关闭其他').click();
   await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
   assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件']]);
-  await addStart(0);
-  await tabIn(0, '开始').click();
+  await addBlank(0);
+  await tabIn(0, '新标签页').click();
   await split();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['新标签页']]);
+  // A fresh blank keeps the blank tab while Meta+T consumes the active blank.
+  await addBlank(1);
   // A browser tab is the second, non-singleton tab of the right pane.
   await page.keyboard.press('Meta+T');
   await page.waitForFunction(() => [...document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab')]
     .some(tab => tab.querySelector('.tab-title')?.textContent === '浏览器'));
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['开始', '浏览器']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['新标签页', '浏览器']]);
   await openTabMenu(1, '浏览器');
   await menuItem('关闭其他').click();
   await page.waitForFunction(() => document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab').length === 1);
@@ -275,12 +293,12 @@ try {
   cases.close_others_same_pane = true;
 
   // T10: a rapid repeated close is idempotent.
-  await addStart(1);
+  await addBlank(1);
   await page.waitForFunction(() => document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab').length === 2);
   await page.evaluate(() => {
     const pane = [...document.querySelectorAll('.right-pane')].at(-1);
     const button = [...pane.querySelectorAll('.pane-tab')]
-      .find(tab => tab.querySelector('.tab-title')?.textContent === '开始')?.querySelector('.tab-close');
+      .find(tab => tab.querySelector('.tab-title')?.textContent === '新标签页')?.querySelector('.tab-close');
     button?.click();
     button?.click();
   });
@@ -297,18 +315,18 @@ try {
   await page.locator('.rightbar-float button[aria-label="关闭浮动窗口"]').click();
   await page.waitForFunction(() => !document.querySelector('.rightbar-float'));
   const afterFloat = await paneState();
-  assert.equal(afterFloat.length, 2);
-  assert.ok(afterFloat.every(pane => pane.tabs.length > 0));
+  assert.equal(afterFloat.length, 1, 'floating the last tab of a split pane collapses that pane');
+  assert.deepEqual(afterFloat.map(pane => pane.tabs), [['文件']]);
   await page.keyboard.press('Meta+T');
-  await page.waitForFunction(() => [...document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab')]
+  await page.waitForFunction(() => [...document.querySelectorAll('.right-pane')[0].querySelectorAll('.pane-tab')]
     .some(tab => tab.querySelector('.tab-title')?.textContent === '浏览器'));
-  await tabIn(1, '浏览器').click({ button: 'right' });
+  await tabIn(0, '浏览器').click({ button: 'right' });
   await page.waitForSelector('.menu');
   await menuItem('浮动窗口').click();
   await page.waitForSelector('.rightbar-float');
   await page.locator('.rightbar-float button[aria-label="返回停靠区"]').click();
   await page.waitForFunction(() => !document.querySelector('.rightbar-float'));
-  assert.deepEqual((await paneState())[1].tabs, ['开始', '浏览器']);
+  assert.deepEqual((await paneState())[0].tabs, ['文件', '浏览器']);
   await page.screenshot({ path: path.join(output, 'float-docked.png') });
   cases.float_no_orphan = true;
 

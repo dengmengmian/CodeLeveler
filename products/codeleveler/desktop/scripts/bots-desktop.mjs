@@ -144,12 +144,16 @@ context_window=131072
   await openProject();
   const action = name => page.locator(`[data-bot-act="${name}"]:visible`).first();
   const field = name => page.locator(`[data-bot-field="${name}"]:visible`);
+  const managerTab = tab => page.locator(`dialog.bot-manager-dialog [data-bot-act="manager-tab"][data-tab="${tab}"]`);
+  const closeManager = () => page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
   const view = async name => {
     if (await page.locator('#entry-page').isVisible()) await action('close-bots').click();
+    if (await page.locator('dialog.bot-manager-dialog').isVisible()) await closeManager();
     if (name === 'automations') {
       await page.locator('#bot-shortcuts .bot-quick').filter({hasText: bot.name}).click({button: 'right'});
       await page.getByRole('menuitem', {name: '自动化', exact: true}).click();
     } else await page.locator(name === 'settings' ? '#bot-edit' : '#bot-tasks').click();
+    await page.locator('dialog.bot-manager-dialog').waitFor({ state: 'visible' });
   };
   const query = request => page.evaluate(request => window.desktop.bots({ request, query_id: crypto.randomUUID() }), request);
   // Seed explicit grants for the scripted exercises only. The separate
@@ -164,6 +168,9 @@ context_window=131072
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1440, 900));
   await page.locator('#bot-shortcuts').getByText(bot.name,{exact:true}).click();
   await page.locator('#bot-tasks').waitFor();
+  await page.locator('#bot-shortcuts .bot-quick').filter({ hasText: bot.name }).first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^(?:任务|Tasks)$/ }).waitFor();
+  await page.keyboard.press('Escape');
   if (groupTest) {
     const groups = await query({ type: "group_list" });
     assert.deepEqual(groups.groups, []);
@@ -339,7 +346,7 @@ context_window=131072
     assert.ok(resultDetails.includes(task.task.title), 'missing root task');
     await action('back-task').click();
     assert.equal(await page.locator('.bot-task-detail').getAttribute('data-id'), task.task.id);
-    await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
     await recipient.waitFor();
     const internalMessages = () => page.locator('.message.user').filter({ hasText: '[BOT INTERNAL EVENT]' }).count();
     const observed = { initialRecipient, leaderPending, liveNotices: await internalMessages() };
@@ -504,9 +511,9 @@ context_window=131072
   if (!reconnect) {
     const before = Date.now();
     for (let i = 0; i < 6; i++) {
-      await action('close-bots').click();
+      await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
       await view('settings');
-      await page.locator('.bot-header-title').waitFor();
+      await page.locator('#bot-manager-heading').waitFor();
     }
     evidence.reopenMs = Date.now() - before;
     record('D08 reopened Bot management six times within one Desktop session');
@@ -525,7 +532,7 @@ context_window=131072
     const review = await taskCli('create', '--title', 'Review after reconnect');
     await taskCli('start', review.id);
     await taskCli('set-state', review.id, '--state', 'needs-user', '--reason', 'Review requested');
-    await action('close-bots').click();
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
     await page.locator('#nav-needs[data-count="1"]').click();
     const entry = page.locator('.bot-need-row').filter({hasText:'Review after reconnect'}).locator('button');
     await entry.waitFor();
@@ -587,6 +594,7 @@ context_window=131072
   assert.ok(evidence.cliEvents.filter(reason => reason === 'changed').length >= 2);
   record('B08 external CLI pause and resume reflected through the event stream without a refresh');
   await view('settings');
+  await managerTab('identity').click();
   await field('soul').fill('Updated from Desktop.');
   await action('save-soul').click();
   await page.locator('.toast[data-tone="success"]').waitFor();
@@ -603,12 +611,16 @@ context_window=131072
   assert.equal((await query({ type: 'list' })).bots[0].soul.trim(), 'External edit.');
   record('D07 stale SOUL save rejected, draft preserved');
   await view('tasks');
+  await page.locator('#bot-manager-heading').filter({ hasText: /^(?:任务|Tasks)$/ }).waitFor();
+  await page.locator('.bot-page [data-bot-tasks-board] .bot-task-list').waitFor();
+  assert.equal(await page.locator('#rightbar .bot-task-row').count(), 0);
   await action('new-task').click();
   await field('taskTitle').fill('Review docs');
   await field('taskDescription').fill('Check release notes.');
   await field('taskAcceptance').fill('Reviewed by the user');
   await action('create-task').click();
   await action('task-start').click();
+  await page.locator('details[data-item="more"] > summary').click();
   await action('task-accept').click();
   await page.locator('dialog.confirm-modal .button.danger').click();
   await action('task-reopen').waitFor();
@@ -665,6 +677,7 @@ context_window=131072
   assert.equal(regranted.enabled, false);
   assert.ok(regranted.version > rule.version + 1);
   record('D04 explicitly reissued grant at the selected rule version without enabling the schedule');
+  await closeManager();
   await page.locator('#nav-bots').click();
   await page.locator('#bot-directory .bot-attention-history').click();
   await page.locator('.bot-pane').waitFor();
@@ -683,13 +696,15 @@ context_window=131072
   await schedule.getByRole('button', { name: '在 Bots 中管理' }).click();
   await page.locator('.bot-detail-head').filter({ hasText: 'Release reminder' }).waitFor();
   record('D04 linked schedule is read-only and opens its original automation');
+  await closeManager();
+  await page.locator('#nav-automation').click();
   await page.keyboard.press(process.platform === 'win32' ? 'Control+,' : shortcut(','));
   await page.locator('.theme-card').filter({ hasText: '深色' }).click();
   await page.locator('#settings-close').click();
   await page.locator('html[data-theme="dark"]').waitFor();
+  await view('settings');
   await resize(860, 680);
   await action('language').click();
-  await view('settings');
   await field('name').waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await screenshot('settings-dark-narrow');
@@ -716,7 +731,7 @@ context_window=131072
   await page.waitForFunction(() => document.querySelectorAll('.bot-task-row').length === 1);
   assert.ok((await rows.first().textContent()).includes('Documentation review 21'));
   record('D08 scrolled and filtered 25 real tasks with long titles in a narrow window');
-  await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+  await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
   await page.locator('.bot-welcome h2').filter({ hasText: bot.name }).waitFor();
   const draft = page.locator('#message');
   await draft.fill('Keep this draft');

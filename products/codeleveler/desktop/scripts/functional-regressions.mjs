@@ -160,8 +160,8 @@ try {
   await page.waitForSelector('#takeover .interaction-card', { timeout: 30000 });
   const card = await page.locator('#takeover').innerText();
   assert.equal((card.match(/午餐吃什么/g) ?? []).length, 1, 'single question is not duplicated');
-  await page.getByText('面条', { exact: true }).click();
-  await page.getByRole('button', { name: '提交回答' }).click();
+  await page.locator('.interaction-question input[value="面条"]').check();
+  await page.locator('.clarification-card .clarification-send').click();
   await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已回答', null, { timeout: 30000 });
   const clarificationSession = await selectedId();
   const clarified = await page.evaluate(id => window.desktop.snapshot(id), clarificationSession);

@@ -52,7 +52,7 @@ try {
     if (await clarification.count()) {
       const other = clarification.locator('.interaction-other').first();
       if (await other.count()) await other.fill('请按目标继续，不要提问。');
-      await clarification.getByRole('button', { name: '提交回答' }).click().catch(() => {});
+      await clarification.locator('.clarification-send').click().catch(() => {});
     }
     snapshot = await page.evaluate(id => window.desktop.snapshot(id), sessionId);
     if (snapshot.collaboration === 'chat' && (await page.locator('.turn-receipt').count()) > 0) break;

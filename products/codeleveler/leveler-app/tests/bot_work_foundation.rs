@@ -22,6 +22,7 @@ use leveler_client_protocol::{
 };
 use leveler_model::ModelRef;
 use leveler_project::Layout;
+use leveler_storage::{EventStore, ModelRequestStore};
 use leveler_test_support::git as test_git;
 use leveler_test_support::{MockResponse, MockServer};
 use tokio::sync::Mutex;
@@ -163,6 +164,7 @@ struct Harness {
     _home: tempfile::TempDir,
     _workspace: tempfile::TempDir,
     workspace_path: PathBuf,
+    app: Arc<Application>,
     client: Arc<InProcessRuntimeClient>,
     main_model: ModelRef,
     main_server: MockServer,
@@ -189,7 +191,7 @@ async fn harness(
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         main_model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
@@ -199,6 +201,7 @@ async fn harness(
         workspace_path: workspace.path().to_path_buf(),
         _home: home,
         _workspace: workspace,
+        app,
         client,
         main_model,
         main_server,
@@ -923,7 +926,7 @@ async fn harness_with_server(main_server: MockServer, worker_server: &MockServer
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         main_model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
@@ -933,6 +936,7 @@ async fn harness_with_server(main_server: MockServer, worker_server: &MockServer
         workspace_path: workspace.path().to_path_buf(),
         _home: home,
         _workspace: workspace,
+        app,
         client,
         main_model,
         main_server,
@@ -996,7 +1000,7 @@ async fn harness_with_workspace(
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         main_model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
@@ -1006,6 +1010,7 @@ async fn harness_with_workspace(
         workspace_path: workspace.path().to_path_buf(),
         _home: home,
         _workspace: workspace,
+        app,
         client,
         main_model,
         main_server,
@@ -8418,4 +8423,657 @@ async fn worker_deliver_projects_post_delivery_task_version_and_blockers() {
     };
     let encoded = serde_json::to_value(&second).unwrap();
     assert_eq!(encoded["completion_blockers"], serde_json::json!([]));
+}
+
+async fn query_child_history(
+    h: &Harness,
+    session: &SessionId,
+    child_id: &str,
+) -> (Vec<leveler_client_protocol::UiChildHistoryEntry>, bool) {
+    let mut events = h.client.subscribe_session(session);
+    let query_id = CommandId::generate();
+    h.client
+        .send(ClientCommand::QueryChildHistory {
+            session_id: session.clone(),
+            child_id: child_id.to_owned(),
+            query_id: Some(query_id.clone()),
+        })
+        .await
+        .expect("send QueryChildHistory");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, events.recv()).await {
+            Ok(Ok(RuntimeEvent::ChildHistoryLoaded {
+                query_id: Some(answered),
+                session_id: answered_session,
+                child_id: answered_child,
+                entries,
+                read_only,
+                ..
+            })) if answered == query_id
+                && answered_session == *session
+                && answered_child == child_id =>
+            {
+                return (entries, read_only);
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed while waiting for child history")
+            }
+            Err(_) => panic!("child history query timed out"),
+        }
+    }
+}
+
+async fn submit_and_wait_child_followup(
+    h: &Harness,
+    session: &SessionId,
+    child_id: &str,
+    content: &str,
+) -> (
+    bool,
+    bool,
+    String,
+    Option<leveler_client_protocol::ChildStop>,
+) {
+    let mut events = h.client.subscribe_session(session);
+    h.client
+        .send(ClientCommand::SubmitChildMessage {
+            session_id: session.clone(),
+            child_id: child_id.to_owned(),
+            content: content.to_owned(),
+        })
+        .await
+        .unwrap_or_else(|error| panic!("send SubmitChildMessage: {error}"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let mut accepted = false;
+    let mut finished: Option<(bool, String, Option<leveler_client_protocol::ChildStop>)> = None;
+    loop {
+        if accepted && finished.is_some() {
+            break;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, events.recv()).await {
+            Ok(Ok(RuntimeEvent::ChildInputAccepted {
+                session_id: answered_session,
+                child_id: answered_child,
+                text,
+                ..
+            })) if answered_session == *session
+                && answered_child == child_id
+                && text == content =>
+            {
+                accepted = true;
+            }
+            Ok(Ok(RuntimeEvent::ChildFollowupFinished {
+                session_id: finished_session,
+                child_id: answered_child,
+                ok,
+                summary,
+                stop,
+            })) if finished_session == *session && answered_child == child_id => {
+                finished = Some((ok, summary, stop));
+            }
+            Ok(Ok(RuntimeEvent::Notification {
+                level: leveler_client_protocol::NotificationLevel::Error,
+                message,
+            })) => {
+                panic!("runtime error during child follow-up: {message}");
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed while waiting for child follow-up")
+            }
+            Err(_) => {
+                panic!("child follow-up timed out: accepted={accepted}, finished={finished:?}");
+            }
+        }
+    }
+    let (ok, summary, stop) = finished.expect("follow-up finished");
+    (accepted, ok, summary, stop)
+}
+
+async fn submit_child_message_retrying(
+    h: &Harness,
+    session: &SessionId,
+    child_id: &str,
+    content: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match h
+            .client
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: session.clone(),
+                child_id: child_id.to_owned(),
+                content: content.to_owned(),
+            })
+            .await
+        {
+            Ok(()) => return,
+            Err(error)
+                if error.to_string().contains("正在进行中")
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::task::yield_now().await;
+            }
+            Err(error) => panic!("send SubmitChildMessage: {error}"),
+        }
+    }
+}
+
+async fn model_request_attribution(
+    h: &Harness,
+    session: &SessionId,
+    child_id: &str,
+) -> (usize, usize) {
+    let db = h.app.open_database().await.expect("open database");
+    let rows = db.load_for_session(session).await.expect("load requests");
+    let child = rows
+        .iter()
+        .filter(|row| row.agent_id.as_deref() == Some(child_id))
+        .count();
+    let parent = rows.iter().filter(|row| row.agent_id.is_none()).count();
+    (parent, child)
+}
+
+async fn assert_child_followup_flow(h: &Harness, session: &SessionId, label: &str) {
+    let snapshot = h
+        .client
+        .snapshot(session)
+        .await
+        .expect("snapshot after delegation");
+    assert_eq!(snapshot.children.len(), 1, "{label}: one delegated child");
+    let child = snapshot.children[0].clone();
+    let child_id = child.id.clone();
+    assert_eq!(
+        child.state,
+        leveler_client_protocol::UiChildState::Settled,
+        "{label}: child settled after delegation: {child:?}"
+    );
+    assert!(child.ok, "{label}: child result ok: {child:?}");
+
+    let (entries, read_only) = query_child_history(h, session, &child_id).await;
+    assert!(
+        !read_only,
+        "{label}: child has resumable history: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.contains("Reply with CHILD_FIRST_ANSWER only.")),
+        "{label}: child history keeps the original task: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.contains("CHILD_FIRST_ANSWER")),
+        "{label}: child history keeps the original answer: {entries:?}"
+    );
+
+    let parent_before = h
+        .client
+        .snapshot(session)
+        .await
+        .expect("parent snapshot before follow-up");
+    let parent_messages_before = parent_before.messages.len();
+    let parent_ordinal_before = parent_before.latest_turn_ordinal;
+    let parent_status_before = parent_before.status.clone();
+    let (parent_requests_before, child_requests_before) =
+        model_request_attribution(h, session, &child_id).await;
+    let bodies_before = h.main_server.request_bodies().await.len();
+
+    let (accepted, ok, summary, stop) =
+        submit_and_wait_child_followup(h, session, &child_id, "FOLLOW_UP_INPUT_CONTINUE").await;
+    assert!(accepted, "{label}: follow-up user message accepted");
+    assert!(
+        ok,
+        "{label}: follow-up completed: summary={summary}, stop={stop:?}"
+    );
+    assert_eq!(
+        stop,
+        Some(leveler_client_protocol::ChildStop::Completed),
+        "{label}: follow-up terminal: summary={summary}"
+    );
+    assert!(
+        summary.contains("CHILD_FOLLOWUP_ANSWER"),
+        "{label}: follow-up summary persisted: {summary}"
+    );
+
+    let (entries_after, read_only_after) = query_child_history(h, session, &child_id).await;
+    assert!(
+        !read_only_after,
+        "{label}: child remains writable after follow-up"
+    );
+    assert!(
+        entries_after
+            .iter()
+            .any(|entry| entry.text.contains("FOLLOW_UP_INPUT_CONTINUE")),
+        "{label}: follow-up input persisted in child history: {entries_after:?}"
+    );
+    assert!(
+        entries_after
+            .iter()
+            .any(|entry| entry.text.contains("CHILD_FOLLOWUP_ANSWER")),
+        "{label}: follow-up answer persisted in child history: {entries_after:?}"
+    );
+
+    let bodies = h.main_server.request_bodies().await;
+    assert_eq!(
+        bodies.len(),
+        bodies_before + 1,
+        "{label}: follow-up uses exactly one provider request"
+    );
+    let followup_body: serde_json::Value = serde_json::from_str(&bodies[bodies_before]).unwrap();
+    let message_text = serde_json::to_string(&followup_body["messages"]).unwrap();
+    assert!(
+        message_text.contains("Reply with CHILD_FIRST_ANSWER only."),
+        "{label}: follow-up request carries original child task: {message_text}"
+    );
+    assert!(
+        message_text.contains("CHILD_FIRST_ANSWER"),
+        "{label}: follow-up request carries prior child answer: {message_text}"
+    );
+    assert!(
+        message_text.contains("FOLLOW_UP_INPUT_CONTINUE"),
+        "{label}: follow-up request carries new input: {message_text}"
+    );
+
+    let parent_after = h
+        .client
+        .snapshot(session)
+        .await
+        .expect("parent snapshot after follow-up");
+    assert_eq!(
+        parent_after.messages.len(),
+        parent_messages_before,
+        "{label}: follow-up must not merge into parent transcript"
+    );
+    assert_eq!(
+        parent_after.latest_turn_ordinal, parent_ordinal_before,
+        "{label}: follow-up must not start a parent turn"
+    );
+    assert_eq!(
+        parent_after.status, parent_status_before,
+        "{label}: parent runtime status must not restart"
+    );
+    assert!(
+        parent_after
+            .messages
+            .iter()
+            .all(|message| !message.text.contains("CHILD_FOLLOWUP_ANSWER")),
+        "{label}: follow-up answer must not appear in parent messages"
+    );
+
+    let (parent_requests_after, child_requests_after) =
+        model_request_attribution(h, session, &child_id).await;
+    assert_eq!(
+        parent_requests_after, parent_requests_before,
+        "{label}: follow-up must not issue a parent model request"
+    );
+    assert_eq!(
+        child_requests_after,
+        child_requests_before + 1,
+        "{label}: follow-up request attributed to the child"
+    );
+
+    let db = h.app.open_database().await.expect("open database");
+    let rows = db
+        .load_by_types(
+            session,
+            &[
+                "sub_agent_started",
+                "sub_agent_finished",
+                "sub_agent_transcript_appended",
+                "sub_agent_followup_started",
+                "sub_agent_followup_finished",
+            ],
+        )
+        .await
+        .expect("load child events");
+    let events: Vec<leveler_engine::EngineEvent> = rows
+        .iter()
+        .filter_map(|row| leveler_engine::EngineEvent::from_payload(&row.payload).ok())
+        .collect();
+    let child_id_for_match = child_id.clone();
+    let starts = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                leveler_engine::EngineEvent::SubAgentFollowupStarted { id }
+                    if *id == child_id_for_match
+            )
+        })
+        .count();
+    let finishes = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                leveler_engine::EngineEvent::SubAgentFollowupFinished { id, ok: true, .. }
+                    if *id == child_id_for_match
+            )
+        })
+        .count();
+    let original_settlements = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                leveler_engine::EngineEvent::SubAgentFinished { id, .. }
+                    if *id == child_id_for_match
+            )
+        })
+        .count();
+    assert_eq!(
+        starts, 1,
+        "{label}: one durable follow-up start for the child"
+    );
+    assert_eq!(
+        finishes, 1,
+        "{label}: one durable follow-up terminal for the child"
+    );
+    assert_eq!(
+        original_settlements, 1,
+        "{label}: original delegation settled once, never re-settled"
+    );
+    let persisted_answer = events.iter().any(|event| match event {
+        leveler_engine::EngineEvent::SubAgentTranscriptAppended { id, messages }
+            if *id == child_id_for_match =>
+        {
+            messages.iter().any(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, leveler_model::ContentPart::Text { text } if text.contains("CHILD_FOLLOWUP_ANSWER")))
+            })
+        }
+        _ => false,
+    });
+    assert!(
+        persisted_answer,
+        "{label}: follow-up answer persisted as child transcript"
+    );
+
+    let settled_child = parent_after
+        .children
+        .iter()
+        .find(|entry| entry.id == child_id_for_match)
+        .expect("child projection after follow-up");
+    assert_eq!(
+        settled_child.state,
+        leveler_client_protocol::UiChildState::Settled,
+        "{label}: child projection stays settled after follow-up"
+    );
+    assert!(
+        settled_child
+            .summary
+            .as_deref()
+            .is_some_and(|summary| summary.contains("CHILD_FOLLOWUP_ANSWER")),
+        "{label}: child projection surfaces follow-up summary: {settled_child:?}"
+    );
+    let _ = entries;
+}
+
+#[tokio::test]
+async fn child_followup_continues_normal_agent_child_with_atomic_context() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-cap",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "multi_agent"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-spawn",
+            "spawn_agent",
+            serde_json::json!({
+                "title": "Child follow-up probe",
+                "task": "Reply with CHILD_FIRST_ANSWER only.",
+                "role": "explorer",
+                "run_in_background": false
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("CHILD_FIRST_ANSWER"))
+        .await;
+    h.main_server
+        .push(text_response("Parent settled after child."))
+        .await;
+    h.main_server
+        .push(text_response("CHILD_FOLLOWUP_ANSWER"))
+        .await;
+
+    let session = h
+        .app
+        .create_session(&h.main_model, "child followup normal agent")
+        .await
+        .expect("create normal agent session");
+    submit_main_turn(&h.client, &session, "Delegate a child and wait.").await;
+    assert_child_followup_flow(&h, &session, "normal agent").await;
+}
+
+#[tokio::test]
+async fn child_followup_continues_real_bot_chat_child_without_parent_restart() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-cap",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "multi_agent"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-spawn",
+            "spawn_agent",
+            serde_json::json!({
+                "title": "Child follow-up probe",
+                "task": "Reply with CHILD_FIRST_ANSWER only.",
+                "role": "explorer",
+                "run_in_background": false
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("CHILD_FIRST_ANSWER"))
+        .await;
+    h.main_server
+        .push(text_response("Parent settled after child."))
+        .await;
+    h.main_server
+        .push(text_response("CHILD_FOLLOWUP_ANSWER"))
+        .await;
+
+    let bot = create_bot(&h, "Child Followup Bot").await;
+    let bot_id = bot.id.to_string();
+    let session = open_chat(&h, &bot_id).await;
+    let identity = h
+        .client
+        .snapshot(&session)
+        .await
+        .expect("bot chat snapshot")
+        .identity;
+    assert!(
+        identity.is_some_and(|identity| identity.kind == "bot" && identity.id == bot_id),
+        "follow-up test must run in a real Bot chat session"
+    );
+    submit_main_turn(&h.client, &session, "Delegate a child and wait.").await;
+    assert_child_followup_flow(&h, &session, "bot chat").await;
+}
+
+#[tokio::test]
+async fn child_followup_can_be_stopped_and_continued_again() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![], |_| {}).await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-cap",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "multi_agent"}),
+        ))
+        .await;
+    h.main_server
+        .push(tool_call_response(
+            "followup-spawn",
+            "spawn_agent",
+            serde_json::json!({
+                "title": "Child follow-up probe",
+                "task": "Reply with CHILD_FIRST_ANSWER only.",
+                "role": "explorer",
+                "run_in_background": false
+            }),
+        ))
+        .await;
+    h.main_server
+        .push(text_response("CHILD_FIRST_ANSWER"))
+        .await;
+    h.main_server
+        .push(text_response("Parent settled after child."))
+        .await;
+    h.main_server
+        .push(MockResponse::SilentThenJson {
+            silent_ms: 60_000,
+            body: "{}".into(),
+        })
+        .await;
+
+    let session = h
+        .app
+        .create_session(&h.main_model, "child followup stop")
+        .await
+        .expect("create normal agent session");
+    submit_main_turn(&h.client, &session, "Delegate a child and wait.").await;
+    let child_id = {
+        let snapshot = h.client.snapshot(&session).await.expect("snapshot");
+        let child = snapshot.children.first().expect("delegated child");
+        assert_eq!(
+            child.state,
+            leveler_client_protocol::UiChildState::Settled,
+            "child settled before stop test"
+        );
+        child.id.clone()
+    };
+
+    let mut events = h.client.subscribe_session(&session);
+    submit_child_message_retrying(&h, &session, &child_id, "FIRST_FOLLOW_UP_TO_STOP").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut accepted = false;
+    while !accepted {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, events.recv()).await {
+            Ok(Ok(RuntimeEvent::ChildInputAccepted {
+                child_id: accepted_child,
+                text,
+                ..
+            })) if accepted_child == child_id && text == "FIRST_FOLLOW_UP_TO_STOP" => {
+                accepted = true;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed before follow-up input acceptance")
+            }
+            Err(_) => panic!("follow-up input was not accepted before cancellation"),
+        }
+    }
+    h.client
+        .send(ClientCommand::CancelChild {
+            session_id: session.clone(),
+            child_id: child_id.clone(),
+        })
+        .await
+        .expect("send CancelChild");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let stopped = loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, events.recv()).await {
+            Ok(Ok(RuntimeEvent::ChildFollowupFinished {
+                session_id: finished_session,
+                child_id: finished_child,
+                ok,
+                summary,
+                stop,
+            })) if finished_session == session && finished_child == child_id => {
+                break (ok, summary, stop);
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed before follow-up stop")
+            }
+            Err(_) => panic!("cancelled follow-up did not settle"),
+        }
+    };
+    assert!(
+        !stopped.0,
+        "cancelled follow-up must not report ok: {stopped:?}"
+    );
+    assert_eq!(
+        stopped.2,
+        Some(leveler_client_protocol::ChildStop::Cancelled),
+        "cancelled follow-up terminal: {stopped:?}"
+    );
+
+    h.main_server.clear().await;
+    h.main_server
+        .push(text_response("CHILD_FOLLOWUP_AFTER_STOP"))
+        .await;
+    submit_child_message_retrying(&h, &session, &child_id, "SECOND_FOLLOW_UP_AFTER_STOP").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let refinished = loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, events.recv()).await {
+            Ok(Ok(RuntimeEvent::ChildFollowupFinished {
+                session_id: finished_session,
+                child_id: finished_child,
+                ok,
+                summary,
+                stop,
+            })) if finished_session == session && finished_child == child_id => {
+                break (ok, summary, stop);
+            }
+            Ok(Ok(RuntimeEvent::Notification {
+                level: leveler_client_protocol::NotificationLevel::Error,
+                message,
+            })) => panic!("runtime error after stopped follow-up: {message}"),
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed before second follow-up settled")
+            }
+            Err(_) => panic!("second follow-up after stop did not settle"),
+        }
+    };
+    assert!(refinished.0, "second follow-up completes: {refinished:?}");
+    assert_eq!(
+        refinished.2,
+        Some(leveler_client_protocol::ChildStop::Completed),
+        "second follow-up terminal: {refinished:?}"
+    );
+    assert!(
+        refinished.1.contains("CHILD_FOLLOWUP_AFTER_STOP"),
+        "second follow-up summary persisted: {refinished:?}"
+    );
+    let (entries, read_only) = query_child_history(&h, &session, &child_id).await;
+    assert!(!read_only);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.text.contains("CHILD_FOLLOWUP_AFTER_STOP")),
+        "post-stop follow-up answer persisted: {entries:?}"
+    );
+    let bodies = h.main_server.request_bodies().await;
+    let last: serde_json::Value =
+        serde_json::from_str(bodies.last().expect("provider request")).unwrap();
+    let message_text = serde_json::to_string(&last["messages"]).unwrap();
+    assert!(
+        message_text.contains("CHILD_FIRST_ANSWER")
+            && message_text.contains("SECOND_FOLLOW_UP_AFTER_STOP"),
+        "post-stop follow-up carries prior child context and new input: {message_text}"
+    );
 }

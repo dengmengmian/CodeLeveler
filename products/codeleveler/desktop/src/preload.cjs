@@ -92,6 +92,8 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   reconnect:()=>invoke('desktop:reconnect'),
   runtimeInfo:()=>invoke('desktop:info'),
   deliver:envelope=>invoke('desktop:deliver',envelope),
+  sideChat:request=>invoke('desktop:side-chat',request),
+  onSideChat:callback=>{const listener=(_event,payload)=>callback(payload);ipcRenderer.on('desktop:side-chat-event',listener);return ()=>ipcRenderer.removeListener('desktop:side-chat-event',listener);},
   bots:request=>invoke('desktop:bots',request),
   botsSubscribe:()=>invoke('desktop:bots-subscribe'),
   botsUnsubscribe:()=>invoke('desktop:bots-unsubscribe'),

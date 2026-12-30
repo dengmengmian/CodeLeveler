@@ -55,7 +55,7 @@ use leveler_model::{
     ThinkingAccess, ThinkingCapabilities, ThinkingLevel, ToolChoice, TranscriptOrigin,
 };
 use leveler_storage::{
-    Database, ForeignSessionOriginRepository, MessageRepository, SessionInputMutation,
+    Database, EventStore, ForeignSessionOriginRepository, MessageRepository, SessionInputMutation,
     SessionInputRepository, SessionInputState, SessionRecapRepository, SessionRepository,
     TurnRepository,
 };
@@ -946,6 +946,10 @@ pub struct InProcessRuntimeClient {
     /// The cancellation handle of every child running in a session's turn,
     /// by child id, so a user can stop one child without stopping the turn.
     child_cancels: ChildCancels,
+    /// Cancellation handles of follow-up activations on settled delegated
+    /// children. Independent of the parent turn; one activation per child at
+    /// a time, so a second submit is refused until the first terminates.
+    followup_cancels: ChildCancels,
     /// Cancellation handles of running MANUAL reviews, by session and review
     /// id. A review is not a turn: it owns its own token and never enters the
     /// session's active-turn map.
@@ -2601,6 +2605,7 @@ impl InProcessRuntimeClient {
             goal_steering: Arc::new(Mutex::new(HashMap::new())),
             promotion_drivers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             child_cancels: Arc::new(Mutex::new(HashMap::new())),
+            followup_cancels: Arc::new(Mutex::new(HashMap::new())),
             review_cancels: Arc::new(Mutex::new(HashMap::new())),
             tool_call_cancels: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(target_os = "macos")]
@@ -9759,6 +9764,213 @@ impl InProcessRuntimeClient {
 }
 
 impl InProcessRuntimeClient {
+    async fn handle_submit_child_message(
+        &self,
+        session_id: SessionId,
+        child_id: String,
+        content: String,
+    ) -> Result<(), ClientError> {
+        if let Some(reason) = self.app.bot_submission_blocker(&session_id).await {
+            return Err(ClientError::Runtime(reason));
+        }
+        let content = content.trim().to_string();
+        if content.is_empty() {
+            return Err(ClientError::Rejected(
+                "子 Agent 续聊内容不能为空".to_string(),
+            ));
+        }
+        if content.len() > 256 * 1024 {
+            return Err(ClientError::Rejected(
+                "子 Agent 续聊内容不能超过 256 KiB".to_string(),
+            ));
+        }
+        if content.starts_with('!') {
+            return Err(ClientError::Rejected(
+                "子 Agent 续聊不接受 !command；请直接发送自然语言指令".to_string(),
+            ));
+        }
+        let prepared = self.prepare_secrets(&session_id, &content, &[], false)?;
+        let created = prepared.created;
+        let content = prepared.text;
+        let refused = |error: ClientError| {
+            self.revoke_secret_refs(&session_id, &created);
+            error
+        };
+        let cancel = CancellationToken::new();
+        {
+            let mut running = self
+                .followup_cancels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let per = running.entry(session_id.clone()).or_default();
+            if per.contains_key(&child_id) {
+                self.revoke_secret_refs(&session_id, &created);
+                return Err(ClientError::Rejected(
+                    "子 Agent 续聊正在进行中，请等待结束或先停止".to_string(),
+                ));
+            }
+            per.insert(child_id.clone(), cancel.clone());
+        }
+        let result = self
+            .start_child_followup(
+                session_id.clone(),
+                child_id.clone(),
+                content,
+                cancel.clone(),
+            )
+            .await;
+        if let Err(error) = result {
+            remove_child_cancel(&self.followup_cancels, &session_id, &child_id);
+            return Err(refused(error));
+        }
+        Ok(())
+    }
+
+    async fn start_child_followup(
+        &self,
+        session_id: SessionId,
+        child_id: String,
+        content: String,
+        cancel: CancellationToken,
+    ) -> Result<(), ClientError> {
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|e| ClientError::Runtime(e.to_string()))?;
+        // Occupancy is held before this read, so the history snapshot cannot be
+        // interleaved by a concurrent activation of the same child.
+        let mut record = crate::children::load_child_session(&db, &session_id, &child_id)
+            .await
+            .map_err(|e| ClientError::Runtime(e.to_string()))?
+            .ok_or_else(|| ClientError::Rejected("子 Agent 不存在或不属于当前会话".to_string()))?;
+        if record.spec.is_none() {
+            return Err(ClientError::Rejected(
+                "旧子 Agent 没有独立会话历史，只能只读查看".to_string(),
+            ));
+        }
+        if record.original_open {
+            return Err(ClientError::Rejected(
+                "子 Agent 原委派尚未结算，无法开始续聊".to_string(),
+            ));
+        }
+        if record.read_only {
+            return Err(ClientError::Rejected(
+                "子 Agent 没有可续聊的独立会话历史，只能只读查看".to_string(),
+            ));
+        }
+        let spec = record
+            .spec
+            .clone()
+            .ok_or_else(|| ClientError::Rejected("子 Agent 缺少委派规格，无法续聊".to_string()))?;
+        leveler_agent::validate_child_activation(
+            &record.role,
+            &spec,
+            Some(record.declared_read_only),
+        )
+        .map_err(|reason| {
+            ClientError::Rejected(format!("子 Agent 的角色与委派规格不一致：{reason}"))
+        })?;
+        // A follow-up activation left open by a crashed process has an UNKNOWN
+        // outcome: close it as lost, never as a cancel the user never asked
+        // for. It must not block the child forever either.
+        if record.followup_open {
+            let event = leveler_engine::EngineEvent::SubAgentFollowupFinished {
+                id: child_id.clone(),
+                ok: false,
+                summary: "上次续聊未正常结束，结果未知".to_string(),
+                stop: Some(leveler_lifecycle::ChildStop::Lost),
+            };
+            let recorded = match event.to_row() {
+                Ok((ty, payload)) => db
+                    .append(&session_id, None, &ty, &payload, leveler_core::now())
+                    .await
+                    .map_err(|e| ClientError::Runtime(e.to_string())),
+                Err(e) => Err(ClientError::Runtime(e.to_string())),
+            };
+            recorded?;
+            let mut bridge = crate::event_bridge::EventBridge::new(self.events_for(&session_id))
+                .with_session_id(session_id.clone());
+            bridge.forward(event);
+            record.followup_open = false;
+        }
+        let config = self.runtime_config(&session_id).await?;
+        let model = require_model(&config, &session_id)?;
+        let approver = self.approver(&session_id, cancel.clone());
+        let clarifier = self.clarifier(&session_id, cancel.clone());
+        let engine = self
+            .app
+            .engine_for_session_with_query(
+                &model,
+                config.mode,
+                config.sandbox,
+                approver,
+                clarifier,
+                false,
+                Some(session_id.as_str()),
+                None,
+            )
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let role = record.role.clone();
+        let prior = record.prior.clone();
+        let events = self.events_for(&session_id);
+        let followup_cancels = self.followup_cancels.clone();
+        let session_for_task = session_id.clone();
+        let child_for_task = child_id.clone();
+        let message_id = MessageId::new(leveler_core::new_uuid_string());
+        let accepted_text = content.clone();
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            handle.block_on(async move {
+                let mut accepted = false;
+                let mut bridge = crate::event_bridge::EventBridge::new(events.clone())
+                    .with_session_id(session_for_task.clone());
+                let mut observer = |event: leveler_engine::EngineEvent| {
+                    if !accepted
+                        && let leveler_engine::EngineEvent::SubAgentTranscriptAppended {
+                            id,
+                            messages,
+                        } = &event
+                        && id == &child_for_task
+                        && messages
+                            .iter()
+                            .any(|message| message.role == leveler_model::Role::User)
+                    {
+                        accepted = true;
+                        let _ = events.send(RuntimeEvent::ChildInputAccepted {
+                            session_id: session_for_task.clone(),
+                            child_id: child_for_task.clone(),
+                            message_id: message_id.clone(),
+                            text: accepted_text.clone(),
+                        });
+                    }
+                    bridge.forward(event);
+                };
+                let result = engine
+                    .run_child_followup(
+                        &session_for_task,
+                        &child_for_task,
+                        &role,
+                        &spec,
+                        prior,
+                        vec![leveler_model::ContentPart::Text { text: content }],
+                        &mut observer,
+                        cancel,
+                    )
+                    .await;
+                if let Err(error) = result {
+                    let _ = events.send(RuntimeEvent::Notification {
+                        level: NotificationLevel::Error,
+                        message: format!("子 Agent 续聊失败：{error}"),
+                    });
+                }
+                remove_child_cancel(&followup_cancels, &session_for_task, &child_for_task);
+            });
+        });
+        Ok(())
+    }
+
     /// Dispatch a command that arrived with its durable delivery identity.
     /// Only commands whose authorization derives from this exact user action
     /// consume it; everything else keeps the ordinary dispatcher.
@@ -11293,16 +11505,23 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     // The child observes its token, stops, and settles as
                     // cancelled through the ordinary settlement path.
                     Some(token) => token.cancel(),
-                    // A manual review is a session-level child, not a child of
-                    // the current turn. Stopping it by the id the UI shows must
-                    // work through the same command, or the one execution
-                    // identity would have two cancellation rules.
-                    None => match take_cancel(&self.review_cancels, &session_id, &child_id) {
+                    // A follow-up activation on a settled child owns its own
+                    // token but the same visible identity. Request cancellation
+                    // without releasing occupancy: the activation releases it
+                    // only when it actually exits.
+                    None => match request_cancel(&self.followup_cancels, &session_id, &child_id) {
                         Some(token) => token.cancel(),
-                        None => self.notify_error(
-                            &session_id,
-                            format!("子 Agent {child_id} 已结束或不存在,无需停止"),
-                        ),
+                        // A manual review is a session-level child, not a child of
+                        // the current turn. Stopping it by the id the UI shows must
+                        // work through the same command, or the one execution
+                        // identity would have two cancellation rules.
+                        None => match take_cancel(&self.review_cancels, &session_id, &child_id) {
+                            Some(token) => token.cancel(),
+                            None => self.notify_error(
+                                &session_id,
+                                format!("子 Agent {child_id} 已结束或不存在,无需停止"),
+                            ),
+                        },
                     },
                 }
                 Ok(())
@@ -14319,6 +14538,46 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 }
                 Ok(())
             }
+            ClientCommand::QueryChildHistory {
+                session_id,
+                child_id,
+                query_id,
+            } => {
+                let db = self
+                    .app
+                    .open_database()
+                    .await
+                    .map_err(|e| ClientError::Runtime(e.to_string()))?;
+                let record = crate::children::load_child_session(&db, &session_id, &child_id)
+                    .await
+                    .map_err(|e| ClientError::Runtime(e.to_string()))?
+                    .ok_or_else(|| {
+                        ClientError::Rejected("子 Agent 不存在或不属于当前会话".to_string())
+                    })?;
+                let entries = crate::children::history_entries(&session_id, &record.prior);
+                let reason = record
+                    .read_only
+                    .then(|| "该子 Agent 没有独立会话历史，只能只读查看".to_string());
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::ChildHistoryLoaded {
+                        query_id,
+                        session_id,
+                        child_id,
+                        entries,
+                        read_only: record.read_only,
+                        reason,
+                    });
+                Ok(())
+            }
+            ClientCommand::SubmitChildMessage {
+                session_id,
+                child_id,
+                content,
+            } => {
+                self.handle_submit_child_message(session_id, child_id, content)
+                    .await
+            }
             ClientCommand::QueryChildContribution {
                 session_id,
                 child_id,
@@ -14967,9 +15226,26 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         // decoded fails the snapshot: it is canonical history, and every other
         // reader of it (restart reconciliation, observability) refuses corrupt
         // rows rather than showing a partial truth as the whole one.
-        let children = crate::children::project_children(&db, session_id, runtime_active)
-            .await
-            .map_err(|e| ClientError::Runtime(e.to_string()))?;
+        let live_followups = self
+            .followup_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .map(|children| {
+                children
+                    .keys()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default();
+        let children = crate::children::project_children_with_live(
+            &db,
+            session_id,
+            runtime_active,
+            &live_followups,
+        )
+        .await
+        .map_err(|e| ClientError::Runtime(e.to_string()))?;
         let active_background_tasks: Vec<leveler_client_protocol::UiActiveBackgroundTask> =
             if startup_recovery.permits_host_reads() {
                 self.app
@@ -17619,6 +17895,30 @@ fn take_cancel(
         .and_then(|running| running.remove(child_id))
 }
 
+fn request_cancel(
+    children: &ChildCancels,
+    session_id: &SessionId,
+    child_id: &str,
+) -> Option<CancellationToken> {
+    children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(session_id)
+        .and_then(|running| running.get(child_id).cloned())
+}
+
+fn remove_child_cancel(children: &ChildCancels, session_id: &SessionId, child_id: &str) {
+    let mut running = children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(per) = running.get_mut(session_id) {
+        per.remove(child_id);
+        if per.is_empty() {
+            running.remove(session_id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod side_question_tests {
     use super::*;
@@ -19574,5 +19874,430 @@ mod approval_source_tests {
             "a cross-session answer must leave the question live"
         );
         assert!(answer.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod child_followup_command_tests {
+    use super::*;
+    use leveler_engine::EngineEvent;
+    use leveler_storage::EventStore;
+
+    async fn fixture() -> (
+        tempfile::TempDir,
+        InProcessRuntimeClient,
+        SessionId,
+        SessionId,
+        leveler_storage::Database,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = Arc::new(
+            Application::assemble(leveler_project::Layout::from_parts(
+                tmp.path().to_path_buf(),
+                tmp.path().join("configs"),
+                tmp.path().join("state"),
+            ))
+            .unwrap(),
+        );
+        let db = app.open_database().await.unwrap();
+        let owner_row =
+            leveler_storage::SessionRecord::new("/repo", "owner", "unused/m", leveler_core::now());
+        let other_row =
+            leveler_storage::SessionRecord::new("/repo", "other", "unused/m", leveler_core::now());
+        SessionRepository::new(&db)
+            .create(&owner_row)
+            .await
+            .unwrap();
+        SessionRepository::new(&db)
+            .create(&other_row)
+            .await
+            .unwrap();
+        let owner = SessionId::new(owner_row.id);
+        let other = SessionId::new(other_row.id);
+        let runtime = InProcessRuntimeClient::new(
+            app,
+            ModelRef::new("unused", "m"),
+            PermissionProfile::Assisted,
+            false,
+        );
+        (tmp, runtime, owner, other, db)
+    }
+
+    async fn append(db: &leveler_storage::Database, sid: &SessionId, event: EngineEvent) {
+        let (ty, payload) = event.to_row().unwrap();
+        db.append(sid, None, &ty, &payload, leveler_core::now())
+            .await
+            .unwrap();
+    }
+
+    fn started(id: &str, spec: bool) -> EngineEvent {
+        EngineEvent::SubAgentStarted {
+            id: id.into(),
+            nickname: "Euclid".into(),
+            role: "explorer".into(),
+            task: "inspect".into(),
+            profile_id: Some("explorer".into()),
+            profile_role: None,
+            read_only: true,
+            spec: spec.then(leveler_coding_workflow::ChildSpawnSpec::default),
+        }
+    }
+
+    #[tokio::test]
+    async fn child_history_query_is_owner_scoped_and_reports_legacy_read_only() {
+        let (_tmp, runtime, owner, other, db) = fixture().await;
+        append(&db, &owner, started("legacy", false)).await;
+        let err = runtime
+            .send(ClientCommand::QueryChildHistory {
+                session_id: other.clone(),
+                child_id: "legacy".into(),
+                query_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("不属于当前会话") || err.to_string().contains("不存在"));
+
+        let mut rx = runtime.events.subscribe();
+        runtime
+            .send(ClientCommand::QueryChildHistory {
+                session_id: owner.clone(),
+                child_id: "legacy".into(),
+                query_id: None,
+            })
+            .await
+            .unwrap();
+        let mut loaded = None;
+        while let Ok(event) = rx.try_recv() {
+            if let RuntimeEvent::ChildHistoryLoaded { read_only, .. } = event {
+                loaded = Some(read_only);
+            }
+        }
+        assert_eq!(loaded, Some(true));
+    }
+
+    async fn settled_modern(
+        runtime: &InProcessRuntimeClient,
+        db: &leveler_storage::Database,
+        owner: &SessionId,
+    ) {
+        let _ = runtime;
+        append(db, owner, started("modern", true)).await;
+        append(
+            db,
+            owner,
+            EngineEvent::SubAgentFinished {
+                id: "modern".into(),
+                nickname: "Euclid".into(),
+                ok: true,
+                summary: "done".into(),
+                contribution: None,
+                outcome: None,
+                stop: None,
+                limit: None,
+            },
+        )
+        .await;
+        append(
+            db,
+            owner,
+            EngineEvent::SubAgentTranscriptAppended {
+                id: "modern".into(),
+                messages: vec![Message::text(Role::Assistant, "answer")],
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn cancel_child_only_requests_the_followup_token_until_it_exits() {
+        let (_tmp, runtime, owner, _other, db) = fixture().await;
+        settled_modern(&runtime, &db, &owner).await;
+        let token = CancellationToken::new();
+        runtime
+            .followup_cancels
+            .lock()
+            .unwrap()
+            .entry(owner.clone())
+            .or_default()
+            .insert("modern".into(), token.clone());
+        runtime
+            .send(ClientCommand::CancelChild {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            token.is_cancelled(),
+            "the live activation observes cancellation"
+        );
+        assert!(
+            runtime
+                .followup_cancels
+                .lock()
+                .unwrap()
+                .get(&owner)
+                .is_some_and(|children| children.contains_key("modern")),
+            "occupancy stays until the activation actually exits"
+        );
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("正在进行中"), "{err}");
+        assert!(
+            runtime
+                .followup_cancels
+                .lock()
+                .unwrap()
+                .get(&owner)
+                .is_some_and(|children| children.contains_key("modern")),
+            "refusal must not release the still-running activation"
+        );
+    }
+
+    #[tokio::test]
+    async fn orphaned_followup_open_is_unknown_not_a_fabricated_cancel() {
+        let (_tmp, runtime, owner, _other, db) = fixture().await;
+        settled_modern(&runtime, &db, &owner).await;
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentFollowupStarted {
+                id: "modern".into(),
+            },
+        )
+        .await;
+        // A follow-up activation left open without a live owner is interrupted.
+        let projected = crate::children::project_children(&db, &owner, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            projected[0].state,
+            leveler_client_protocol::UiChildState::Interrupted
+        );
+        let _ = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "继续".into(),
+            })
+            .await;
+        let finished = db
+            .load_by_types(&owner, &["sub_agent_followup_finished"])
+            .await
+            .unwrap();
+        assert_eq!(finished.len(), 1, "the orphaned open is closed once");
+        let event = EngineEvent::from_payload(&finished[0].payload).unwrap();
+        match event {
+            EngineEvent::SubAgentFollowupFinished { stop, .. } => assert_eq!(
+                stop,
+                Some(leveler_lifecycle::ChildStop::Lost),
+                "an orphaned activation has an unknown outcome, never a fabricated cancel"
+            ),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_child_message_applies_public_secret_length_and_shell_gates() {
+        let (_tmp, runtime, owner, _other, db) = fixture().await;
+        settled_modern(&runtime, &db, &owner).await;
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "use sk-abcdefghijklmnop1234".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("凭据"), "{err}");
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "x".repeat(256 * 1024 + 1),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("256") || err.to_string().contains("过长"),
+            "{err}"
+        );
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "!echo hi".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("!") || err.to_string().contains("命令"),
+            "{err}"
+        );
+        assert!(
+            runtime
+                .followup_cancels
+                .lock()
+                .unwrap()
+                .get(&owner)
+                .is_none_or(|children| children.is_empty()),
+            "refused submissions leave no occupancy"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_child_message_refuses_role_spec_mismatch() {
+        let (_tmp, runtime, owner, _other, db) = fixture().await;
+        // Explorer is read-only and cannot carry a write scope.
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentStarted {
+                id: "bad".into(),
+                nickname: "Bad".into(),
+                role: "explorer".into(),
+                task: "inspect".into(),
+                profile_id: Some("explorer".into()),
+                profile_role: None,
+                read_only: true,
+                spec: Some(leveler_coding_workflow::ChildSpawnSpec {
+                    files: vec!["src/a.rs".into()],
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentFinished {
+                id: "bad".into(),
+                nickname: "Bad".into(),
+                ok: true,
+                summary: "done".into(),
+                contribution: None,
+                outcome: None,
+                stop: None,
+                limit: None,
+            },
+        )
+        .await;
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentTranscriptAppended {
+                id: "bad".into(),
+                messages: vec![Message::text(Role::Assistant, "answer")],
+            },
+        )
+        .await;
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "bad".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("角色") || err.to_string().contains("规格"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_followup_rejects_cross_session_legacy_open_and_concurrent_turns() {
+        let (_tmp, runtime, owner, other, db) = fixture().await;
+        append(&db, &owner, started("legacy", false)).await;
+        append(&db, &owner, started("modern", true)).await;
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentFinished {
+                id: "modern".into(),
+                nickname: "Euclid".into(),
+                ok: true,
+                summary: "done".into(),
+                contribution: None,
+                outcome: None,
+                stop: None,
+                limit: None,
+            },
+        )
+        .await;
+        append(
+            &db,
+            &owner,
+            EngineEvent::SubAgentTranscriptAppended {
+                id: "modern".into(),
+                messages: vec![Message::text(Role::Assistant, "answer")],
+            },
+        )
+        .await;
+
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: other.clone(),
+                child_id: "modern".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("不属于当前会话") || err.to_string().contains("不存在"));
+
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "legacy".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("只读"));
+
+        // An unfinished original delegation cannot be followed up.
+        append(&db, &owner, started("open", true)).await;
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "open".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("尚未结算"));
+
+        // One live follow-up per child: a second submission is refused before
+        // any model work starts.
+        runtime
+            .followup_cancels
+            .lock()
+            .unwrap()
+            .entry(owner.clone())
+            .or_default()
+            .insert("modern".into(), CancellationToken::new());
+        let err = runtime
+            .send(ClientCommand::SubmitChildMessage {
+                session_id: owner.clone(),
+                child_id: "modern".into(),
+                content: "继续".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("正在进行中"));
+        assert!(
+            runtime
+                .followup_cancels
+                .lock()
+                .unwrap()
+                .contains_key(&owner),
+            "a refused submit must not clear the live owner's token"
+        );
     }
 }

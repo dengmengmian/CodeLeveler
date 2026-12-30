@@ -489,7 +489,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
       const settings = lifecycleAction => manage({ selectedBot: entry.id, view: 'settings', lifecycleAction });
       const paused = entry.lifecycle !== 'active';
       items.push(
-        { label: ui('编辑 Bot', 'Edit Bot'), icon: 'settings', onSelect: () => settings() },
+        { label: ui('管理助手', 'Manage assistant'), icon: 'settings', onSelect: () => settings() },
         { label: ui('历史会话', 'History'), icon: 'history', onSelect: () => manage({ selectedBot: entry.id, view: 'history' }) },
         { label: ui('任务', 'Tasks'), icon: 'list', onSelect: () => manage({ selectedBot: entry.id, view: 'tasks' }) },
         { label: ui('自动化', 'Automations'), icon: 'automation', onSelect: () => manage({ selectedBot: entry.id, view: 'automations' }) },

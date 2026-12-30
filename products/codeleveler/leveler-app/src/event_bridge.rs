@@ -702,6 +702,9 @@ pub struct EventBridge {
         std::sync::Arc<crate::active_turns::ActiveTurns>,
         leveler_core::SessionId,
     )>,
+    /// Owning session for session-scoped projections such as child history
+    /// and follow-up lifecycle events.
+    session_id: Option<leveler_core::SessionId>,
 }
 
 /// The wire spelling of the runtime's four-way child reading.
@@ -872,6 +875,7 @@ impl EventBridge {
             terminal_published: false,
             terminal_publisher: None,
             progress: None,
+            session_id: None,
         }
     }
 
@@ -882,7 +886,13 @@ impl EventBridge {
         active: std::sync::Arc<crate::active_turns::ActiveTurns>,
         session_id: leveler_core::SessionId,
     ) -> Self {
+        self.session_id = Some(session_id.clone());
         self.progress = Some((active, session_id));
+        self
+    }
+
+    pub(crate) fn with_session_id(mut self, session_id: leveler_core::SessionId) -> Self {
+        self.session_id = Some(session_id);
         self
     }
 
@@ -1663,10 +1673,21 @@ impl EventBridge {
                     scope: Vec::new(),
                 });
             }
-            // A child's own transcript is its durable session, not a live
-            // client fact: clients see the child through its lifecycle and
-            // activity events, never its raw context.
-            EngineEvent::SubAgentTranscriptAppended { .. } => {}
+            // A child's own transcript is its durable session, not the parent
+            // conversation. Clients see only the child-scoped delta, never the
+            // raw context merged into the parent transcript.
+            EngineEvent::SubAgentTranscriptAppended { id, messages } => {
+                if let Some(session_id) = self.session_id.clone() {
+                    let entries = crate::children::history_entries(&session_id, &messages);
+                    if !entries.is_empty() {
+                        let _ = self.events.send(RuntimeEvent::ChildHistoryAppended {
+                            session_id,
+                            child_id: id,
+                            entries,
+                        });
+                    }
+                }
+            }
             // Written at a window boundary (the reaper, a turn start). A client
             // already holding the child moves it; one that just connected
             // reads the same state from the snapshot's children.
@@ -1681,6 +1702,38 @@ impl EventBridge {
                     id,
                     state: leveler_client_protocol::UiChildState::Running,
                 });
+            }
+            EngineEvent::SubAgentFollowupStarted { id } => {
+                let _ = self.events.send(RuntimeEvent::SubAgentStateChanged {
+                    id: id.clone(),
+                    state: leveler_client_protocol::UiChildState::Running,
+                });
+                if let Some(session_id) = self.session_id.clone() {
+                    let _ = self.events.send(RuntimeEvent::ChildFollowupStarted {
+                        session_id,
+                        child_id: id,
+                    });
+                }
+            }
+            EngineEvent::SubAgentFollowupFinished {
+                id,
+                ok,
+                summary,
+                stop,
+            } => {
+                let _ = self.events.send(RuntimeEvent::SubAgentStateChanged {
+                    id: id.clone(),
+                    state: leveler_client_protocol::UiChildState::Settled,
+                });
+                if let Some(session_id) = self.session_id.clone() {
+                    let _ = self.events.send(RuntimeEvent::ChildFollowupFinished {
+                        session_id,
+                        child_id: id,
+                        ok,
+                        summary,
+                        stop: stop.map(project_child_stop),
+                    });
+                }
             }
             EngineEvent::SubAgentActivity {
                 id,
@@ -1845,6 +1898,98 @@ mod bridge_tests {
     /// EngineEvent` conversion keeps them meaningful unchanged.
     fn forward_agent(bridge: &mut EventBridge, event: leveler_agent::AgentEvent) {
         bridge.forward(event.into());
+    }
+
+    /// Child history and follow-up lifecycle events are scoped to the owning
+    /// parent session. Messages of one child must never be projected into
+    /// another child's or session's stream, and system rows are filtered out.
+    #[test]
+    fn child_history_and_followup_events_carry_the_owning_session() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let session = leveler_core::SessionId::new("owner-session");
+        let mut bridge = EventBridge::new(tx).with_session_id(session.clone());
+        bridge.forward(EngineEvent::SubAgentTranscriptAppended {
+            id: "c1".into(),
+            messages: vec![
+                leveler_model::Message::text(leveler_model::Role::System, "internal"),
+                leveler_model::Message::user_input("hello"),
+                leveler_model::Message::text(leveler_model::Role::Assistant, "hi"),
+            ],
+        });
+        bridge.forward(EngineEvent::SubAgentFollowupStarted { id: "c1".into() });
+        bridge.forward(EngineEvent::SubAgentFollowupFinished {
+            id: "c1".into(),
+            ok: true,
+            summary: "done".into(),
+            stop: Some(leveler_lifecycle::ChildStop::Completed),
+        });
+        let events = drain(&mut rx);
+        let appended: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::ChildHistoryAppended {
+                    session_id,
+                    child_id,
+                    entries,
+                } => Some((session_id.clone(), child_id.clone(), entries.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            appended,
+            vec![(session.clone(), "c1".to_string(), 2)],
+            "one child-scoped delta with system content filtered out"
+        );
+        let started: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::ChildFollowupStarted {
+                    session_id,
+                    child_id,
+                } => Some((session_id.clone(), child_id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, vec![(session.clone(), "c1".to_string())]);
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::ChildFollowupFinished {
+                    session_id,
+                    child_id,
+                    ok,
+                    ..
+                } => Some((session_id.clone(), child_id.clone(), *ok)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished, vec![(session.clone(), "c1".to_string(), true)]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, RuntimeEvent::ChildHistoryAppended { .. }))
+                .count(),
+            1
+        );
+    }
+
+    /// Without an owning session a child transcript is not published at all:
+    /// there is no safe session to attribute it to.
+    #[test]
+    fn child_history_requires_an_owning_session() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::SubAgentTranscriptAppended {
+            id: "c1".into(),
+            messages: vec![leveler_model::Message::user_input("hello")],
+        });
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .filter(|event| matches!(event, RuntimeEvent::ChildHistoryAppended { .. }))
+                .count(),
+            0
+        );
     }
 
     /// The delivery record names an answer the client already has. Projecting

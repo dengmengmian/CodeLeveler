@@ -105,7 +105,8 @@ try {
   await view('tasks');
   await page.locator('.bot-task-row').filter({ hasText: 'Check report' }).waitFor();
   await page.evaluate(() => { window.release(); return window.stale; });
-  assert.equal(await page.locator('#rightbar .bot-task-row').count(), 1);
+  assert.equal(await page.locator('.bot-page .bot-task-row').count(), 1);
+  assert.equal(await page.locator('#rightbar .bot-task-row').count(), 0);
   await page.evaluate(() => document.querySelector('#rightbar').replaceChildren());
   await view('automations');
   assert.match(await page.locator('.bot-detail').innerText(), /08:30/);
@@ -218,8 +219,9 @@ try {
   assert.equal(route.workerFile, 'test.md');
   assert.equal(route.diff, true);
   assert.equal(runTitle, 'Automation run');
-  assert.equal(route.view.returnSession, 'home');
-  assert.equal(route.view.returnWorkspace, '/workspace');
+  assert.equal(route.view.view, 'tasks');
+  assert.equal(route.view.taskId, 't');
+  assert.equal(route.view.workerId, 'w');
   await action('back-task').click();
   await action('task-list').click();
   await action('new-task').click();
@@ -227,6 +229,7 @@ try {
   await field('taskFiles').fill('report.md');
   await action('create-task').click();
   assert.equal((await request('task_create')).create.acceptance[0].check.kind, 'workspace_file');
+  assert.equal((await request('task_create')).create.workspace, '/workspace');
   await page.evaluate(() => {
     document.querySelector('#rightbar').replaceChildren();
     return window.openPage('needs');
