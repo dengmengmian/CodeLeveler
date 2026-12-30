@@ -338,9 +338,14 @@ pub(crate) fn resolve_contract(
     explicit.unwrap_or(fallback)
 }
 
-pub(crate) fn build_approver(auto_approve: bool) -> Arc<dyn Approver> {
+pub(crate) fn build_approver(
+    auto_approve: bool,
+    approval_channel: Option<&str>,
+) -> Arc<dyn Approver> {
     if auto_approve {
         Arc::new(AutoApprove)
+    } else if approval_channel == Some("jsonl") {
+        Arc::new(approver::JsonlApprover)
     } else {
         Arc::new(approver::CliApprover)
     }

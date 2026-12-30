@@ -1255,7 +1255,22 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
     for cue in PROSE_CUES {
         let mut search = 0usize;
         while let Some(rel) = lower[search..].find(cue) {
-            let after_cue = search + rel + cue.len();
+            let cue_start = search + rel;
+            if cue.is_ascii() {
+                // ASCII cue 必须是完整词：`taotoken` 里的 `token` 不是凭据线索。
+                let bytes = lower.as_bytes();
+                let before = cue_start.checked_sub(1).map(|i| bytes[i]);
+                let after = bytes.get(cue_start + cue.len()).copied();
+                let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+                if before.is_some_and(is_word) || after.is_some_and(is_word) {
+                    search = cue_start + cue.len();
+                    if search >= lower.len() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            let after_cue = cue_start + cue.len();
             let window_end = (after_cue + 64).min(line.len());
             let window_start = crate::text::floor_char_boundary(line, after_cue);
             let window_end = crate::text::ceil_char_boundary(line, window_end);
@@ -1268,6 +1283,10 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
                 let start = window_start + start;
                 let end = window_start + end;
                 let value = &line[start..end];
+                // 结构化模型引用（provider/model 等）不是凭据。
+                if looks_like_model_reference(value) {
+                    continue;
+                }
                 if plausible_unlabelled_credential(value) {
                     out.push(SecretFinding {
                         start: offset + start,
@@ -1320,6 +1339,8 @@ fn is_credential_token_byte(byte: u8) -> bool {
         || matches!(
             byte,
             b'_' | b'-'
+                | b'/'
+                | b'.'
                 | b'!'
                 | b'@'
                 | b'#'
@@ -1332,6 +1353,43 @@ fn is_credential_token_byte(byte: u8) -> bool {
                 | b'='
                 | b'~'
         )
+}
+
+/// A provider/model reference such as `taotoken/deepseek-v4.1-flash-1214`,
+/// `bigmodel/glm-5.3-flash`, `anthropic/claude-sonnet-4-20250514` or
+/// `openrouter/anthropic/claude-3.5-sonnet`. Structural, not a fixed allowlist:
+/// 2..=4 path segments of lowercase identifier characters, at least one digit
+/// and at least one `-`/`.`, no credential characters (`@ # $ = !`).
+fn looks_like_model_reference(value: &str) -> bool {
+    if value.len() < 4 || value.len() > 120 {
+        return false;
+    }
+    // `:thinking` suffix is not part of the credential token byte set, so a
+    // token never carries it; no stripping needed.
+    let parts: Vec<&str> = value.split('/').collect();
+    if parts.len() < 2 || parts.len() > 4 {
+        return false;
+    }
+    if parts.iter().any(|part| {
+        part.is_empty() || part.len() > 64 || part.starts_with('.') || part.ends_with('.')
+    }) {
+        return false;
+    }
+    let valid_char =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-');
+    if !parts.iter().all(|part| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+            && part.chars().all(valid_char)
+    }) {
+        return false;
+    }
+    // 至少一个字母段 + 版本/连字符特征，排除纯路径或纯数字片段。
+    let has_alpha = value.chars().any(|c| c.is_ascii_lowercase());
+    let has_digit = value.chars().any(|c| c.is_ascii_digit());
+    let has_version_sep = value.contains('-') || value.contains('.');
+    has_alpha && has_digit && has_version_sep
 }
 
 fn plausible_unlabelled_credential(value: &str) -> bool {

@@ -140,6 +140,7 @@ pub(crate) async fn cmd_run(
     collaboration: leveler_coding_workflow::CollaborationMode,
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
+    approval_channel: Option<&str>,
 ) -> anyhow::Result<std::process::ExitCode> {
     // No review surface exists on this path. Refuse a detected credential
     // before a session or a provider request exists; the explicit opt-in is
@@ -241,7 +242,7 @@ pub(crate) async fn cmd_run(
         }));
     }
 
-    let approver = build_approver(auto_approve);
+    let approver = build_approver(auto_approve, approval_channel);
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
 
@@ -304,6 +305,7 @@ pub(crate) async fn cmd_run_parallel(
     output: OutputFormat,
     ship: leveler_app::ShipOptions,
     allow_plaintext_secrets: bool,
+    approval_channel: Option<&str>,
 ) -> anyhow::Result<std::process::ExitCode> {
     leveler_app::secret_input::admit_uninteractive_input(&task, allow_plaintext_secrets)
         .map_err(anyhow::Error::msg)?;
@@ -346,7 +348,7 @@ pub(crate) async fn cmd_run_parallel(
             execution_mode,
             &task,
             parallel,
-            build_approver(auto_approve),
+            build_approver(auto_approve, approval_channel),
             sandbox,
             cancellation,
         )
@@ -2142,6 +2144,7 @@ pub(crate) async fn cmd_run_resume(
     sandbox: bool,
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
+    approval_channel: Option<&str>,
 ) -> anyhow::Result<std::process::ExitCode> {
     if let Some(instruction) = &instruction {
         // A resume instruction is appended to an existing transcript and has
@@ -2285,7 +2288,7 @@ pub(crate) async fn cmd_run_resume(
         println!("  collab: {}", collaboration.as_str());
     }
 
-    let approver = build_approver(auto_approve);
+    let approver = build_approver(auto_approve, approval_channel);
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
 

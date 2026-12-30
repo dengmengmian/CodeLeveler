@@ -15,7 +15,7 @@ jsonschema = { version = "0.26", default-features = false }
 leveler-core.workspace = true
 leveler-lifecycle.workspace = true
 leveler-model.workspace = true
-leveler-storage = { package = "leveler-runtime-storage", path = "../leveler-runtime-storage", version = "1.0.31" }
+leveler-storage = { package = "leveler-runtime-storage", path = "../leveler-runtime-storage", version = "1.0.32" }
 async-trait.workspace = true
 fs2.workspace = true
 serde.workspace = true

@@ -137,6 +137,60 @@ impl Approver for CliApprover {
     }
 }
 
+/// Headless JSONL approval channel. Emits one `approval_request` JSON line on
+/// stdout and waits for an `approval_response` JSON line on stdin. Fail-closed:
+/// EOF, malformed input, a mismatched approval id or an unknown decision denies.
+pub struct JsonlApprover;
+
+#[async_trait]
+impl Approver for JsonlApprover {
+    async fn decide(&self, request: &ApprovalRequest) -> ApprovalDecision {
+        let _input = INPUT_LOCK.lock().await;
+        let id = request.id.as_str().to_string();
+        let event = serde_json::json!({
+            "type": "approval_request",
+            "id": id,
+            "tool": request.tool,
+            "risk": format!("{:?}", request.risk).to_ascii_lowercase(),
+            "description": request.description,
+            "command": request.command,
+            "paths": request.paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+        });
+        println!("{event}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let reply = tokio::task::spawn_blocking(|| {
+            use std::io::BufRead;
+            let mut line = String::new();
+            let stdin = std::io::stdin();
+            let mut lock = stdin.lock();
+            let read = lock.read_line(&mut line);
+            (read, line)
+        })
+        .await;
+        let line = match reply {
+            Ok((Ok(n), line)) if n > 0 && n <= 8192 => line,
+            _ => return ApprovalDecision::Deny,
+        };
+        let value: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Ok(value) => value,
+            Err(_) => return ApprovalDecision::Deny,
+        };
+        if value["type"].as_str() != Some("approval_response") {
+            return ApprovalDecision::Deny;
+        }
+        if let Some(returned_id) = value["approval_id"].as_str() {
+            if returned_id != id {
+                return ApprovalDecision::Deny;
+            }
+        }
+        match value["decision"].as_str().unwrap_or("") {
+            "allow_once" => ApprovalDecision::ApproveOnce,
+            "allow_within_task" | "allow_task" => ApprovalDecision::ApproveSession,
+            _ => ApprovalDecision::Deny,
+        }
+    }
+}
+
 fn request_details(request: &ApprovalRequest) -> String {
     let mut lines = Vec::new();
     // Escalation approvals can carry their scope, operation and reason in the

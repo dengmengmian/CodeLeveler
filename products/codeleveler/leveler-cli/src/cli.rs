@@ -326,6 +326,16 @@ pub enum Command {
     Run {
         /// The natural-language task. Omit only with `--resume`.
         task: Option<String>,
+        /// Read the task (or `--resume` continuation instruction) from a
+        /// protected file instead of argv/stdin, so the prompt text never
+        /// appears in process arguments. Mutually exclusive with the positional task.
+        #[arg(long = "task-file", value_name = "PATH", conflicts_with = "task")]
+        task_file: Option<std::path::PathBuf>,
+        /// Approval channel used by headless runs: `prompt` (default terminal
+        /// y/N prompt) or `jsonl` (emit `approval_request` JSONL events on
+        /// stdout and read `approval_response` JSON lines from stdin).
+        #[arg(long = "approval-channel", value_name = "CHANNEL")]
+        approval_channel: Option<String>,
         /// Resume an interrupted non-interactive run by session id (headless,
         /// streams events). For interactive chat use `leveler resume <id>`.
         #[arg(long, value_name = "ID")]
@@ -2915,6 +2925,39 @@ mod tests {
             }
             other => panic!("expected Run, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn run_parses_task_file_and_approval_channel() {
+        let cli = parse(&[
+            "leveler",
+            "run",
+            "--task-file",
+            "/tmp/task.md",
+            "--approval-channel",
+            "jsonl",
+        ]);
+        match cli.command {
+            Some(Command::Run {
+                task,
+                task_file,
+                approval_channel,
+                ..
+            }) => {
+                assert!(task.is_none());
+                assert_eq!(task_file, Some(std::path::PathBuf::from("/tmp/task.md")));
+                assert_eq!(approval_channel.as_deref(), Some("jsonl"));
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn task_file_conflicts_with_positional_task() {
+        let error =
+            Cli::try_parse_from(["leveler", "run", "inline", "--task-file", "/tmp/task.md"])
+                .expect_err("a task must come from either argv or --task-file");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     /// An unstated axis is a conversation. Driving a task to a durable goal is

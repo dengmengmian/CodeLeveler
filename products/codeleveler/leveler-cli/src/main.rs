@@ -526,6 +526,8 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         } => crate::trace_cmd::cmd_trace(layout, session, seq, before, after, json).await,
         Command::Run {
             task,
+            task_file,
+            approval_channel,
             resume,
             model,
             mode,
@@ -544,6 +546,29 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             parallel,
             allow_plaintext_secrets,
         } => {
+            if let Some(channel) = approval_channel.as_deref() {
+                if !matches!(channel, "prompt" | "jsonl") {
+                    anyhow::bail!(
+                        "--approval-channel `{channel}` is not supported (expected `prompt` or `jsonl`)"
+                    );
+                }
+            }
+            let approval_channel = approval_channel.as_deref();
+            let task = match (task, task_file) {
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("provide either a positional task or --task-file, not both")
+                }
+                (None, Some(path)) => {
+                    let text = std::fs::read_to_string(&path).map_err(|e| {
+                        anyhow::anyhow!("cannot read --task-file {}: {e}", path.display())
+                    })?;
+                    if text.trim().is_empty() {
+                        anyhow::bail!("--task-file {} is empty", path.display());
+                    }
+                    Some(text)
+                }
+                (task, None) => task,
+            };
             // `--resume <id>` continues an interrupted non-interactive run
             // (headless event stream); it does not take a fresh task.
             if let Some(id) = resume {
@@ -567,6 +592,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     deny_network,
                     max_model_steps,
                     allow_plaintext_secrets,
+                    approval_channel,
                 )
                 .await;
             }
@@ -597,6 +623,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     output,
                     ship,
                     allow_plaintext_secrets,
+                    approval_channel,
                 )
                 .await
             } else {
@@ -613,6 +640,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     collab,
                     max_model_steps,
                     allow_plaintext_secrets,
+                    approval_channel,
                 )
                 .await
             }

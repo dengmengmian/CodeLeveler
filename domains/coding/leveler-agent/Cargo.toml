@@ -16,7 +16,7 @@ test-crash-barrier = []
 
 [dependencies]
 leveler-definition-trust = { workspace = true }
-leveler-core = { package = "leveler-coding-core", version = "1.0.31", path = "../leveler-coding-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.32", path = "../leveler-coding-core" }
 leveler-coding-grants = { workspace = true }
 leveler-lifecycle = { workspace = true }
 leveler-model = { workspace = true }
