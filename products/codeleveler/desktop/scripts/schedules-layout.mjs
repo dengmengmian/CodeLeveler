@@ -26,11 +26,20 @@ const binary = process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target
 const tempRoot = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
 const temporary = await mkdtemp(path.join(tempRoot, 'lv-layout-'));
 const home = path.join(temporary, 'home');
+const userHome = path.join(temporary, 'user-home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../../test-output/desktop');
 await mkdir(home, { recursive: true });
+await mkdir(userHome, { recursive: true });
 await mkdir(output, { recursive: true });
 await mkdir(workspace, { recursive: true });
+if (process.platform === 'darwin') {
+  // A regular file at the isolated HOME's LaunchAgents path keeps the old
+  // CLI's wakeup registration unavailable in this fresh temporary directory
+  // only; it never touches the user's home or any existing service.
+  await mkdir(path.join(userHome, 'Library'), { recursive: true });
+  await writeFile(path.join(userHome, 'Library', 'LaunchAgents'), 'test-only regular file: blocks LaunchAgents directory creation in this isolated HOME\n');
+}
 const canonicalWorkspace = await realpath(workspace);
 const stopFile = path.join(canonicalWorkspace, 'layout-stop.txt');
 
@@ -48,6 +57,7 @@ const evidence = {
   scope: 'real Electron UI + real leveler runtime; layout measured from the projected list',
   leveler_binary: binary,
   leveler_home: home,
+  isolated_home: userHome,
   workspace: canonicalWorkspace,
 };
 const errors = [];
@@ -56,12 +66,19 @@ let page;
 let runningRun = null;
 let runningChild = null;
 
-const cliEnv = { ...process.env, LEVELER_HOME: home };
+// The CLI receives the same isolated Leveler home explicitly via --home and
+// no LEVELER_HOME environment variable; its OS HOME/USERPROFILE are a separate
+// temporary directory, never the Desktop's LEVELER_HOME or HOME/.leveler.
+const cliEnv = { ...process.env, HOME: userHome, USERPROFILE: userHome };
+delete cliEnv.LEVELER_HOME;
 delete cliEnv.LEVELER_CONFIG_DIR;
+delete cliEnv.ELECTRON_RUN_AS_NODE;
+const cliArgs = args => ['--home', home, ...args];
 const cli = async args => {
-  const { stdout, stderr } = await exec(binary, args, {
+  const { stdout, stderr } = await exec(binary, cliArgs(args), {
     env: cliEnv,
     maxBuffer: 8 * 1024 * 1024,
+    timeout: 60000,
   });
   return { stdout, stderr };
 };
@@ -144,7 +161,7 @@ const seed = async () => {
   // Start the run in the background: the test keeps it alive until the final
   // cleanup writes layout-stop.txt, so the list projects a real running run.
   runningRun = new Promise(resolve => {
-    runningChild = execFile(binary, ['schedule', 'run-now', running.id, '--repo', canonicalWorkspace, '--json'], {
+    runningChild = execFile(binary, cliArgs(['schedule', 'run-now', running.id, '--repo', canonicalWorkspace, '--json']), {
       env: cliEnv,
       maxBuffer: 8 * 1024 * 1024,
     }, error => resolve({ error }));
@@ -173,9 +190,13 @@ const launch = async () => {
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
     env: {
       ...process.env,
+      HOME: userHome,
+      USERPROFILE: userHome,
       LEVELER_HOME: home,
+      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: binary,
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
+      ELECTRON_RUN_AS_NODE: undefined,
     },
   });
   page = await app.firstWindow();
@@ -335,6 +356,11 @@ try {
   await page.locator('#new-session').click();
   await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]') && document.querySelector('#conversation-status').textContent !== '连接 Runtime…');
   await openAutomation();
+  const wakeupStatus = await page.locator('.schedule-status').innerText();
+  assert.match(wakeupStatus, /后台唤醒未启用/);
+  assert.doesNotMatch(wakeupStatus, /系统唤醒已注册/);
+  evidence.wakeup_status = wakeupStatus.replace(/\s+/g, ' ');
+  evidence.wakeup_registered = /系统唤醒已注册/.test(wakeupStatus);
   await waitForRows();
   await page.waitForFunction(name => {
     const row = [...document.querySelectorAll('.schedule-row')].find(candidate => candidate.innerText.includes(name));
@@ -539,7 +565,7 @@ try {
   }
   // The CLI-seeded run may leave a resident scheduler for this isolated HOME.
   if (process.platform !== 'win32') {
-    await exec('pkill', ['-f', temporary]).catch(() => {});
+    await exec('pkill', ['-f', temporary], { timeout: 5000 }).catch(() => {});
   }
   server.closeAllConnections?.();
   await new Promise(resolve => server.close(resolve));

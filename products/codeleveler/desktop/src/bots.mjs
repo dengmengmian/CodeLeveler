@@ -1,7 +1,7 @@
 /* global document */
 // Desktop Bots page. Projection over the trusted-local `ManageBots` command;
 // no Bot business state is stored here beyond view selection and form drafts.
-import { el, iconNode, toast, trapTab } from './ui.mjs';
+import { el, iconNode, toast, trapTab, openDialog, closeDialog, wireTabs } from './ui.mjs';
 import { createBotTasks } from './bot-tasks.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
@@ -266,6 +266,7 @@ function paint(silent = false) {
   const positions = ['.bots-main-scroll', '.bot-manager-scroll', '.bot-task-list', '.bot-modal'].map(selector => [selector, host.querySelector(selector)?.scrollTop || 0]);
   const advancedOpen = host.querySelector('.bot-modal details')?.open;
   host.innerHTML = next;
+  for (const nav of host.querySelectorAll('.bot-manager-tabs, .bot-tabs')) wireTabs(nav);
   const modal = host.querySelector('.bot-modal');
   const advanced = modal?.querySelector('details');
   if (advanced) {
@@ -286,10 +287,15 @@ function paint(silent = false) {
     }
   }
   const restored = field && formNode(field);
+  const tabFocus = state.tabFocus;
+  if (tabFocus) state.tabFocus = null;
   if (restored) {
     restored.focus({ preventScroll: true });
     if (focused.selectionStart != null) restored.setSelectionRange(focused.selectionStart, focused.selectionEnd);
     restored.scrollTop = focused.scrollTop;
+  } else if (tabFocus) {
+    const attr = tabFocus.act === 'manager-tab' ? 'data-tab' : 'data-view';
+    host.querySelector(`[data-bot-act="${tabFocus.act}"][${attr}="${tabFocus.value}"]`)?.focus({ preventScroll: true });
   } else if (modal) (modal.querySelector('[autofocus]') || modal.querySelector('button'))?.focus({ preventScroll: true });
   else if (state.manager && (managerOpened || state.focusHeading)) {
     managerOpened = false;
@@ -401,7 +407,7 @@ function botMainHtml(bot) {
   return `<div class="bot-header"><div class="bot-header-top"><span class="bot-avatar large">${esc((bot.name || 'B').trim().slice(0, 1).toUpperCase())}</span><div class="bot-header-copy"><div class="bot-header-title"><h2>${esc(entryName(bot))}</h2>${bot.lifecycle === 'active' ? `<span class="bot-badge muted">${esc(permLabel(bot.config.permission_mode))}</span>` : `<span class="bot-badge muted">${esc(bot.lifecycle === 'paused' ? ui('已暂停', 'Paused') : ui('已归档', 'Archived'))}</span>`}</div><p>${esc(bot.description || '')}</p></div><div class="bot-header-actions">
     ${bot.lifecycle !== 'active' ? `<button class="button primary" data-bot-act="resume-bot" data-id="${esc(bot.id)}">${esc(ui('恢复', 'Resume'))}</button>` : `<button class="button primary" data-bot-act="chat-bot" data-id="${esc(bot.id)}">${esc(ui('开始对话', 'Start chat'))}</button><button class="button secondary" data-bot-act="pause-bot" data-id="${esc(bot.id)}">${esc(ui('暂停', 'Pause'))}</button>`}
     </div></div>
-    <nav class="bot-tabs">${tabs.map(([id, label]) => `<button class="bot-tab ${state.view === id ? 'active' : ''}" data-bot-act="view" data-view="${id}">${esc(label)}</button>`).join('')}</nav></div>
+    <nav class="bot-tabs">${tabs.map(([id, label]) => `<button type="button" class="bot-tab ${state.view === id ? 'active' : ''}" data-bot-act="view" data-view="${id}" data-tab="${id}">${esc(label)}</button>`).join('')}</nav></div>
     <div class="bots-main-scroll">${state.view === 'history' ? historyHtml(bot) : state.view === 'automations' ? automationsHtml(bot) : state.view === 'tasks' ? tasksHtml() : editorHtml(bot, state, ui)}</div>`;
 }
 function tasksHtml() {
@@ -1161,6 +1167,14 @@ function click(event) {
   // an older read, while a mutation must remain exclusive until it settles.
   const navigation = ['view', 'view-needs', 'select-bot', 'select-bot-task', 'select-bot-rule', 'open-task', 'open-rule'].includes(target.dataset.botAct);
   if (state.busy && !(navigation && state.busy.navigation)) return;
+  if (target.dataset.botAct === 'manager-tab' || target.dataset.botAct === 'view') {
+    // Rebuilding the page detaches the clicked tab, so remember which tab
+    // must receive focus again after paint.
+    state.tabFocus = {
+      act: target.dataset.botAct,
+      value: target.dataset.botAct === 'manager-tab' ? target.dataset.tab : target.dataset.view,
+    };
+  }
   const page = generation;
   const pending = { navigation };
   state.busy = pending;
@@ -1242,15 +1256,24 @@ export function createBotsPage(context) {
       dialog.setAttribute('aria-modal', 'true');
       dialog.setAttribute('aria-label', ui('助手管理', 'Assistant management'));
       dialog.addEventListener('cancel', event => {
+        // Escape closes the inner modal first and keeps the manager mounted.
+        if (!state.modal) return;
         event.preventDefault();
-        if (state.modal) closeModal();
-        else closeManagerDialog();
+        closeModal();
       });
-      (document.body || document.documentElement).append(dialog);
       managerDialog = dialog;
       managerOpened = true;
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else dialog.setAttribute('open', '');
+      openDialog(dialog, {
+        returnFocus: () => managerReturnFocus,
+        removeOnClose: true,
+        onClose: () => {
+          if (managerDialog !== dialog) return;
+          managerReturnFocus = null;
+          managerDialog = null;
+          managerOpened = false;
+          page.close();
+        },
+      });
       await page.open(dialog, { ...managerRoute(route), manager: true });
     },
     isManagerOpen() { return !!managerDialog; },
@@ -1260,16 +1283,14 @@ export function createBotsPage(context) {
   closeManagerDialog = () => {
     const dialog = managerDialog;
     if (!dialog) return;
-    managerDialog = null;
-    const restore = managerReturnFocus;
-    managerReturnFocus = null;
-    managerOpened = false;
-    page.close();
-    if (dialog.open) dialog.close();
-    dialog.remove();
-    const focus = restore && restore.isConnected && restore !== document.body && restore !== document.documentElement && typeof restore.focus === 'function'
-      ? restore : document.querySelector('#message');
-    focus?.focus({ preventScroll: true });
+    if (!closeDialog(dialog, 'manager-close')) {
+      managerDialog = null;
+      managerReturnFocus = null;
+      managerOpened = false;
+      page.close();
+      if (dialog.open) dialog.close();
+      dialog.remove();
+    }
   };
   return page;
 }

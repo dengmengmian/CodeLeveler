@@ -73,6 +73,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       event(session, { type: 'assistant_text_delta', message_id: 'a1', delta: '好，我把运营端 MCP 验证固化成回归用例。先看下 lib.sh 的辅助函数和现有用例的完整写法：' });
       event(session, { type: 'tool_call_started', id: 'read', name: 'read_file', arguments: JSON.stringify({ path: 'lib.sh' }) });
       event(session, { type: 'tool_call_completed', id: 'read', ok: true, preview: 'Fixture file content.' });
+      // A mixed execution group forms at the third adjacent call.
+      event(session, { type: 'tool_call_started', id: 'config', name: 'read', arguments: JSON.stringify({ path: 'config.json' }) });
+      event(session, { type: 'tool_call_completed', id: 'config', ok: true, preview: '{}' });
       event(session, { type: 'tool_call_started', id: 'command', name: 'bash', arguments: JSON.stringify({ command: 'printf fixture' }) });
       event(session, { type: 'tool_call_completed', id: 'command', ok: true, preview: 'fixture', exit_code: 0 });
       event(session, { type: 'reasoning_started' });

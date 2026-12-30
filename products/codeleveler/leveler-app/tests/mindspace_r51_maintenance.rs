@@ -187,7 +187,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             .unwrap()
             .with_collaboration(leveler_agent::CollaborationMode::Chat),
     );
-    assert_eq!(app.knowledge_backend(), "legacy_memory");
+    assert_eq!(app.knowledge_backend(), "disabled");
     let model = ModelRef::new("mock", "m");
     let session = app.create_session(&model, "r51 maintenance").await.unwrap();
     let client = Arc::new(InProcessRuntimeClient::new(
@@ -298,7 +298,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     };
     assert!(error.is_none(), "{error:?}");
     let view = view.expect("cutover view");
-    assert_eq!(view.status.backend, "legacy_memory");
+    assert_eq!(view.status.backend, "disabled");
     assert!(view.preflight.ok, "{:?}", view.preflight.blockers);
     assert_eq!(view.preflight.requested_backend, "mindspace");
     assert!(view.preflight.mindspace_initialized);
@@ -322,7 +322,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert!(error.is_none(), "{error:?}");
     let outcome = outcome.expect("cutover outcome");
     assert_eq!(outcome.status, "applied");
-    assert_eq!(outcome.backend_from, "legacy_memory");
+    assert_eq!(outcome.backend_from, "disabled");
     assert_eq!(outcome.backend_to, "mindspace");
     assert!(outcome.legacy_data_preserved && outcome.mindspace_data_preserved);
     let config_text = std::fs::read_to_string(root.path().join("config.toml")).unwrap();
@@ -522,7 +522,36 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap();
     assert!(!hits.results.is_empty(), "restored node must be searchable");
 
-    // ---- Rollback preserves both backends and restores Legacy routing
+    // ---- Rollback preserves both backends and disables MindSpace
+    // The restore above can still leave the watcher's bounded reconcile
+    // holding the scope lease; wait for its preflight to clear.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let query_id = leveler_client_protocol::CommandId::generate();
+        client
+            .send(ClientCommand::QueryMindSpaceCutover {
+                session_id: session.clone(),
+                query_id: Some(query_id.clone()),
+                direction: UiMindSpaceCutoverDirection::ToLegacy,
+            })
+            .await
+            .unwrap();
+        let event = next_event_matching(&mut rx, |event| {
+            matches!(event, RuntimeEvent::MindSpaceCutoverLoaded { query_id: Some(id), .. } if id == &query_id)
+        })
+        .await;
+        let RuntimeEvent::MindSpaceCutoverLoaded { view, .. } = event else {
+            unreachable!()
+        };
+        if view.as_ref().is_some_and(|view| view.preflight.ok) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "rollback preflight never cleared: {view:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let query_id = leveler_client_protocol::CommandId::generate();
     client
         .send(ClientCommand::ApplyMindSpaceCutover {
@@ -542,11 +571,11 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     assert!(error.is_none(), "{error:?}");
     let outcome = outcome.expect("rollback outcome");
     assert_eq!(outcome.status, "rolled_back");
-    assert_eq!(outcome.backend_to, "legacy_memory");
+    assert_eq!(outcome.backend_to, "disabled");
     assert!(outcome.legacy_data_preserved && outcome.mindspace_data_preserved);
     let config_text = std::fs::read_to_string(root.path().join("config.toml")).unwrap();
     assert!(config_text.contains("enabled = false"), "{config_text}");
-    assert_eq!(app.knowledge_backend(), "legacy_memory");
+    assert_eq!(app.knowledge_backend(), "disabled");
     assert_eq!(
         std::fs::read_to_string(root.path().join("memory/topics.md")).unwrap(),
         "legacy sentinel\n"

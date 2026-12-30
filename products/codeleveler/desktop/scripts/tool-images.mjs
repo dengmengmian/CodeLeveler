@@ -4,7 +4,6 @@
 // available. The provider is test-only; the tool, media store, Runtime and
 // Electron surface are the real ones.
 import { _electron as electron } from 'playwright';
-import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { deflateSync } from 'node:zlib';
@@ -174,13 +173,31 @@ try {
     await page.locator('#attachment-add').click();
     await page.getByRole('option', { name: '添加图片', exact: true }).click();
   } else {
+    await page.bringToFront();
+    await page.locator('#message').focus();
     await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
+      const saved = [];
+      for (const item of await clipboard.read()) {
+        const data = Object.create(null);
+        for (const type of item.types) data[type] = await item.getType(type);
+        saved.push(new ClipboardItem(data));
+      }
+      globalThis.__toolImageClipboard = saved;
       const { readFileSync } = process.getBuiltinModule('node:fs');
       const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
       await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     }, pastedPath);
-    await page.locator('#message').focus();
-    await page.keyboard.press(shortcut('V'));
+    try {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.paste());
+      await page.waitForSelector('.attachment-chip');
+    } finally {
+      await app.evaluate(async ({ clipboard }) => {
+        const original = globalThis.__toolImageClipboard;
+        if (original.length) await clipboard.write(original);
+        else clipboard.clear();
+        delete globalThis.__toolImageClipboard;
+      });
+    }
   }
   await page.waitForFunction(() => document.querySelectorAll('.attachment-chip').length === 1, null, { timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('.attachment-chip')?.dataset.attachmentStatus === 'ready', null, { timeout: 60000 });
@@ -204,9 +221,10 @@ try {
   await close();
   await launch();
   await openSession();
-  await page.waitForFunction(() => document.querySelector('details.execution-group'), null, { timeout: 60000 });
-  const group = page.locator('details.execution-group').first();
-  if (!(await group.evaluate(node => node.open))) await group.locator('.execution-summary').click();
+  await page.waitForSelector('.tool-row[data-tool-name="view_image"], details.execution-group');
+  for (const summary of await page.locator('details.execution-group:not([open]) > .execution-summary').all()) {
+    await summary.click();
+  }
   await page.waitForFunction(() => {
     const row = [...document.querySelectorAll('.tool-row[data-tool-name="view_image"]')].at(-1);
     if (!row) return false;

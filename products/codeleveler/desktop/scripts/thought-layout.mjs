@@ -1,4 +1,4 @@
-// Assistant prose and status labels share a column. Live analysis follows
+// Activity icons share the prose edge. Labels follow the icons. Live analysis follows
 // narration and execution and stays above the running line. Synthetic JSONL bridge; real Electron renderer.
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ function measureConversationRows(scroller) {
     const glyph = scroller.querySelector(glyphSelector).getBoundingClientRect();
     return {
       labelLeft: label.left,
-      glyphCenter: glyph.left + glyph.width / 2,
+      glyphLeft: glyph.left, glyphRight: glyph.right,
       glyphVisible: glyph.left >= viewport.left && glyph.right <= viewport.right && glyph.width > 0,
     };
   };
@@ -44,8 +44,9 @@ function measureConversationRows(scroller) {
 
 function assertConversationAlignment({ execution, analysis, running, narrationLeft, answerLeft }) {
   assert.deepEqual([analysis.labelLeft, running.labelLeft], [execution.labelLeft, execution.labelLeft], 'status labels start on different columns');
-  assert.deepEqual({ narration: narrationLeft, answer: answerLeft }, { narration: execution.labelLeft, answer: execution.labelLeft }, 'assistant prose and status labels start on different columns');
-  assert.deepEqual([analysis.glyphCenter, running.glyphCenter], [execution.glyphCenter, execution.glyphCenter], 'status glyphs are centered on different columns');
+  assert.deepEqual({ narration: narrationLeft, answer: answerLeft }, { narration: execution.glyphLeft, answer: execution.glyphLeft }, 'assistant prose and status icons start on different columns');
+  assert.deepEqual([analysis.glyphLeft, running.glyphLeft], [execution.glyphLeft, execution.glyphLeft], 'status glyphs are on different columns');
+  assert.equal(execution.labelLeft - execution.glyphRight, 8);
   assert.ok(execution.glyphVisible && analysis.glyphVisible && running.glyphVisible, 'a status glyph is clipped by the conversation viewport');
 }
 

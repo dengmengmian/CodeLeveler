@@ -1,11 +1,13 @@
-//! A knowledge space is initialized only when a real note or observation is saved.
+//! MSM: the first real memory write (explicit remember or a captured
+//! observation) initializes the default Space and writes Vault Markdown notes.
+//! No legacy hidden memory store is created.
 use std::{fs, sync::Arc, time::Duration};
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
-use leveler_mindspace::{MindSpaceConfig, StateStore};
+use leveler_mindspace::MindSpaceConfig;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -93,6 +95,47 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         assert!(!self.paths.vault_path.exists());
         assert!(!self.paths.state_path.exists());
         assert!(self.config()["mindspace"].get("enabled").is_none());
+    }
+
+    fn vault_memory_notes(&self) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else if path.extension().is_some_and(|ext| ext == "md") {
+                    let relative = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if relative.starts_with("06-Memory/") {
+                        out.push((relative, fs::read_to_string(&path).unwrap_or_default()));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.paths.vault_path, &self.paths.vault_path, &mut out);
+        out.sort();
+        out
+    }
+
+    async fn wait_for_memory_note(&self, needle: &str) -> Vec<(String, String)> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let notes = self.vault_memory_notes();
+            if notes.iter().any(|(_, content)| content.contains(needle)) {
+                return notes;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("memory note with `{needle}` never appeared: {notes:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     async fn remember(&self, content: &str) -> bool {
@@ -185,61 +228,77 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 }
 
 #[tokio::test]
-async fn explicit_remember_is_a_memory_fact_and_never_initializes_mindspace() {
+async fn explicit_remember_initializes_default_space_and_writes_vault_note() {
     let fixture = Fixture::new().await;
+    fixture.assert_uninitialized();
     assert!(!fixture.remember("  ").await);
     fixture.assert_uninitialized();
     let text = "Use stable identifiers for fixtures.";
     assert!(fixture.remember(text).await);
-    // A Memory fact is saved in the Memory store; MindSpace knowledge stays
-    // uninitialized because a memory command never creates a Space.
-    fixture.assert_uninitialized();
-    let home = fixture.root.path();
-    let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
-    let inbox = legacy.global_dir().join("observations/_inbox");
-    assert!(fs::read_dir(inbox).unwrap().any(|entry| {
-        fs::read_to_string(entry.unwrap().path())
-            .unwrap()
-            .contains(text)
-    }));
+    // MSM: the first real memory write initializes the configured Space and
+    // stores the Fact as a Vault Markdown note under 06-Memory/.
+    assert!(fixture.paths.vault_path.exists());
+    assert!(fixture.paths.state_path.exists());
+    assert_eq!(
+        fixture.config()["mindspace"]["enabled"].as_bool(),
+        Some(true)
+    );
+    let notes = fixture.vault_memory_notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].0.starts_with("06-Memory/Preferences/"),
+        "{notes:?}"
+    );
+    assert!(notes[0].1.contains(text), "{notes:?}");
+    assert!(notes[0].1.contains("mkp_type: memory"));
+    assert!(notes[0].1.contains("mkp_status: active"));
+    assert!(
+        !fixture.root.path().join("memory").exists(),
+        "no legacy memory store is created"
+    );
+    assert_eq!(
+        fixture.server.request_count(),
+        0,
+        "remember performs no model call"
+    );
     fixture.app.stop_mindspace_watcher().await;
 }
 
 #[tokio::test]
-async fn first_observation_is_recorded_once_and_noop_does_not_initialize() {
+async fn nonzero_observation_is_materialized_once_and_noop_adds_no_memory_note() {
     let fixture = Fixture::new().await;
     fixture
         .turn(1, "hello", json!({"outcome":"noop","observations":[]}))
         .await;
-    fixture.assert_uninitialized();
+    assert!(
+        fixture.vault_memory_notes().is_empty(),
+        "a noop extraction adds no memory note"
+    );
     let fact = "The fixture verifies with cargo test.";
     fixture.turn(2, fact, observation(fact)).await;
-    // Capture is a Memory fact; it never auto-initializes a MindSpace Space.
-    fixture.assert_uninitialized();
+    let notes = fixture.wait_for_memory_note(fact).await;
+    assert_eq!(
+        notes.len(),
+        1,
+        "one captured observation becomes one note: {notes:?}"
+    );
+    assert!(
+        notes[0].1.contains("mkp_trust: evidence_backed"),
+        "{notes:?}"
+    );
+    assert!(notes[0].1.contains("mkp_status: active"), "{notes:?}");
     let requests = fixture.server.request_bodies().await;
     assert_eq!(
         requests
             .iter()
             .filter(|body| body.contains("record_memory_observations"))
             .count(),
-        2
-    );
-    let home = fixture.root.path();
-    let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
-    let inbox = legacy.workspace_dir().join("observations/_inbox");
-    let notes: Vec<_> = fs::read_dir(&inbox)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(
-        notes.len(),
-        1,
-        "one Memory observation committed: {notes:?}"
+        2,
+        "one extraction call per settled range"
     );
     assert!(
-        fs::read_to_string(&notes[0]).unwrap().contains(fact),
-        "the Memory observation carries the fact"
+        !fixture.root.path().join("memory").exists(),
+        "no legacy memory store is created"
     );
     fixture.app.stop_mindspace_watcher().await;
 }
@@ -259,7 +318,7 @@ fn observation(fact: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn switching_space_during_first_extraction_keeps_the_memory_fact_and_defers_the_mirror() {
+async fn switching_space_during_first_extraction_keeps_the_note_in_the_original_space() {
     let fixture = Fixture::new().await;
     let fact = "Keep this fact in the original space.";
     fixture.start_turn(fact, observation(fact), 1500).await;
@@ -285,10 +344,6 @@ async fn switching_space_during_first_extraction_keeps_the_memory_fact_and_defer
         })
         .await
         .unwrap();
-    let id = fixture.config()["mindspace"]["space_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let activity = || fixture.app.memory().activity(fixture.session.as_str());
     tokio::time::timeout(Duration::from_secs(10), async {
         while activity().last_captured_range.is_none()
@@ -299,23 +354,18 @@ async fn switching_space_during_first_extraction_keeps_the_memory_fact_and_defer
     })
     .await
     .unwrap();
-    // The Memory fact commits to the Memory store regardless of the switch.
-    let legacy = leveler_app::memory::workspace::for_workspace(home, &home.join("memory"));
-    let inbox = legacy.workspace_dir().join("observations/_inbox");
-    let notes: Vec<_> = fs::read_dir(&inbox)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    assert!(
-        notes
-            .iter()
-            .any(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(fact))),
-        "the Memory fact survived the Space switch: {notes:?}"
-    );
+    // The capture worker snapshotted its bound Space when it started: the
+    // materialized note stays in the original Vault, never the new Space.
+    let notes = fixture.wait_for_memory_note(fact).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(activity().last_captured_range, Some((1, 1)));
-    // The knowledge mirror must not redirect observations into the new Space.
-    let state = StateStore::open_existing(&target.state_db_path()).unwrap();
-    assert!(state.list_observations(&id, None).unwrap().is_empty());
+    let other_vault = target.vault_path.join("06-Memory");
+    assert!(
+        !other_vault.exists()
+            || std::fs::read_dir(&other_vault)
+                .ok()
+                .is_none_or(|mut entries| entries.next().is_none()),
+        "the new Space receives no memory note from the old job"
+    );
     fixture.app.stop_mindspace_watcher().await;
 }

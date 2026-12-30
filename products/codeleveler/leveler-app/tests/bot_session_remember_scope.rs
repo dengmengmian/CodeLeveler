@@ -344,20 +344,16 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         saved.message
     );
     assert!(
-        saved.message.contains("MindSpace"),
-        "it used the shared MindSpace path: {}",
+        saved.message.contains("06-Memory/Bots/"),
+        "MSM: Bot remember writes its private memory scope: {}",
         saved.message
     );
-    let inbox_files: Vec<_> = std::fs::read_dir(vault.join("00-Inbox"))
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    let written = inbox_files
-        .iter()
+    let bot_dir = vault.join("06-Memory/Bots").join(writer.id.as_str());
+    let written = walk_files(&bot_dir)
+        .into_iter()
         .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(marker)))
-        .expect("the note exists in the shared Vault Inbox");
-    assert!(written.starts_with(vault.join("00-Inbox")));
+        .expect("the note exists under the Bot private memory directory");
+    assert!(written.starts_with(&bot_dir));
     let service = MindSpaceService::open_existing(&ms_config, Some(&space.space_id)).unwrap();
     let hits = service
         .search(
@@ -404,16 +400,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         "every Bot shares the same MindSpace write surface: {}",
         peer_saved.message
     );
-    let peer_files: Vec<_> = std::fs::read_dir(vault.join("00-Inbox"))
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    let peer_note = peer_files
-        .iter()
+    let peer_dir = vault.join("06-Memory/Bots").join(peer.id.as_str());
+    let peer_note = walk_files(&peer_dir)
+        .into_iter()
         .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(peer_marker)))
-        .expect("peer note lands in the shared Inbox");
-    assert!(peer_note.starts_with(vault.join("00-Inbox")));
+        .expect("peer note lands under its own Bot memory directory");
+    assert!(peer_note.starts_with(&peer_dir));
     let peer_hits = service
         .search(
             peer_marker,
@@ -823,4 +815,20 @@ async fn delegated_read_rechecks_recipient(
         bodies[2].contains("REVOKED_NOTE_822"),
         "the delegated Worker shares the ordinary Agent's shared MindSpace read scope"
     );
+}
+
+fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk_files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }

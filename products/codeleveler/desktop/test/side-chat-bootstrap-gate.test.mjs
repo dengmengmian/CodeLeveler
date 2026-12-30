@@ -2,41 +2,40 @@
 // until its bootstrap session has been opened and bound to `current`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-
-const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
-const source = name => renderer.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '';
-const asyncSource = name => renderer.match(new RegExp(`async function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '';
+import { entrySource, functionSource, moduleDepsFor } from './renderer-source.mjs';
 
 test('side chat starts with its composer gated until bootstrap binds current', () => {
-  assert.match(renderer, /let sideReady\s*=\s*!sideMode\s*;/, 'side chat starts not ready without touching main mode');
-  const fn = source('controls');
+  assert.match(entrySource, /let sideReady\s*=\s*!sideMode\s*;/, 'side chat starts not ready without touching main mode');
+  const fn = functionSource('controls');
   assert.ok(fn, 'controls exists');
-  assert.match(fn, /sideMode\s*&&\s*!sideReady/, 'controls derives the side bootstrap gate');
+  const appDeps = moduleDepsFor('createAppStateModule');
+  assert.ok(appDeps?.includes('sideMode') && appDeps.includes('sideReady') && appDeps.includes('$'),
+    'entry must inject the side gate into the app-state module');
+  assert.match(fn, /deps\.sideMode\s*&&\s*!deps\.sideReady/, 'controls derives the side bootstrap gate');
   assert.match(fn, /composer-seat/);
   assert.match(fn, /\.hidden\s*=\s*sideGated/);
   assert.match(fn, /\.inert\s*=\s*sideGated/);
   assert.match(fn, /const frozen\s*=\s*sideGated\s*\|\|/, 'gate joins existing frozen state');
-  assert.match(fn, /\$\('message'\)\.disabled\s*=\s*sideGated\s*\|\|/);
-  assert.match(fn, /\$\('send'\)\.disabled\s*=\s*sideGated\s*\|\|/);
+  assert.match(fn, /deps\.\$\('message'\)\.disabled\s*=\s*sideGated\s*\|\|/);
+  assert.match(fn, /deps\.\$\('send'\)\.disabled\s*=\s*sideGated\s*\|\|/);
 });
 
 test('side chat rejects submit and draft writes before bootstrap is ready', () => {
-  const submit = asyncSource('submitComposer');
+  const submit = functionSource('submitComposer');
   assert.ok(submit, 'submitComposer exists');
   const gate = submit.indexOf('sideMode && !sideReady');
   assert.ok(gate >= 0, 'submit checks side bootstrap state');
   assert.ok(gate < submit.indexOf('ensureProviderState'), 'gate precedes provider/new-session work');
   assert.ok(gate < submit.indexOf('createTask'), 'gate precedes main session creation');
-  assert.match(source('syncComposerDraft'), /sideMode\s*&&\s*!sideReady/);
-  assert.match(source('stashDraft'), /sideMode\s*&&\s*!sideReady/);
-  assert.match(source('saveDrafts'), /sideMode\s*&&\s*!sideReady/);
+  assert.match(functionSource('syncComposerDraft') ?? '', /sideMode\s*&&\s*!sideReady/);
+  assert.match(functionSource('stashDraft') ?? '', /deps\.sideMode\s*&&\s*!deps\.sideReady/);
+  assert.match(functionSource('saveDrafts') ?? '', /sideMode\s*&&\s*!sideReady/);
 });
 
 test('side chat becomes ready only after openTask resolves and current matches bootstrap', () => {
-  const start = asyncSource('startSideChat');
+  const start = functionSource('startSideChat');
   assert.ok(start, 'startSideChat exists');
-  const open = start.indexOf('await openTask(');
+  const open = start.indexOf('await runtimeApi.openTask(');
   const validate = start.indexOf("current?.session?.id !== session.id");
   const ready = start.indexOf('sideReady = true');
   assert.ok(open >= 0, 'startSideChat awaits openTask');

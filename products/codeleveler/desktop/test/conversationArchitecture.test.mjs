@@ -92,7 +92,8 @@ test('narration, execution and the final answer keep true arrival order', () => 
   assert.equal(items[7].text, '改好了。');
   assert.equal(items[2].execution.variant, 'tools');
   assert.equal(items[2].execution.label, '执行了命令');
-  assert.equal(items[4].execution.failure, 'fatal: not a repository');
+  assert.equal(items[4].execution.failure, '失败');
+  assert.equal(s.tools.find(t => t.id === 't3').preview, 'fatal: not a repository');
   assert.equal(items[6].execution.variant, 'edit');
   assert.deepEqual(items[6].execution.files.map(file => file.path), ['src/a.rs', 'src/b.rs']);
   assert.equal(items[6].execution.added, 2);
@@ -121,7 +122,8 @@ test('a failed explorer is not aggregated into a success receipt; its failure st
   const [execution] = executionItems(conversationItems(s));
   assert.equal(execution.variant, 'tools');
   assert.equal(execution.failed, 1);
-  assert.equal(execution.failure, 'error: no such directory');
+  assert.equal(execution.failure, '失败');
+  assert.equal(s.tools.find(t => t.id === 't2').preview, 'error: no such directory');
   assert.equal(executionStatusLabel(execution), '1 项失败');
 });
 
@@ -210,7 +212,11 @@ test('a terminal turn without an answer reads no_final_answer, never a green com
 
 test('a cancelled or failed turn keeps its own status word', () => {
   let cancelled = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '停' } });
-  cancelled = send(cancelled, 'turn_cancelled');
+  const stopped = send(cancelled, 'turn_cancelled');
+  assert.equal(conversationItems(stopped).at(-1).terminal.status, 'interrupted');
+  const lost = send(cancelled, 'turn_interrupted');
+  assert.match(conversationItems(lost).at(-1).terminal.detail, /运行进程/);
+  cancelled = send(cancelled, 'task_cancelled');
   assert.equal(conversationItems(cancelled).at(-1).terminal.status, 'cancelled');
 
   let failed = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '坏' } });
@@ -253,7 +259,7 @@ test('a mixed live group names the operation and keeps every outcome visible', (
     { id: 'live-other', name: 'read_file', status: 'running' },
   ];
   const view = executionView({ kind: 'round', round: { tools } }, tools, new Set());
-  assert.equal(view.label, '正在读取文件');
+  assert.equal(view.label, '正在读取');
   assert.equal(view.liveAction, 'src/active.rs');
   assert.equal(view.liveToolId, 'live-read');
   assert.equal(executionStatusLabel(view), '2 项运行中 · 1 项失败 · 1 项已停止 · 1 项结果未知');

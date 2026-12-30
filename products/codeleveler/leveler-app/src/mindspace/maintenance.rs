@@ -1130,7 +1130,7 @@ mod setup_tests {
         let status = read_only.query_status(None);
         assert!(status.initialized, "{status:?}");
         assert!(!status.enabled, "{status:?}");
-        assert_eq!(status.backend, "legacy_memory", "{status:?}");
+        assert_eq!(status.backend, "disabled", "{status:?}");
         assert_eq!(
             status.initialization_state,
             leveler_client_protocol::UiMindSpaceInitializationState::InitializedDisabled,

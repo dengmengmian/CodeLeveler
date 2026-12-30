@@ -2809,8 +2809,55 @@ mod tests {
     }
 
     #[test]
-    fn retired_memory_subcommand_is_rejected() {
-        assert!(Cli::try_parse_from(["leveler", "memory", "list"]).is_err());
+    fn memory_subcommands_parse_unified_management_surface() {
+        let list = parse(&[
+            "leveler",
+            "memory",
+            "list",
+            "--scope",
+            "project",
+            "--state",
+            "active",
+            "--category",
+            "preferences",
+            "--json",
+        ]);
+        assert!(matches!(
+            list.command,
+            Some(Command::Memory(MemoryCommand::List {
+                scope: Some(_),
+                state: Some(_),
+                category: Some(_),
+                json: true
+            }))
+        ));
+        let remember = parse(&[
+            "leveler",
+            "memory",
+            "remember",
+            "use Rust",
+            "--scope",
+            "global",
+            "--category",
+            "preferences",
+        ]);
+        assert!(matches!(
+            remember.command,
+            Some(Command::Memory(MemoryCommand::Remember { .. }))
+        ));
+        let forget = parse(&[
+            "leveler",
+            "memory",
+            "forget",
+            "06-Memory/Preferences/x.md",
+            "--hash",
+            "abc",
+        ]);
+        assert!(matches!(
+            forget.command,
+            Some(Command::Memory(MemoryCommand::Forget { fact: None, .. }))
+        ));
+        assert!(Cli::try_parse_from(["leveler", "memory", "bogus"]).is_err());
     }
 
     #[test]

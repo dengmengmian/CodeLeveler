@@ -4,6 +4,7 @@
 // is under /tmp/leveler-r2c-dogfood), expands its execution groups, and reads
 // the recorded full output / delivery panel through the real Desktop. It
 // complements the dogfood script, whose model turn is the expensive part.
+import { inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -107,7 +108,7 @@ try {
   const rowText = await chosen.innerText();
   const isSeq = rowText.includes('seq 1 40000');
   if ((await chosen.getAttribute('open')) === null) await chosen.locator(':scope > summary').click();
-  const previewText = await chosen.locator('.tool-terminal-output').innerText();
+  const previewText = await inspectTool(page, chosen, dialog => dialog.locator('.tool-terminal-output').innerText());
   evidence.steps.preview_bytes = previewText.length;
   await chosen.locator('.tool-output-action button', { hasText: '查看完整结果' }).click();
   await page.waitForSelector('.tool-output-view', { timeout: 30000 });

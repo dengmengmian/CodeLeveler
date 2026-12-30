@@ -5,6 +5,7 @@
 // workspace; existing sessions and the configuration are read-only, and the
 // config file is hashed before and after. Every asserted fact comes from the
 // Runtime snapshot, durable history, the real tool execution or a real file.
+import { inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -209,7 +210,7 @@ try {
   const candidates = await fullOutputRows().all();
   for (const row of [longRow, ...candidates]) {
     if ((await row.getAttribute('open')) === null) await row.locator(':scope > summary').click().catch(() => {});
-    const text = await row.locator('.tool-terminal-output').innerText().catch(() => '');
+    const text = await inspectTool(page, row, dialog => dialog.locator('.tool-terminal-output').innerText()).catch(() => '');
     if (text.length > 0) { chosenRow = row; previewText = text; break; }
   }
   if (!chosenRow) throw new Error('no bounded output rendered a real preview');

@@ -46,7 +46,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const longModel = 'first-model-with-a-deliberately-long-selection-name';
 await writeFile(path.join(home, 'config.toml'), `default_model = "fixture/${longModel}"\n[providers.fixture]\nprotocol = "openai_chat"\nbase_url = "http://127.0.0.1:${server.address().port}"\napi_key = "test-only"\n[models."${longModel}"]\nprovider = "fixture"\nmodel_id = "first-model"\ncontext_window = 131072\n`, { mode: 0o600 });
 let app, page;
-const evidence = { scope: 'real Runtime turn with a local fixture provider; same window width, right pane open vs closed', requests: 0, passed: false };
+const evidence = { scope: 'real Runtime turn with a local fixture provider; same window width, right pane open vs closed', passed: false };
 const measure = () => page.evaluate(() => {
   const box = selector => {
     const node = document.querySelector(selector);
@@ -75,6 +75,8 @@ function assertNoOverflow(state, label) {
   assert.ok(state.card.scrollWidth <= state.card.clientWidth + 1, `composer card content overflows (${label}): ${JSON.stringify(state.card)}`);
   assert.ok(state.row.scrollWidth <= state.row.clientWidth + 1, `composer row content overflows (${label}): ${JSON.stringify(state.row)}`);
   assert.ok(state.send.right <= state.card.right + 1, `send button escapes the card (${label})`);
+  assert.deepEqual([state.send.width, state.send.height], [30, 30], `send keeps its full hit area (${label})`);
+  assert.equal(state.stats.height, 26, `context stats keep a stable row (${label})`);
   assert.ok(state.permission.height <= 29, `permission trigger wrapped (${label}): ${state.permission.height}`);
   assert.ok(state.model.height <= 29, `model trigger wrapped (${label}): ${state.model.height}`);
   const sameLine = state.tools.y < state.trailing.bottom - 1 && state.trailing.y < state.tools.bottom - 1;
@@ -166,11 +168,12 @@ try {
   assert.ok(narrow.modelLabel.scrollWidth > narrow.modelLabel.clientWidth, 'a long model name must truncate, not wrap');
   assert.equal(await page.getAttribute('#model-picker', 'aria-label'), `选择模型，当前：${longModel}`, 'the full selection stays in the accessible name');
   assert.match(await page.getAttribute('#model-picker', 'data-tooltip'), new RegExp(longModel), 'the full selection stays in the tooltip');
-  assert.ok(narrow.send.width >= 34, 'send stays visible and full size');
+  await page.locator('#message').fill('narrow target check');
+  await page.locator('#send').click({ trial: true });
+  await page.locator('#message').fill('');
   assert.ok(narrow.usage.width > 0, 'narrow composer keeps the cumulative usage reading');
   assert.ok(narrow.usage.y >= narrow.card.bottom && narrow.usage.right <= narrow.stats.right + 1, 'usage stays below the composer without escaping its width');
   assert.ok(narrow.compact.width > 0, 'narrow composer keeps the compact reading');
-  assert.equal(narrow.stats.height, 28, 'context stats keep a stable 28px row');
   const accounting = narrow.accountings.at(-1);
   const percent = expectedPercent(accounting);
   assert.notEqual(percent, null, 'the Runtime must have reported Context Accounting');

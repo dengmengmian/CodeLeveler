@@ -4,7 +4,7 @@
 // correlated query answered by the runtime, and every action is a typed command
 // whose settled result arrives as a runtime event. The page never reads
 // state.sqlite or writes Vault files directly.
-import { el, iconButton, toast, confirmDialog } from './ui.mjs';
+import { el, iconButton, toast, confirmDialog, openDialog, closeDialog, wireTabs } from './ui.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { sanitizeProposalDiffLines, withoutManagedMetadataLines } from './mindspace/frontmatter.mjs';
 import {
@@ -1755,6 +1755,7 @@ export function createKnowledgeSpace(ctx) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(state.tab === id));
+      button.dataset.tab = id;
       if (id === 'approvals') {
         const count = (status?.counts?.proposals_pending ?? 0) + (status?.counts?.proposals_approved_awaiting_commit ?? 0);
         if (count > 0) button.append(el('span', 'knowledge-count', String(count)));
@@ -1763,16 +1764,25 @@ export function createKnowledgeSpace(ctx) {
         const count = (status?.counts?.issues_open ?? 0) + (status?.counts?.issues_deferred ?? 0) + (status?.counts?.issues_reassessing ?? 0);
         if (count > 0) button.append(el('span', 'knowledge-count', String(count)));
       }
-      button.addEventListener('click', () => {
+      button.addEventListener('click', event => {
         if (state.tab === id) return;
         if (state.editing && state.editDirty) {
+          // Hold the current tab until the person confirms leaving the draft.
+          event.stopPropagation();
           confirmDialog({
             title: '放弃未保存的编辑？',
             body: '当前笔记有未保存的修改。切换页面会保留编辑器内容但不保存；请先保存或取消。',
             confirm: '留在编辑器',
             cancel: '切换',
           }).then(stay => {
-            if (!stay) switchTab(id);
+            if (!stay) {
+              switchTab(id);
+              const current = host?.querySelector('.knowledge-tabs');
+              if (current) selectVisibleTab(current, id);
+              return;
+            }
+            const targetTabs = tabs.isConnected ? tabs : host?.querySelector('.knowledge-tabs');
+            if (targetTabs) selectVisibleTab(targetTabs, state.tab);
           });
           return;
         }
@@ -1780,6 +1790,7 @@ export function createKnowledgeSpace(ctx) {
       });
       tabs.append(button);
     }
+    wireTabs(tabs);
     page.append(tabs);
     }
 
@@ -1815,6 +1826,16 @@ export function createKnowledgeSpace(ctx) {
         break;
     }
     return page;
+  }
+
+  function selectVisibleTab(tabs, activeId) {
+    const buttons = [...tabs.querySelectorAll('[role="tab"]')];
+    for (const button of buttons) {
+      const active = button.getAttribute('data-tab') === activeId;
+      button.setAttribute('aria-selected', String(active));
+      button.setAttribute('tabindex', active ? '0' : '-1');
+    }
+    buttons.find(button => button.getAttribute('data-tab') === activeId)?.focus({ preventScroll: true });
   }
 
   function switchTab(id) {
@@ -3527,11 +3548,10 @@ export function createKnowledgeSpace(ctx) {
   }
 
   function closeNewNoteDialog() {
-    if (newNoteDialog) {
-      try { newNoteDialog.close(); newNoteDialog.remove(); } catch { /* already closed */ }
-      newNoteDialog = null;
-    }
+    const dialog = newNoteDialog;
+    newNoteDialog = null;
     newNoteError = null;
+    if (dialog) closeDialog(dialog);
   }
 
   function openNewNoteDialog(status, prefill = null) {
@@ -3542,7 +3562,7 @@ export function createKnowledgeSpace(ctx) {
     const head = el('div', 'modal-head');
     head.append(el('h2', undefined, '新建 Markdown 笔记'));
     const closeButton = iconButton('close', '关闭', { size: 16, tooltip: '关闭' });
-    closeButton.addEventListener('click', () => dialog.close());
+    closeButton.addEventListener('click', () => closeDialog(dialog));
     head.append(closeButton);
     const body = el('div', 'knowledge-note-form');
     const dirs = status?.directories ?? [];
@@ -3588,7 +3608,7 @@ export function createKnowledgeSpace(ctx) {
     const actions = el('div', 'modal-actions');
     const cancel = el('button', 'button secondary', '取消');
     cancel.type = 'button';
-    cancel.addEventListener('click', () => dialog.close());
+    cancel.addEventListener('click', () => closeDialog(dialog));
     const save = el('button', 'button primary', '保存笔记');
     save.type = 'button';
     save.addEventListener('click', () => {
@@ -3636,14 +3656,12 @@ export function createKnowledgeSpace(ctx) {
     actions.append(cancel, save);
     cardNode.append(head, body, actions);
     dialog.append(cardNode);
-    document.body.append(dialog);
     newNoteDialog = dialog;
-    dialog.addEventListener('close', () => {
-      if (newNoteDialog === dialog) newNoteDialog = null;
-      dialog.remove();
-    }, { once: true });
-    dialog.showModal();
-    titleInput.focus();
+    openDialog(dialog, {
+      initialFocus: titleInput,
+      removeOnClose: true,
+      onClose: () => { if (newNoteDialog === dialog) newNoteDialog = null; },
+    });
   }
 
   function canonInbox(status) {
@@ -3663,6 +3681,7 @@ export function createKnowledgeSpace(ctx) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(state.propFilter === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => {
         if (state.propFilter === id) return;
         state.propFilter = id;
@@ -3674,6 +3693,7 @@ export function createKnowledgeSpace(ctx) {
       });
       filterBar.append(button);
     }
+    wireTabs(filterBar);
     wrap.append(filterBar);
     if (state.proposalsError) wrap.append(errorLine(state.proposalsError, 'review'));
 
@@ -4021,6 +4041,7 @@ export function createKnowledgeSpace(ctx) {
       button.type = 'button';
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(state.issueFilter === id));
+      button.dataset.tab = id;
       button.addEventListener('click', () => {
         if (state.issueFilter === id) return;
         state.issueFilter = id;
@@ -4032,6 +4053,7 @@ export function createKnowledgeSpace(ctx) {
       });
       filterBar.append(button);
     }
+    wireTabs(filterBar);
     wrap.append(filterBar);
     wrap.append(el('p', 'knowledge-muted', '暂缓（defer）与冲突（conflict）的 Organizer 评估在此持久保存；no_op 不会成为待处理工作。证据引用指向原始 Observation 与 Source，不依赖已结束的 Dream Worker。'));
     if (state.issuesError) wrap.append(errorLine(state.issuesError, 'review'));

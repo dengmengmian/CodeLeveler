@@ -234,7 +234,10 @@ async fn an_off_rollout_does_not_touch_prompt_store_or_automatic_work() {
         })
         .await;
     assert!(!dream.ok);
-    assert!(dream.message.contains("Dream is disabled"), "{dream:?}");
+    assert!(
+        dream.message.contains("did not run"),
+        "the Dream action reports it did not run: {dream:?}"
+    );
     let flush = harness
         .action(ClientCommand::FlushMemory {
             session_id: harness.session.clone(),
@@ -279,7 +282,7 @@ async fn an_off_rollout_does_not_touch_prompt_store_or_automatic_work() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_remember_is_the_one_write_that_survives_an_off_rollout() {
+async fn explicit_remember_reports_disabled_and_writes_nothing_when_off() {
     let harness = harness().await;
     let remembered = harness
         .action(ClientCommand::RememberMemory {
@@ -289,31 +292,22 @@ async fn explicit_remember_is_the_one_write_that_survives_an_off_rollout() {
         })
         .await;
     assert!(
-        remembered.ok,
-        "an explicit /remember is persisted even while off: {remembered:?}"
+        !remembered.ok,
+        "an off rollout refuses explicit memory: {remembered:?}"
+    );
+    assert!(
+        remembered.message.contains("off"),
+        "the refusal names the configuration: {remembered:?}"
     );
 
-    // The note is durable in the memory store root the runtime uses.
-    let root = harness.root.path().join("memory");
-    let mut notes = Vec::new();
-    fn walk(dir: &std::path::Path, notes: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, notes);
-            } else if path.extension().is_some_and(|extension| extension == "md") {
-                notes.push(path);
-            }
-        }
-    }
-    walk(&root, &mut notes);
+    // MSM: there is no hidden fallback store while memory is off.
     assert!(
-        notes.iter().any(|path| std::fs::read_to_string(path)
-            .is_ok_and(|text| text.contains("The team ships on Fridays."))),
-        "the explicit note exists on disk: {notes:?}"
+        !harness.root.path().join("memory").exists(),
+        "no legacy memory store is created"
+    );
+    assert!(
+        !harness.root.path().join("mindspace").exists(),
+        "no MindSpace Vault or state is created"
     );
     assert_eq!(
         harness.server.request_count(),
@@ -330,8 +324,8 @@ async fn explicit_remember_is_the_one_write_that_survives_an_off_rollout() {
     let bodies = harness.server.request_bodies().await;
     assert_eq!(bodies.len(), 1);
     assert!(
-        !bodies[0].contains("Cross-session memory"),
-        "the note is not advertised while the rollout is off"
+        !bodies[0].contains("Cross-session memory") && !bodies[0].contains("Long-term memory"),
+        "no memory context is advertised while the rollout is off"
     );
 }
 

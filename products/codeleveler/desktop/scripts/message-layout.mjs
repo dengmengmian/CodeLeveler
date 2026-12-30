@@ -1,5 +1,5 @@
 // Actual Electron + Runtime, with an explicitly test-only model provider.
-// Files are produced by host apply_patch; no snapshot or DOM facts are injected.
+// Files are produced by host edit and write; no snapshot or DOM facts are injected.
 import {_electron as electron} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -13,14 +13,22 @@ const output=process.env.LEVELER_ACCEPTANCE_OUTPUT??path.join(root, '../../../te
 await mkdir(home);await mkdir(workspace);await mkdir(output,{recursive:true});
 await writeFile(path.join(workspace,'README.md'),'# Before\n');
 const answer='两项修改：\n\n1. `README.md` 已更新。\n2. [源码](src/util.ts) 已创建。\n\n普通代码 `imaginary.ts` 不代表已创建文件。';
-const patch='*** Begin Patch\n*** Update File: README.md\n@@\n-# Before\n+# After\n*** Add File: src/util.ts\n+export const add = (a: number, b: number) => a + b;\n*** End Patch';
+const changes=[
+ {name:'edit',args:{path:'README.md',old_text:'# Before',new_text:'# After'}},
+ {name:'write',args:{path:'src/util.ts',content:'export const add = (a: number, b: number) => a + b;\n'}},
+];
 let calls=0;const errors=[];
 const server=createServer(async(req,res)=>{
  try{let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);
  if(!body.tools?.length){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id:'auxiliary',choices:[{index:0,message:{role:'assistant',content:'Fixture auxiliary response.'},finish_reason:'stop'}]}));return;}
  calls++;res.writeHead(200,{'content-type':'text/event-stream'});
  const frame=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({id:'layout',object:'chat.completion.chunk',created:1,model:'m',choices:[{index:0,delta,finish_reason}]})+'\n\n');
- if(!body.messages.some(message=>message.role==='tool')){frame({tool_calls:[{index:0,id:'layout-edit',type:'function',function:{name:'apply_patch',arguments:JSON.stringify({patch})}}]});frame({},'tool_calls');}
+ const change=changes[body.messages.filter(message=>message.role==='tool').length];
+ if(change&&!JSON.stringify(body.messages).includes('只解释')){
+  assert.ok(body.tools.some(tool=>tool.function?.name===change.name));
+  frame({tool_calls:[{index:0,id:'layout-'+change.name,type:'function',function:{name:change.name,arguments:JSON.stringify(change.args)}}]});
+  frame({},'tool_calls');
+ }
  else{frame({content:JSON.stringify(body.messages).includes('只解释')?'第二轮没有修改。 [源码](src/util.ts) `README.md`':answer});frame({},'stop');}
  res.end('data: [DONE]\n\n');
  }catch(error){errors.push(error.message);res.destroy(error);}
@@ -51,14 +59,14 @@ try{
  evidence.children=await page.evaluate(()=>[...document.querySelector('#conversation').children].map(node=>{const rect=node.getBoundingClientRect();return{cls:String(node.className),key:node.dataset.key??'',top:Math.round(rect.top),bottom:Math.round(rect.bottom),height:Math.round(rect.height)};}));
  evidence.user_children=await page.evaluate(()=>[...document.querySelector('.message.user').children].map(node=>{const rect=node.getBoundingClientRect();return{cls:String(node.className),top:Math.round(rect.top),bottom:Math.round(rect.bottom),height:Math.round(rect.height)};}));
  const [userRow,processRow,answerRow]=evidence.children;
- assert.equal(userRow.height,76,'user row is bubble 42 + gap 6 + actions 28');
- assert.equal(processRow.top-userRow.bottom,6,'process follows the user turn by 6px');
+ assert.equal(userRow.height,40,'hover actions float below the 40px bubble');
+ assert.equal(processRow.top-userRow.bottom,24,'process follows the user turn by 24px');
  assert.equal(answerRow.top-processRow.bottom,12,'an answer is separated from process by 12px');
  await page.screenshot({path:path.join(output,'message-layout-wide.png')});
  // Layout parity at the reference breakpoints. Expected values come from the
  // frozen reference CSS (ChatView/ConversationRoot), not from this render:
  // column = clamp(680, 64% of the conversation body, 920); composer card =
- // column + 32; process row = 24.
+ // column + 32; process row = 28.
  const resize = async (width,height) => {
    await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(size.width,size.height),{width,height});
    await page.waitForFunction(w=>innerWidth===w,width);
@@ -92,7 +100,7 @@ try{
    assert.ok(Math.abs(m.composer.width-cardTarget)<=2,`${label}: composer ${m.composer.width} vs ${cardTarget}`);
    assert.equal(m.userRow.right,m.conversation.right,`${label}: user row is not right-aligned to the column`);
    assert.equal(m.bubble.right,m.userRow.right,`${label}: bubble is not right-aligned`);
-   assert.ok(Math.abs(m.processRow.height-24)<=1,`${label}: process row ${m.processRow.height} vs 24`);
+   assert.ok(Math.abs(m.processRow.height-28)<=1,`${label}: process row ${m.processRow.height} vs 28`);
    assert.equal(m.assistant.left,m.conversation.left,`${label}: assistant text is not column-aligned`);
    layouts[label]=m;
    await page.screenshot({path:path.join(output,`message-layout-${label}.png`)});

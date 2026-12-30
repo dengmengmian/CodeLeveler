@@ -839,34 +839,38 @@ async fn run_capture_worker(
         };
     }
     let scope = session_id.as_str().to_owned();
+    // Snapshot the bound Space now: the job, its outcome files and the
+    // materialized memory notes stay in this Space even if the user switches
+    // Space while extraction is in flight.
+    let capture_space = match mindspace.capture_space() {
+        Ok(Some(space)) => space,
+        Ok(None) => {
+            let detail = "MindSpace is not initialized; nothing is captured".to_owned();
+            runtime.record_activity(
+                &scope,
+                MemoryActivity {
+                    kind: MemoryActivityKind::Failed,
+                    last_error: Some(detail.clone()),
+                    ..Default::default()
+                },
+            );
+            return stopped(detail, false);
+        }
+        Err(error) => {
+            let detail = format!("memory capture store unavailable: {error}");
+            runtime.record_activity(
+                &scope,
+                MemoryActivity {
+                    kind: MemoryActivityKind::Failed,
+                    last_error: Some(detail.clone()),
+                    ..Default::default()
+                },
+            );
+            return stopped(detail, false);
+        }
+    };
     let store = {
-        let layout = match mindspace.capture_layout() {
-            Ok(Some(layout)) => layout,
-            Ok(None) => {
-                let detail = "MindSpace is not initialized; nothing is captured".to_owned();
-                runtime.record_activity(
-                    &scope,
-                    MemoryActivity {
-                        kind: MemoryActivityKind::Failed,
-                        last_error: Some(detail.clone()),
-                        ..Default::default()
-                    },
-                );
-                return stopped(detail, false);
-            }
-            Err(error) => {
-                let detail = format!("memory capture store unavailable: {error}");
-                runtime.record_activity(
-                    &scope,
-                    MemoryActivity {
-                        kind: MemoryActivityKind::Failed,
-                        last_error: Some(detail.clone()),
-                        ..Default::default()
-                    },
-                );
-                return stopped(detail, false);
-            }
-        };
+        let layout = capture_space.capture_layout.clone();
         match tokio::task::spawn_blocking(move || {
             CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
                 .map_err(|error| error.to_string())
@@ -1035,7 +1039,10 @@ async fn run_capture_worker(
                         let mut materialized = 0usize;
                         if observations > 0 {
                             match mindspace
-                                .materialize_capture_files_for_session(&commit_result.files)
+                                .materialize_capture_files_for_space(
+                                    &capture_space,
+                                    &commit_result.files,
+                                )
                                 .await
                             {
                                 Ok(count) => materialized = count,
@@ -1144,7 +1151,13 @@ async fn run_capture_worker(
     runtime.record_activity(
         &scope,
         MemoryActivity {
-            kind: MemoryActivityKind::Capturing,
+            // Keep a failed pass visible as Failed after the worker stops;
+            // recording Capturing here would overwrite the failure state.
+            kind: if failure.is_some() {
+                MemoryActivityKind::Failed
+            } else {
+                MemoryActivityKind::Capturing
+            },
             active: false,
             ..Default::default()
         },

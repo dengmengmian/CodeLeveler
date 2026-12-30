@@ -667,7 +667,7 @@ impl MemoryRuntime {
         &self,
         bot_id: &str,
         content: &str,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Option<leveler_mindspace::memory::MemoryNoteOutcome>, String> {
         let content = content.trim();
         if content.is_empty() {
             return Ok(None);
@@ -685,7 +685,11 @@ impl MemoryRuntime {
         let outcome = mindspace
             .remember_memory(&context, "bot", None, content, None, true)
             .await?;
-        Ok(outcome.node_id.map(|_| PathBuf::from(outcome.path)))
+        Ok(if outcome.node_id.is_some() {
+            Some(outcome)
+        } else {
+            None
+        })
     }
 
     /// Session-aware explicit forget over unified memory (whole note or one

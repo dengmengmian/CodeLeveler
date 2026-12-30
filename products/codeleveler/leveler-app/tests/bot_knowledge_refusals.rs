@@ -91,7 +91,7 @@ fn files_containing(root: &std::path::Path, needle: &str) -> Vec<std::path::Path
 }
 
 #[tokio::test]
-async fn disabled_mindspace_bot_remember_matches_ordinary_memory_and_blocks_secrets() {
+async fn disabled_mindspace_refuses_bot_and_ordinary_remember_without_hidden_store() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     unsafe {
@@ -180,26 +180,22 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         other => panic!("expected Chat, got {other:?}"),
     };
 
-    // Session `/remember` for a Bot with MindSpace disabled uses the same
-    // legacy global memory authority as an ordinary Agent session.
+    // MSM: MindSpace is the only long-term memory authority. With MindSpace
+    // explicitly disabled, Bot and ordinary explicit remembers refuse clearly
+    // and create no hidden fallback store.
     let marker = "BOT_LEGACY_MEMORY_MARKER_4119";
     let result = remember_session(&client, &session, marker).await;
     assert!(
-        result.ok,
-        "Bot session remember uses the ordinary memory path without MindSpace: {}",
-        result.message
+        !result.ok,
+        "disabled MindSpace refuses Bot remember: {result:?}"
     );
     assert!(
-        result.message.contains("global memory"),
+        result.message.contains("disabled") || result.message.contains("not initialized"),
         "{}",
         result.message
     );
-    assert!(
-        !files_containing(home.path(), marker).is_empty(),
-        "the Bot note reached the legacy memory store"
-    );
+    assert!(files_containing(home.path(), marker).is_empty());
 
-    // The Bot contribution request follows the same ordinary authority.
     let protocol_marker = "BOT_PROTOCOL_MEMORY_MARKER_5123";
     let response = ask_bots(
         &client,
@@ -214,29 +210,22 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         other => panic!("expected Memory, got {other:?}"),
     };
     assert!(
-        memory_result.ok,
-        "Bot contribution uses the ordinary memory authority: {}",
-        memory_result.message
+        !memory_result.ok,
+        "disabled MindSpace refuses Bot contribution: {memory_result:?}"
     );
     assert!(
-        memory_result.message.contains("global memory"),
+        memory_result.message.contains("disabled")
+            || memory_result.message.contains("not initialized"),
         "{}",
         memory_result.message
     );
-    assert!(
-        !files_containing(home.path(), protocol_marker).is_empty(),
-        "the contribution reached the legacy memory store"
-    );
+    assert!(files_containing(home.path(), protocol_marker).is_empty());
 
-    // A credential shape is refused on both Bot entry points and never stored.
+    // Credential-shaped notes are refused (or the disabled route refuses
+    // first) and never stored anywhere.
     let bot_secret = "sk-TESTONLY-bot-legacy-canary-00000000000000000000";
     let secret_session = remember_session(&client, &session, bot_secret).await;
     assert!(!secret_session.ok, "credential-shaped Bot note must fail");
-    assert!(
-        secret_session.message.contains("credential") || secret_session.message.contains("secret"),
-        "{}",
-        secret_session.message
-    );
     let secret_protocol = ask_bots(
         &client,
         BotRequest::Remember {
@@ -249,42 +238,18 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         BotResponse::Memory { result, .. } => result,
         other => panic!("expected Memory, got {other:?}"),
     };
-    assert!(
-        !secret_protocol.ok,
-        "Bot contribution must refuse a credential-shaped note"
-    );
-    assert!(
-        files_containing(home.path(), bot_secret).is_empty(),
-        "the Bot secret must not be written to any memory file"
-    );
+    assert!(!secret_protocol.ok);
+    assert!(files_containing(home.path(), bot_secret).is_empty());
 
-    // Ordinary legacy `/remember` with a credential shape is refused and not
-    // stored anywhere; a safe note still follows the normal legacy path.
     let ordinary = app
         .create_session(&model, "ordinary remember")
         .await
         .unwrap();
-    let secret = "sk-TESTONLY-legacy-canary-000000000000000000000000";
-    let refused = remember_session(&client, &ordinary, secret).await;
-    assert!(!refused.ok, "credential-shaped note must not be stored");
-    assert!(
-        refused.message.contains("credential") || refused.message.contains("secret"),
-        "{}",
-        refused.message
-    );
-    assert!(
-        files_containing(home.path(), secret).is_empty(),
-        "the secret must not be written to any memory file"
-    );
     let safe_marker = "ORDINARY_SAFE_MEMORY_NOTE_4431";
     let saved = remember_session(&client, &ordinary, safe_marker).await;
     assert!(
-        saved.ok,
-        "ordinary safe note still saves: {}",
-        saved.message
+        !saved.ok,
+        "disabled MindSpace refuses the ordinary remember too: {saved:?}"
     );
-    assert!(
-        !files_containing(home.path(), safe_marker).is_empty(),
-        "the ordinary note reached the normal memory store"
-    );
+    assert!(files_containing(home.path(), safe_marker).is_empty());
 }

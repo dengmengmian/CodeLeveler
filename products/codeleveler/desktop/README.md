@@ -26,14 +26,16 @@ npm start
 - 通过项目菜单重命名、移至其他分区或移除项目。移除后文件和会话保留，可在平铺视图或搜索中打开会话，重新打开文件夹可恢复项目。删除自建分区时，其中的项目移回默认分区。重启后首次使用没有会话记录的项目时，需重新选择原文件夹确认访问。
 - 查看工具执行、文件改动、计划、后台任务和会话轨迹。
 - 回答操作栏按本地时区显示历史消息的记录时间，例如“10月23日 13:43”。时间来自 Runtime 保存的事件；旧 Runtime 或缺少记录时间的历史不显示日期，不用打开会话的时间代替。
-- 处理审批、回答问题、取消任务，关闭后恢复会话。
+- 处理审批、回答问题、取消任务，关闭后恢复会话。窗口可见时，侧栏会刷新正在运行或等待处理的后台会话。旧版或离线 Runtime 无法确认实时状态时，状态点显示「?」。查看目录不会启动这些 Runtime。
+- 首页打开或关闭访问模式菜单不会创建会话。选定模式后创建会话，等待 Runtime 确认权限。
+- 启动时不会自动检查更新。输入 `/upgrade` 或首次进入设置的「通用」页面可检查版本。
 - 创建和管理自动化任务，授权后运行并查看执行记录。
 - 从工作区文件预览选择“引用到消息”，把相对路径加入草稿。Agent 按当前权限读取文件。图片可通过输入框的“添加图片”发送给支持视觉的模型。
 - 粘贴疑似凭据时在审查中选择安全接管或明文发送；命令菜单可安全粘贴凭据，消息中的 `[secret:…]` 引用可撤销。接管后的值由 Runtime 会话级保管，桌面不持久化明文。
 - 没有会话时可先选择模型：打开、浏览或关闭选择器不会创建会话；首个会话按所选模型创建。
 - 在模型设置顶部更换新会话的默认模型。服务商详情默认收起，展开后可查看模型与连接配置，或测试连接。
 - 在输入框键入 `/` 可浏览当前可用的常用命令，继续键入命令名可搜索，`/help` 可浏览桌面命令。方向键选择，Tab 补全，Enter 执行，Esc 收起菜单并保留输入。选中暂不可用的搜索结果可查看原因。
-- `/context` 查看上下文占用、有效输入容量和压缩状态，`/usage` 查看最近一次模型请求的 Token 用量。点击输入框下相应的统计也可打开明细。
+- `/context` 查看上下文占用、有效输入容量和压缩状态，`/usage` 查看最近一次模型请求的 Token 用量。点击输入框下相应的统计也可打开明细。占用低于 1% 且大于零时显示「<1%」。压缩或 Runtime 重启后，点击统计可查看说明并刷新。若暂无计量，下一次模型请求会重新统计。
 - 输入区的执行模式菜单可新建或切换会话的对话 / 计划 / 目标模式。模式由 Runtime 的会话记录确认；切换只影响之后的回合，Goal 结束或取消后 Runtime 可自行回到对话。`/goal <任务>` 在输入框仍按 Runtime 的 Goal 语义执行。
 - 设置 → Agent 与技能可查看 Runtime 发现的 Skills：名称、来源、范围、位置、可用/未信任/已禁用/无效状态和定义内容。输入 `/技能名 [参数]` 由 Runtime 加载；未信任技能只在 Agent 实际使用时请求授权，未使用时不会弹出提示。`AGENTS.md` 是 Runtime 的默认项目上下文，不是信任对象。
 - 使用文件预览、浏览器和内置终端，调整主题、字号和面板布局。
@@ -117,6 +119,8 @@ LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-graph-10
 构建本地 Runtime 后，`npm run test:managed-workspaces` 验证临时会话的工作目录、工具写入、重启和归档。`npm run test:storage` 验证占用统计、安全清理、会话导出和批量删除。两项测试使用隔离的数据目录。
 
 在具备 Python 3 和 POSIX PTY 的环境中，从本目录运行 `node scripts/bot-ux-clients.mjs`。该脚本在同一临时项目中启动 Electron、终端 UI 和 CLI，用本机回环响应验证默认配置、会话接续、编辑、群组、授权和 Worker 审批。运行 `node scripts/bot-ux-navigation.mjs` 检查统一列表及偏好恢复，运行 `node scripts/bot-ux-pending.mjs` 检查群组归属、多项审批、取消及跨端同步。可用 `LEVELER_ACCEPTANCE_OUTPUT` 指定新的证据目录。
+
+在本目录运行 `node scripts/interactions.mjs` 和 `node scripts/background-status.mjs`，可验证当前会话与跨项目后台审批。用 `LEVELER_LEGACY_OWNER_BINARY` 指定尚不支持批量状态查询的旧版二进制，可验证兼容提示。运行 `node scripts/context-meter.mjs` 检查计量、迟到响应和失败重试，运行 `node scripts/home-dialogs.mjs` 检查首页权限选择与键盘焦点。
 
 运行 `npm run build`、`npm run typecheck`、`npm run lint` 和 `npm test`。构建本地 Runtime 后，使用 `npm run test:smoke` 验证会话恢复、归档恢复、图片附件、自动化运行、定时任务列表对齐、定时任务工具卡、定义信任审批和凭据接管。冒烟使用隔离配置、临时工作区和测试专用模型服务，不访问现有会话或外部模型。`npm run test:model-picker` 按真实 HOME/profile 验收模型选择器生命周期，仅创建新的测试会话；`npm run test:modes` 在隔离 HOME 中验收对话/计划/目标三种执行模式（真实 Electron、Runtime 与会话行）；`npm run test:r2c` 验收完整工具输出读取与 Goal 自动续跑边界；`npm run test:skills` 在隔离 HOME 中验收 Skills 发现/详情/显式调用/授权/拒绝/内容变更/跨项目/Full 与 Plan/Goal 边界，`npm run test:skills:dogfood` 在真实 HOME/profile 上验收真实模型使用 Skill；`node scripts/r2b-dogfood.mjs` 在真实 HOME/profile 上跑三种模式与运行中追加指令，仅创建并归档测试会话，需显式设置 `LEVELER_BINARY`。验收脚本通过 `LEVELER_BINARY` 指向当前工作树的独立构建。
 

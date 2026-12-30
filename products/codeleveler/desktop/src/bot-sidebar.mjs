@@ -1,5 +1,5 @@
 /* global document, localStorage */
-import { el, iconButton, iconNode, openMenu, toast, confirmDialog } from './ui.mjs';
+import { el, iconButton, iconNode, openMenu, toast, confirmDialog, openDialog, closeDialog } from './ui.mjs';
 import { RUNTIME_BLOCKING_STATES } from './connection-state.mjs';
 
 const $ = id => document.getElementById(id);
@@ -544,16 +544,16 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
         wrapper.insertBefore(badge, wrapper.lastElementChild);
       }
       setBadge(badge, pending, name);
-      badge.onclick = () => { dialog?.close(); manage({ view: 'needs', attentionOwner: entry.id }); };
+      badge.onclick = () => { if (dialog) closeDialog(dialog); manage({ view: 'needs', attentionOwner: entry.id }); };
     } else badge?.remove();
     const more = () => {
       const rect = wrapper.getBoundingClientRect();
-      dialog?.close();
+      if (dialog) closeDialog(dialog);
       menu(wrapper, entry, dialog && { x: rect.left, y: rect.top });
     };
     wrapper.lastElementChild.setAttribute('aria-label', ui('更多操作', 'More'));
     wrapper.lastElementChild.onclick = more;
-    button.onclick = () => { dialog?.close(); void visit(entry).catch(error); };
+    button.onclick = () => { if (dialog) closeDialog(dialog); void visit(entry).catch(error); };
     button.oncontextmenu = event => { event.preventDefault(); more(); };
     return wrapper;
   }
@@ -599,7 +599,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   }
 
   function createMenu(anchor, dialog) {
-    const select = fn => () => { dialog?.close(); fn(); };
+    const select = fn => () => { if (dialog) closeDialog(dialog); fn(); };
     openMenu({ anchor, width: 190, items: [
       { label: ui('新建 Bot', 'New Bot'), icon: 'bot', onSelect: select(() => manage({ modal: { type: 'new-bot', workspace: workspace() || null } })) },
       { label: ui('创建群组', 'Create group'), icon: 'network', onSelect: select(() => edit(null)) },
@@ -607,27 +607,24 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   }
 
   function dialogBox(id, title) {
-    liveDialog?.close();
+    if (liveDialog) closeDialog(liveDialog);
     const dialog = el('dialog', 'bot-sheet');
     dialog.id = id;
     dialog.setAttribute('aria-label', title);
     const head = el('div', 'bot-modal-head');
-    head.append(el('h3', '', title), iconButton('close', ui('关闭', 'Close'), { onClick: () => dialog.close() }));
+    head.append(el('h3', '', title), iconButton('close', ui('关闭', 'Close'), { onClick: () => closeDialog(dialog) }));
     dialog.append(head);
-    dialog.addEventListener('close', () => {
-      if (liveDialog === dialog) { liveDialog = null; listRender = null; }
-      dialog.remove();
-    });
-    dialog.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        dialog.close();
-      }
-    });
     liveDialog = dialog;
-    document.body.append(dialog);
     return dialog;
+  }
+  function openSheet(dialog, { initialFocus = null } = {}) {
+    openDialog(dialog, {
+      initialFocus,
+      removeOnClose: true,
+      onClose: () => {
+        if (liveDialog === dialog) { liveDialog = null; listRender = null; }
+      },
+    });
   }
   function showAll() {
     const dialog = dialogBox('bot-directory', 'Bots');
@@ -646,7 +643,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     add.onclick = () => createMenu(add, dialog);
     bar.append(add);
     const history = el('button', 'button secondary small bot-attention-history', ui('待处理与历史记录', 'Needs you and history'));
-    history.onclick = () => { dialog.close(); manage({ view: 'needs' }); };
+    history.onclick = () => { closeDialog(dialog); manage({ view: 'needs' }); };
     dialog.append(bar, list, history);
     listRender = () => {
       const q = search.value.trim().toLowerCase();
@@ -661,8 +658,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     };
     search.oninput = filter.onchange = listRender;
     listRender();
-    dialog.showModal();
-    search.focus();
+    openSheet(dialog, { initialFocus: search });
   }
   function edit(group, invite) {
     const dialog = dialogBox('bot-group-create', group ? ui('群组设置', 'Group settings') : ui('创建群组', 'Create group'));
@@ -699,10 +695,9 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
       const explain = el('p', 'bot-muted', ui('创建群组需要至少两个已启用的 Bot。请先新建 Bot 或恢复已暂停的成员。',
         'A group needs at least two active Bots. Create a Bot or resume a paused member first.'));
       const create = el('button', 'button primary bot-create-member', ui('新建 Bot', 'New Bot'));
-      create.onclick = () => { dialog.close(); manage({ modal: { type: 'new-bot' } }); };
+      create.onclick = () => { closeDialog(dialog); manage({ modal: { type: 'new-bot' } }); };
       dialog.append(explain, create);
-      dialog.showModal();
-      create.focus();
+      openSheet(dialog, { initialFocus: create });
       return;
     }
     const mode = el('select'), leader = el('select');
@@ -807,7 +802,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
           expected_version: target.version, roles, mode: mode.value, leader: leader.hidden ? null : leader.value,
         }) : { group: target };
         if (!dialog.open) return;
-        dialog.close();
+        closeDialog(dialog);
         prefs.folded = false; save();
         await refresh();
         if (!group) await visit(result.group);
@@ -818,8 +813,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     };
     dialog.append(form);
     update();
-    dialog.showModal();
-    name.focus();
+    openSheet(dialog, { initialFocus: name });
   }
 
   // The ready frame and the explicit project switch can report the same
@@ -881,7 +875,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     routedTarget = null;
     attaching = false;
     deferredDisconnect = false;
-    liveDialog?.close();
+    if (liveDialog) closeDialog(liveDialog);
     setDirectory([], []);
     transcript = null;
     syncTasks({});
@@ -1097,7 +1091,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
             throw new Error(ui('目标已不可用', 'Destination unavailable'));
           if (!await visit(entry, recipient, transfer)) return;
         } else manage({ modal: { type: 'new-bot' }, transfer });
-        dialog.close();
+        closeDialog(dialog);
         $('message').focus();
       } catch (e) {
         warning.hidden = false;
@@ -1117,8 +1111,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     add.onclick = () => choose(null);
     list.append(add);
     dialog.append(hint, draft, el('p', 'bot-muted', origin.workspace), list, warning);
-    dialog.showModal();
-    draft.focus();
+    openSheet(dialog, { initialFocus: draft });
   }
 
   function updateWelcome(hero, entry, group) {

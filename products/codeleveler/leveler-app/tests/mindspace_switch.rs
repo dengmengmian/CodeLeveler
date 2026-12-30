@@ -1,32 +1,21 @@
-//! Single-backend routing switch: legacy -> mindspace -> legacy captures each
-//! turn with exactly one backend and never backfills the other backend's turn.
+//! MSM single authority across the MindSpace switch: MindSpace Vault Markdown
+//! is the only long-term memory store. Disabling MindSpace turns memory off
+//! with no hidden fallback store and no backfill; re-enabling resumes capture
+//! from the next eligible turn and keeps existing Vault notes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient, ReloadOrigin};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_execution::PermissionProfile;
-use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
+use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 
-fn config_home() -> &'static std::path::Path {
-    use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-        }
-        dir
-    })
-    .path()
-}
-
-fn write_global_config(enabled: bool) {
+fn write_global_config(home: &Path, enabled: bool) {
     let text = format!(
         r#"
 [assist]
@@ -41,12 +30,12 @@ enabled = {enabled}
 vault_path = "mindspace/vault"
 state_path = "mindspace/state"
 auto_capture = true
-auto_dream = true
+auto_dream = false
 dream_min_pending = 99
 idle_secs = 60
 "#
     );
-    std::fs::write(config_home().join("config.toml"), text).unwrap();
+    std::fs::write(home.join("config.toml"), text).unwrap();
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -93,15 +82,6 @@ fn capture_response(statement: &str) -> MockResponse {
     }
 }
 
-fn fixture_root() -> tempfile::TempDir {
-    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&target_tmp).unwrap();
-    tempfile::Builder::new()
-        .prefix("mindspace-r2-switch-")
-        .tempdir_in(&target_tmp)
-        .unwrap()
-}
-
 async fn submit(client: &InProcessRuntimeClient, session: &leveler_core::SessionId, content: &str) {
     let mut rx = client.subscribe();
     client
@@ -123,33 +103,99 @@ async fn submit(client: &InProcessRuntimeClient, session: &leveler_core::Session
     }
 }
 
-fn legacy_notes(root: &std::path::Path) -> Vec<PathBuf> {
-    let workspaces = root.join("memory/workspaces");
-    let mut notes = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&workspaces) {
-        for ws in entries.flatten() {
-            let inbox = ws.path().join("observations/_inbox");
-            if let Ok(files) = std::fs::read_dir(inbox) {
-                for file in files.flatten() {
-                    notes.push(file.path());
-                }
+fn vault_memory_files(home: &Path) -> Vec<PathBuf> {
+    let root = home.join("mindspace/vault/06-Memory");
+    let mut files = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                files.push(path);
             }
         }
     }
-    notes.sort();
-    notes
+    files.sort();
+    files
+}
+
+async fn wait_for_notes(
+    home: &Path,
+    contains: &str,
+    server: &MockServer,
+    app: &Application,
+    session: &leveler_core::SessionId,
+) -> Vec<PathBuf> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let files = vault_memory_files(home);
+        if files
+            .iter()
+            .any(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(contains)))
+        {
+            return files;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let bodies = server.request_bodies().await;
+            let mut listing = Vec::new();
+            let mut stack = vec![home.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            stack.push(path);
+                        } else if path.to_string_lossy().contains("mindspace") {
+                            listing.push(path.display().to_string());
+                        }
+                    }
+                }
+            }
+            let status = app.memory().ui_status(Some(session)).await;
+            panic!(
+                "capture never materialized `{contains}`; requests={} files={:?} route={} status={:?}",
+                bodies.len(),
+                listing,
+                app.knowledge_route_detail(),
+                status
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn capture_requests(bodies: &[String]) -> usize {
+    bodies
+        .iter()
+        .filter(|body| body.contains("record_memory_observations"))
+        .count()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn backend_switch_keeps_memory_facts_and_mirrors_only_while_mindspace_enabled() {
-    write_global_config(false);
-    let root = fixture_root();
-    let workspace = root.path().to_path_buf();
-    std::fs::create_dir_all(root.path().join("configs/providers")).unwrap();
-    std::fs::create_dir_all(root.path().join("configs/models")).unwrap();
+async fn disabled_mindspace_captures_nothing_and_enabling_does_not_backfill() {
+    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&target_tmp).unwrap();
+    let root = tempfile::Builder::new()
+        .prefix("mindspace-msm-switch-")
+        .tempdir_in(&target_tmp)
+        .unwrap();
+    let home = root.path();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home);
+    }
+    write_global_config(home, false);
+    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
+    std::fs::create_dir_all(home.join("configs/models")).unwrap();
+    let workspace = home.join("repo");
+    std::fs::create_dir_all(&workspace).unwrap();
     let server = MockServer::start(vec![]).await;
     std::fs::write(
-        root.path().join("configs/providers/mock.yaml"),
+        home.join("configs/providers/mock.yaml"),
         format!(
             "id: mock\nprotocol: openai_chat\nbase_url: {}\n",
             server.base_url()
@@ -157,7 +203,7 @@ async fn backend_switch_keeps_memory_facts_and_mirrors_only_while_mindspace_enab
     )
     .unwrap();
     std::fs::write(
-        root.path().join("configs/models/m.yaml"),
+        home.join("configs/models/m.yaml"),
         r#"
 id: m
 provider: mock
@@ -169,10 +215,10 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
 "#,
     )
     .unwrap();
-    let ms_config = MindSpaceConfig::for_paths(
-        root.path().join("mindspace/vault"),
-        root.path().join("mindspace/state"),
-    );
+    // Model a configured, initialized Space (explicit `enabled = true` never
+    // auto-initializes an unconfigured user Vault).
+    let ms_config =
+        MindSpaceConfig::for_paths(home.join("mindspace/vault"), home.join("mindspace/state"));
     let space = init_space(&ms_config, "Switch", SpaceKind::Personal).unwrap();
     let workspace_key = format!(
         "codeleveler:{}",
@@ -182,11 +228,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .unwrap()
         .bind_workspace(&workspace_key, &space.space_id)
         .unwrap();
-    let layout = Layout::from_parts(
-        workspace.clone(),
-        root.path().join("configs"),
-        root.path().join("state"),
-    );
+    let layout = Layout::from_parts(workspace, home.join("configs"), home.join("state"));
     let app = Arc::new(
         Application::assemble(layout)
             .unwrap()
@@ -200,109 +242,90 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         PermissionProfile::Assisted,
         false,
     ));
-    assert_eq!(app.knowledge_backend(), "legacy_memory");
 
-    // Turn 1: MindSpace disabled. Capture is a Memory fact and nothing is
-    // mirrored into MindSpace knowledge.
-    server.push(text_response("legacy one")).await;
-    server
-        .push(capture_response("Legacy captured fact one."))
-        .await;
-    submit(&client, &session, "first").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        if legacy_notes(root.path()).len() == 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "turn 1 not captured into Memory"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    // Enable MindSpace and run turn 2: the same single extraction commits the
-    // Memory fact and mirrors the observation into MindSpace governance.
-    write_global_config(true);
-    app.reload_config(ReloadOrigin::Watch, true).await;
-    assert_eq!(app.knowledge_backend(), "mindspace");
-    server.push(text_response("mindspace two")).await;
-    server
-        .push(capture_response("MindSpace captured fact two."))
-        .await;
-    submit(&client, &session, "second").await;
-    let service = MindSpaceService::open_existing(&ms_config, Some(&space.space_id)).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let observations = service
-            .state()
-            .list_observations(&space.space_id, None)
-            .unwrap();
-        if observations.len() == 1 && legacy_notes(root.path()).len() == 2 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "turn 2 was not both a Memory fact and a MindSpace observation"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Turn 1 while MindSpace is disabled: no memory request, no hidden store.
+    server.push(text_response("off one")).await;
+    submit(&client, &session, "alpha disabled turn").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 1, "disabled turn must not start capture");
+    assert_eq!(capture_requests(&bodies), 0);
     assert!(
-        legacy_notes(root.path())
-            .iter()
-            .any(|path| std::fs::read_to_string(path)
-                .is_ok_and(|text| text.contains("MindSpace captured fact two."))),
-        "a MindSpace-enabled turn still commits its Memory fact"
+        vault_memory_files(home).is_empty(),
+        "disabled turn writes no memory"
     );
+    assert!(!home.join("memory").exists());
 
-    // Disable MindSpace again and run turn 3: Memory facts continue, and the
-    // MindSpace store receives nothing while the knowledge route is off.
-    write_global_config(false);
+    // Enable MindSpace: capture materializes into the Vault immediately.
+    server.clear().await;
+    write_global_config(home, true);
     app.reload_config(ReloadOrigin::Watch, true).await;
-    assert_eq!(app.knowledge_backend(), "legacy_memory");
-    server.push(text_response("legacy three")).await;
+    server.push(text_response("on two")).await;
     server
-        .push(capture_response("Legacy captured fact three."))
+        .push(capture_response("bravo captured fact two."))
         .await;
-    submit(&client, &session, "third").await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        if legacy_notes(root.path()).len() == 3 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "turn 3 not captured into Memory"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let images: Vec<String> = legacy_notes(root.path())
+    submit(&client, &session, "bravo enabled turn").await;
+    let files = wait_for_notes(home, "bravo captured fact two.", &server, &app, &session).await;
+    assert_eq!(files.len(), 1, "one Vault note expected: {files:?}");
+    assert!(
+        files[0].starts_with(home.join("mindspace/vault/06-Memory/Projects")),
+        "project session memory stays in project scope: {files:?}"
+    );
+    let bodies = server.request_bodies().await;
+    assert_eq!(capture_requests(&bodies), 1);
+    let capture_body = bodies
         .iter()
-        .map(|path| std::fs::read_to_string(path).unwrap())
-        .collect();
-    for fact in [
-        "Legacy captured fact one.",
-        "MindSpace captured fact two.",
-        "Legacy captured fact three.",
-    ] {
-        assert!(
-            images.iter().any(|text| text.contains(fact)),
-            "Memory facts accumulate across the switch: {images:?}"
-        );
-    }
-    let observations = service
-        .state()
-        .list_observations(&space.space_id, None)
+        .find(|body| body.contains("record_memory_observations"))
         .unwrap();
-    assert_eq!(
-        observations.len(),
-        1,
-        "only the MindSpace-enabled turn was mirrored into knowledge governance"
+    assert!(
+        capture_body.contains("bravo enabled turn"),
+        "capture receives the enabled turn"
     );
     assert!(
-        !observations
-            .iter()
-            .any(|o| o.statement.contains("fact three")),
-        "a turn settled while MindSpace is disabled must not be backfilled"
+        !capture_body.contains("alpha disabled turn"),
+        "a turn settled while memory was off must not be backfilled"
+    );
+
+    // Disable again: memory turns off, the Vault keeps what was captured, and
+    // the disabled turn is neither captured nor backfilled.
+    write_global_config(home, false);
+    app.reload_config(ReloadOrigin::Watch, true).await;
+    let before = server.request_bodies().await.len();
+    server.clear().await;
+    server.push(text_response("off three")).await;
+    submit(&client, &session, "charlie disabled again").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), before + 1, "no capture request while off");
+    assert_eq!(capture_requests(&bodies), 1);
+    let files = vault_memory_files(home);
+    assert_eq!(files.len(), 1);
+    assert!(
+        !files.iter().any(|path| std::fs::read_to_string(path)
+            .is_ok_and(|text| text.contains("charlie disabled again"))),
+        "a disabled turn never creates Vault memory"
+    );
+    assert!(
+        !home.join("memory").exists(),
+        "no legacy hidden store exists"
+    );
+
+    // Re-enable and start a new session: the Vault fact is recalled, and the
+    // disabled turn is still absent.
+    write_global_config(home, true);
+    app.reload_config(ReloadOrigin::Watch, true).await;
+    let fresh = app.create_session(&model, "fresh").await.unwrap();
+    server.clear().await;
+    server.push(text_response("new session")).await;
+    submit(&client, &fresh, "what about bravo captured fact two?").await;
+    let bodies = server.request_bodies().await;
+    let last = bodies.last().unwrap();
+    assert!(
+        last.contains("bravo captured fact two."),
+        "Vault memory is recalled after re-enable in a new session"
+    );
+    assert!(
+        !last.contains("charlie disabled again"),
+        "the disabled turn is not recalled"
     );
 }

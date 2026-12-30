@@ -1,5 +1,5 @@
-//! Default configuration: `[mindspace]` disabled means legacy memory routing
-//! stays exactly in force and no MindSpace state/Vault is created.
+//! MSM: an explicit `[mindspace] enabled = false` turns memory off. No hidden
+//! legacy Memory store, no MindSpace Vault/state, no capture request.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ fn install_config() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("config.toml"),
-            "[assist]\nprompt_suggestions = false\naway_summary = false\n\n[memory]\nrollout = \"active\"\n",
+            "[assist]\nprompt_suggestions = false\naway_summary = false\n\n[memory]\nrollout = \"active\"\n\n[mindspace]\nenabled = false\n",
         )
         .unwrap();
         unsafe {
@@ -38,31 +38,6 @@ fn text_response(content: &str) -> MockResponse {
     MockResponse::sse(&[&frame])
 }
 
-fn noop_capture() -> MockResponse {
-    MockResponse::SilentThenJson {
-        silent_ms: 0,
-        body: serde_json::json!({
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": null,
-                    "tool_calls": [{
-                        "id": "call_legacy_capture",
-                        "type": "function",
-                        "function": {
-                            "name": "record_memory_observations",
-                            "arguments": "{\"outcome\":\"noop\",\"observations\":[]}"
-                        }
-                    }]
-                },
-                "finish_reason": "tool_calls"
-            }],
-            "usage": {"prompt_tokens": 50, "completion_tokens": 10}
-        })
-        .to_string(),
-    }
-}
-
 fn fixture_root() -> tempfile::TempDir {
     let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     std::fs::create_dir_all(&target_tmp).unwrap();
@@ -73,13 +48,13 @@ fn fixture_root() -> tempfile::TempDir {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_disabled_mindspace_keeps_legacy_memory_and_creates_no_state() {
+async fn explicit_disabled_mindspace_turns_memory_off_without_any_store() {
     install_config();
     let root = fixture_root();
     let workspace = root.path().to_path_buf();
     std::fs::create_dir_all(root.path().join("configs/providers")).unwrap();
     std::fs::create_dir_all(root.path().join("configs/models")).unwrap();
-    let server = MockServer::start(vec![text_response("legacy answer"), noop_capture()]).await;
+    let server = MockServer::start(vec![text_response("plain answer")]).await;
     std::fs::write(
         root.path().join("configs/providers/mock.yaml"),
         format!(
@@ -112,17 +87,42 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             .with_collaboration(leveler_agent::CollaborationMode::Chat),
     );
     let model = ModelRef::new("mock", "m");
-    let session = app.create_session(&model, "legacy").await.unwrap();
+    let session = app.create_session(&model, "disabled").await.unwrap();
     let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
         model.clone(),
         PermissionProfile::Assisted,
         false,
     ));
-    assert_eq!(app.knowledge_backend(), "legacy_memory");
+    assert_eq!(app.knowledge_backend(), "disabled");
     let detail = app.knowledge_route_detail();
-    assert_eq!(detail["backend"], "legacy_memory");
+    assert_eq!(detail["backend"], "disabled");
     assert_eq!(detail["mindspace_enabled"], false);
+
+    let status = app.memory().ui_status(Some(&session)).await;
+    assert!(!status.enabled, "{status:?}");
+    assert!(
+        !status.capture_enabled || status.global.files.is_empty(),
+        "{status:?}"
+    );
+
+    // Explicit remember refuses with "off" and creates nothing.
+    let remembered = app
+        .memory()
+        .remember_in_scope_for_session(
+            Some(session.as_str()),
+            "default",
+            None,
+            "The deploy uses blue-green switches.",
+            None,
+        )
+        .await;
+    assert!(
+        remembered
+            .as_ref()
+            .is_err_and(|error| error.contains("disabled") || error.contains("not initialized")),
+        "disabled memory must refuse remember: {remembered:?}"
+    );
 
     let mut rx = client.subscribe();
     client
@@ -146,28 +146,21 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             _ => panic!("turn did not settle"),
         }
     }
-    // Legacy worker captures through the unchanged memory path.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let state = root.path().join("memory/workspaces");
-        let captured = std::fs::read_dir(&state)
-            .map(|workspaces| {
-                workspaces
-                    .filter_map(|ws| ws.ok())
-                    .any(|ws| ws.path().join("memory_state.sqlite").is_file())
-            })
-            .unwrap_or(false);
-        if captured {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "legacy memory did not capture the turn"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 1, "only the foreground turn request");
+    assert!(
+        bodies
+            .iter()
+            .all(|body| !body.contains("record_memory_observations")),
+        "disabled memory never starts capture"
+    );
     assert!(
         !root.path().join("mindspace").exists(),
-        "disabled MindSpace must create no vault/state"
+        "no Vault/state created"
+    );
+    assert!(
+        !root.path().join("memory").exists(),
+        "no legacy memory store created"
     );
 }

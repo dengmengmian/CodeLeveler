@@ -9,9 +9,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { functionSource, moduleDepsFor } from './renderer-source.mjs';
 
 const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
-const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
 const rule = (selector, source = css) => {
@@ -72,17 +72,20 @@ test('side-chat panel placeholder keeps the right-dock flow and child styles sur
 });
 
 test('side mode with a bound current session renders the chat branch, never home', () => {
-  const fn = renderer.match(/function isHome\(\) \{[\s\S]*?\n\}/)?.[0] ?? '';
+  const fn = functionSource('isHome') ?? '';
   assert.ok(fn, 'isHome is present');
-  assert.match(fn, /sideMode\s*&&\s*current/);
+  assert.match(fn, /deps\.sideMode\s*&&\s*deps\.current/);
   assert.match(fn, /return false/);
 });
 
 test('side workspace picker follows bot identity ownership and stays fixed to the bound session', () => {
-  const fn = renderer.match(/function placeWorkspacePicker\(\) \{[\s\S]*?\n\}/)?.[0] ?? '';
+  const fn = functionSource('placeWorkspacePicker') ?? '';
   assert.ok(fn, 'placeWorkspacePicker is present');
+  const deps = moduleDepsFor('createComposerDocksModule');
+  assert.ok(deps?.includes('sideMode') && deps.includes('current') && deps.includes('botNav'),
+    'entry must inject side mode, current session and bot navigation into the composer dock module');
   assert.match(fn, /identity\??\.kind\s*===\s*['"]bot['"]/);
-  assert.match(fn, /sideMode/);
+  assert.match(fn, /deps\.sideMode/);
   assert.match(fn, /trigger\.inert\s*=\s*fixed/);
   assert.doesNotMatch(fn, /botNav\.visit\(/);
 });

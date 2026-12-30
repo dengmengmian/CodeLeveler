@@ -872,6 +872,18 @@ fn capture_target(
     (MemoryScope::Global, status, trust)
 }
 
+/// A fixed binding snapshot for one capture worker pass: the extraction job,
+/// its outcome files and the materialized memory notes stay in the Space that
+/// was bound when the worker started, even if the user switches Space while
+/// extraction is in flight.
+#[derive(Clone)]
+pub(crate) struct CaptureSpace {
+    pub config: leveler_mindspace::MindSpaceConfig,
+    pub space_id: String,
+    pub capture_root: PathBuf,
+    pub capture_layout: leveler_memory::CaptureScopeLayout,
+}
+
 /// Capture bridge accessors for the memory capture worker.
 impl MindSpaceRuntime {
     /// Resolve the bound Space's capture queue layout (`None` when MindSpace
@@ -884,15 +896,29 @@ impl MindSpaceRuntime {
             .map(|binding| binding.capture_layout))
     }
 
-    /// Materialize committed capture observation files into Vault memory
-    /// notes for the currently bound Space.
-    pub(crate) async fn materialize_capture_files_for_session(
+    /// Snapshot the bound Space for a capture worker pass.
+    pub(crate) fn capture_space(&self) -> Result<Option<CaptureSpace>, String> {
+        Ok(self.resolve_binding()?.map(|binding| CaptureSpace {
+            config: binding.config,
+            space_id: binding.space_id,
+            capture_root: binding.capture_root,
+            capture_layout: binding.capture_layout,
+        }))
+    }
+
+    /// Materialize committed capture observation files into the Space the
+    /// worker snapshotted when it started.
+    pub(crate) async fn materialize_capture_files_for_space(
         &self,
+        space: &CaptureSpace,
         files: &[PathBuf],
     ) -> Result<usize, String> {
-        let binding = self
-            .resolve_binding()?
-            .ok_or_else(|| "MindSpace is disabled or not initialized".to_owned())?;
+        let binding = ResolvedBinding {
+            config: space.config.clone(),
+            space_id: space.space_id.clone(),
+            capture_root: space.capture_root.clone(),
+            capture_layout: space.capture_layout.clone(),
+        };
         self.materialize_capture_files(&binding, files).await
     }
 }
@@ -926,9 +952,9 @@ impl MindSpaceRuntime {
                 rollout: configured.rollout.as_str().to_owned(),
                 enabled: false,
                 config_path,
-                capture_enabled: memory_config.can_capture() && !ephemeral,
-                automatic_dream_enabled: memory_config.can_run_automatic_dream() && !ephemeral,
-                manual_dream_enabled: memory_config.can_run_manual_dream() && !ephemeral,
+                capture_enabled: false,
+                automatic_dream_enabled: false,
+                manual_dream_enabled: false,
                 batch_dream_enabled: false,
                 workspace_ephemeral: ephemeral,
                 global: unopened("global"),
@@ -955,9 +981,9 @@ impl MindSpaceRuntime {
                 rollout: configured.rollout.as_str().to_owned(),
                 enabled: false,
                 config_path,
-                capture_enabled: memory_config.can_capture() && !ephemeral,
-                automatic_dream_enabled: memory_config.can_run_automatic_dream() && !ephemeral,
-                manual_dream_enabled: memory_config.can_run_manual_dream() && !ephemeral,
+                capture_enabled: false,
+                automatic_dream_enabled: false,
+                manual_dream_enabled: false,
                 batch_dream_enabled: false,
                 workspace_ephemeral: ephemeral,
                 global: scope,
@@ -994,13 +1020,20 @@ impl MindSpaceRuntime {
                 (global, workspace, None)
             }
         };
+        // A per-session pause hides the operational switches while the user
+        // can still inspect the notes in the pane.
+        let session_paused = session.is_some() && memory_config.rollout == MemoryRollout::Off;
         UiMemoryStatus {
             rollout: configured.rollout.as_str().to_owned(),
-            enabled: true,
+            enabled: !session_paused,
             config_path,
-            capture_enabled: memory_config.can_capture() && !ephemeral,
-            automatic_dream_enabled: memory_config.can_run_automatic_dream() && !ephemeral,
-            manual_dream_enabled: memory_config.can_run_manual_dream() && !ephemeral,
+            capture_enabled: !session_paused && memory_config.can_capture() && !ephemeral,
+            automatic_dream_enabled: !session_paused
+                && memory_config.can_run_automatic_dream()
+                && !ephemeral,
+            manual_dream_enabled: !session_paused
+                && memory_config.can_run_manual_dream()
+                && !ephemeral,
             batch_dream_enabled: false,
             workspace_ephemeral: ephemeral,
             global,
@@ -1017,6 +1050,10 @@ impl MindSpaceRuntime {
             path: path.to_owned(),
             ..Default::default()
         };
+        if self.memory.config().rollout == MemoryRollout::Off {
+            content.error = Some("memory is off for this configuration".to_owned());
+            return content;
+        }
         if classify_memory_path(path).is_none() {
             content.error = Some(format!("{path} is not a memory note"));
             return content;

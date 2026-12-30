@@ -1,4 +1,13 @@
 const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard, nativeImage, screen }=require('electron');
+const { createElectronLifecycle,buildMenuTemplate }=require('./electron-lifecycle.cjs');
+// Decide the instance policy before protocol, window or bridge initialization.
+// Packaged builds are single-instance per userData directory; a secondary
+// launch quits here and Electron asks the primary to restore its main window.
+let activateMainWindow=()=>{};
+const lifecycle=createElectronLifecycle({app,isPackaged:app.isPackaged,activate:()=>activateMainWindow()});
+if(!lifecycle.acquired){
+  app.quit();
+}else{
 const path=require('node:path');
 const { pathToFileURL }=require('node:url');
 const { randomUUID }=require('node:crypto');
@@ -19,6 +28,8 @@ const managedWorkspace=require('./managed-workspace.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
 const { installUserShellIpc }=require('./user-shell-ipc.cjs');
 const { installSideChat }=require('./side-chat-host.cjs');
+const ipcContract=require('./ipc-contract.cjs');
+const channelRegistrar=ipcContract.createRegistrar();
 let closeTerminals=async()=>{};
 let userShellIpc=null;
 let sideChat=null;
@@ -114,7 +125,7 @@ const attachments=new AttachmentIngress({pickFile:pickAttachmentFile,deliver:env
 function attachmentSession(snapshot){if(selectedSource&&snapshot?.id)attachments.activate({sourceId:selectedSource,sessionId:snapshot.id,vision:snapshot.vision===true});}
 const recentWorkspaces=new RecentWorkspaceSelection(folders);
 function authorize(event){if(!window || event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame || !event.senderFrame.url.startsWith('leveler-desktop://desktop/'))throw new Error('Unauthorized desktop frame');}
-function handle(channel,action){ipcMain.handle(channel,(event,...args)=>{authorize(event);return action(...args);});}
+function handle(channel,action){channelRegistrar.register('main',channel);ipcMain.handle(channel,(event,...args)=>{authorize(event);return action(...args);});}
 function text(value,label){if(typeof value!=='string'||!value||value.length>4096)throw new Error(`Invalid ${label}`);return value;}
 // The renderer owns the live task list; the Host cannot be asked for a cheap
 // running-only inspection, so quit asks the page once and treats a missed
@@ -124,7 +135,7 @@ function authorizeMindspace(event){
   if(!mindspaceWindow||mindspaceWindow.isDestroyed()||!mindspaceWindow.webContents)throw new Error('Unauthorized MindSpace frame');
   if(event.sender!==mindspaceWindow.webContents||event.senderFrame!==mindspaceWindow.webContents.mainFrame||!event.senderFrame.url.startsWith('leveler-desktop://desktop/mindspace.html'))throw new Error('Unauthorized MindSpace frame');
 }
-function handleMindspace(channel,action){ipcMain.handle(channel,(event,...args)=>{authorizeMindspace(event);return action(...args);});}
+function handleMindspace(channel,action){channelRegistrar.register('mindspace',channel);ipcMain.handle(channel,(event,...args)=>{authorizeMindspace(event);return action(...args);});}
 const mindspaceSessionFile=()=>path.join(app.getPath('userData'),'mindspace-session.json');
 const mindspaceWindowFile=()=>path.join(app.getPath('userData'),'mindspace-window.json');
 function loadMindspaceSession(){
@@ -166,7 +177,8 @@ function saveMindspaceBounds(){
 // running-only inspection, so quit asks each window once and treats a missed
 // answer as "something may still be running or unsaved" — the same warning,
 // never a silent interrupt or silent draft loss.
-function inspectWindowQuit(contents,parse,fallback){
+function inspectWindowQuit(windowName,contents,parse,fallback){
+  ipcContract.assertMainEvent(windowName,'desktop:quit-inspect');
   return new Promise(resolve=>{
     const finish=value=>{const pending=quitInspection;if(!pending)return;quitInspection=null;clearTimeout(pending.timer);ipcMain.removeListener('desktop:quit-inspect-result',pending.listener);resolve(value);};
     const listener=(event,payload)=>{if(event.sender!==contents||event.senderFrame!==contents.mainFrame)return;finish(parse(payload));};
@@ -178,11 +190,11 @@ function inspectWindowQuit(contents,parse,fallback){
 }
 async function inspectChatQuit(){
   if(!window||window.isDestroyed()||window.webContents.isDestroyed())return false;
-  return inspectWindowQuit(window.webContents,payload=>payload?.running===true,true);
+  return inspectWindowQuit('main',window.webContents,payload=>payload?.running===true,true);
 }
 async function inspectMindspaceQuit(){
   if(!mindspaceWindowAlive()||mindspaceWindow.webContents.isDestroyed())return 0;
-  return inspectWindowQuit(mindspaceWindow.webContents,payload=>{
+  return inspectWindowQuit('mindspace',mindspaceWindow.webContents,payload=>{
     if(!Number.isInteger(payload?.unsavedDrafts)||payload.unsavedDrafts<0)return null;
     return payload.unsavedDrafts>0&&payload.draftsPersisted!==true?null:payload.unsavedDrafts;
   },null);
@@ -217,8 +229,9 @@ async function requestQuit(){
   quitApproved=true;
   app.quit();
 }
-function sendFrame(frame){if(window && !window.isDestroyed())window.webContents.send('desktop:event',frame);}
+function sendFrame(frame){ipcContract.assertMainEvent('main','desktop:event');if(window && !window.isDestroyed())window.webContents.send('desktop:event',frame);}
 function sendMindspaceFrame(frame){
+  ipcContract.assertMainEvent('mindspace','desktop:event');
   if(mindspaceWindowAlive()&&!mindspaceWindow.webContents.isDestroyed())mindspaceWindow.webContents.send('desktop:event',frame);
 }
 function rememberTask(snapshot){if(!snapshot||typeof snapshot.id!=='string'||!selectedSource)return;lastTask={source_id:selectedSource,id:snapshot.id};}
@@ -266,7 +279,7 @@ async function openChatWindow(){
   const workArea=screen.getPrimaryDisplay().workAreaSize;
   // Open comfortably inside the screen: at most 1280×820, never more than ~86% of the work area.
   window=new BrowserWindow({width:Math.max(960,Math.min(1280,Math.round(workArea.width*.86))),height:Math.max(640,Math.min(820,Math.round(workArea.height*.86))),center:true,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
-  browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
+  browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{ipcContract.assertMainEvent('main','desktop:browser-event');if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',event=>event.preventDefault());
   window.webContents.on('will-attach-webview',event=>event.preventDefault());
@@ -290,15 +303,16 @@ async function openMainWindow({settings=false}={}){
   }else{
     await openChatWindow();
   }
-  if(settings&&window&&!window.isDestroyed())window.webContents.send('desktop:open-settings');
+  if(settings&&window&&!window.isDestroyed()){ipcContract.assertMainEvent('main','desktop:open-settings');window.webContents.send('desktop:open-settings');}
   return window;
 }
+activateMainWindow=()=>{void openMainWindow();};
 async function openMindspaceWindow(settings=false){
   if(mindspaceWindowAlive()){
     if(mindspaceWindow.isMinimized())mindspaceWindow.restore();
     if(settings){
       if(mindspaceWindow.webContents.isLoading())openMindspaceSettings=true;
-      else mindspaceWindow.webContents.send('desktop:mindspace-settings');
+      else {ipcContract.assertMainEvent('mindspace','desktop:mindspace-settings');mindspaceWindow.webContents.send('desktop:mindspace-settings');}
     }
     mindspaceWindow.show();
     mindspaceWindow.focus();
@@ -323,8 +337,10 @@ async function openMindspaceWindow(settings=false){
   return mindspaceWindow;
 }
 app.whenReady().then(async()=>{
+  ipcContract.assertRendererSend('main','desktop:quit-inspect-result');
+  ipcContract.assertRendererSend('mindspace','desktop:quit-inspect-result');
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','user-shell.mjs','renderer.mjs','summary.mjs','background-tab.mjs','side-chat.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs']);
+  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','user-shell.mjs','renderer.mjs','renderer-preferences.mjs','renderer-app-state.mjs','renderer-sidebar.mjs','renderer-header.mjs','renderer-open-in-app.mjs','renderer-composer-docks.mjs','renderer-goals.mjs','renderer-conversation.mjs','renderer-memory.mjs','renderer-trajectory.mjs','renderer-interactions.mjs','renderer-secret-custody.mjs','renderer-user-shell.mjs','renderer-composer.mjs','renderer-lifecycle.mjs','renderer-attachments.mjs','renderer-message-links.mjs','renderer-find.mjs','renderer-review.mjs','renderer-rightbar.mjs','renderer-tool-output.mjs','renderer-layout.mjs','renderer-settings.mjs','renderer-provider-settings.mjs','renderer-skills.mjs','renderer-entry-pages.mjs','renderer-automation.mjs','renderer-mcp.mjs','renderer-events.mjs','summary.mjs','background-tab.mjs','side-chat.mjs','state.mjs','presentation.mjs','tool-presentation.mjs','tool-text.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','transcript-window.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs','code-block.mjs','tokens.css']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(['node_modules/pdfjs-dist/build/pdf.mjs','node_modules/pdfjs-dist/build/pdf.worker.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(/^node_modules\/pdfjs-dist\/(cmaps|standard_fonts|wasm|iccs)\/[A-Za-z0-9._-]+$/.test(name)){const root=path.resolve(__dirname,'../node_modules/pdfjs-dist');const target=path.resolve(__dirname,'..',name);if(!target.startsWith(root+path.sep))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(target).toString());}if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
@@ -453,7 +469,6 @@ app.whenReady().then(async()=>{
     lastTask=null;
     return {source_id:selectedSource};
   });
-  handle('desktop:create',async selection=>{let workspace=null;if(selection!==null){workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}attachments.activate(null);const connection=await bridge.request('connect',{workspace});selectedSource=connection.source_id;const result=await bridge.request('create',{goal:''});addRoot(workspace);trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return {...result,source_id:connection.source_id};});
   handle('desktop:create-identified',async ({selection,requestId,model,collaboration})=>{
     if(typeof requestId!=='string'||!requestId)throw new Error('identified creation requires request_id');
     const workspace=selection===null?null:folders.get(selection);
@@ -708,7 +723,7 @@ app.whenReady().then(async()=>{
   const browserProfileName=value=>{
     if(typeof value!=='string')throw new Error('Invalid environment name');
     const text=value.trim();
-    if(!text||text.length>120||/[ -]/.test(text))throw new Error('Invalid environment name');
+    if(!text||text.length>120||/[\x00-\x1f\x7f]/.test(text))throw new Error('Invalid environment name');
     return text;
   };
   const browserProfileMode=value=>{
@@ -867,26 +882,21 @@ app.whenReady().then(async()=>{
     getAuthority:()=>lastTask&&selectedSource&&lastTask.source_id===selectedSource?{sourceId:selectedSource,sessionId:lastTask.id}:{sourceId:null,sessionId:null},
     mainBridge:{request:(...args)=>bridge.request(...args)},
     createBridge:options=>new Bridge(runtimeBinary(),options),
-    send:payload=>{if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('desktop:side-chat-event',payload);},
+    send:payload=>{ipcContract.assertMainEvent('main','desktop:side-chat-event');if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('desktop:side-chat-event',payload);},
     file:path.join(app.getPath('userData'),'side-chat.json'),
     getManagedWorkspaceBase:()=>getManagedWorkspaceBase().path,
     pickFile:pickAttachmentFile,
   });
+  channelRegistrar.assertComplete();
   ensureBridge();
   loadMindspaceSession();
   await openChatWindow();
-  const settings={label:'设置…',accelerator:'CommandOrControl+,',click(){void openMainWindow({settings:true});}};
-  const mindspaceMenu={label:'MindSpace',submenu:[
-    {label:'打开 MindSpace 知识空间',accelerator:'CommandOrControl+Shift+M',click(){void openMindspaceWindow();}},
-    {label:'打开 CodeLeveler 主窗口',accelerator:'CommandOrControl+Shift+O',click(){void openMainWindow();}},
-  ]};
-  const openMainItem={label:'打开 CodeLeveler 主窗口',click(){void openMainWindow();}};
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(process.platform==='darwin'?[{label:'CodeLeveler',submenu:[{role:'about'},{type:'separator'},settings,{type:'separator'},{role:'services'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]}]:[]),
-    {label:'File',submenu:[...(process.platform==='darwin'?[]:[settings,{type:'separator'}]),openMainItem,{type:'separator'},{role:'close'}]},
-    mindspaceMenu,
-    {role:'editMenu'},{role:'viewMenu'},{role:'windowMenu'}
-  ]));
+  const menuTemplate=buildMenuTemplate({isPackaged:app.isPackaged,platform:process.platform,actions:{
+    settings:()=>void openMainWindow({settings:true}),
+    openMindspace:()=>void openMindspaceWindow(),
+    openMain:()=>void openMainWindow(),
+  }});
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 }).catch(error=>{console.error(error);app.quit();});
 app.on('window-all-closed',()=>app.quit());
 // Dock / app activation reopens the chat window when only MindSpace (or no
@@ -902,3 +912,4 @@ app.on('before-quit',event=>{
   }
   if((bridge||sideChat)&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve(),sideChat?.closeAll()??Promise.resolve()]).finally(()=>bridge?.close()).finally(()=>app.quit());}
 });
+}

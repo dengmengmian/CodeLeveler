@@ -6,10 +6,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { functionSource, moduleDepsFor, rendererSource as renderer } from './renderer-source.mjs';
 
-const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-const source = name => renderer.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '';
+const source = name => functionSource(name) ?? '';
 
 test('the header exposes no standalone collaboration or background-task entry or duplicate popovers', () => {
   assert.doesNotMatch(renderer, /headerSubagentButton|headerJobsButton|headerCountButton/);
@@ -50,9 +50,12 @@ test('summary section fold arrows are independent from title navigation', () => 
 });
 
 test('background tasks are a first-class right workspace tab with filter, detail and session state', () => {
+  const rightbarDeps = moduleDepsFor('createRightbarModule');
+  assert.ok(rightbarDeps?.includes('backgroundTasksView') && rightbarDeps.includes('sideMode'),
+    'entry must inject background view and side mode into the rightbar module');
   assert.match(renderer, /background:\s*'后台任务'/);
   assert.match(renderer, /TAB_ICON[\s\S]*background:/);
-  assert.match(renderer, /if \(tab\.kind === 'background'\) return backgroundTasksView\(tab\)/);
+  assert.match(renderer, /if \(tab\.kind === 'background'\) return deps\.backgroundTasksView\(tab\)/);
   assert.match(renderer, /function backgroundTasksView/);
   assert.match(renderer, /function renderBackgroundTasksInto/);
   assert.match(renderer, /BACKGROUND_FILTERS/);

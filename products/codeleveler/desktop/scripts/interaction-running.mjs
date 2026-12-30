@@ -71,7 +71,7 @@ const server = createServer(async (request, response) => {
   finished('PLAIN_OK');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n`, { mode: 0o600 });
+await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\nvision=false\n`, { mode: 0o600 });
 
 const evidence = { scope: 'real Electron + bridge + runtime; slow local SSE provider' };
 const errors = [];
@@ -87,7 +87,7 @@ const chooseSetting = async (rowText, option) => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, HOME: temporary, USERPROFILE: temporary, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -105,7 +105,13 @@ try {
   // second turn; the text waits in one visible dock and is delivered once.
   await send('RUN_SLOW queue case');
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('RUN_SLOW_DONE_')));
-  assert.equal(await page.evaluate(() => ['running', 'waiting_user'].includes(document.querySelector('#conversation-status').textContent)), false);
+  const runningSnapshot = await page.evaluate(id => window.desktop.snapshot(id), sessionId);
+  assert.equal(runningSnapshot.task_status, 'running');
+  assert.equal(await page.locator('#conversation-status').innerText(), '运行中');
+  assert.equal(await page.locator('.session-row[aria-selected=true]').getAttribute('data-status'), 'running');
+  const listed = await page.evaluate(async id => (await window.desktop.listTasks()).tasks.find(row => row.id === id), sessionId);
+  assert.equal(listed.status, 'running');
+  assert.notEqual(listed.status_confirmed, false);
   // The slow turn is still running when the status first changes to running.
   await page.waitForFunction(() => document.querySelector('#stop') && !document.querySelector('#stop').hidden, null, { timeout: 10000 });
   await page.locator('#message').fill('QUEUED_NEXT');
@@ -138,8 +144,8 @@ try {
   assert.ok(steerRequest, 'the runtime must carry the steer into the next model call');
   evidence.steer = { typed_command: true, reached_model: true };
 
-  // A steer carries text only: an attached image must be refused with a
-  // visible reason, never silently dropped.
+  // This fixture model has no vision. Refusal must keep both text and
+  // image in the draft and leave the in-flight request untouched.
   await send('RUN_SLOW attachment steer case');
   await page.waitForFunction(() => document.querySelector('#stop') && !document.querySelector('#stop').hidden, null, { timeout: 10000 });
   await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, imagePath);
@@ -148,12 +154,15 @@ try {
   await page.waitForFunction(() => document.querySelector('.attachment-chip[data-attachment-status="ready"]'));
   await page.locator('#message').fill('STEER_WITH_ATTACH');
   await page.locator('#message').press('Enter');
-  await page.waitForFunction(() => document.querySelector('#composer-error')?.textContent?.includes('插话不支持附件'));
+  await page.waitForFunction(() => document.querySelector('#composer-error')?.textContent?.includes('不支持图片输入'));
+  assert.equal(await page.locator('#message').inputValue(), 'STEER_WITH_ATTACH');
   assert.equal(await page.locator('.attachment-chip').count(), 1, 'the refused attachment stays in the composer');
   assert.equal(await page.locator('.queue-dock').count(), 0);
   await page.locator('.attachment-chip .attachment-remove').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('RUN_SLOW_DONE')), null, { timeout: 60000 });
-  evidence.steer_with_attachment = { refused: true, attachment_kept: true };
+  await page.waitForFunction(() => document.querySelector('#conversation-status')?.dataset.status === 'answered');
+  assert.ok(requests.every(request => request.userTexts.every(text => !text.includes('STEER_WITH_ATTACH'))));
+  evidence.steer_with_attachment = { refused: true, attachment_kept: true, draft_kept: true, sent: false };
 
   // Cancel: the stop control ends the running turn, keeps the draft and the
   // session remains usable for the next real turn.
@@ -161,8 +170,8 @@ try {
   await page.waitForFunction(() => document.querySelector('#stop') && !document.querySelector('#stop').hidden, null, { timeout: 10000 });
   await page.locator('#message').fill('DRAFT_AFTER_CANCEL');
   await page.locator('#stop').click();
-  await page.waitForFunction(() => !['running', 'waiting_user'].includes((document.querySelector('#conversation-status')?.textContent ?? '')) || /取消|中断/.test(document.querySelector('#conversation-status')?.textContent ?? ''), null, { timeout: 30000 });
-  await page.waitForFunction(() => ['已取消', '已中断'].some(label => document.querySelector('#conversation-status')?.textContent?.includes(label)), null, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('#conversation-status')?.dataset.status === 'interrupted', null, { timeout: 30000 });
+  assert.equal((await page.evaluate(id => window.desktop.snapshot(id), sessionId)).task_status, 'interrupted');
   const cancelStatus = await status();
   assert.equal(await page.locator('#message').inputValue(), 'DRAFT_AFTER_CANCEL');
   await page.locator('#message').fill('');
@@ -183,6 +192,8 @@ try {
   assert.equal(await page.locator('.message.assistant .markdown').filter({ hasText: 'ISOLATED_DONE' }).count(), 0);
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('RUN_SLOW_DONE')), null, { timeout: 60000 });
   evidence.multi_session = { second_answered: true, first_isolated: true };
+
+  await page.waitForFunction(() => document.querySelector('#conversation-status')?.dataset.status === 'answered');
 
   // Scroll ownership: while the reader is away from the bottom, new streamed
   // text must not yank the viewport down.

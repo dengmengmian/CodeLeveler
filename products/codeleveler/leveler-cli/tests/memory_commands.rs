@@ -1,9 +1,10 @@
-//! `leveler memory` is the user-facing face of the same durable store the
-//! agent and the TUI use.
+//! `leveler memory` — unified long-term memory management over MindSpace
+//! Vault Markdown (`06-Memory/`).
 //!
 //! These are process-level contracts: the real binary runs against a scratch
-//! home, and every assertion is a fact a user can observe (stdout, exit
-//! status, and the store's own manifest). No command starts a model turn.
+//! home and workspace, and every assertion is a fact a user can observe
+//! (stdout, exit status, and the Vault files themselves). No command starts a
+//! model turn.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -12,15 +13,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn scratch(name: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    // The product refuses a relative memory root, and "/tmp" has no drive on
-    // Windows: the scratch home must come from the platform's own temp root.
-    let path = std::env::temp_dir().join(format!("lvl-memory-{}-{n}-{name}", std::process::id()));
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&base).unwrap();
+    let path = base.join(format!("lvl-memory-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(path.join("home/leveler")).unwrap();
     std::fs::create_dir_all(path.join("repo")).unwrap();
+    // `enabled` is omitted so the first explicit write initializes the
+    // default MindSpace Space under this isolated home.
     std::fs::write(
         path.join("home/leveler/config.toml"),
-        "[memory]\nrollout = \"record_only\"\n",
+        r#"
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[memory]
+rollout = "active"
+
+[mindspace]
+vault_path = "mindspace/vault"
+state_path = "mindspace/state"
+auto_capture = false
+auto_dream = false
+dream_min_pending = 99
+idle_secs = 3600
+"#,
     )
     .unwrap();
     path
@@ -56,21 +74,12 @@ fn json(output: &Output) -> serde_json::Value {
     })
 }
 
-/// The observation `remember` wrote, as `status` lists it.
-fn saved_observation(root: &Path) -> String {
-    let status = json(&leveler(root, &["memory", "status", "--json"]));
-    status["global"]["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|file| file["kind"] == "observation")
-        .and_then(|file| file["path"].as_str())
-        .unwrap_or_else(|| panic!("no observation in {status}"))
-        .to_string()
+fn vault_root(root: &Path) -> PathBuf {
+    root.join("home/leveler/mindspace/vault")
 }
 
 #[test]
-fn help_lists_the_memory_subcommands() {
+fn help_lists_the_unified_memory_subcommands() {
     let root = scratch("help");
     let output = leveler(&root, &["memory", "--help"]);
     assert!(
@@ -79,38 +88,29 @@ fn help_lists_the_memory_subcommands() {
         String::from_utf8_lossy(&output.stderr)
     );
     let help = String::from_utf8_lossy(&output.stdout);
-    for command in ["status", "show", "remember", "forget"] {
+    for command in [
+        "status", "list", "show", "search", "remember", "update", "archive", "restore", "forget",
+        "inspect", "reindex", "dream",
+    ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
 }
 
 #[test]
-fn status_projects_the_configured_rollout() {
-    let root = scratch("status");
-    let status = json(&leveler(&root, &["memory", "status", "--json"]));
-    assert_eq!(status["rollout"], "record_only", "{status}");
-    // Path equality, not string equality: the product may render the same
-    // directory with the platform's separator while `Path::join` keeps the
-    // separator written here.
-    let expected_root = root.join("home/leveler/memory/global");
-    assert_eq!(
-        status["global"]["root"].as_str().map(Path::new),
-        Some(expected_root.as_path()),
-        "the CLI reads the same home the agent does: {status}"
-    );
+fn remember_list_show_inspect_search_update_archive_restore_and_status() {
+    let root = scratch("lifecycle");
+    // Before any write the Space is not initialized: status reports the typed
+    // reason instead of inventing a hidden store.
+    let before = json(&leveler(&root, &["memory", "status", "--json"]));
+    assert_eq!(before["rollout"], "active", "{before}");
+    assert_eq!(before["enabled"], false, "{before}");
     assert!(
-        status["global"]["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|file| file["kind"] != "observation"),
-        "a fresh store has no observation: {status}"
+        before["global"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("not initialized")),
+        "{before}"
     );
-}
 
-#[test]
-fn remember_writes_a_note_that_status_lists_and_show_reads() {
-    let root = scratch("remember");
     let note = "Prefer terse answers and exact file paths";
     let remembered = leveler(&root, &["memory", "remember", note]);
     assert!(
@@ -118,34 +118,190 @@ fn remember_writes_a_note_that_status_lists_and_show_reads() {
         "remember failed: {}",
         String::from_utf8_lossy(&remembered.stderr)
     );
+    let saved_line = String::from_utf8_lossy(&remembered.stdout);
     assert!(
-        String::from_utf8_lossy(&remembered.stdout).contains("Saved to global memory"),
-        "{}",
-        String::from_utf8_lossy(&remembered.stdout)
+        saved_line.contains("Saved to memory: 06-Memory/Preferences/"),
+        "{saved_line}"
+    );
+    let relative = saved_line
+        .split("Saved to memory: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let absolute = vault_root(&root).join(&relative);
+    let note_text = std::fs::read_to_string(&absolute).unwrap();
+    assert!(note_text.contains("mkp_type: memory"), "{note_text}");
+    assert!(note_text.contains("mkp_status: active"), "{note_text}");
+    assert!(
+        note_text.contains("mkp_trust: user_authored"),
+        "{note_text}"
+    );
+    assert!(note_text.contains(note), "{note_text}");
+    assert!(
+        !root.join("home/leveler/memory").exists(),
+        "no legacy hidden memory store exists"
     );
 
-    let relative = saved_observation(&root);
-    let shown = json(&leveler(
+    // status lists the Vault note in the global bucket.
+    let status = json(&leveler(&root, &["memory", "status", "--json"]));
+    assert_eq!(status["enabled"], true, "{status}");
+    assert_eq!(
+        status["global"]["root"].as_str().map(Path::new),
+        Some(vault_root(&root).as_path()),
+        "{status}"
+    );
+    let files = status["global"]["files"].as_array().unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|file| file["path"] == relative.as_str() && file["kind"] == "topic"),
+        "{status}"
+    );
+
+    // list / inspect project the stable identity and scope.
+    let listed = json(&leveler(
         &root,
-        &["memory", "show", "global", &relative, "--json"],
+        &["memory", "list", "--scope", "global", "--json"],
     ));
+    let entries = listed.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{listed}");
+    assert_eq!(entries[0]["path"], relative.as_str());
+    assert_eq!(entries[0]["scope"], "global");
+    assert_eq!(entries[0]["category"], "preferences");
+    assert_eq!(entries[0]["state"], "active");
+    let inspected = json(&leveler(&root, &["memory", "inspect", &relative, "--json"]));
+    assert_eq!(inspected["path"], relative.as_str());
+    assert_eq!(inspected["scope"], "global");
+    assert_eq!(inspected["trust"], "user_authored");
+    assert!(inspected["node_id"].as_str().unwrap().starts_with("nd_"));
+
+    // show returns the raw note plus the BLAKE3 forget binds to.
+    let shown = json(&leveler(&root, &["memory", "show", &relative, "--json"]));
     assert_eq!(shown["error"], serde_json::Value::Null, "{shown}");
     assert_eq!(shown["truncated"], false, "{shown}");
-    assert!(
-        shown["content"].as_str().unwrap().contains(note),
-        "show must return the note that was written: {shown}"
-    );
-    let hash = shown["content_hash"].as_str().unwrap();
-    assert_eq!(
-        hash.len(),
-        64,
-        "show returns the BLAKE3 forget binds to: {shown}"
-    );
+    assert!(shown["content"].as_str().unwrap().contains(note), "{shown}");
+    let hash = shown["content_hash"].as_str().unwrap().to_owned();
+    assert_eq!(hash.len(), 64, "{shown}");
     assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()), "{shown}");
+
+    // Unified search covers memory notes.
+    let hits = json(&leveler(
+        &root,
+        &["memory", "search", "terse answers", "--json"],
+    ));
+    assert!(
+        hits.as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == relative.as_str() && hit["scope"] == "global"),
+        "{hits}"
+    );
+
+    // update keeps identity and history, replaces the body.
+    let updated = leveler(
+        &root,
+        &[
+            "memory",
+            "update",
+            &relative,
+            "--content",
+            "Prefer concise answers with exact paths and commands.",
+        ],
+    );
+    assert!(
+        updated.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    let after_update = json(&leveler(&root, &["memory", "inspect", &relative, "--json"]));
+    assert_eq!(
+        after_update["node_id"], inspected["node_id"],
+        "identity stays"
+    );
+    let shown = json(&leveler(&root, &["memory", "show", &relative, "--json"]));
+    assert!(
+        shown["content"]
+            .as_str()
+            .unwrap()
+            .contains("concise answers with exact paths and commands"),
+        "{shown}"
+    );
+
+    // archive -> list --state archived -> restore.
+    let archived = leveler(&root, &["memory", "archive", &relative]);
+    assert!(
+        archived.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+    let archived_list = json(&leveler(
+        &root,
+        &["memory", "list", "--state", "archived", "--json"],
+    ));
+    assert!(
+        archived_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == relative.as_str()),
+        "{archived_list}"
+    );
+    let restored = leveler(&root, &["memory", "restore", &relative]);
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let active_list = json(&leveler(
+        &root,
+        &["memory", "list", "--state", "active", "--json"],
+    ));
+    assert!(
+        active_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == relative.as_str())
+    );
+
+    // reindex projects the Vault/state without rewriting the authoritative note.
+    let bytes_before = std::fs::read(&absolute).unwrap();
+    let reindex = json(&leveler(&root, &["memory", "reindex", "--json"]));
+    assert_eq!(reindex["ok"], true, "{reindex}");
+    assert_eq!(std::fs::read(&absolute).unwrap(), bytes_before);
+
+    // A project-scope explicit note lands under Projects/<workspace>.
+    let project_note = leveler(
+        &root,
+        &[
+            "memory",
+            "remember",
+            "This repository pins the Rust toolchain",
+            "--scope",
+            "project",
+        ],
+    );
+    assert!(
+        project_note.status.success(),
+        "project remember failed: {}",
+        String::from_utf8_lossy(&project_note.stderr)
+    );
+    let project_path = String::from_utf8_lossy(&project_note.stdout)
+        .split("Saved to memory: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(
+        project_path.starts_with("06-Memory/Projects/"),
+        "{project_path}"
+    );
+    assert!(vault_root(&root).join(&project_path).is_file());
 }
 
 #[test]
-fn forget_is_bound_to_the_previewed_hash() {
+fn forget_is_bound_to_the_previewed_hash_and_removes_the_vault_note() {
     let root = scratch("forget");
     let note = "A note to forget";
     assert!(
@@ -153,18 +309,13 @@ fn forget_is_bound_to_the_previewed_hash() {
             .status
             .success()
     );
-    let relative = saved_observation(&root);
-    let shown = json(&leveler(
-        &root,
-        &["memory", "show", "global", &relative, "--json"],
-    ));
-    let hash = shown["content_hash"].as_str().unwrap().to_string();
+    let list = json(&leveler(&root, &["memory", "list", "--json"]));
+    let relative = list[0]["path"].as_str().unwrap().to_owned();
+    let shown = json(&leveler(&root, &["memory", "show", &relative, "--json"]));
+    let hash = shown["content_hash"].as_str().unwrap().to_owned();
 
     let wrong = "0".repeat(64);
-    let refused = leveler(
-        &root,
-        &["memory", "forget", "global", &relative, "--hash", &wrong],
-    );
+    let refused = leveler(&root, &["memory", "forget", &relative, "--hash", &wrong]);
     assert!(
         !refused.status.success(),
         "a hash that does not match the file must refuse: {}",
@@ -175,11 +326,9 @@ fn forget_is_bound_to_the_previewed_hash() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
+    assert!(vault_root(&root).join(&relative).is_file());
 
-    let forgotten = leveler(
-        &root,
-        &["memory", "forget", "global", &relative, "--hash", &hash],
-    );
+    let forgotten = leveler(&root, &["memory", "forget", &relative, "--hash", &hash]);
     assert!(
         forgotten.status.success(),
         "forget failed: {}",
@@ -190,16 +339,23 @@ fn forget_is_bound_to_the_previewed_hash() {
         "{}",
         String::from_utf8_lossy(&forgotten.stdout)
     );
-
-    let after = leveler(&root, &["memory", "show", "global", &relative, "--json"]);
+    assert!(
+        !vault_root(&root).join(&relative).exists(),
+        "the forgotten Vault note is deleted"
+    );
+    let after = leveler(&root, &["memory", "show", &relative, "--json"]);
     assert!(
         !after.status.success(),
-        "a forgotten file must not be readable again: {}",
+        "a forgotten note must not be readable again: {}",
         String::from_utf8_lossy(&after.stdout)
     );
+    let listed = json(&leveler(&root, &["memory", "list", "--json"]));
     assert!(
-        String::from_utf8_lossy(&after.stderr).contains("excluded"),
-        "{}",
-        String::from_utf8_lossy(&after.stderr)
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["path"] != relative.as_str()),
+        "{listed}"
     );
 }

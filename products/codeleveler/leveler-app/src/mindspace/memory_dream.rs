@@ -165,7 +165,7 @@ fn collect_input(
     binding: &ResolvedBinding,
     scopes: &[MemoryScope],
     session_scope: Option<&str>,
-    manual: bool,
+    bypass_threshold: bool,
     min_pending: usize,
 ) -> Result<Option<DreamInput>, String> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
@@ -195,7 +195,7 @@ fn collect_input(
     }
     // Eligibility (R7.2): a full batch of changed notes, or the oldest
     // unprocessed note waiting longer than a day, or an explicit manual run.
-    if !manual {
+    if !bypass_threshold {
         pending.sort_by(|left, right| left.node.updated_at.cmp(&right.node.updated_at));
         let oldest = pending[0].node.updated_at.clone();
         let old_enough = chrono::DateTime::parse_from_rfc3339(&oldest)
@@ -492,8 +492,12 @@ fn apply_plan(
                         }
                         report.merged += 1;
                     }
-                    Ok(other) => eprintln!("DREAM merge outcome: {}", other.status),
-                    Err(error) => eprintln!("DREAM merge create failed: {error}"),
+                    Ok(other) => {
+                        tracing::warn!(status = %other.status, "memory Dream merge did not apply");
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "memory Dream merge failed");
+                    }
                 }
             }
             "supersede" => {
@@ -556,7 +560,9 @@ fn apply_plan(
     }
     // Mark the processed range done even when every operation was skipped:
     // otherwise the same notes would be sent to the model again on every pass.
-    let _ = state.set_meta(&cursor_key(space_id), &input.cursor_after);
+    state
+        .set_meta(&cursor_key(space_id), &input.cursor_after)
+        .map_err(|error| error.to_string())?;
     let _ = state.set_meta(&last_key(space_id), now);
     Ok(report)
 }
@@ -571,6 +577,7 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
         manual: bool,
+        idle: bool,
     ) -> MemoryDreamReport {
         let settings = self.settings();
         if !settings.enabled
@@ -592,7 +599,7 @@ impl MindSpaceRuntime {
             return MemoryDreamReport::skipped("another Dream pass is already running");
         };
         let report = self
-            .run_memory_dream_holding_slot(db, session_id, model, manual)
+            .run_memory_dream_holding_slot(db, session_id, model, manual, idle)
             .await;
         self.release_dream_worker().await;
         cancel.cancel();
@@ -605,11 +612,17 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
         manual: bool,
+        idle: bool,
     ) -> MemoryDreamReport {
         let binding = match self.resolve_binding() {
             Ok(Some(binding)) => binding,
             _ => return MemoryDreamReport::skipped("MindSpace is not initialized"),
         };
+        if self.memory.is_workspace_ephemeral() {
+            return MemoryDreamReport::skipped(
+                "memory Dream is unavailable in a temporary working directory",
+            );
+        }
         let context = self.memory_context(Some(session_id.as_str())).await;
         let scopes = dream_scopes(&context);
         let min_pending = self.settings().dream_min_pending;
@@ -621,7 +634,7 @@ impl MindSpaceRuntime {
                 &binding_for_input,
                 &scopes_for_input,
                 Some(&session_for_input),
-                manual,
+                manual || idle,
                 min_pending,
             )
         })
@@ -736,7 +749,9 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
     ) {
-        let report = self.run_memory_dream(db, session_id, model, false).await;
+        let report = self
+            .run_memory_dream(db, session_id, model, false, false)
+            .await;
         if report.ran {
             tracing::info!(
                 merged = report.merged,
@@ -755,7 +770,9 @@ impl MindSpaceRuntime {
         session_id: &SessionId,
         model: &ModelRef,
     ) -> (bool, String) {
-        let report = self.run_memory_dream(db, session_id, model, true).await;
+        let report = self
+            .run_memory_dream(db, session_id, model, true, false)
+            .await;
         if !report.ran {
             return (
                 false,

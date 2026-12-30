@@ -1,7 +1,7 @@
 //! Enabled but uninitialized/unbound MindSpace keeps its knowledge route
-//! disabled and creates no MindSpace state. Memory facts are an independent
-//! authority, so the Memory index is still injected while no MindSpace Vault
-//! or state database is created.
+//! disabled and creates no MindSpace state. MSM: MindSpace is the only memory
+//! authority, so no legacy memory index appears in its place and no hidden
+//! fallback store is created.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -144,8 +144,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     );
     assert!(!bodies[0].contains("record_memory_observations"));
     assert!(
-        bodies[0].contains("Cross-session memory"),
-        "Memory is an independent authority and stays injected: {}",
+        !bodies[0].contains("Cross-session memory") && !bodies[0].contains("Long-term memory"),
+        "no memory context is injected while the only memory authority is uninitialized: {}",
         bodies[0]
     );
     assert!(

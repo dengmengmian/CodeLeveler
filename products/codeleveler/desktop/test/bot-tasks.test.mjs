@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { chromiumLaunchOptions } from './browser-options.mjs';
 import { readFile } from 'node:fs/promises';
 import { acceptanceReady, chatTasks, projectFiles, currentResult, taskLabels, workerLabels, verificationLabels } from '../src/bot-tasks.mjs';
 
@@ -89,7 +90,7 @@ test('the inbox and task panel agree on unresolved Workers before human acceptan
 });
 
 test('management tasks tab owns list and detail', async () => {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(chromiumLaunchOptions());
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -99,7 +100,7 @@ test('management tasks tab owns list and detail', async () => {
       return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../../' + file, import.meta.url)) });
     }
     if (!file) return route.fulfill({ contentType: 'text/html', body: '<div class="bot-entry" id="entry-page"></div><aside id="rightbar"></aside>' });
-    if (file !== 'styles.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
+    if (!/^[a-z][a-z0-9.-]+\.(?:mjs|css)$/.test(file)) return route.abort();
     await route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await readFile(new URL('../src/' + file, import.meta.url)) });
   });
   try {
@@ -171,7 +172,7 @@ test('management tasks tab owns list and detail', async () => {
 });
 
 test('a chat-bound waiting task replies in chat without acceptance placeholders', async () => {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(chromiumLaunchOptions());
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -181,7 +182,7 @@ test('a chat-bound waiting task replies in chat without acceptance placeholders'
       return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../../' + file, import.meta.url)) });
     }
     if (!file) return route.fulfill({ contentType: 'text/html', body: '<div class="bot-entry" id="entry-page"></div><aside id="rightbar"></aside><textarea id="message"></textarea>' });
-    if (file !== 'styles.css' && !/^[a-z][a-z0-9.-]+\.mjs$/.test(file)) return route.abort();
+    if (!/^[a-z][a-z0-9.-]+\.(?:mjs|css)$/.test(file)) return route.abort();
     await route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : 'text/javascript', body: await readFile(new URL('../src/' + file, import.meta.url)) });
   });
   try {

@@ -3002,7 +3002,10 @@ impl Application {
             };
             tool_context = tool_context.with_memory(memory);
         }
+        // A per-session pause or rollout off hides the trailing recall brief
+        // together with the stable memory block.
         if mindspace_enabled
+            && self.memory.config_for(session_scope).can_expose_memory()
             && let Some(brief) = self
                 .mindspace
                 .prompt_brief(session_scope, recall_query)

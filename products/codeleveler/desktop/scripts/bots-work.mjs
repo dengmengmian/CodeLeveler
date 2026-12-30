@@ -168,11 +168,55 @@ export function createWorkProbe(evidence, scenario) {
     };
     const pending = (await query({ type: 'list' })).bots[0].pending.find(n => n.state === 'pending');
     assert.equal(pending.kind, 'approval');
+    // Observe the same Runtime frames the shared chat receives when a Worker
+    // is opened. Session totals are not a measure of current context occupancy.
+    await page.evaluate(() => {
+      window.workerAccounting = new Map();
+      window.desktop.onEvent(({ session_id, data }) => {
+        if (data?.type === 'context_usage' || data?.type === 'context_loaded') {
+          window.workerAccounting.set(session_id, data.accounting ?? null);
+        }
+      });
+    });
+    const checkWorkerTurn = async (sessionId, step, waiting) => {
+      assert.ok(sessionId);
+      const indicator = page.locator('#conversation-status');
+      await page.waitForFunction(({ sessionId, waiting }) => {
+        const status = document.querySelector('#conversation-status')?.dataset.status;
+        return window.workerAccounting.has(sessionId) &&
+          (waiting ? status === 'waiting_user' : ['answered', 'completed'].includes(status));
+      }, { sessionId, waiting });
+      const status = await indicator.getAttribute('data-status');
+      const snapshot = await page.evaluate(id => window.desktop.snapshot(id), sessionId);
+      assert.equal(status, snapshot.task_status);
+      if (waiting) assert.equal(await indicator.isVisible(), true, 'the Worker waiting status should be visible');
+      const meter = page.locator('#context-occupancy');
+      const reading = await meter.locator('.context-compact').innerText();
+      const ring = meter.locator('.context-occupancy-ring');
+      const accounting = await page.evaluate(id => window.workerAccounting.get(id), sessionId);
+      const used = accounting?.effective_input_tokens ?? accounting?.used_tokens;
+      const capacity = accounting?.input_capacity_tokens;
+      (evidence.workerChat ||= []).push({ step, sessionId, status, used, capacity, reading });
+      if (accounting) {
+        assert.ok(used >= 0 && capacity > 0);
+        const percent = Math.min(100, used * 100 / capacity);
+        assert.equal(reading, used > 0 && percent < 1 ? '<1%' : Math.floor(percent) + '%');
+        // Two successive requests can share a rounded label but not the exact fill.
+        assert.equal(await ring.evaluate(node => node.style.getPropertyValue('--occupied')), percent + '%');
+      } else {
+        assert.equal(reading, '上下文未统计');
+        assert.equal(await ring.isVisible(), false);
+        assert.match(await meter.getAttribute('aria-label'), /暂无上下文统计/);
+      }
+      await screenshot('chat-' + step);
+    };
     await screenshot('needs-approval');
     await page.locator('.bot-need-row [data-bot-act=open-session]').first().click();
+    await checkWorkerTurn(pending.session_id, 'approval', true);
     await page.locator('.approval-card').getByText('拒绝', { exact: true }).click();
     await page.locator('.approval-card').waitFor({ state: 'hidden' });
     await page.locator('.message.assistant').filter({ hasText: 'Fixture response settled.' }).first().waitFor();
+    await checkWorkerTurn(pending.session_id, 'denied', false);
     await page.locator('#bot-back').click();
     await page.locator('.bot-need-row').filter({ hasText: '已拒绝' }).waitFor();
     assert.equal(await page.locator('.bot-need-row [data-bot-act=open-session]').count(), 0);
@@ -212,6 +256,7 @@ export function createWorkProbe(evidence, scenario) {
     }
     const clarification = (await attention()).find(n => n.kind === 'clarification');
     assert.ok(clarification);
+    await checkWorkerTurn(clarification.session_id, 'clarification', true);
     await page.locator('.interaction-question input[value="Alpha"]').check();
     await page.locator('.clarification-card .clarification-send').click();
     const allow = page.locator('.approval-card').getByText('允许一次', { exact: true });
@@ -219,9 +264,11 @@ export function createWorkProbe(evidence, scenario) {
     const requests = await attention();
     assert.ok(!requests.some(n => n.key === clarification.key));
     assert.equal(requests.filter(n => n.kind === 'approval').length, 1);
+    await checkWorkerTurn(clarification.session_id, 'followup-approval', true);
     await allow.click();
     await page.locator('.approval-card').waitFor({ state: 'hidden' });
     await page.locator('.message.assistant').filter({ hasText: 'Fixture response settled.' }).first().waitFor();
+    await checkWorkerTurn(clarification.session_id, 'approved', false);
     await page.locator('#bot-back').click();
     await page.locator('.bot-need-row').filter({ hasText: '已批准' }).waitFor();
     await page.locator('.bot-need-row').filter({ hasText: '已回答' }).waitFor();

@@ -469,10 +469,17 @@ fn create_proposal_inner(
     }
     let content_hash = compute_content_hash(&draft)?;
     let proposal_id = new_id("prop")?;
+    // A Bot-originated low-risk write keeps the Bot principal as the
+    // revision's provenance instead of collapsing it into the policy actor.
+    let principal_for_decision = if draft.origin.actor.starts_with("bot:") {
+        draft.origin.actor.clone()
+    } else {
+        "policy".to_owned()
+    };
     let decision = if draft.risk == ProposalRisk::LowAuto {
         Some(Decision {
             decision_id: new_id("op")?,
-            actor_principal: "policy".to_owned(),
+            actor_principal: principal_for_decision,
             decided_at: now.to_owned(),
             action: DecisionAction::AutoApprove,
             reason: Some("low_auto policy".to_owned()),
@@ -1338,6 +1345,7 @@ fn author_for_proposal(proposal: &Proposal, principal_id: &str) -> RevisionAutho
             "user" => AuthorActor::User,
             "policy" => AuthorActor::Policy,
             "dream" | "capture" | "agent" | "organizer" => AuthorActor::Agent,
+            actor if actor.starts_with("bot:") => AuthorActor::Agent,
             _ => AuthorActor::Agent,
         }
     };

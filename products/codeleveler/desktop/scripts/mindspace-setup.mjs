@@ -10,17 +10,19 @@ import { desktopLaunchOptions } from './desktop-launch.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'leveler-setup-')));
 const home = path.join(temporary, 'home');
+const userHome = path.join(temporary, 'user');
 const profile = path.join(temporary, 'profile');
 const vault = path.join(temporary, '笔记 A');
 const state = path.join(temporary, 'state A');
 const env = {
-  ...process.env, LEVELER_HOME: home, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10',
+  ...process.env, HOME: userHome, USERPROFILE: userHome, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10',
   LEVELER_BINARY: process.env.LEVELER_BINARY || path.resolve(root, '../../..', 'target/debug', process.platform === 'win32' ? 'leveler.exe' : 'leveler'),
 };
 const errors = [];
 let app;
 try {
   await mkdir(home);
+  await mkdir(path.join(userHome, 'Documents'), { recursive: true });
   await writeFile(path.join(home, 'config.toml'), 'lang = "zh"\n# preserve this comment\n', { mode: 0o600 });
   app = await electron.launch(desktopLaunchOptions({ root, profile, env }));
   const main = await app.firstWindow();
@@ -54,10 +56,13 @@ try {
     await page.getByRole('button', { name: '创建知识空间', exact: true }).click();
     const form = page.locator('dialog[open]');
     await form.getByLabel('空间名称').fill(name);
-    assert.ok(await form.getByLabel('笔记与资料目录', { exact: true }).inputValue());
-    assert.ok(await form.getByLabel('状态目录', { exact: true }).inputValue());
+    const database = form.getByLabel('状态目录', { exact: true });
+    assert.equal(await database.isVisible(), false, 'the advanced state directory starts collapsed');
+    await form.locator('summary').filter({ hasText: '高级存储设置' }).click();
+    assert.equal(await form.getByLabel('笔记与资料目录', { exact: true }).inputValue(), path.join(userHome, 'Documents', 'leveler-mindspace'));
+    assert.equal(await database.inputValue(), path.join(home, 'mindspace'));
     await form.getByLabel('笔记与资料目录', { exact: true }).fill(vaultPath);
-    await form.getByLabel('状态目录', { exact: true }).fill(statePath);
+    await database.fill(statePath);
     if (vaultPath === vault) await shot('create');
     await form.getByRole('button', { name: '创建并启用' }).click();
     await page.locator('.ms-space-name').filter({ hasText: name }).waitFor();
@@ -145,8 +150,70 @@ try {
   await main.getByRole('button', { name: '配置存储路径' }).click();
   await page.getByText(vault, { exact: true }).waitFor();
   assert.equal(await main.locator('.session-row').count(), 0);
+  // A second Runtime home can see the same Documents folder but have no
+  // corresponding state. A completed Vault must not be diagnosed as a failed
+  // creation or silently rebound to the new state directory.
+  const defaultVault = path.join(userHome, 'Documents', 'leveler-mindspace');
+  const defaultState = path.join(home, 'mindspace');
+  await create('默认目录知识库', defaultVault, defaultState);
+  const original = await readFile(path.join(defaultVault, 'Home.md'));
+  assert.ok((await stat(path.join(defaultState, 'state.sqlite'))).isFile());
+  const openWithEmptyHome = async runtimeHome => {
+    await app.evaluate(({ app: desktop }) => desktop.exit(0));
+    app = null;
+    await mkdir(runtimeHome);
+    app = await electron.launch(desktopLaunchOptions({
+      root, profile: runtimeHome + '-profile', env: { ...env, LEVELER_HOME: runtimeHome },
+    }));
+    const window = await app.firstWindow();
+    window.on('pageerror', error => errors.push(error.message));
+    page = await openWindow(window.locator('#nav-knowledge'));
+    const recovery = page.locator('.ms-setup-recovery');
+    await recovery.waitFor();
+    return { window, recovery, setup: page.locator('dialog.ms-setup-dialog[open]') };
+  };
+  const otherHome = path.join(temporary, 'other-home');
+  const { window: second, recovery, setup } = await openWithEmptyHome(otherHome);
+  await shot('existing-default-vault');
+  const copy = await recovery.innerText();
+  assert.ok(copy.includes(defaultVault) && copy.includes(path.join(otherHome, 'mindspace')), copy);
+  assert.doesNotMatch(copy, /上次创建未完成/);
+  assert.match(copy, /原状态目录/);
+  await recovery.getByRole('button', { name: '恢复初始化' }).click();
+  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), defaultVault);
+  assert.equal(await setup.getByLabel('状态目录', { exact: true }).inputValue(), path.join(otherHome, 'mindspace'));
+  await setup.getByRole('button', { name: '取消' }).click();
+  await recovery.getByRole('button', { name: '换目录创建' }).click();
+  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), '');
+  assert.equal(await setup.getByLabel('状态目录', { exact: true }).inputValue(), '');
+  await setup.getByRole('button', { name: '取消' }).click();
+  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  await recovery.getByRole('button', { name: '打开已有知识空间' }).click();
+  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), defaultVault);
+  await setup.getByLabel('状态目录', { exact: true }).fill(defaultState);
+  await setup.getByRole('button', { name: '打开并启用' }).click();
+  await page.locator('.ms-space-name').filter({ hasText: '默认目录知识库' }).waitFor();
+  assert.deepEqual(await readFile(path.join(defaultVault, 'Home.md')), original);
+  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  assert.equal(await second.locator('.session-row').count(), 0);
+  const freshHome = path.join(temporary, 'fresh-home');
+  const fresh = await openWithEmptyHome(freshHome);
+  const freshVault = path.join(temporary, '新知识库');
+  const freshState = path.join(temporary, '新状态目录');
+  await fresh.recovery.getByRole('button', { name: '换目录创建' }).click();
+  await fresh.setup.getByLabel('空间名称').fill('另建知识库');
+  await fresh.setup.getByLabel('笔记与资料目录', { exact: true }).fill(freshVault);
+  await fresh.setup.getByLabel('状态目录', { exact: true }).fill(freshState);
+  await shot('create-in-new-folders');
+  await fresh.setup.getByRole('button', { name: '创建并启用' }).click();
+  await page.locator('.ms-space-name').filter({ hasText: '另建知识库' }).waitFor();
+  assert.ok((await stat(path.join(freshVault, 'Home.md'))).isFile());
+  assert.ok((await stat(path.join(freshState, 'state.sqlite'))).isFile());
+  assert.deepEqual(await readFile(path.join(defaultVault, 'Home.md')), original);
+  await assert.rejects(stat(path.join(freshHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  assert.equal(await fresh.window.locator('.session-row').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: first run, create, reopen, settings, switch and recover without chat');
+  console.log('PASS: first run, create, reopen, settings, switch, open an existing default Vault and create in new folders from empty Runtime homes without chat');
 } catch (error) {
   for (const page of app?.windows() ?? []) {
     if (!page.isClosed() && page.url().includes('mindspace.html')) console.error(await page.locator('body').innerText());

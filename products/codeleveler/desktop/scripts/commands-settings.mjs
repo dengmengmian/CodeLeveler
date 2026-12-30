@@ -22,6 +22,7 @@ const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../.
 await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await mkdir(output, { recursive: true });
+await writeFile(updateCalls, '');
 await writeFile(path.join(workspace, 'a.txt'), 'alpha\n');
 await writeFile(wrapper, `#!/bin/sh
 if [ "$1" = "update" ]; then
@@ -65,7 +66,7 @@ const chooseMenu = async (rowText, option) => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, HOME: temporary, USERPROFILE: temporary, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -115,6 +116,7 @@ try {
   await page.locator('#composer-error').filter({ hasText: '/resume-codex [session-id]' }).waitFor();
   assert.equal(await composer.inputValue(), '/resume-codex a-session');
   assert.equal((await page.evaluate(() => window.desktop.listTasks())).tasks.length, 0);
+  assert.equal(await readFile(updateCalls, 'utf8'), '', 'cold startup must not check for updates');
   await composer.fill('/upgrade');
   await composer.press('Enter');
   await page.locator('#settings-dialog[open] .desktop-update-indicator').filter({ hasText: '已是最新' }).waitFor();
@@ -163,7 +165,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('#review-entry')?.disabled && !document.querySelector('#model-picker')?.disabled);
   await composer.fill('/');
   const sessionQuick = await catalogRows();
-  assert.ok(sessionQuick.length >= 6 && sessionQuick.length <= 9);
+  assert.ok(sessionQuick.length >= 6 && sessionQuick.length <= 9, `unexpected number of quick commands: ${sessionQuick.length}`);
   assert.ok(sessionQuick.every(item => !item.disabled));
   assert.ok(['model', 'review', 'diff', 'find', 'help'].every(id => sessionQuick.some(item => item.id === id)));
   assert.ok(!sessionQuick.some(item => item.id === 'memory' || item.id === 'thinking'));
@@ -206,8 +208,12 @@ try {
   assert.equal(saved.textFontFamily, 'Menlo, monospace');
   evidence.settings_controls = saved;
   await page.getByRole('button', { name: '查看快捷键' }).click();
-  assert.ok(await page.locator('.menu .menu-item').count() >= 8);
+  const shortcuts = page.locator('dialog.shortcuts-dialog[open]');
+  await shortcuts.waitFor();
+  assert.ok(await shortcuts.locator('kbd').count() >= 14);
   await page.keyboard.press('Escape');
+  await shortcuts.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#settings-dialog[open]').isVisible(), true);
   await page.locator('#settings-nav-list button').filter({ hasText: '模型' }).click();
   // R2a split the surfaces: the settings page owns providers and the default
   // model, while the active session's model is the composer picker.
@@ -316,7 +322,7 @@ try {
   await mkdir(unconfiguredHome);
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'unconfigured-profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: unconfiguredHome, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper },
+    env: { ...process.env, HOME: temporary, USERPROFILE: temporary, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: unconfiguredHome, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -324,10 +330,15 @@ try {
   await page.locator('#provider-setup:not([hidden])').waitFor();
   await page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled);
   const unconfiguredComposer = page.locator('#message');
+  assert.deepEqual((await readFile(updateCalls, 'utf8')).trim().split('\n'), ['update --check'],
+    'reopening settings and reloading the app must not repeat a completed check on their own');
   await unconfiguredComposer.fill('/settings');
   await unconfiguredComposer.press('Escape');
   await unconfiguredComposer.press('Enter');
   await page.locator('#settings-dialog[open]').waitFor();
+  await page.locator('#settings-dialog[open] .desktop-update-indicator').filter({ hasText: '已是最新' }).waitFor();
+  assert.deepEqual((await readFile(updateCalls, 'utf8')).trim().split('\n'), ['update --check', 'update --check'],
+    'first opening general settings checks once in a fresh window');
   await closeSettings();
   await unconfiguredComposer.fill('ordinary message');
   await unconfiguredComposer.press('Enter');

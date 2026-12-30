@@ -9,7 +9,7 @@ use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
-use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
+use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -38,7 +38,7 @@ state_path = "mindspace/state"
 auto_capture = true
 auto_dream = true
 dream_min_pending = 99
-idle_secs = 1
+idle_secs = 10
 "#,
         )
         .unwrap();
@@ -94,15 +94,7 @@ fn capture_response(statement: &str) -> MockResponse {
     }
 }
 
-fn dream_response(evidence: String) -> MockResponse {
-    let arguments = serde_json::json!({"items": [{
-        "decision": "create_new",
-        "category": "inbox",
-        "title": "Idle scheduled knowledge",
-        "filename": "idle-scheduled",
-        "content": "The idle scheduler consolidates pending observations.",
-        "evidence": [evidence]
-    }]});
+fn memory_dream_response(operations: serde_json::Value) -> MockResponse {
     MockResponse::SilentThenJson {
         silent_ms: 0,
         body: serde_json::json!({
@@ -111,16 +103,17 @@ fn dream_response(evidence: String) -> MockResponse {
                     "role": "assistant",
                     "content": null,
                     "tool_calls": [{
-                        "id": "call_schedule_dream",
+                        "id": "call_memory_dream",
                         "type": "function",
                         "function": {
-                            "name": "record_mindspace_proposals",
-                            "arguments": arguments.to_string()
+                            "name": "record_memory_consolidations",
+                            "arguments": serde_json::json!({ "operations": operations }).to_string()
                         }
                     }]
                 },
                 "finish_reason": "tool_calls"
-            }]
+            }],
+            "usage": {"prompt_tokens": 80, "completion_tokens": 20}
         })
         .to_string(),
     }
@@ -234,24 +227,9 @@ async fn wait_turn(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_scheduler_triggers_dream_below_count_threshold() {
-    let harness = harness(vec![]).await;
-    let evidence =
-        "observations/_inbox/00000000-0000-0000-0000-000000000000__t000001-000001__n000.md";
-    // The real session id is fixed after create_session; rebuild the expected
-    // capture file path now that it is known.
-    let evidence = evidence.replace(
-        "00000000-0000-0000-0000-000000000000",
-        &harness.session.as_str().to_ascii_lowercase(),
-    );
-    harness.server.push(text_response("answer")).await;
-    harness
-        .server
-        .push(capture_response(
-            "The idle scheduler consolidates pending observations.",
-        ))
-        .await;
-    harness.server.push(dream_response(evidence)).await;
+async fn idle_scheduler_runs_incremental_memory_dream_below_count_threshold() {
+    let fact = "The idle scheduler consolidates captured observations.";
+    let harness = harness(vec![text_response("answer"), capture_response(fact)]).await;
     let mut rx = harness.client.subscribe();
     harness
         .client
@@ -263,59 +241,126 @@ async fn idle_scheduler_triggers_dream_below_count_threshold() {
         .await
         .unwrap();
     wait_turn(&mut rx).await;
-
-    // Capture must complete while the count threshold (99) is still unmet.
+    // Drain capture now so the idle scheduler has a real memory note to see.
+    harness
+        .client
+        .send(ClientCommand::FlushMemory {
+            session_id: harness.session.clone(),
+            query_id: None,
+        })
+        .await
+        .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let activity = harness
-            .app
-            .mindspace_activity_json(harness.session.as_str());
-        if activity
-            .get("last_captured_range")
-            .is_some_and(|value| !value.is_null())
-        {
-            break;
+    let note_path = loop {
+        if let Ok(entries) = std::fs::read_dir(harness.ms_config.vault_path.join("06-Memory")) {
+            let mut found = None;
+            for entry in entries.flatten() {
+                for path in walk_files(&entry.path()) {
+                    if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(fact)) {
+                        found = Some(
+                            path.strip_prefix(&harness.ms_config.vault_path)
+                                .unwrap()
+                                .to_string_lossy()
+                                .replace('\\', "/"),
+                        );
+                    }
+                }
+            }
+            if let Some(path) = found {
+                break path;
+            }
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "capture never finished: {activity}"
+            "capture never materialized the memory note"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let service =
-        MindSpaceService::open_existing(&harness.ms_config, Some(&harness.space_id)).unwrap();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    // The count threshold (99) is deliberately unmet, and automatic Dream
+    // after capture already skipped without a model call.
+    let dream_requests = |bodies: Vec<String>| -> usize {
+        bodies
+            .iter()
+            .filter(|body| body.contains("record_memory_consolidations"))
+            .count()
+    };
+    assert_eq!(dream_requests(harness.server.request_bodies().await), 0);
+
+    // The idle scheduler (idle_secs=10) runs one incremental memory Dream.
+    // Drive the same tick the background scheduler uses with a deterministic
+    // idle timestamp instead of racing it.
+    harness.server.clear().await;
+    harness
+        .server
+        .push(memory_dream_response(serde_json::json!([{"op": "noop"}])))
+        .await;
+    let idle_now = leveler_core::now().timestamp().saturating_add(11);
+    let actions = harness
+        .app
+        .run_mindspace_schedule_tick(idle_now)
+        .await
+        .expect("scheduled tick");
     assert!(
-        service
-            .state()
-            .list_proposals(&harness.space_id, None)
-            .unwrap()
-            .is_empty(),
-        "count threshold is intentionally unmet; only idle may trigger Dream"
+        actions.iter().any(|action| action == "memory-dream"),
+        "the idle tick runs the incremental memory Dream: {actions:?}"
+    );
+    let bodies = harness.server.request_bodies().await;
+    assert_eq!(dream_requests(bodies.clone()), 1);
+    let dream = bodies
+        .iter()
+        .find(|body| body.contains("record_memory_consolidations"))
+        .unwrap();
+    assert!(
+        dream.contains(&note_path),
+        "the Dream payload carries the new memory note {note_path}: {dream}"
     );
 
-    // The background scheduler ticks at ~1s. Wait for its idle Dream.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let proposals = service
-            .state()
-            .list_proposals(&harness.space_id, None)
-            .unwrap();
-        if !proposals.is_empty() {
-            return;
+    // No new content: further idle ticks make no additional Dream request.
+    let actions = harness
+        .app
+        .run_mindspace_schedule_tick(idle_now + 1)
+        .await
+        .expect("scheduled tick");
+    assert!(
+        !actions.iter().any(|action| action == "memory-dream"),
+        "a second idle tick without new content skips Dream: {actions:?}"
+    );
+    assert_eq!(
+        dream_requests(harness.server.request_bodies().await),
+        1,
+        "the Dream cursor prevents repeated processing"
+    );
+    // The retired legacy observation Dream never ran.
+    assert!(
+        !harness
+            .server
+            .request_bodies()
+            .await
+            .iter()
+            .any(|body| body.contains("record_mindspace_proposals")),
+        "only the unified memory Dream runs"
+    );
+}
+
+fn walk_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk_files(&path));
+        } else if path.extension().is_some_and(|ext| ext == "md")
+            && !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        {
+            out.push(path);
         }
-        let activity = harness
-            .app
-            .mindspace_activity_json(harness.session.as_str());
-        let failed = activity.get("kind").and_then(|v| v.as_str()) == Some("failed");
-        if failed {
-            panic!("idle scheduler dream failed: {activity}");
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "idle scheduler never triggered Dream: {activity}"
-        );
-        tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    out
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

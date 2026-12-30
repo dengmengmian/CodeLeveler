@@ -463,7 +463,7 @@ fn cutover_preflight_apply_status_and_rollback_preserve_both_backends() {
         &["mindspace", "cutover", "preflight", "--json"],
     ));
     assert_eq!(preflight["ok"], true, "{preflight}");
-    assert_eq!(preflight["current_backend"], "legacy_memory");
+    assert_eq!(preflight["current_backend"], "disabled");
 
     let applied = json(&leveler(
         &root,
@@ -471,7 +471,7 @@ fn cutover_preflight_apply_status_and_rollback_preserve_both_backends() {
         &["mindspace", "cutover", "apply", "--json"],
     ));
     assert_eq!(applied["status"], "applied");
-    assert_eq!(applied["backend_from"], "legacy_memory");
+    assert_eq!(applied["backend_from"], "disabled");
     assert_eq!(applied["backend_to"], "mindspace");
     assert_eq!(applied["legacy_data_preserved"], true);
     assert_eq!(applied["mindspace_data_preserved"], true);
@@ -502,7 +502,7 @@ fn cutover_preflight_apply_status_and_rollback_preserve_both_backends() {
         &home,
         &["mindspace", "cutover", "status", "--json"],
     ));
-    assert_eq!(status["backend"], "legacy_memory", "{status}");
+    assert_eq!(status["backend"], "disabled", "{status}");
     assert_eq!(
         std::fs::read_to_string(home.join("memory/legacy.md")).unwrap(),
         "LEGACY_KEEP_TOKEN\n"
@@ -521,45 +521,76 @@ fn usage_command_reports_empty_ledger_without_creating_workspace_database() {
 }
 
 #[test]
-fn memory_remember_saves_a_memory_fact_when_mindspace_is_enabled() {
+fn memory_remember_fails_closed_until_space_is_initialized_then_writes_vault() {
     let root = scratch("memory-gate");
     let home = root.join("home");
     let vault = root.join("vault");
     let state = root.join("state");
+    let vault_s = vault.to_string_lossy().into_owned();
+    let state_s = state.to_string_lossy().into_owned();
     std::fs::write(
         home.join("config.toml"),
         format!(
             "[memory]\nrollout = \"active\"\n\n[mindspace]\nenabled = true\nvault_path = {:?}\nstate_path = {:?}\n",
-            vault.to_string_lossy(),
-            state.to_string_lossy()
+            vault_s, state_s
+        ),
+    )
+    .unwrap();
+    // Enabled but uninitialized: explicit remember fails closed and writes no
+    // hidden legacy store.
+    let refused = leveler(&root, &home, &["memory", "remember", "LEGACY_GATE_NOTE"]);
+    assert!(!refused.status.success(), "remember must fail closed");
+    assert!(!home.join("memory").exists(), "no hidden legacy store");
+    assert!(!vault.exists() && !state.exists());
+
+    // Initialize the Space explicitly, then the same command writes a
+    // `06-Memory/` Vault note.
+    let init = json(&leveler(
+        &root,
+        &home,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            &vault_s,
+            "--state",
+            &state_s,
+            "--name",
+            "Gate",
+            "--json",
+        ],
+    ));
+    let space_id = init["space_id"].as_str().unwrap();
+    assert!(space_id.starts_with("sp_"));
+    // Bind the initialized Space in the effective configuration.
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[memory]\nrollout = \"active\"\n\n[mindspace]\nenabled = true\nvault_path = {:?}\nstate_path = {:?}\nspace_id = {:?}\n",
+            vault_s, state_s, space_id
         ),
     )
     .unwrap();
     let output = leveler(&root, &home, &["memory", "remember", "LEGACY_GATE_NOTE"]);
     assert!(
         output.status.success(),
-        "memory remember is a Memory fact even with MindSpace enabled\nstdout: {}\nstderr: {}",
+        "remember failed after init\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Saved to global memory"), "{stdout}");
-    let inbox = home.join("memory/global/observations/_inbox");
-    let notes: Vec<_> = std::fs::read_dir(&inbox)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
-        std::fs::read_to_string(&notes[0])
-            .unwrap()
-            .contains("LEGACY_GATE_NOTE"),
-        "the explicit note is stored as a Memory observation"
+        stdout.contains("Saved to memory: 06-Memory/Preferences/"),
+        "{stdout}"
     );
+    let relative = stdout.split("Saved to memory: ").nth(1).unwrap().trim();
+    let note = vault.join(relative);
+    let text = std::fs::read_to_string(&note).unwrap();
+    assert!(text.contains("LEGACY_GATE_NOTE"), "{text}");
+    assert!(text.contains("mkp_type: memory"), "{text}");
     assert!(
-        !vault.exists() && !state.exists(),
-        "a memory command must not create MindSpace data"
+        !home.join("memory").exists(),
+        "no legacy hidden memory store is created"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

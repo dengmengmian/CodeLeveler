@@ -8,8 +8,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { rendererSource as renderer } from './renderer-source.mjs';
 
-const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
 test('right-dock + adds a blank tab and the chevron menu opens a side-question shell tab', () => {

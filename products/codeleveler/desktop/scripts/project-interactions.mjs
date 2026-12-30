@@ -19,7 +19,7 @@ await mkdir(home, { recursive: true });
 await mkdir(first, { recursive: true });
 await mkdir(second, { recursive: true });
 await mkdir(output, { recursive: true });
-const code = 'console.log("actual clipboard");';
+const code = 'console.log("actual clipboard");\nconst lineTwo = true;';
 const answer = `# Project answer\n\n\`\`\`js\n${code}\n\`\`\`\n`;
 const server = createServer(async (request, response) => {
   for await (const _chunk of request) { /* drain */ }
@@ -39,6 +39,42 @@ const chooseWorkspace = async folder => {
   await app.evaluate(({ dialog }, selected) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] }); }, folder);
   await page.locator('#add-workspace').click();
   await page.waitForFunction(() => document.querySelector('#workspace-picker')?.textContent.includes('shared'));
+};
+// Row controls (pin / archive / more) must be laid out in flow: no overlap and
+// each centre must be the real hit target, on hover as well as keyboard focus.
+const actionLayout = async rowLocator => rowLocator.evaluate(row => {
+  const rect = element => {
+    const r = element.getBoundingClientRect();
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  };
+  const boxes = { row: rect(row) };
+  const nodes = {
+    pin: row.querySelector('.session-pin'),
+    archive: row.querySelector('.session-action[aria-label^="归档"]'),
+    more: row.querySelector('.session-more'),
+  };
+  for (const [name, node] of Object.entries(nodes)) {
+    if (!node) { boxes[name] = null; continue; }
+    const box = rect(node);
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    boxes[name] = { ...box, hit: !!hit && (hit === node || node.contains(hit)) };
+  }
+  return boxes;
+});
+const assertActionLayout = async (rowLocator, phase) => {
+  const boxes = await actionLayout(rowLocator);
+  for (const name of ['pin', 'archive', 'more']) {
+    const box = boxes[name];
+    assert.ok(box, `${phase}: ${name} control must be rendered`);
+    assert.ok(box.width >= 24 && box.height >= 24, `${phase}: ${name} target ${box.width}x${box.height} is below 24px`);
+    assert.ok(box.left >= boxes.row.left - 0.5 && box.right <= boxes.row.right + 0.5 && box.top >= boxes.row.top - 0.5 && box.bottom <= boxes.row.bottom + 0.5, `${phase}: ${name} escapes the session row`);
+    assert.equal(box.hit, true, `${phase}: ${name} must receive real pointer events at its centre (not covered by another control)`);
+  }
+  for (const [a, b] of [['pin', 'archive'], ['pin', 'more'], ['archive', 'more']]) {
+    const overlap = boxes[a].left < boxes[b].right && boxes[b].left < boxes[a].right && boxes[a].top < boxes[b].bottom && boxes[b].top < boxes[a].bottom;
+    assert.equal(overlap, false, `${phase}: ${a} and ${b} must not overlap (${JSON.stringify(boxes[a])} vs ${JSON.stringify(boxes[b])})`);
+  }
+  return boxes;
 };
 try {
   app = await electron.launch({
@@ -99,6 +135,9 @@ try {
   // the archived filter.
   const archiveRow = page.locator(`.session-row[data-session-id="${secondId}"]`);
   await archiveRow.hover();
+  evidence.row_actions_hover = await assertActionLayout(archiveRow, 'hover');
+  await archiveRow.locator('.session-more').focus();
+  evidence.row_actions_keyboard = await assertActionLayout(archiveRow, 'focus-within');
   await archiveRow.locator('.session-action[aria-label^="归档"]').click();
   await page.locator('.confirm-modal .button.danger').click();
   await page.waitForFunction(id => !document.querySelector(`.session-row[data-session-id="${id}"]`), secondId);
@@ -133,9 +172,28 @@ try {
   await page.locator('#message').fill('show code');
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.innerText.includes('actual clipboard'));
-  await page.locator('.message.assistant .code-copy[aria-label="复制代码"]').first().click();
+  const codeBlock = page.locator('.message.assistant .md-code-block').first();
+  assert.equal(await codeBlock.locator('.md-code-head').count(), 1);
+  assert.equal(await page.locator('.message.assistant .code-banner').count(), 0);
+  assert.equal(await page.locator('.message.assistant .code-copy').count(), 0);
+  assert.equal(await codeBlock.locator('.md-code-lang').innerText(), 'js');
+  const codePre = codeBlock.locator('pre.md-pre');
+  assert.equal(await codePre.locator('code.language-js').textContent(), code);
+  const wrapButton = codeBlock.locator('.md-wrap-btn');
+  assert.equal(await wrapButton.getAttribute('aria-label'), '自动换行');
+  assert.equal(await wrapButton.getAttribute('aria-pressed'), 'false');
+  await wrapButton.click();
+  assert.equal(await wrapButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(await codePre.evaluate(node => node.classList.contains('wrap')), true);
+  await wrapButton.click();
+  assert.equal(await wrapButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(await codePre.evaluate(node => node.classList.contains('wrap')), false);
+  const copyCode = codeBlock.locator('.md-copy-btn');
+  assert.equal(await copyCode.getAttribute('aria-label'), '复制 js 代码');
+  await copyCode.click();
   await page.waitForTimeout(200);
   assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), code);
+  assert.equal(await copyCode.innerText(), '已复制');
   evidence.code_copy = true;
   // An oversized pick fails before Runtime and leaves the draft intact.
   const oversized = path.join(temporary, 'oversized.bin');

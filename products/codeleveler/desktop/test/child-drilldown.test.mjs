@@ -1,9 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { childConversationState, conversationItems } from '../src/presentation.mjs';
-
-const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+import { rendererSource as renderer } from './renderer-source.mjs';
 
 test('child history projects onto the main conversation facts and paints through conversationItems', () => {
   const parent = {

@@ -18,11 +18,20 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const binary = process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler');
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-schedules-'));
 const home = path.join(temporary, 'home');
+const userHome = path.join(temporary, 'user-home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../../test-output/desktop');
 await mkdir(home, { recursive: true });
+await mkdir(userHome, { recursive: true });
 await mkdir(output, { recursive: true });
 await mkdir(workspace, { recursive: true });
+if (process.platform === 'darwin') {
+  // A regular file at the isolated HOME's LaunchAgents path makes the old CLI's
+  // wakeup registration unavailable in this fresh temporary directory only.
+  // It never touches the user's own home or any existing service.
+  await mkdir(path.join(userHome, 'Library'), { recursive: true });
+  await writeFile(path.join(userHome, 'Library', 'LaunchAgents'), 'test-only regular file: blocks LaunchAgents directory creation in this isolated HOME\n');
+}
 const canonicalWorkspace = await realpath(workspace);
 
 // The provider is only present so the app boots with a valid default model;
@@ -37,9 +46,10 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n`, { mode: 0o600 });
 
 const evidence = {
-  scope: 'real Electron UI + real leveler runtime + real workspace shell; CLI and Desktop share one schedule store',
+  scope: 'real Electron UI + real leveler runtime + real workspace shell; CLI and Desktop share one isolated Leveler home',
   leveler_binary: binary,
   leveler_home: home,
+  isolated_home: userHome,
   workspace: canonicalWorkspace,
 };
 const errors = [];
@@ -51,9 +61,13 @@ const launch = async () => {
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
     env: {
       ...process.env,
+      HOME: userHome,
+      USERPROFILE: userHome,
       LEVELER_HOME: home,
+      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: binary,
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
+      ELECTRON_RUN_AS_NODE: undefined,
     },
   });
   page = await app.firstWindow();
@@ -62,10 +76,19 @@ const launch = async () => {
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && !document.querySelector('#new-session').disabled && document.querySelector('#brand-version')?.textContent.startsWith('v'));
 };
 
+// The CLI receives the same isolated Leveler home explicitly via --home and
+// no LEVELER_HOME environment variable; its OS HOME/USERPROFILE are a separate
+// empty temporary directory, never the Desktop's LEVELER_HOME or HOME/.leveler.
+const cliEnv = { ...process.env, HOME: userHome, USERPROFILE: userHome };
+delete cliEnv.LEVELER_HOME;
+delete cliEnv.LEVELER_CONFIG_DIR;
+delete cliEnv.ELECTRON_RUN_AS_NODE;
+const cliArgs = args => ['--home', home, ...args];
 const cli = async args => {
-  const { stdout, stderr } = await exec(binary, args, {
-    env: { ...process.env, LEVELER_HOME: home, LEVELER_CONFIG_DIR: '' },
+  const { stdout, stderr } = await exec(binary, cliArgs(args), {
+    env: cliEnv,
     maxBuffer: 8 * 1024 * 1024,
+    timeout: 60000,
   });
   return { stdout, stderr };
 };
@@ -141,11 +164,13 @@ try {
 
   await openAutomation();
   const statusText = await page.locator('.schedule-status').innerText();
-  assert.match(statusText, /后台唤醒未启用|系统唤醒已注册/);
+  // The isolated HOME has a regular file at Library/LaunchAgents, so the OS
+  // wakeup registration is unavailable and must stay unregistered. This proves
+  // neither the CLI nor the Desktop registered a real user-global service.
+  assert.match(statusText, /后台唤醒未启用/);
+  assert.doesNotMatch(statusText, /系统唤醒已注册/);
   assert.equal(await page.locator('.schedule-counts').count(), 0);
-  // The OS registration is user-global, so a lab that has already enabled it
-  // truthfully reports "系统唤醒已注册" before any schedule exists. What must
-  // not happen is the state changing because a schedule was added.
+  evidence.wakeup_status_at_open = statusText.replace(/\s+/g, ' ');
   const wakeupRegistered = /系统唤醒已注册/.test(statusText);
   evidence.wakeup_registered_at_open = wakeupRegistered;
 
@@ -174,7 +199,9 @@ try {
   assert.equal(created.unattended_grant, null, 'creating a schedule must not grant unattended execution');
   await refresh();
   const afterCreateStatus = await page.locator('.schedule-status').innerText();
+  assert.match(afterCreateStatus, /后台唤醒未启用/);
   assert.equal(/系统唤醒已注册/.test(afterCreateStatus), wakeupRegistered, 'adding a schedule must not change the OS wakeup registration');
+  evidence.wakeup_status_after_create = afterCreateStatus.replace(/\s+/g, ' ');
   evidence.wakeup_registered_after_create = /系统唤醒已注册/.test(afterCreateStatus);
 
   await waitForDetail('需要授权');
