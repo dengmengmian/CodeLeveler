@@ -17,6 +17,7 @@ use leveler_client_protocol::{
     UiPendingInteraction, UiTaskStatus,
 };
 use leveler_execution::PermissionProfile;
+use leveler_local_transport::LocalRuntimeService;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_storage::{EngineStores, EventRepository, GoalState, TurnRepository};
@@ -488,6 +489,13 @@ fn an_answer_after_a_restart_settles_the_question_and_continues_the_goal() {
 
         let (app, session) = crash_and_restart(&f, asked).await;
         let restarted = client(&app);
+        assert_eq!(
+            restarted
+                .task_statuses(std::slice::from_ref(&session))
+                .await
+                .unwrap(),
+            vec![(session.clone(), UiTaskStatus::WaitingUser)]
+        );
         let restored = restarted.snapshot(&session).await.unwrap();
         assert_eq!(
             restored.task_status,
@@ -935,6 +943,25 @@ fn a_committed_answer_without_a_continuation_is_resumed_once() {
         // Opening the session is the embedded runtime's recovery point: the
         // snapshot must report the owed window as running and start it.
         let restarted = client(&app);
+        let requests = f.server.request_count();
+        let db = app.open_database().await.unwrap();
+        for _ in 0..2 {
+            let rows = restarted
+                .task_statuses(std::slice::from_ref(&session))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_ne!(
+                rows[0].1,
+                UiTaskStatus::Running,
+                "directory reads must not resume work"
+            );
+        }
+        assert_eq!(
+            TurnRepository::new(&db).list(&session).await.unwrap().len(),
+            1
+        );
+        assert_eq!(f.server.request_count(), requests);
         let snapshot = restarted.snapshot(&session).await.unwrap();
         assert_eq!(
             snapshot.task_status,

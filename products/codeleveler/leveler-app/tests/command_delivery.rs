@@ -2300,6 +2300,13 @@ async fn no_workspace_global_query_does_not_create_an_empty_source_store() {
     let requester = SessionId::new("global-discovery");
     let mut events = runtime.subscribe_session(&requester);
     assert!(!database_path.exists());
+    assert!(
+        runtime
+            .task_statuses(std::slice::from_ref(&requester))
+            .await
+            .is_err()
+    );
+    assert!(!database_path.exists());
     runtime
         .send(ClientCommand::QueryGlobalTasks {
             requester_session_id: requester,
@@ -2315,6 +2322,31 @@ async fn no_workspace_global_query_does_not_create_an_empty_source_store() {
     assert!(index.tasks.is_empty());
     assert!(index.source_errors.is_empty());
     assert!(!database_path.exists());
+}
+
+#[tokio::test]
+async fn task_statuses_return_only_requested_rows_in_batch_order() {
+    let (_tmp, app, client, _unrequested) = build_client().await;
+    let db = app.open_database().await.unwrap();
+    let sessions = SessionRepository::new(&db);
+    let mut ids = Vec::new();
+    for _ in 0..leveler_local_transport::MAX_TASK_STATUS_IDS {
+        let row = leveler_storage::SessionRecord::without_workspace(
+            "idle",
+            "mock/m",
+            leveler_core::now(),
+        );
+        sessions.create(&row).await.unwrap();
+        ids.push(SessionId::new(row.id));
+    }
+    ids.reverse();
+    let rows = client.task_statuses(&ids).await.unwrap();
+    assert_eq!(
+        rows,
+        ids.into_iter()
+            .map(|id| (id, leveler_client_protocol::UiTaskStatus::Idle))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]

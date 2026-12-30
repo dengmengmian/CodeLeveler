@@ -13,8 +13,9 @@ use leveler_client_protocol::bot::{
 };
 use leveler_client_protocol::{
     ApprovalDecision, ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent,
-    UiPendingInteraction,
+    UiPendingInteraction, UiTaskStatus,
 };
+use leveler_local_transport::LocalRuntimeService;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -309,6 +310,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    let detached_approval = client.task_statuses(std::slice::from_ref(&session)).await;
     // Reconnect: the Runtime snapshot, not a Bot fabrication, owns the waiter.
     let mut events = client.subscribe_session(&session);
     let snapshot = client.snapshot(&session).await.unwrap();
@@ -558,6 +560,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         format!("interaction:{}", pending.interaction_id)
     );
     drop(events);
+    let detached_question = client.task_statuses(std::slice::from_ref(&session)).await;
     let snapshot = client.snapshot(&session).await.unwrap();
     assert!(snapshot.pending_interactions.iter().any(|item| matches!(
         item,
@@ -575,6 +578,12 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         .expect("answer clarification");
     wait_for_turn_end(&mut events).await;
     let view = get_bot(&client, bot.id.as_str()).await;
+    for detached in [detached_approval, detached_question] {
+        assert_eq!(
+            detached.unwrap(),
+            vec![(session.clone(), UiTaskStatus::WaitingUser)]
+        );
+    }
     let answered = view
         .pending
         .iter()

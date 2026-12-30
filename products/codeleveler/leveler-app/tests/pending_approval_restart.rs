@@ -14,10 +14,11 @@ use std::sync::Arc;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{
-    ClientCommand, InteractiveRuntimeClient, RuntimeEvent, UiPendingInteraction,
+    ClientCommand, InteractiveRuntimeClient, RuntimeEvent, UiPendingInteraction, UiTaskStatus,
 };
 use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
+use leveler_local_transport::LocalRuntimeService;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -241,13 +242,19 @@ async fn a_reconnected_client_restores_only_a_live_waiter_and_cancel_cleans_it_u
     std::fs::create_dir_all(outside_target("live-waiter")).unwrap();
     let (app, client, id) = session_awaiting_approval(tmp.path(), &server.base_url()).await;
     // The subscriber that received ApprovalRequested has disconnected in the helper.
-    // A new subscriber restores the interaction from the actual runtime waiter.
+    // Query while detached, then check the result after settling the waiter.
+    let other = app
+        .create_session(&ModelRef::new("mock", "m"), "other")
+        .await
+        .unwrap();
+    let requests = server.request_count();
+    let detached = client
+        .task_statuses(&[other.clone(), SessionId::new("missing"), id.clone()])
+        .await;
+    assert_eq!(server.request_count(), requests);
     let mut events = client.subscribe_session(&id);
     let restored = client.snapshot(&id).await.unwrap();
-    assert_eq!(
-        restored.task_status,
-        Some(leveler_client_protocol::UiTaskStatus::WaitingUser)
-    );
+    assert_eq!(restored.task_status, Some(UiTaskStatus::WaitingUser));
     assert!(
         restored
             .pending_interactions
@@ -276,9 +283,20 @@ async fn a_reconnected_client_restores_only_a_live_waiter_and_cancel_cleans_it_u
     let settled = client.snapshot(&id).await.unwrap();
     assert!(settled.pending_interactions.is_empty());
     assert!(settled.active_tools.is_empty());
+    assert_eq!(settled.task_status, Some(UiTaskStatus::Cancelled));
     assert_eq!(
-        settled.task_status,
-        Some(leveler_client_protocol::UiTaskStatus::Cancelled)
+        detached.unwrap(),
+        vec![
+            (other, UiTaskStatus::Idle),
+            (id.clone(), UiTaskStatus::WaitingUser)
+        ]
+    );
+    assert_eq!(
+        client
+            .task_statuses(std::slice::from_ref(&id))
+            .await
+            .unwrap(),
+        vec![(id.clone(), UiTaskStatus::Cancelled)]
     );
     // Cancelled, so the target is still there.
     assert!(
@@ -346,12 +364,10 @@ async fn a_reconnected_client_restores_live_clarification_and_cancel_drops_the_w
     .await
     .unwrap();
     drop(original);
+    let detached = runtime.task_statuses(std::slice::from_ref(&id)).await;
     let mut reconnected = runtime.subscribe_session(&id);
     let snapshot = runtime.snapshot(&id).await.unwrap();
-    assert_eq!(
-        snapshot.task_status,
-        Some(leveler_client_protocol::UiTaskStatus::WaitingUser)
-    );
+    assert_eq!(snapshot.task_status, Some(UiTaskStatus::WaitingUser));
     assert!(
         snapshot
             .pending_interactions
@@ -404,10 +420,11 @@ async fn a_reconnected_client_restores_live_clarification_and_cancel_drops_the_w
     })
     .await
     .unwrap();
+    assert_eq!(
+        detached.unwrap(),
+        vec![(id.clone(), UiTaskStatus::WaitingUser)]
+    );
     let settled = runtime.snapshot(&id).await.unwrap();
     assert!(settled.pending_interactions.is_empty());
-    assert_eq!(
-        settled.task_status,
-        Some(leveler_client_protocol::UiTaskStatus::Cancelled)
-    );
+    assert_eq!(settled.task_status, Some(UiTaskStatus::Cancelled));
 }

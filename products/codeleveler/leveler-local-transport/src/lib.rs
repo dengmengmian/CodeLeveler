@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use leveler_client_protocol::{
     ApprovalPolicy, ClientCommand, ClientError, InteractiveRuntimeClient, ModelRef,
     PermissionProfile, ProtocolError, RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind,
-    RuntimeLinkState, SessionId, UiSessionSnapshot,
+    RuntimeLinkState, SessionId, UiSessionSnapshot, UiTaskStatus,
 };
 #[cfg(any(unix, windows))]
 use leveler_client_protocol::{CommandEnvelope, ProtocolEnvelope};
@@ -251,10 +251,24 @@ pub struct AttachmentBytes {
     pub bytes: Vec<u8>,
 }
 
+/// Upper bound for a passive task-directory read on a single source.
+pub const MAX_TASK_STATUS_IDS: usize = 256;
+
 /// Runtime operations needed in addition to the stable interactive client
 /// contract when a daemon owns session creation.
 #[async_trait]
 pub trait LocalRuntimeService: InteractiveRuntimeClient {
+    /// Return known tasks from this source only. This must never open a
+    /// session, subscribe, or resume work on behalf of a directory reader.
+    async fn task_statuses(
+        &self,
+        _session_ids: &[SessionId],
+    ) -> Result<Vec<(SessionId, UiTaskStatus)>, ClientError> {
+        Err(ClientError::Runtime(
+            "task status lookup is unsupported".into(),
+        ))
+    }
+
     fn supports_terminal(&self) -> bool {
         false
     }
@@ -422,6 +436,10 @@ enum WireRequest {
     Snapshot {
         session_id: SessionId,
     },
+    /// Single-use, trusted-local directory read. No subscription or snapshot.
+    TaskStatuses {
+        session_ids: Vec<SessionId>,
+    },
     CreateSession {
         request: CreateSessionRequest,
         /// The kind of client that opened this connection, as it declared itself
@@ -510,6 +528,7 @@ impl WireRequest {
             WireRequest::Terminal(request) => matches!(request.operation, leveler_client_protocol::TerminalOperation::Create {..} | leveler_client_protocol::TerminalOperation::Observe {..} | leveler_client_protocol::TerminalOperation::Resize {..} | leveler_client_protocol::TerminalOperation::Close),
             WireRequest::Ping
             | WireRequest::Snapshot { .. }
+            | WireRequest::TaskStatuses { .. }
             | WireRequest::LocalWaiters
             | WireRequest::RuntimeInfo
             | WireRequest::FetchSessionAttachment { .. }
@@ -542,6 +561,7 @@ impl WireRequest {
             WireRequest::Deliver(_) => "deliver",
             WireRequest::DeliverVersionedSettings(_) => "deliver_versioned_settings",
             WireRequest::Snapshot { .. } => "snapshot",
+            WireRequest::TaskStatuses { .. } => "task_statuses",
             WireRequest::CreateSession { .. }
             | WireRequest::CreateSessionSelected { .. }
             | WireRequest::CreateSessionIdentified { .. } => "create_session",
@@ -586,6 +606,7 @@ enum WireResponse {
     Terminal(Option<leveler_client_protocol::TerminalState>),
     Ack,
     Snapshot(UiSessionSnapshot),
+    TaskStatuses(Vec<(SessionId, UiTaskStatus)>),
     SessionCreated(SessionBootstrap),
     Event(RuntimeEvent),
     LocalWaiters(usize),
@@ -834,6 +855,10 @@ mod transport {
     pub use windows_adapter::LocalSocketServer;
     #[cfg(windows)]
     use windows_adapter::{connect_windows, open_windows_pipe};
+
+    // A supplemental directory lookup must not hold up discovery or leave
+    // server-side reads accumulating after its caller has given up.
+    const STATUS_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
     /// The access token beside a Unix socket. `repo.sock` → `repo.token`.
     #[cfg(unix)]
@@ -1569,6 +1594,26 @@ mod transport {
                         .map(|_| WireResponse::Ack),
                 )
                 .await
+            }
+            WireRequest::TaskStatuses { session_ids } => {
+                let result = if !transport_trusted {
+                    Err(ClientError::Rejected(
+                        "task status lookup requires trusted local access".into(),
+                    ))
+                } else if !valid_status_ids(&session_ids) {
+                    Err(ClientError::Rejected("invalid task status batch".into()))
+                } else {
+                    match tokio::time::timeout(
+                        STATUS_READ_TIMEOUT,
+                        runtime.task_statuses(&session_ids),
+                    )
+                    .await
+                    {
+                        Ok(rows) => rows.map(WireResponse::TaskStatuses),
+                        Err(_) => Err(ClientError::Runtime("task status lookup timed out".into())),
+                    }
+                };
+                send_result(&mut stream, result).await
             }
             WireRequest::Snapshot { session_id } => {
                 static SNAPSHOTS: std::sync::atomic::AtomicU64 =
@@ -2928,6 +2973,59 @@ mod transport {
         }
     }
 
+    fn valid_status_ids(ids: &[SessionId]) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        (1..=MAX_TASK_STATUS_IDS).contains(&ids.len())
+            && ids.iter().all(|id| {
+                let text = id.as_str();
+                (1..=256).contains(&text.len())
+                    && !text.chars().any(char::is_control)
+                    && seen.insert(id)
+            })
+    }
+
+    /// Read an already running source without creating a client. Even a
+    /// short-lived subscription would change the unattended approval policy.
+    /// Old peers can close on an unknown verb. Never revive or replay here.
+    pub async fn query_task_statuses(
+        path: &Path,
+        session_ids: &[SessionId],
+    ) -> Result<Vec<(SessionId, UiTaskStatus)>, ClientError> {
+        if !valid_status_ids(session_ids) {
+            return Err(ClientError::Rejected("invalid task status batch".into()));
+        }
+        #[cfg(unix)]
+        let endpoint = Endpoint::Unix(path.to_path_buf());
+        #[cfg(windows)]
+        let endpoint = Endpoint::Windows(path.to_path_buf());
+        let request = WireRequest::TaskStatuses {
+            session_ids: session_ids.to_vec(),
+        };
+        let reply = tokio::time::timeout(
+            STATUS_READ_TIMEOUT,
+            request_endpoint_inner(&endpoint, request),
+        )
+        .await
+        .map_err(|_| ClientError::Runtime("task status lookup timed out".into()))?
+        .map_err(|error| {
+            tracing::debug!(%error, "local task status lookup unavailable");
+            ClientError::Runtime("task status lookup unavailable".into())
+        })?;
+        match reply {
+            WireResponse::TaskStatuses(rows) => {
+                let mut expected: std::collections::HashSet<_> = session_ids.iter().collect();
+                if rows.iter().any(|(id, _)| !expected.remove(id)) {
+                    return Err(ClientError::Runtime("invalid task status response".into()));
+                }
+                Ok(rows)
+            }
+            WireResponse::Error(error) => Err(error.into_client_error()),
+            _ => Err(ClientError::Runtime(
+                "unexpected task status response".into(),
+            )),
+        }
+    }
+
     async fn request_endpoint(
         endpoint: &Endpoint,
         request: WireRequest,
@@ -4172,6 +4270,7 @@ pub(crate) use transport::tcp_request;
 #[cfg(any(unix, windows))]
 pub use transport::{
     LocalSocketRuntimeClient, LocalSocketServer, RetirementTarget, TcpRuntimeServer,
+    query_task_statuses,
 };
 #[cfg(unix)]
 pub use transport::{
@@ -4970,6 +5069,7 @@ mod tests {
 
     struct TestRuntime {
         events: broadcast::Sender<RuntimeEvent>,
+        status_requests: Mutex<Vec<Vec<SessionId>>>,
         commands: Mutex<Vec<ClientCommand>>,
         /// CommandEnvelope ids received via deliver (dedup regression).
         deliveries: Mutex<Vec<leveler_client_protocol::CommandId>>,
@@ -4988,6 +5088,7 @@ mod tests {
             let (events, _) = broadcast::channel(32);
             Self {
                 events,
+                status_requests: Mutex::new(Vec::new()),
                 commands: Mutex::new(Vec::new()),
                 deliveries: Mutex::new(Vec::new()),
                 creates: std::sync::atomic::AtomicUsize::new(0),
@@ -5084,6 +5185,19 @@ mod tests {
 
     #[async_trait]
     impl LocalRuntimeService for TestRuntime {
+        async fn task_statuses(
+            &self,
+            ids: &[SessionId],
+        ) -> Result<Vec<(SessionId, UiTaskStatus)>, ClientError> {
+            assert_eq!(self.events.receiver_count(), 0);
+            self.status_requests.lock().unwrap().push(ids.to_vec());
+            Ok(ids
+                .iter()
+                .filter(|id| id.as_str() == "s1")
+                .map(|id| (id.clone(), UiTaskStatus::WaitingUser))
+                .collect())
+        }
+
         async fn fetch_session_attachment(
             &self,
             session: &SessionId,
@@ -5154,6 +5268,154 @@ mod tests {
                     turn_blockers: Vec::new(),
                 },
             })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn task_statuses_local_wire_checks_ids_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sock");
+        let runtime = Arc::new(TestRuntime::new());
+        let server = LocalSocketServer::bind(&path, runtime.clone())
+            .await
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        let serving = tokio::spawn(server.serve(shutdown.clone()));
+        for ids in [
+            vec!["s1".into(), "s2".into()],
+            vec![],
+            vec![String::new()],
+            vec!["s1".into(), "s1".into()],
+            vec!["x".repeat(257)],
+            (0..=MAX_TASK_STATUS_IDS).map(|i| i.to_string()).collect(),
+        ] {
+            let mut stream = connect_authenticated(&path).await;
+            let request = ProtocolEnvelope::wrap(serde_json::json!({
+                "type": "task_statuses", "body": { "session_ids": ids }
+            }));
+            write_json_frame(&mut stream, serde_json::to_value(request).unwrap()).await;
+            let reply = read_json_frame(&mut stream).await;
+            if ids == ["s1", "s2"] {
+                assert_eq!(
+                    reply["body"],
+                    serde_json::json!({
+                        "type": "task_statuses", "body": [["s1", "waiting_user"]]
+                    })
+                );
+            } else {
+                assert_eq!(reply["body"]["type"], "error");
+            }
+        }
+        assert_eq!(runtime.status_requests.lock().unwrap().len(), 1);
+        shutdown.cancel();
+        serving.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_statuses_read_is_passive_and_local_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sock");
+        let runtime = Arc::new(TestRuntime::new());
+        let ids = vec![SessionId::new("s1"), SessionId::new("absent")];
+        assert!(query_task_statuses(&path, &ids).await.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let server = LocalSocketServer::bind(&path, runtime.clone())
+            .await
+            .unwrap();
+        let waiters = server.local_waiters();
+        let epoch = waiters.idle_epoch().unwrap();
+        let shutdown = CancellationToken::new();
+        let serving = tokio::spawn(server.serve(shutdown.clone()));
+        let rows = query_task_statuses(&path, &ids).await.unwrap();
+        assert_eq!(rows, vec![(ids[0].clone(), UiTaskStatus::WaitingUser)]);
+        assert_eq!(
+            runtime.status_requests.lock().unwrap().as_slice(),
+            std::slice::from_ref(&ids)
+        );
+        assert_eq!(waiters.idle_epoch(), Some(epoch));
+        assert!(runtime.commands.lock().unwrap().is_empty());
+        assert!(runtime.deliveries.lock().unwrap().is_empty());
+        shutdown.cancel();
+        serving.await.unwrap().unwrap();
+
+        let (addr, runtime, shutdown) = tcp_server("status-token").await;
+        let response = tcp_request(
+            addr,
+            "status-token",
+            WireRequest::TaskStatuses { session_ids: ids },
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(response, WireResponse::Error(error) if error.message.contains("trusted local"))
+        );
+        assert!(runtime.status_requests.lock().unwrap().is_empty());
+        shutdown.cancel();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn task_statuses_abandon_a_stalled_peer_without_a_subscription() {
+        use tokio::io::AsyncReadExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sock");
+        install_test_token(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request_after_handshake(&mut stream).await;
+            assert_eq!(request["body"]["type"], "task_statuses");
+            assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0);
+        });
+        let failure = tokio::time::timeout(
+            Duration::from_secs(4),
+            query_task_statuses(&path, &[SessionId::new("s1")]),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(failure.to_string().contains("timed out"));
+        serving.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn task_statuses_reject_old_peers_and_unrequested_or_duplicate_rows() {
+        for rows in [
+            None,
+            Some(serde_json::json!([["other", "running"]])),
+            Some(serde_json::json!([
+                ["s1", "running"],
+                ["s1", "waiting_user"]
+            ])),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("tasks.sock");
+            install_test_token(&path);
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let serving = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_request_after_handshake(&mut stream).await;
+                assert_eq!(request["body"]["type"], "task_statuses");
+                if let Some(rows) = rows {
+                    write_json_frame(
+                        &mut stream,
+                        serde_json::json!({
+                            "protocol": leveler_client_protocol::PROTOCOL_VERSION,
+                            "body": { "type": "task_statuses", "body": rows }
+                        }),
+                    )
+                    .await;
+                }
+            });
+            assert!(
+                query_task_statuses(&path, &[SessionId::new("s1")])
+                    .await
+                    .is_err()
+            );
+            serving.await.unwrap();
         }
     }
 

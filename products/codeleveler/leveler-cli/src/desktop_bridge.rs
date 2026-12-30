@@ -6,7 +6,7 @@ use leveler_client_protocol::schedule::{
 };
 use leveler_client_protocol::{
     ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient, RuntimeLinkState,
-    SessionId,
+    SessionId, UiGlobalTaskSummary, UiTaskStatus,
 };
 use leveler_local_transport::{
     CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService, LocalSocketRuntimeClient,
@@ -2819,6 +2819,92 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
     served?;
     Ok(std::process::ExitCode::SUCCESS)
 }
+// Only the owning source can distinguish a running turn from an approval
+// wait. Discovery must not write an owner marker, attach, subscribe, or start
+// a daemon. Validate the persisted workspace against the discovered store
+// before deriving its socket (including the long-home fallback).
+fn directory_socket(
+    home: &leveler_core::LevelerHome,
+    task: &UiGlobalTaskSummary,
+) -> Option<PathBuf> {
+    let mut layout = Layout::no_workspace(home.clone(), None);
+    if let Some(workspace) = &task.primary_workspace {
+        let root = std::path::Path::new(workspace);
+        if !root.is_absolute() {
+            return None;
+        }
+        let root = root.canonicalize().ok()?;
+        layout.state_dir =
+            home.project_state_dir(&leveler_project::layout::encode_repo_path(&root));
+        layout.repo_root = Some(root);
+    }
+    (layout.database_path() == std::path::Path::new(&task.source_id)).then(|| layout.socket_path())
+}
+
+// Settled facts already take precedence over live waiters in project_task.
+// A trust prompt can precede the first turn; clarification can survive it.
+fn needs_live_status(status: UiTaskStatus) -> bool {
+    matches!(
+        status,
+        UiTaskStatus::Running
+            | UiTaskStatus::WaitingUser
+            | UiTaskStatus::Unknown
+            | UiTaskStatus::Interrupted
+            | UiTaskStatus::Idle
+    )
+}
+
+async fn directory_statuses(
+    home: &leveler_core::LevelerHome,
+    tasks: &[UiGlobalTaskSummary],
+) -> std::collections::HashMap<(String, SessionId), UiTaskStatus> {
+    use std::collections::HashMap;
+    let mut sources: HashMap<String, (Option<PathBuf>, Vec<SessionId>)> = HashMap::new();
+    for task in tasks {
+        if needs_live_status(task.status) {
+            let (_, ids) = sources
+                .entry(task.source_id.clone())
+                .or_insert_with(|| (directory_socket(home, task), Vec::new()));
+            ids.push(task.id.clone());
+        }
+    }
+    let mut sources = sources.into_iter();
+    let mut reads = tokio::task::JoinSet::new();
+    let mut statuses = HashMap::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        while reads.len() < 4 {
+            let Some((source, (socket, ids))) = sources.next() else {
+                break;
+            };
+            let Some(socket) = socket else { continue };
+            reads.spawn(async move {
+                let mut results = Vec::new();
+                for chunk in ids.chunks(leveler_local_transport::MAX_TASK_STATUS_IDS) {
+                    let Ok(rows) =
+                        leveler_local_transport::query_task_statuses(&socket, chunk).await
+                    else {
+                        // An offline or older source still has useful durable rows.
+                        break;
+                    };
+                    results.extend(rows);
+                }
+                (source, results)
+            });
+        }
+        let Ok(Some(result)) = tokio::time::timeout_at(deadline, reads.join_next()).await else {
+            break;
+        };
+        if let Ok((source, rows)) = result {
+            statuses.extend(
+                rows.into_iter()
+                    .map(|(id, status)| ((source.clone(), id), status)),
+            );
+        }
+    }
+    statuses
+}
+
 // EOF releases this attachment; dropping Bridge never sends Quit to the daemon.
 async fn serve_requests(
     mut bridge: Bridge,
@@ -2917,11 +3003,18 @@ async fn serve_requests(
                             include_archived,
                         )
                         .await;
+                        let statuses = directory_statuses(&home, &index.tasks).await;
                         match serde_json::to_value(&index) {
                             Ok(mut payload) => {
                                 if let Some(rows) = payload["tasks"].as_array_mut() {
                                     for (row, task) in rows.iter_mut().zip(index.tasks) {
-                                        if let Some(kind) = identities.get(&(task.source_id, task.id)) {
+                                        let key = (task.source_id, task.id);
+                                        if let Some(status) = statuses.get(&key) {
+                                            row["status"] = json!(status);
+                                        } else if needs_live_status(task.status) {
+                                            row["status_confirmed"] = json!(false);
+                                        }
+                                        if let Some(kind) = identities.get(&key) {
                                             row["identity_kind"] = json!(kind);
                                         }
                                     }
@@ -3157,6 +3250,55 @@ mod tests {
             browser,
             browser_tests: Default::default(),
         }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn directory_status_uses_only_the_owning_live_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = leveler_core::LevelerHome::from_root(temp.path());
+        let layout = Layout::no_workspace(home.clone(), None);
+        let runtime = Arc::new(SlowSnapshotRuntime::new());
+        let server = leveler_local_transport::LocalSocketServer::bind(
+            &layout.socket_path(),
+            runtime.clone(),
+        )
+        .await
+        .unwrap();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let serve = tokio::spawn(server.serve(shutdown.clone()));
+        let task = UiGlobalTaskSummary {
+            id: SessionId::new("s1"),
+            source_id: layout.database_path().display().to_string(),
+            status: UiTaskStatus::Running,
+            primary_workspace: None,
+            workspace_available: None,
+            title: String::new(),
+            last_activity_at: String::new(),
+            archived_at: None,
+            model: String::new(),
+        };
+        let root = temp.path().canonicalize().unwrap();
+        let store = home.project_state_dir(&leveler_project::layout::encode_repo_path(&root));
+        std::fs::create_dir_all(&store).unwrap();
+        let mut other = task.clone();
+        other.source_id = store.join("sessions.db").display().to_string();
+        assert!(directory_socket(&home, &other).is_none());
+        other.primary_workspace = Some(root.display().to_string());
+        assert_ne!(
+            directory_socket(&home, &other).unwrap(),
+            layout.socket_path()
+        );
+        let statuses = directory_statuses(&home, &[task.clone(), other]).await;
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(
+            statuses[&(task.source_id, task.id)],
+            UiTaskStatus::WaitingUser
+        );
+        assert_eq!(runtime.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read_dir(store).unwrap().count(), 0);
+        shutdown.cancel();
+        serve.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -4810,6 +4952,17 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     #[cfg(any(unix, windows))]
     #[async_trait::async_trait]
     impl leveler_local_transport::LocalRuntimeService for SlowSnapshotRuntime {
+        async fn task_statuses(
+            &self,
+            ids: &[SessionId],
+        ) -> Result<Vec<(SessionId, UiTaskStatus)>, ClientError> {
+            Ok(ids
+                .iter()
+                .filter(|id| id.as_str() == "s1")
+                .map(|id| (id.clone(), UiTaskStatus::WaitingUser))
+                .collect())
+        }
+
         async fn create_session(
             &self,
             _request: leveler_local_transport::CreateSessionRequest,

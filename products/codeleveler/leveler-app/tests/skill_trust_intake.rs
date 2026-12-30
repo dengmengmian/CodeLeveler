@@ -12,9 +12,10 @@ use std::time::Duration;
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{
     ClientCommand, DefinitionTrustDecision, InteractiveRuntimeClient, RuntimeEvent,
-    UiDefinitionTrustRequest,
+    UiDefinitionTrustRequest, UiTaskStatus,
 };
 use leveler_execution::PermissionProfile;
+use leveler_local_transport::LocalRuntimeService;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -222,6 +223,7 @@ async fn denying_an_explicit_untrusted_skill_opens_no_turn() {
     let sender = submit(&client, session.clone(), "/deploy staging");
 
     let request = next_trust_request(&mut rx).await;
+    let pending = client.task_statuses(std::slice::from_ref(&session)).await;
     client
         .send(ClientCommand::DefinitionTrustDecision {
             request_id: request.id,
@@ -232,6 +234,17 @@ async fn denying_an_explicit_untrusted_skill_opens_no_turn() {
         .unwrap();
 
     let result = sender.await.unwrap();
+    assert_eq!(
+        pending.unwrap(),
+        vec![(session.clone(), UiTaskStatus::WaitingUser)]
+    );
+    assert_eq!(
+        client
+            .task_statuses(std::slice::from_ref(&session))
+            .await
+            .unwrap(),
+        vec![(session, UiTaskStatus::Idle)]
+    );
     assert!(
         result.is_err(),
         "a denied request is a rejected submission, not a silent turn"
