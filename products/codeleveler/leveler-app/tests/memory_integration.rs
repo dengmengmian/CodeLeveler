@@ -369,7 +369,7 @@ impl Harness {
         session: &SessionId,
         predicate: impl Fn(&leveler_app::memory::MemoryActivity) -> bool,
     ) -> leveler_app::memory::MemoryActivity {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let activity = self.app.memory().activity(session.as_str());
             if predicate(&activity) {

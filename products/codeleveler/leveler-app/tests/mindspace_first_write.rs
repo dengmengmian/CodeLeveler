@@ -160,7 +160,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     async fn turn(&self, turn: u32, text: &str, outcome: serde_json::Value) {
         self.start_turn(text, outcome, 0).await;
         let scope = self.session.as_str();
-        tokio::time::timeout(Duration::from_secs(45), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let old = self.app.memory().activity(scope);
                 let active = self.app.mindspace_activity_json(scope);

@@ -336,7 +336,7 @@ impl Harness {
     /// observations after the Memory commit. Wait for the authoritative
     /// Memory capture pass to settle.
     async fn wait_for_capture(&self, session: &SessionId) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let activity = self.app.memory().activity(session.as_str());
             if activity.last_captured_range.is_some() && !activity.active {

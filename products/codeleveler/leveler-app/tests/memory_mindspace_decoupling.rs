@@ -280,7 +280,7 @@ impl Harness {
     }
 
     async fn wait_for_memory_capture(&self, session: &SessionId) -> Option<String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         loop {
             let activity = self.app.memory().activity(session.as_str());
             if activity.last_captured_range.is_some() && !activity.active {

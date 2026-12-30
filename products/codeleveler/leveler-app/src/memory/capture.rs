@@ -69,7 +69,7 @@ pub(crate) const CAPTURE_LEASE: Duration = Duration::from_secs(5 * 60);
 /// nothing; `/flush` and explicit `memory_remember` skip it. A lone turn still
 /// extracts after this window, so a short important preference is never held
 /// for the full maximum delay.
-pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(20);
+pub(crate) const CAPTURE_COALESCE_WINDOW: Duration = Duration::from_secs(25);
 /// Pending adjacent turns that trigger extraction immediately without waiting
 /// for the quiet or delay boundary: a long conversation costs at most one
 /// extraction request per this many settled turns.
