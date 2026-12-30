@@ -70,7 +70,7 @@ fn text_response(content: &str) -> MockResponse {
 }
 
 fn capture_response(statement: &str) -> MockResponse {
-    let arguments = serde_json::json!({
+    capture_response_with(serde_json::json!({
         "outcome": "observations",
         "observations": [{
             "type": "project",
@@ -80,7 +80,10 @@ fn capture_response(statement: &str) -> MockResponse {
             "aliases": [],
             "body": null
         }]
-    });
+    }))
+}
+
+fn capture_response_with(arguments: serde_json::Value) -> MockResponse {
     MockResponse::SilentThenJson {
         silent_ms: 0,
         body: serde_json::json!({
@@ -869,6 +872,80 @@ async fn forget_single_fact_and_clear_auto_learned_keeps_user_notes() {
             .all(|(_, content)| !content.contains("An automatically learned fixture fact.")),
         "captured note is gone"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inferred_capture_stays_draft_until_explicitly_confirmed() {
+    let harness = harness(vec![text_response("observed")]).await;
+    harness
+        .server
+        .push(capture_response_with(serde_json::json!({
+            "outcome": "observations",
+            "observations": [{
+                "type": "user",
+                "category": "preferences",
+                "basis": "inferred",
+                "topic_hint": "Drinks",
+                "statement": "The user may prefer jasmine tea.",
+                "keywords": ["tea"],
+                "aliases": [],
+                "body": null
+            }]
+        })))
+        .await;
+    harness.submit("I often drink jasmine tea.").await;
+    harness
+        .action(ClientCommand::FlushMemory {
+            session_id: harness.session.clone(),
+            query_id: None,
+        })
+        .await;
+    let (path, note) = harness
+        .wait_for_note("The user may prefer jasmine tea.")
+        .await;
+    assert!(note.contains("mkp_status: draft"), "{note}");
+    assert!(note.contains("mkp_trust: claimed"), "{note}");
+
+    // Inferred material is not recalled as current truth before confirmation.
+    let hits = harness
+        .app
+        .memory()
+        .memory_search(Some(&harness.session), "jasmine tea", 5)
+        .await
+        .unwrap();
+    assert!(
+        hits.is_empty(),
+        "draft inference must not be recalled: {hits:?}"
+    );
+    let entries = harness
+        .app
+        .memory()
+        .memory_entries(Some(&harness.session))
+        .await
+        .unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.path == path)
+        .expect("draft listed");
+    assert_eq!(entry.state.as_str(), "draft");
+
+    // Explicit confirmation promotes it to active and recallable.
+    let confirmed = harness
+        .app
+        .memory()
+        .transition_memory_for_session(Some(&harness.session), &path, "active")
+        .await
+        .unwrap();
+    assert_eq!(confirmed.status, "applied", "{confirmed:?}");
+    let hits = harness
+        .app
+        .memory()
+        .memory_search(Some(&harness.session), "jasmine tea", 5)
+        .await
+        .unwrap();
+    assert!(!hits.is_empty(), "confirmed note is recallable");
+    let note = std::fs::read_to_string(harness.vault_root().join(&path)).unwrap();
+    assert!(note.contains("mkp_status: active"), "{note}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

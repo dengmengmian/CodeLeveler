@@ -39,7 +39,7 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
     }
 
     let mut lines = Vec::new();
-    let gates: [(&str, &[&str]); 10] = [
+    let gates: [(&str, &[&str]); 17] = [
         (
             "fixed-input surface and prefix stability (leveler-app)",
             &[
@@ -152,7 +152,86 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
                 "leveler-app",
                 "--test",
                 "memory_mindspace_decoupling",
-                "explicit_remember_with_mindspace_enabled_recalls_in_a_new_session",
+                "explicit_remember_writes_vault_markdown_and_recalls_in_a_new_session",
+            ],
+        ),
+        (
+            "no fixed per-turn capture or idle memory request (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "msm_capture_gating",
+            ],
+        ),
+        (
+            "memory scope and permission isolation (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "msm_scope_security",
+            ],
+        ),
+        (
+            "incremental memory dream lease and idempotency (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "msm_memory_dream",
+            ],
+        ),
+        (
+            "unified memory markdown flow (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "msm_unified_flow",
+            ],
+        ),
+        (
+            "legacy memory migration preview/apply/rollback (leveler-cli)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-cli",
+                "--test",
+                "memory_commands",
+                "legacy_memory_preview_apply_idempotency_and_rollback",
+            ],
+        ),
+        (
+            "personal assistant global memory readiness (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "msm_personal_assistant",
+            ],
+        ),
+        (
+            "argument-free markdown memory recovery (leveler-mindspace)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-mindspace",
+                "--test",
+                "memory_notes",
+                "markdown_only_recovery_rebuilds_index_without_rewriting_files",
             ],
         ),
     ];

@@ -77,6 +77,18 @@ fn init_git_project(workspace: &Path, name: &str) {
     assert!(status.success());
 }
 
+fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let frame = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0,
+        "id": id,
+        "function": {"name": name, "arguments": arguments.to_string()}
+    }]}}]})
+    .to_string();
+    let finish =
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+    MockResponse::sse(&[&frame, &finish])
+}
+
 fn write_model_configs(configs_dir: &Path, server: &MockServer) {
     std::fs::create_dir_all(configs_dir.join("providers")).unwrap();
     std::fs::create_dir_all(configs_dir.join("models")).unwrap();
@@ -343,6 +355,41 @@ async fn project_a_and_b_are_isolated_and_frontmatter_cannot_widen_scope() {
     assert!(
         list_b.contains(&rel_b),
         "project B keeps its note: {list_b:?}"
+    );
+
+    // Shared file tools obey the same project boundary as recall.
+    fixture.server.clear().await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_read_b",
+            "read",
+            serde_json::json!({ "path": absolute_b.to_string_lossy() }),
+        ))
+        .await;
+    fixture.server.push(text_response("done")).await;
+    let model = ModelRef::new("mock", "m");
+    app_a
+        .run_in_session(
+            &session_a,
+            &model,
+            PermissionProfile::Assisted,
+            "Read the other project's memory note.",
+            Arc::new(leveler_execution::AutoApprove),
+            false,
+            &mut |_| {},
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let bodies = fixture.server.request_bodies().await;
+    let denied = bodies
+        .iter()
+        .find(|body| body.contains("Memory read denied"))
+        .unwrap_or_else(|| panic!("cross-project file read was not denied: {bodies:?}"));
+    assert!(
+        !denied.contains(fact_b),
+        "denied read must not contain the other project's fact: {denied}"
     );
 }
 
