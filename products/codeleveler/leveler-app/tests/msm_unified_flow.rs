@@ -394,6 +394,29 @@ async fn unified_memory_markdown_flow() {
         .count();
     assert_eq!(capture_requests, 1, "exactly one extraction call");
 
+    // 4b. A captured fact is recalled through the trailing unified recall
+    //     brief (scope-filtered) and does not enter the stable core prefix.
+    let recall_session = harness
+        .app
+        .create_session(&harness.model, "recall captured")
+        .await
+        .unwrap();
+    harness.server.clear().await;
+    harness.server.push(text_response("cargo test")).await;
+    harness
+        .submit(&recall_session, "which command verifies the fixture?")
+        .await;
+    let bodies = harness
+        .bodies_containing("which command verifies the fixture?")
+        .await;
+    let newest = bodies.last().expect("recall session request");
+    assert!(
+        newest.contains("MindSpace memory and knowledge recall")
+            && newest.contains("The fixture verifies with cargo test.")
+            && newest.contains("scope=project"),
+        "captured memory is recalled with its scope: {newest}"
+    );
+
     // 5. Explicit forget via the model tool removes the note and a later
     //    session no longer receives it.
     let project_note = harness

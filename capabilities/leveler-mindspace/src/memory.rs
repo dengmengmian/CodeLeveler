@@ -610,6 +610,27 @@ pub fn render_memory_note(
     Ok(content)
 }
 
+/// Retry a commit that lost the Space scope lease to a short concurrent
+/// operation (for example the Vault watcher's reconcile right after setup).
+/// Busy is raised before any state change, so retrying is safe; bounded so a
+/// genuinely stuck holder still surfaces.
+fn retry_busy<T>(mut operation: impl FnMut() -> MindSpaceResult<T>) -> MindSpaceResult<T> {
+    let mut last = None;
+    for attempt in 0..8u64 {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(MindSpaceError::Busy(message)) => {
+                last = Some(message);
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(MindSpaceError::Busy(
+        last.unwrap_or_else(|| "scope lease busy".to_owned()),
+    ))
+}
+
 fn ensure_writer_source(
     service: &MindSpaceService,
     actor: &MemoryActor,
@@ -798,7 +819,7 @@ pub fn create_memory_note(
     } else {
         crate::proposal::create_proposal(service.state(), &space_id, draft_proposal, now, false)?
     };
-    let outcome = match service.commit_proposal(&proposal.proposal_id)? {
+    let outcome = match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
             let node = service.state().get_node(&space_id, &node_id)?;
             match node {
@@ -932,7 +953,7 @@ pub fn transition_memory_note(
         supersedes: None,
     };
     let proposal = crate::proposal::create_proposal(service.state(), &space_id, draft, now, false)?;
-    match service.commit_proposal(&proposal.proposal_id)? {
+    match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
             let updated = service.state().get_node(&space_id, node_id)?;
             let mut outcome = updated
@@ -1093,14 +1114,16 @@ pub fn forget_memory_note(
         }
         None => node.content_hash.clone(),
     };
-    service.forget(
-        crate::forget::ForgetTarget::Node {
-            node_id: node.node_id,
-        },
-        &hash,
-        reason,
-        true,
-    )
+    retry_busy(|| {
+        service.forget(
+            crate::forget::ForgetTarget::Node {
+                node_id: node.node_id.clone(),
+            },
+            &hash,
+            reason,
+            true,
+        )
+    })
 }
 
 /// Remove one fact line from a memory note (topic document), keeping the rest
@@ -1229,7 +1252,7 @@ pub fn forget_memory_fact(
         supersedes: None,
     };
     let proposal = crate::proposal::create_proposal(service.state(), &space_id, draft, now, false)?;
-    match service.commit_proposal(&proposal.proposal_id)? {
+    match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
             if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&removed_line) {
                 let tombstone_id = crate::ids::new_id("op")?;

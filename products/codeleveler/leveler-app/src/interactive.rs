@@ -14238,41 +14238,20 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         return Ok(());
                     }
                 };
-                let memory = self.app.memory().clone();
-                let config = self.app.config_manager().clone();
+                let mindspace = self.app.mindspace().clone();
                 let events = self.events_for(&session_id);
                 // A Dream can run for minutes. It owns the dream worker slot,
                 // so the command returns at once and the settled outcome
-                // arrives as one event.
+                // arrives as one event. `batch` shares the incremental memory
+                // Dream pass (the legacy topic consolidation loop is retired).
                 tokio::spawn(async move {
-                    let result = if batch {
-                        let outcome = crate::memory::run_batch_dream(
-                            &memory,
-                            &config,
-                            &db,
-                            &session_id,
-                            &model,
-                        )
+                    let (ok, message) = mindspace
+                        .run_memory_dream_manual(&db, &session_id, &model)
                         .await;
-                        UiMemoryActionResult {
-                            action: dream_action_name(true).to_owned(),
-                            ok: outcome.succeeded(),
-                            message: outcome.message(),
-                        }
-                    } else {
-                        let outcome = crate::memory::run_manual_dream(
-                            &memory,
-                            &config,
-                            &db,
-                            &session_id,
-                            &model,
-                        )
-                        .await;
-                        UiMemoryActionResult {
-                            action: dream_action_name(false).to_owned(),
-                            ok: outcome.succeeded(),
-                            message: outcome.message(),
-                        }
+                    let result = UiMemoryActionResult {
+                        action: dream_action_name(batch).to_owned(),
+                        ok,
+                        message,
                     };
                     let _ = events.send(RuntimeEvent::MemoryActionFinished { query_id, result });
                 });

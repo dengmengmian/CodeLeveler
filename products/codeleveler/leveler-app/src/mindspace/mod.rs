@@ -15,6 +15,7 @@ mod dream;
 mod initialization;
 pub(crate) mod maintenance;
 pub(crate) mod memory;
+mod memory_dream;
 mod observation;
 mod organizer;
 #[cfg(test)]
@@ -2131,6 +2132,12 @@ impl MindSpaceRuntime {
                     .await
                     .map_err(|error| error.to_string())?;
                 let model = self.default_model_for_scheduler(&db).await?;
+                let memory_report = self
+                    .run_memory_dream(&db, &SessionId::new(session_id.clone()), &model, false)
+                    .await;
+                if memory_report.ran {
+                    actions.push("memory-dream");
+                }
                 self.kick_automatic_dream(
                     binding,
                     db,

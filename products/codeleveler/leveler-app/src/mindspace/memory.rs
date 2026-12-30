@@ -474,6 +474,13 @@ fn build_core_memory(
 ) -> Option<(String, String)> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
     let nodes = list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None).ok()?;
+    // The stable prefix carries only user-authored core memory. Automatically
+    // captured facts (evidence_backed/claimed) are served by the trailing
+    // recall brief so a capture never invalidates the provider prefix cache.
+    let nodes: Vec<_> = nodes
+        .into_iter()
+        .filter(|memory| memory.node.trust == NodeTrust::UserAuthored)
+        .collect();
     if nodes.is_empty() {
         return None;
     }
@@ -910,17 +917,6 @@ impl MindSpaceRuntime {
             .resolve_binding()?
             .ok_or_else(|| "MindSpace is disabled or not initialized".to_owned())?;
         self.materialize_capture_files(&binding, files).await
-    }
-
-    /// Incremental memory Dream hook (MSM-R7): consolidates new/changed
-    /// memory notes. Until the memory Dream pass exists this makes no model
-    /// request; the legacy observation Dream is not re-run for new captures.
-    pub(crate) async fn memory_dream_after_capture(
-        &self,
-        _db: &Database,
-        _session_id: &SessionId,
-        _model: &leveler_model::ModelRef,
-    ) {
     }
 }
 
