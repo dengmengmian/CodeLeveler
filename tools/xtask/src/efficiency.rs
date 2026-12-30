@@ -39,7 +39,7 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
     }
 
     let mut lines = Vec::new();
-    let gates: [(&str, &[&str]); 7] = [
+    let gates: [(&str, &[&str]); 9] = [
         (
             "fixed-input surface and prefix stability (leveler-app)",
             &[
@@ -119,6 +119,28 @@ pub fn dispatch(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report,
                 "leveler-provider",
                 "--test",
                 "deepseek_official_contract",
+            ],
+        ),
+        (
+            "memory capture boundary policy (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--lib",
+                "memory::capture::tests::capture_boundary_waits_for_batch_quiet_or_max_delay",
+            ],
+        ),
+        (
+            "assist suggestion cache replay (leveler-app)",
+            &[
+                "test",
+                "-q",
+                "-p",
+                "leveler-app",
+                "--test",
+                "assist_suggestion_dedup",
             ],
         ),
     ];

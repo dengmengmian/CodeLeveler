@@ -169,6 +169,20 @@ does not prove an efficiency gain when round trips, uncached input or failures i
 - Compaction/summary calls never raise the session's reasoning choice: `thinking=off` stays
   non-thinking, an explicit `low` is not upgraded to `high`, and an unspecified level uses
   the compaction policy's middle cap.
+- Every real inference exchange — including ownerless diagnostics such as CLI probes,
+  Desktop connection tests and catalog qualification — enters the unified usage ledger
+  under a typed kind; session/turn scopes exclude ownerless diagnostics. A sent request
+  cancelled or timed out keeps actual usage or a pre-send input estimate (never zero),
+  kept distinct from reserves and reported usage.
+- Automatic memory capture is durable and idempotent at conversation boundaries: no
+  unconditional per-turn extraction, no keyword or length drop of candidate observations,
+  recoverable on restart or explicit flush; cross-session recall reflects only
+  committed/approved memory, and an explicit forget needs a real deletion path.
+- Compaction preserves key facts (goal, constraints, paths, commands, failure reasons,
+  next step); net benefit accounts for compaction cost, context rebuild, re-reads and rework.
+- Provider protocol differences (refusal, interruption, retry, usage mapping, model
+  switch) stay typed in the Provider/Protocol layer, never in the generic loop or product
+  workflows; providers are never switched automatically.
 - A model-visible tool schema and its typed parser express the same admission set: optional
   fields accept `null` wherever the parser's `Option` accepts it, cross-kind fields are
   rejected, and validation failures name the failing branch/field instead of only a generic
