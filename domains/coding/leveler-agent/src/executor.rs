@@ -2599,6 +2599,50 @@ impl Executor {
         self.depth == MAX_SUB_AGENT_DEPTH && self.agent_role == AgentRole::Reviewer
     }
 
+    /// D5: a child pinned to another model must run with THAT model's
+    /// resolved policy — output limit, context policy, reasoning-replay
+    /// contract, effort/thinking and nested child policy — not the parent
+    /// model's, while keeping the child's role contract.
+    pub(crate) fn apply_pinned_model_profile(
+        &mut self,
+        role: AgentRole,
+        profile: &leveler_model::ModelProfile,
+    ) {
+        use crate::coding::policy::{ExecutionRole, resolve_execution_policy_for_role};
+        let policy_role = match role {
+            AgentRole::Worker => ExecutionRole::Worker,
+            AgentRole::Default => ExecutionRole::Default,
+            AgentRole::Explorer | AgentRole::Reviewer | AgentRole::Investigator => {
+                ExecutionRole::Explorer
+            }
+        };
+        let resolved = resolve_execution_policy_for_role(profile, policy_role, None);
+        self.pricing = profile.pricing;
+        self.max_output_tokens = resolved.max_output_tokens;
+        self.policy.context_policy = resolved.context_policy;
+        self.policy.reasoning_replay = resolved.reasoning_replay;
+        self.policy.reasoning_effort = resolved.reasoning_effort;
+        self.policy.thinking_disabled = resolved.thinking_disabled;
+        self.policy.context_trace = resolved.context_trace;
+        self.policy.investigation_batching = resolved.investigation_batching;
+        self.policy.post_edit_action_throughput = resolved.post_edit_action_throughput;
+        self.policy.reasoning_retention = resolved.reasoning_retention;
+        self.policy.max_parallel_tools = resolved.max_parallel_tools;
+        self.tool_context.policy.tool_output_budget = resolved.max_tool_output_bytes;
+        let child_policy = |role: ExecutionRole| {
+            let policy = resolve_execution_policy_for_role(profile, role, None);
+            SubAgentExecutionPolicy {
+                max_parallel_tools: policy.max_parallel_tools,
+                reasoning_effort: policy.reasoning_effort,
+            }
+        };
+        self.sub_agent_policies = Some(SubAgentExecutionPolicies {
+            default: child_policy(ExecutionRole::Default),
+            explorer: child_policy(ExecutionRole::Explorer),
+            worker: child_policy(ExecutionRole::Worker),
+        });
+    }
+
     pub(crate) fn child_for_role_on(
         &self,
         role: AgentRole,
@@ -6209,6 +6253,189 @@ mod request_pressure_accounting_tests {
         assert!(
             with > without,
             "the control context is charged to the request: {with} > {without}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pinned_child_policy_tests {
+    use super::*;
+
+    struct NullRuntime;
+
+    #[async_trait::async_trait]
+    impl leveler_model::ModelRuntime for NullRuntime {
+        async fn generate(
+            &self,
+            _request: leveler_model::ModelRequest,
+            _cancellation: CancellationToken,
+        ) -> Result<leveler_model::ModelResponse, leveler_model::ModelError> {
+            unreachable!("policy resolution never queries the model")
+        }
+        async fn stream(
+            &self,
+            _request: leveler_model::ModelRequest,
+            _cancellation: CancellationToken,
+        ) -> Result<leveler_model::ModelEventStream, leveler_model::ModelError> {
+            unreachable!("policy resolution never queries the model")
+        }
+        async fn profile(
+            &self,
+            _model: &leveler_model::ModelRef,
+        ) -> Result<leveler_model::ModelProfile, leveler_model::ModelError> {
+            unreachable!("policy resolution never queries the model")
+        }
+    }
+
+    fn profile(value: serde_json::Value) -> leveler_model::ModelProfile {
+        serde_json::from_value(value).expect("valid test profile")
+    }
+
+    fn parent_profile() -> leveler_model::ModelProfile {
+        profile(serde_json::json!({
+            "id": "parent",
+            "provider": "parent-provider",
+            "model_id": "parent-model",
+            "protocol": "openai_chat",
+            "capabilities": {
+                "streaming": true, "tool_calling": true, "parallel_tool_calls": false,
+                "structured_output": false, "reasoning": false, "vision": false
+            },
+            "limits": {
+                "context_window": 131072, "reliable_context": 65536,
+                "max_output_tokens": 8192, "max_tool_schema_bytes": 32768,
+                "max_parallel_tool_calls": 1
+            },
+            "reasoning": { "style": "none" },
+            "pricing": { "input_usd_per_mtok": 1.0, "output_usd_per_mtok": 2.0 }
+        }))
+    }
+
+    fn pinned_profile() -> leveler_model::ModelProfile {
+        profile(serde_json::json!({
+            "id": "pinned",
+            "provider": "pinned-provider",
+            "model_id": "pinned-model",
+            "protocol": "openai_chat",
+            "capabilities": {
+                "streaming": true, "tool_calling": true, "parallel_tool_calls": true,
+                "structured_output": false, "reasoning": true, "vision": false
+            },
+            "limits": {
+                "context_window": 1000000, "reliable_context": 786432,
+                "max_output_tokens": 64000, "max_tool_schema_bytes": 32768,
+                "max_parallel_tool_calls": 1, "max_tool_output_bytes": 8192
+            },
+            "reasoning": {
+                "style": "thinking_flag",
+                "supported_efforts": ["low", "high"],
+                "default_effort": "high"
+            },
+            "compatibility": {
+                "reasoning_replay_scope": "when_tools_present",
+                "reasoning_content_key_required": true
+            },
+            "pricing": { "input_usd_per_mtok": 0.15, "output_usd_per_mtok": 0.60 }
+        }))
+    }
+
+    fn parent_executor() -> Executor {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-pinned-child-policy-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let parent = parent_profile();
+        let resolved = crate::coding::policy::resolve_execution_policy_for_role(
+            &parent,
+            crate::coding::policy::ExecutionRole::Main,
+            None,
+        );
+        Executor::new(
+            Arc::new(NullRuntime),
+            Arc::new(leveler_tools::default_registry()),
+            ToolContext::new(
+                leveler_execution::Workspace::new(&dir).unwrap(),
+                leveler_execution::PermissionProfile::Assisted,
+            ),
+            leveler_model::ModelRef::new("parent-provider", "parent-model"),
+            0,
+        )
+        .with_max_output_tokens(resolved.max_output_tokens)
+        .with_pricing(parent.pricing)
+        .with_context_policy(resolved.context_policy)
+        .with_reasoning_replay(resolved.reasoning_replay)
+    }
+
+    /// D5: a child pinned to another model must re-resolve its policy from the
+    /// pinned profile, not keep the parent's window/output/replay/effort facts.
+    #[test]
+    fn a_pinned_child_adopts_the_pinned_models_policy_not_the_parents() {
+        let parent = parent_executor();
+        let child_profile = pinned_profile();
+        let mut child = parent.child_for_role_on(
+            AgentRole::Default,
+            Vec::new(),
+            Some(leveler_model::ModelRef::new(
+                "pinned-provider",
+                "pinned-model",
+            )),
+        );
+        // Before the fix only pricing/handoff was refreshed: the child still
+        // carried the parent profile's resolved policy.
+        assert_eq!(child.max_output_tokens, parent.max_output_tokens);
+        assert_eq!(
+            child.policy.context_policy.context_window,
+            parent.policy.context_policy.context_window
+        );
+
+        child.apply_pinned_model_profile(AgentRole::Default, &child_profile);
+
+        assert_eq!(child.max_output_tokens, 64_000);
+        assert_eq!(
+            child.policy.context_policy.context_window, 1_000_000,
+            "context policy comes from the pinned profile"
+        );
+        assert_eq!(child.pricing, child_profile.pricing);
+        assert_eq!(
+            child.policy.reasoning_replay,
+            leveler_model::ReasoningReplayContract::for_route(&child_profile),
+            "reasoning replay contract follows the pinned route"
+        );
+        assert_ne!(
+            child.policy.reasoning_replay,
+            leveler_model::ReasoningReplayContract::NONE,
+            "the pinned route declares tool-bearing replay"
+        );
+        assert_eq!(
+            child.tool_context.policy.tool_output_budget, 8_192,
+            "per-model tool result cap follows the pinned profile"
+        );
+        let policies = child.sub_agent_policies.expect("nested child policy");
+        assert_eq!(policies.worker.max_parallel_tools, 1);
+        assert_eq!(policies.default.max_parallel_tools, 4);
+
+        // The parent executor itself is unchanged.
+        assert_eq!(parent.max_output_tokens, 8192);
+        assert_eq!(parent.policy.context_policy.context_window, 131072);
+        assert_eq!(parent.pricing, parent_profile().pricing);
+    }
+
+    #[test]
+    fn a_pinned_worker_keeps_its_serial_tool_contract() {
+        let parent = parent_executor();
+        let mut child = parent.child_for_role_on(
+            AgentRole::Worker,
+            vec!["src/lib.rs".into()],
+            Some(leveler_model::ModelRef::new(
+                "pinned-provider",
+                "pinned-model",
+            )),
+        );
+        child.apply_pinned_model_profile(AgentRole::Worker, &pinned_profile());
+        assert_eq!(
+            child.policy.max_parallel_tools, 1,
+            "a worker never runs tools in parallel even on a parallel-capable model"
         );
     }
 }

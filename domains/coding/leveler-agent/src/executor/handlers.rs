@@ -1366,15 +1366,18 @@ async fn run_prepared_sub_agent(
             )
             .await;
     }
-    // The child runs on a model other than its parent's, so it is priced from
-    // that model's own profile. Pricing that cannot be read records no cost:
-    // the parent's rate would be a wrong number, not an estimate.
+    // The child runs on a model other than its parent's: pricing AND the
+    // model-derived execution policy (context window, output limit,
+    // reasoning-replay contract, effort/thinking, nested child policy) are
+    // re-resolved from that pinned model's own profile. Keeping the parent's
+    // policy would judge its requests against the wrong window and replay
+    // contract while only the price changed.
     if spec.model.is_some() {
         // Admission already refused a model it could not price under a cap;
         // this read is the child's own, and a failure here is reported, never
         // replaced by the parent's rate or by running without the cap.
         match child.runtime.profile(&child.model).await {
-            Ok(profile) => child.pricing = profile.pricing,
+            Ok(profile) => child.apply_pinned_model_profile(role, &profile),
             Err(error) => {
                 return SubAgentRunResult {
                     result: ChildResult::new(
