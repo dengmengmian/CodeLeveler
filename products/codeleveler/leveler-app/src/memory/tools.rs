@@ -98,30 +98,33 @@ impl Tool for MemoryRememberTool {
     }
 
     fn description(&self) -> &str {
-        "Store one explicit long-term memory fact or preference the user asked you to remember, \
-         corrected, or explicitly stated as a durable personal/project preference or fact for \
-         future sessions. Use a separate call for each independently correctable or forgettable \
-         fact, even from the same message. Never combine independent facts in a note. \
-         This also applies when the user states a stable preference, habit, \
-         personal circumstance, or project decision without saying \"remember\": save it now \
-         instead of waiting for background extraction. First compare the subject, scope and \
-         meaning against the available memory. Do not save an already recorded fact again, \
-         even when paraphrased or translated. An unresolved contradiction is not a correction: \
-         leave it for background review. Store only the current fact in a replacement, without \
-         restating the obsolete value. It is saved immediately as a Markdown \
-         memory note under `06-Memory/` \
-         in the MindSpace Vault and is recallable in later sessions without any \
+        "Store one durable long-term memory fact or preference: one the user explicitly asked \
+         you to remember or correct, or a clear, stable personal/project fact, preference, habit \
+         or decision the user states as current truth for future sessions. Use a separate call \
+         for each independently correctable or forgettable fact, even from the same message. \
+         Never combine independent facts in a note. This also applies when the user states such \
+         a durable fact without saying \"remember\": save it now instead of waiting for \
+         background extraction. First compare the subject, scope and meaning against the \
+         available memory. Do not save an already recorded fact again, even when paraphrased or \
+         translated. An unresolved contradiction is not a correction: leave it for background \
+         review. Store only the current fact in a replacement, without restating the obsolete \
+         value. Only save statements the user presents as true, current and durable about \
+         themselves or the project. Never use it without an explicit user request for future \
+         plans or intentions, temporary states or moods, conditional (\"if ...\") or \
+         hypothetical (\"suppose ...\") statements, uncertain possibilities or speculation, \
+         third-party reports, gossip, quotations, details about other people, inferences, \
+         guesses, temporary task constraints, credentials, or ordinary conversation; reply \
+         conversationally instead. Background capture classifies inferred material as pending \
+         rather than active. It is saved immediately as a Markdown memory note under \
+         `06-Memory/` in the MindSpace Vault and is recallable in later sessions without any \
          knowledge-document approval. Choose `scope`: `global` for personal facts that follow \
          the user across projects, `project` for facts about this project only (an ordinary \
          Agent cannot write Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). \
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
          general). For a change to an existing fact, perform exactly one write: use \
          `memory_correct` for one fact within a topic, or replace the entire note here with \
-         its old node ID or Vault path as `supersedes`. Never also create a separate note \
-         for that change. Do not use it for inferences, guesses, temporary task constraints, future \
-         plans, conditional or hypothetical statements, third-party reports or quotations, \
-         credentials, or ordinary conversation, unless the user explicitly asks to save them; \
-         background capture classifies inferred material as pending rather than active."
+         its old note ID or Vault path as `supersedes`. Never also create a separate note \
+         for that change."
     }
 
     fn requires_workspace(&self) -> bool {
