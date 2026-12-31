@@ -64,6 +64,7 @@ fn materialize(binding: &ResolvedBinding, note: &Note) -> (String, String) {
         "active" | "forget" => {}
         "draft" => draft.status = NodeStatus::Draft,
         "expired" => draft.valid_until = Some("2010-01-01T00:00:00Z".to_owned()),
+        "future" => draft.valid_from = Some("2099-01-01T00:00:00Z".to_owned()),
         other => panic!("unrecognized fixture lifecycle {other}"),
     }
     let node_id = deterministic_id("nd", "retrieval", path.as_bytes()).unwrap();
@@ -170,10 +171,10 @@ fn msm_retrieval_benchmark() {
             &service,
             &case.id,
             &case.query,
-            6,
-            6144,
+            (6, 6144),
             None,
             &scopes,
+            &Default::default(),
         )
         .unwrap()
         .unwrap_or_default();
@@ -206,6 +207,87 @@ fn add_note(binding: &ResolvedBinding, key: &str, body: &str, status: &str) -> S
         },
     )
     .0
+}
+
+#[test]
+fn core_memory_matches_recall_validity_and_rejects_stale_revisions() {
+    let root = tempfile::tempdir().unwrap();
+    let binding = fixture_binding(root.path());
+    let service =
+        MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).unwrap();
+    add_note(&binding, "past", "OldAmber", "expired");
+    add_note(&binding, "upcoming", "FutureLime", "future");
+    add_note(&binding, "present", "ActiveAster", "active");
+    let edited = add_note(&binding, "stale", "Quill", "active");
+    service.reconcile().unwrap();
+    fs::write(binding.config.vault_path.join(edited), "unverified change").unwrap();
+    let core = build_core_memory(&binding, &[MemoryScope::Global]).unwrap();
+    assert!(core.body.contains("ActiveAster"));
+    assert_eq!(core.complete.len(), 1);
+    for marker in [
+        "OldAmber",
+        "FutureLime",
+        "stale",
+        "Quill",
+        "unverified change",
+    ] {
+        assert!(!core.body.contains(marker), "unexpected core item {marker}");
+    }
+}
+
+#[test]
+fn recall_omits_only_a_complete_core_copy_at_the_same_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let binding = fixture_binding(root.path());
+    let service =
+        MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).unwrap();
+    let same_title = |key: &str, body: &str| {
+        materialize(
+            &binding,
+            &Note {
+                key: key.into(),
+                title: "Quill".into(),
+                body: body.into(),
+                scope: MemoryScope::Global,
+                status: "active".into(),
+                created: "2003-05-18T00:00:00Z".into(),
+                aliases: Vec::new(),
+            },
+        )
+        .1
+    };
+    let fully_shown = same_title("one", "Quill opens at nine.");
+    let two_facts = same_title("two", "Quill opens at nine.\nQuill closes at eleven.");
+    let long = same_title("three", &format!("Quill {} lighthouse", "x".repeat(180)));
+    service.reconcile().unwrap();
+    let scopes = [MemoryScope::Global];
+    let mut core = build_core_memory(&binding, &scopes).unwrap();
+    assert!(core.body.contains("Quill opens at nine."));
+    assert!(!core.body.contains("closes at eleven"));
+    assert!(!core.body.contains("lighthouse"));
+    assert!(core.complete.contains_key(&fully_shown));
+    assert!(!core.complete.contains_key(&two_facts));
+    assert!(!core.complete.contains_key(&long));
+    let recall = |complete: &HashMap<String, String>| {
+        render_recall_brief_with_assets(
+            &service,
+            "quill",
+            "Quill",
+            (6, 6144),
+            None,
+            &scopes,
+            complete,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let brief = recall(&core.complete);
+    assert!(!brief.contains(&fully_shown));
+    assert!(brief.contains("closes at eleven"));
+    assert!(brief.contains("lighthouse"));
+    core.complete
+        .insert(fully_shown.clone(), "old-revision".into());
+    assert!(recall(&core.complete).contains(&fully_shown));
 }
 
 #[test]
@@ -283,10 +365,10 @@ fn capture_finds_a_late_fact_when_bytes_run_out_before_the_row_limit() {
         &service,
         "single-line",
         "Osaka workshop",
-        6,
-        6144,
+        (6, 6144),
         None,
         &[MemoryScope::Global],
+        &Default::default(),
     )
     .unwrap()
     .expect("an authorized single-line excerpt must survive framing");

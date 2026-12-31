@@ -280,6 +280,61 @@ class Recorder:
         self.thread.start()
 
 
+ROLE_FIELDS = ("agent_id", "bot_id", "task_id", "worker_id", "worker_attempt_id",
+               "automation_run_id", "group_id", "conversation_id", "ambiguous_owner")
+
+
+def _role_rows(base, items):
+    """Use the actual session database, session and identity together.
+
+    A single Bot may have many sessions, even in multiple projects. Never
+    attach a worker just by Bot, by a bare session id, or by token counts.
+    """
+    store = base / "msm/home/.leveler/bots/bots.db"
+    if not store.exists():
+        return
+    if store.is_symlink() or not store.resolve().is_relative_to(base):
+        raise ValueError("unexpected Bot store")
+    with contextlib.closing(sqlite3.connect(store.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for item in items:
+            if not item.get("bot_id") or not item.get("session_id"):
+                continue
+            key = (str(base / item["source_id"]), item["session_id"], item["bot_id"])
+
+            def one(sql, parameters):
+                rows = db.execute(sql, parameters).fetchmany(2)
+                if len(rows) == 1:
+                    item.update(dict(rows[0]))
+                elif rows:
+                    item["ambiguous_owner"] = True
+
+            if "bot_workers" in tables:
+                one("""SELECT id AS worker_id, task_id FROM bot_workers
+                       WHERE session_source=? AND session_id=? AND bot_id=?""", key)
+            if item.get("worker_id") and "bot_worker_attempts" in tables:
+                one("""SELECT attempt_id AS worker_attempt_id FROM bot_worker_attempts
+                       WHERE worker_id=? AND turn_ordinal=?""", (item["worker_id"], item["ordinal"]))
+            if item.get("worker_id") and {"bot_automation_worker_usage", "bot_automation_runs"} <= tables:
+                one("""SELECT r.id AS automation_run_id FROM bot_automation_worker_usage u
+                       JOIN bot_automation_runs r ON r.id=u.run_id
+                       WHERE u.worker_id=? AND r.task_id=? AND r.bot_id=?""",
+                    (item["worker_id"], item["task_id"], item["bot_id"]))
+            elif "bot_automation_runs" in tables and not item.get("worker_id"):
+                one("""SELECT id AS automation_run_id, task_id FROM bot_automation_runs
+                       WHERE session_source=? AND session_id=? AND bot_id=?""", key)
+            if "bot_tasks" in tables and not item.get("task_id") and not item["ambiguous_owner"]:
+                one("""SELECT id AS task_id FROM bot_tasks WHERE execution_session_source=?
+                       AND execution_session_id=? AND bot_id=?""", key)
+            if {"bot_group_conversations", "bot_group_conversation_members"} <= tables:
+                one("""SELECT c.group_id, c.id AS conversation_id
+                       FROM bot_group_conversation_members m
+                       JOIN bot_group_conversations c ON c.id=m.conversation_id
+                       WHERE c.source_id=m.source_id AND m.source_id=?
+                       AND m.session_id=? AND m.bot_id=?""", key)
+
+
 def database_rows(base):
     items = []
     for path in base.rglob("*.db"):
@@ -289,11 +344,23 @@ def database_rows(base):
             db.row_factory = sqlite3.Row
             if not db.execute("pragma table_info(model_requests)").fetchone():
                 continue
-            for row in db.execute("""SELECT id, session_id,turn_id,kind,provider,model,input_tokens,
+            identities = {}
+            if db.execute("pragma table_info(session_identities)").fetchone():
+                identities = dict(db.execute(
+                    "SELECT session_id,identity_id FROM session_identities WHERE kind='bot'"))
+            ordinals = {}
+            if db.execute("pragma table_info(turns)").fetchone():
+                ordinals = {(s, t): i for s, t, i in db.execute("SELECT session_id,id,ordinal FROM turns")}
+            for row in db.execute("""SELECT id, session_id,turn_id,agent_id,kind,provider,model,input_tokens,
                         output_tokens,cached_input_tokens,reasoning_tokens,provider_request_id,
                         cost_usd_micros,error_kind,retry_count,created_at,latency_ms,ttft_ms,estimated_tokens
                         FROM model_requests ORDER BY rowid"""):
-                items.append(dict(row, source_id=str(path.relative_to(base))))
+                item = dict.fromkeys(ROLE_FIELDS)
+                item.update(dict(row), source_id=str(path.relative_to(base)), ambiguous_owner=False,
+                            bot_id=identities.get(row["session_id"]),
+                            ordinal=ordinals.get((row["session_id"], row["turn_id"])))
+                items.append(item)
+    _role_rows(base, items)
     return items
 
 
@@ -324,9 +391,10 @@ def reconciliation(events, rows):
                 event["product_estimate"] = row["estimated_tokens"]
                 event["delta_after_cancel"] = mismatches
                 mismatches = []
-        matches.append(dict(request_id=event["request_id"], product=row["id"], mismatches=mismatches,
+        role = {field: row.get(field) for field in ROLE_FIELDS}
+        matches.append(dict(role, request_id=event["request_id"], product=row["id"], mismatches=mismatches,
                             purpose=row["kind"], session_id=row["session_id"], turn_id=row["turn_id"]))
-        event.update(purpose=row["kind"], session_id=row["session_id"], turn_id=row["turn_id"],
+        event.update(role, purpose=row["kind"], session_id=row["session_id"], turn_id=row["turn_id"],
                      source_id=row.get("source_id"), product_id=row["id"])
     return dict(matches=matches, unmatched_product=len(unmatched), unmatched_external=len(events)-len(matches),
                 unknown=sum(e["input_tokens"] is None for e in events))
@@ -349,3 +417,5 @@ def recorded(directory, config, binary, candidate, suite, case, limit):
             atomic(directory / "product.json", rows)
             atomic(directory / "reconciliation.json", reconciliation(proxy.events, rows))
             atomic(directory / "joined.json", proxy.events)
+            from prefix_analysis import record_segments
+            record_segments(proxy.wire, proxy.events, directory)

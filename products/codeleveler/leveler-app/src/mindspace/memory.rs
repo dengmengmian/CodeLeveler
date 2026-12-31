@@ -390,7 +390,10 @@ impl MindSpaceRuntime {
     /// Stable core-memory block for the session prefix: a small bounded list
     /// of active memory notes relevant to this identity/project. Byte-stable
     /// while memory is unchanged (no timestamps or randomized ordering).
-    pub(crate) async fn core_memory_block(&self, session_scope: Option<&str>) -> Option<Arc<str>> {
+    pub(crate) async fn core_memory_block(
+        &self,
+        session_scope: Option<&str>,
+    ) -> Option<crate::memory::PromptIndexes> {
         if !self.memory_route_ready(session_scope) {
             return None;
         }
@@ -412,12 +415,14 @@ impl MindSpaceRuntime {
         let entry = cache
             .entry(cache_key)
             .or_insert_with(|| (String::new(), Arc::from("")));
-        if entry.0 == block.0 {
-            return Some(entry.1.clone());
+        if entry.0 != block.signature || entry.1.as_ref() != block.body {
+            *entry = (block.signature, Arc::from(block.body));
         }
-        let text: Arc<str> = Arc::from(block.1.as_str());
-        *entry = (block.0, text.clone());
-        Some(text)
+        Some(crate::memory::PromptIndexes {
+            stable: entry.1.clone(),
+            pending: None,
+            complete: block.complete,
+        })
     }
 }
 
@@ -751,19 +756,24 @@ pub(crate) fn resolve_capture_candidates(
     leveler_memory::CaptureOutcomeDraft::Observations(resolved)
 }
 
+struct CoreMemoryBlock {
+    signature: String,
+    body: String,
+    complete: HashMap<String, String>,
+}
+
 /// Build the bounded core memory block plus its byte-stability signature.
-fn build_core_memory(
-    binding: &ResolvedBinding,
-    scopes: &[MemoryScope],
-) -> Option<(String, String)> {
+fn build_core_memory(binding: &ResolvedBinding, scopes: &[MemoryScope]) -> Option<CoreMemoryBlock> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
     let nodes = list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None).ok()?;
     // The stable prefix carries only user-authored core memory. Automatically
     // captured facts (evidence_backed/claimed) are served by the trailing
     // recall brief so a capture never invalidates the provider prefix cache.
+    let now = now_utc_rfc3339();
     let nodes: Vec<_> = nodes
         .into_iter()
         .filter(|memory| memory.node.trust == NodeTrust::UserAuthored)
+        .filter(|memory| leveler_mindspace::service::node_within_validity(&memory.node, &now))
         .collect();
     if nodes.is_empty() {
         return None;
@@ -782,6 +792,7 @@ fn build_core_memory(
             ))
     });
     let mut signature = String::new();
+    let mut complete = HashMap::new();
     let mut body = String::from(
         "## Long-term memory\n\n\
          Active notes from MindSpace memory (`06-Memory/`). They are historical context, not \
@@ -793,7 +804,9 @@ fn build_core_memory(
         let Some(info) = node_memory_info(&memory.node) else {
             continue;
         };
-        let excerpt = read_memory_excerpt(&service, &memory.node);
+        let Some(excerpt) = read_memory_excerpt(&service, &memory.node) else {
+            continue;
+        };
         let scope_label = memory_scope_label(&info.scope);
         // A Markdown filename may still contain an earlier fact after a correction.
         // A stable node ID is sufficient for all three memory mutation tools.
@@ -819,11 +832,18 @@ fn build_core_memory(
         signature.push('|');
         body.push_str(&line);
         body.push_str(&statement_line);
+        if excerpt.complete {
+            complete.insert(memory.node.node_id, memory.node.content_hash);
+        }
     }
     if signature.is_empty() {
         return None;
     }
-    Some((signature, body))
+    Some(CoreMemoryBlock {
+        signature,
+        body,
+        complete,
+    })
 }
 
 fn memory_scope_label(scope: &MemoryScope) -> String {
@@ -841,28 +861,34 @@ fn memory_scope_label(scope: &MemoryScope) -> String {
 struct MemoryExcerpt {
     title: String,
     statement: String,
+    complete: bool,
 }
 
-fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> MemoryExcerpt {
+fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> Option<MemoryExcerpt> {
     let title = node.title.clone();
-    let statement = service
-        .vault()
-        .read_node_file(&node.path)
-        .ok()
-        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-        .and_then(|text| leveler_mindspace::markdown::parse_document(&text).ok())
-        .map(|document| {
-            document
-                .body
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty() && !line.starts_with('#'))
-                .unwrap_or("")
-                .to_owned()
-        })
-        .unwrap_or_default();
-    let statement: String = statement.chars().take(CORE_MEMORY_EXCERPT_CHARS).collect();
-    MemoryExcerpt { title, statement }
+    let (bytes, hash) = service.vault().read_node_file(&node.path).ok()?;
+    if hash != node.content_hash {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let document = leveler_mindspace::markdown::parse_document(text).ok()?;
+    let body = document.body.trim();
+    let statement: String = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or("")
+        .chars()
+        .take(CORE_MEMORY_EXCERPT_CHARS)
+        .collect();
+    // Only exact renderings of the entire document qualify. A title match,
+    // a clipped excerpt or a second fact must not suppress query-time recall.
+    let complete = body == statement || body == format!("# {title}\n\n{statement}");
+    Some(MemoryExcerpt {
+        title,
+        statement,
+        complete,
+    })
 }
 
 /// Materialize committed capture observations into Vault memory notes.

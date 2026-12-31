@@ -93,6 +93,8 @@ def summarize(root, output, candidate=None):
                   samples=len(events), passed=bool(events and cached is not None and results["input_tokens"]
                                and any(e["common_prefix"] for e in events)))
     atomic(output/"prefix.json",prefix)
+    from prefix_analysis import analyze
+    analyze(root, output, events)
     return results,prefix
 
 

@@ -296,6 +296,31 @@ fn oversized_invalid_output_cannot_consume_its_source_revisions() {
 }
 
 #[test]
+fn failed_cursor_write_preserves_unprocessed_revisions_for_retry() {
+    let f = Fixture::new();
+    let path = f.note("Retain after failed checkpoint");
+    let input = f.collect(&[MemoryScope::Global]).unwrap();
+    // Inject a real storage error only in this disposable database. Neither
+    // fixture setup nor recovery fabricates a node or a successful checkpoint.
+    let db = rusqlite::Connection::open(f.binding.config.state_db_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_checkpoint BEFORE INSERT ON meta
+         WHEN NEW.key GLOB 'memory_dream_cursor*'
+         BEGIN SELECT RAISE(ABORT, 'checkpoint write failed'); END;",
+    )
+    .unwrap();
+    let failure = f.apply(&input, json!([])).unwrap_err();
+    assert!(failure.contains("checkpoint write failed"), "{failure}");
+    assert_eq!(f.status(&path), NodeStatus::Active);
+    db.execute_batch("DROP TRIGGER reject_checkpoint").unwrap();
+    let retry = f.collect(&[MemoryScope::Global]).unwrap();
+    assert_eq!(retry.notes.len(), 1);
+    assert_eq!(retry.notes[0].path, path);
+    assert!(f.apply(&retry, json!([])).unwrap().ran);
+    assert!(f.collect(&[MemoryScope::Global]).is_none());
+}
+
+#[test]
 fn valid_correction_updates_only_the_older_eligible_source() {
     let f = Fixture::new();
     let old = f.note("Earlier");

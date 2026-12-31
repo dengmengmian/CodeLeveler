@@ -2993,7 +2993,9 @@ impl Application {
         let mindspace_enabled = self.mindspace.enabled();
         let memory_indexes = self.memory.prompt_index(session_scope).await;
         let mut tool_context = tool_context;
+        let mut core_notes = Default::default();
         if let Some(indexes) = memory_indexes {
+            core_notes = indexes.complete;
             tool_context = tool_context.with_memory_index(indexes.stable);
             if let Some(pending) = indexes.pending {
                 tool_context = tool_context.with_memory_pending(pending);
@@ -3025,7 +3027,7 @@ impl Application {
             && self.memory.config_for(session_scope).can_expose_memory()
             && let Some(brief) = self
                 .mindspace
-                .prompt_brief(session_scope, recall_query)
+                .prompt_brief(session_scope, recall_query, core_notes)
                 .await
         {
             tool_context = tool_context.with_recall_brief(brief);

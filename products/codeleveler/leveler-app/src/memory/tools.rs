@@ -102,7 +102,11 @@ impl Tool for MemoryRememberTool {
          corrected, or explicitly stated as a durable personal/project preference or fact for \
          future sessions. This also applies when the user states a stable preference, habit, \
          personal circumstance, or project decision without saying \"remember\": save it now \
-         instead of waiting for background extraction. It is saved immediately as a Markdown \
+         instead of waiting for background extraction. First compare the subject, scope and \
+         meaning against the available memory. Do not save an already recorded fact again, \
+         even when paraphrased or translated. An unresolved contradiction is not a correction: \
+         leave it for background review. Store only the current fact in a replacement, without \
+         restating the obsolete value. It is saved immediately as a Markdown \
          memory note under `06-Memory/` \
          in the MindSpace Vault and is recallable in later sessions without any \
          knowledge-document approval. Choose `scope`: `global` for personal facts that follow \

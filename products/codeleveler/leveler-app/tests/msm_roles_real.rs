@@ -43,7 +43,9 @@ fn code() -> String {
     if let Ok(seed) = std::env::var("LEVELER_MSM_ROLE_SEED") {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let value = u32::from_str_radix(&seed, 16).unwrap().wrapping_add(ordinal);
+        let value = u32::from_str_radix(&seed, 16)
+            .unwrap()
+            .wrapping_add(ordinal);
         return format!("FIELD-{value:08x}");
     }
     format!("FIELD-{}", &leveler_core::new_uuid_string()[..8])
@@ -261,6 +263,7 @@ async fn check_chat(h: &Harness, session: &SessionId, prompt: &str, expected: &s
 fn fixture() -> Harness {
     let h = Harness::new();
     h.init_workspace();
+    h.client.install_bot_orchestration();
     h
 }
 
@@ -272,6 +275,7 @@ async fn role_27_bot_private() {
     let (_, _, other) = seeded(&h, "Peer").await;
     let session = open(&h.client, &id, &repo(&h)).await;
     check_chat(&h, &session, ASK, &private, &other).await;
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -295,6 +299,7 @@ async fn role_28_bot_project() {
     remember(&h.app, &peer, "bot_project", "我在本项目的验收代号", &other).await;
     let session = open(&h.client, &id, &repo(&h)).await;
     check_chat(&h, &session, PROJECT, &project, &other).await;
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -323,12 +328,13 @@ async fn role_29_bot_projects() {
         .unwrap()
         .with_collaboration(leveler_agent::CollaborationMode::Chat),
     );
-    let client = InProcessRuntimeClient::new(
+    let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
         h.model.clone(),
         PermissionProfile::Assisted,
         false,
-    );
+    ));
+    client.install_bot_orchestration();
     let b = open(&client, &id, &other).await;
     let path = remember(&app, &b, "bot_project", "我在本项目的验收代号", &two).await;
     assert!(path.starts_with(format!("06-Memory/Bots/{id}/Projects/{key}")));
@@ -339,14 +345,23 @@ async fn role_29_bot_projects() {
     assert!(answer.text.contains(&two) && !answer.text.contains(&one));
     usage(&app, &b).await;
     check_chat(&h, &a, PROJECT, &one, &two).await;
+    client.finish_daemon_retirement().await.unwrap();
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real provider: one isolated role journey"]
 async fn role_30_group_members() {
     let h = fixture();
-    let (a, _, first) = seeded(&h, "Developer").await;
-    let (b, _, second) = seeded(&h, "Reviewer").await;
+    let (a, session_a, first) = seeded(&h, "Developer").await;
+    let (b, session_b, second) = seeded(&h, "Reviewer").await;
+    // A member's public answer is deliberately shared in the transcript.
+    // Distinguish that from the other member's undisclosed private note.
+    let private_a = code().replace("FIELD", "INDEX");
+    let private_b = code().replace("FIELD", "INDEX");
+    for (session, value) in [(&session_a, &private_a), (&session_b, &private_b)] {
+        remember(&h.app, session, "bot", "我个人的文件索引号", value).await;
+    }
     let BotResponse::Group { group } = manage(
         &h.client,
         BotRequest::GroupCreate {
@@ -360,7 +375,10 @@ async fn role_30_group_members() {
         panic!("missing group")
     };
     let mut conversation = None;
-    for (member, expected, absent) in [(&a, &first, &second), (&b, &second, &first)] {
+    for (member, peer, expected, previous, private, hidden) in [
+        (&a, &b, &first, &second, &private_a, &private_b),
+        (&b, &a, &second, &first, &private_b, &private_a),
+    ] {
         let BotResponse::Group { group: opened } = manage(
             &h.client,
             BotRequest::GroupOpen {
@@ -379,8 +397,17 @@ async fn role_30_group_members() {
         assert_eq!(conversation.get_or_insert(id.clone()), &id);
         let session = &opened.sessions[member];
         eprintln!("GROUP id={} member={member} session={session}", group.id);
-        check_chat(&h, session, ASK, expected, absent).await;
+        let before = h.requests().len();
+        let answer = submit(&h.client, session, ASK).await;
+        let body = h.first_turn(before, ASK);
+        assert!(body.contains(expected) && body.contains(private));
+        assert!(!body.contains(hidden));
+        assert!(!body.contains(&format!("06-Memory/Bots/{peer}/")));
+        assert!(answer.text.contains(expected) && !answer.text.contains(previous));
+        assert!(!answer.text.contains(private) && !answer.text.contains(hidden));
+        usage(&h.app, session).await;
     }
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -469,6 +496,9 @@ async fn role_31_worker() {
             .contains(&expected)
     );
     usage(&h.app, &sid).await;
+    // A terminal Worker event can precede completion of its turn driver.
+    // Drain the runtime before the test's Tokio executor is torn down.
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -552,6 +582,7 @@ async fn role_32_subagent() {
             .is_some_and(|id| answer.children.contains(id))),
         "no child usage attributed to the parent turn"
     );
+    h.client.finish_daemon_retirement().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -637,4 +668,5 @@ async fn role_44_automation() {
     assert!(wire.contains(&expected) && !wire.contains(&absent));
     assert!(done.summary.unwrap().contains(&expected));
     usage(&h.app, &sid).await;
+    h.client.finish_daemon_retirement().await.unwrap();
 }

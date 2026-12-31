@@ -155,12 +155,17 @@ def run_case(case, binary, env, report):
     report["cli_search"] = True
     requests = [json.loads(line) for line in (root / "wire.jsonl").read_text().splitlines()]
     matches = []
+    copies = []
     for number, request in enumerate(requests, 1):
         messages = request.get("messages", [])
         user = [m for m in messages if m.get("role") == "user"]
         if QUESTION in json.dumps(user, ensure_ascii=False) and fact in json.dumps(messages, ensure_ascii=False):
             matches.append(number)
+            copies.append(sum(json.dumps(m, ensure_ascii=False).count(name) for m in messages
+                              if m.get("role") in ("system", "developer")))
     checked(matches, "no provider input contains the current question and saved memory")
+    report["memory_copies"] = copies
+    checked(copies[0] == 1, "the initial request must inject the saved fact exactly once")
     report.update(requests_with_memory=matches, passed=True)
 
 

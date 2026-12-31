@@ -433,11 +433,7 @@ impl MemoryRuntime {
             return None;
         }
         let mindspace = self.mindspace_runtime();
-        let core = mindspace.core_memory_block(session_scope).await?;
-        Some(PromptIndexes {
-            stable: core,
-            pending: None,
-        })
+        mindspace.core_memory_block(session_scope).await
     }
 
     /// Whether a review may read memory for this session.
@@ -930,6 +926,8 @@ pub struct MemoryForgetReport {
 pub struct PromptIndexes {
     pub(crate) stable: Arc<str>,
     pub(crate) pending: Option<Arc<str>>,
+    /// Node ID and content hash of each fully rendered core note.
+    pub(crate) complete: HashMap<String, String>,
 }
 
 fn parse_memory_state(state: &str) -> Result<leveler_mindspace::model::NodeStatus, String> {

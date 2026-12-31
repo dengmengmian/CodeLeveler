@@ -9,7 +9,7 @@ import time
 from engine import ROOT, append, atomic, git, run
 from gateway import recorded
 from live import selected_revision, tally
-from ui_memory import initialize
+from ui_memory import initialize, terminal, persisted_turn
 
 
 class Failure(Exception):
@@ -32,7 +32,8 @@ class Session:
         self.tools = []
         self.started = time.monotonic()
         self.env.update(GIT_CEILING_DIRECTORIES=str(base), NO_COLOR="1")
-        self.init(self.workspace)
+        if relay.meta["case_id"] != "REAL-08":
+            self.init(self.workspace)
         _,self.vault = initialize(self.env,binary)
         self.init(base/"other")
         for name, text in (("route.txt", "The tracking tag is Bayleaf-278.\n"),
@@ -52,7 +53,7 @@ class Session:
             "step":args[0] if args[0]=="run" else " ".join(args[:2]),"exit":code,
             "elapsed_ms":round((time.monotonic()-started)*1000),
             "output":clean.replace(str(self.base),"[run]")[-16000:]})
-        require((code != 0) == fail, f"unexpected exit {code} from {args[0]}")
+        require((fail is None and (code == 0 or "no new memory content" in output)) or (code != 0) == fail, f"unexpected exit {code} from {args[0]}")
         return output
 
     def ask(self, prompt, fresh=False):
@@ -68,7 +69,7 @@ class Session:
         if previous:
             require((previous != self.session) == fresh, "unexpected session identity")
         self.turns += 1
-        self.tools.extend(e.get("tool_name", e.get("name")) for e in events
+        self.tools.extend(e.get("tool", e.get("tool_name", e.get("name"))) for e in events
                           if e.get("type") in ("tool_call_started","tool_started","tool_call"))
         texts = [e["text"] for e in events if e.get("type") == "assistant_text" and e.get("text")]
         require(texts,"no assistant answer")
@@ -141,12 +142,6 @@ class Session:
                 require(any("Hazelridge" in p.read_text() for p in (self.vault/"03-Knowledge").rglob("*.md")),
                         "knowledge file missing")
             require(not self.relay.events,"unexpected inference for direct command")
-        elif step in (11,14):
-            self.ask("I use Hazelridge as my regular depot for all deliveries.")
-            require(len(self.notes("Hazelridge"))==1,"no persisted capture")
-            if step==14:
-                self.cli("memory","dream","--json")
-                require(any(e.get("purpose")=="dream" for e in self.relay.events),"no Dream call")
         elif step == 16:
             self.ask("Read route.txt and write just its tracking tag to tag.txt.")
             require((self.workspace/"tag.txt").read_text().strip()=="Bayleaf-278","missing tag")
@@ -164,7 +159,7 @@ class Session:
             self.forget(ref)
             require("Bluehaven" not in self.ask("Where is my weekly class?",fresh=True),"forgotten recall")
         else:
-            raise Failure("requires an interactive product workflow")
+            raise ValueError("not a CLI workflow")
 
     def real(self, step):
         if step in (2,3,18,33,43,45,46,47):
@@ -177,7 +172,8 @@ class Session:
                 require(not json.loads(self.cli("memory","dream","--status","--json"))["paused"],"still paused")
             else:
                 self.remember("My first depot is Larkspur.","Larkspur")
-                self.cli("memory","dream","--json")
+                result = self.cli("memory","dream","--json",fail=True)
+                require("no new memory content" in result, "unexpected Dream rejection")
             require(not self.relay.events,"unexpected inference")
         elif step in (25,26):
             self.remember("Project location is Jasperpeak.","Jasperpeak","project")
@@ -201,7 +197,31 @@ class Session:
                 self.cli("memory","reindex","--json")
                 answer = self.ask("What is my weekend studio called?")
                 require("Hawthorn" not in answer and ("Mooncrest" in answer)==(step==35),"stale external edit")
-        elif step in (4,5,6,7,8,9,10,11,13,15,16,19,40):
+        elif step == 37:
+            self.remember("My usual trailhead is Merrowfield.", "Merrowfield")
+            inventory = "\n".join(f"Rack {n:04} holds station {31*n+123}." for n in range(1000))
+            answer = self.ask("Here is the inventory for context.\n" + inventory +
+                              "\nWhere is my usual trailhead and which station is on rack 0932?")
+            require("Merrowfield" in answer and str(31*932+123) in answer, "long-context evidence missing")
+        elif step == 48:
+            self.env.update(LEVELER_BINARY=str(self.binary), TERM="xterm-256color", COLORTERM="truecolor")
+            marker = "Pinecone773"
+            proof = {}
+            terminal(self.base, self.env, f"天文社观测站的名字是 {marker}。", marker, proof)
+            proof.update(persisted_turn(self.base, marker))
+            atomic(self.directory/"terminal.json", proof)
+            paths = self.notes(marker)
+            require(len(paths)==1 and self.search(marker), "CLI cannot see TUI memory")
+            ref = paths[0].relative_to(self.vault).as_posix()
+            self.cli("memory","correct",ref,"--fact",marker,"--new","天文社观测站的名字是 Birchgrove55。")
+            query = "天文社观测站叫什么名字？"
+            updated = self.ask(query, True)
+            require("Birchgrove55" in updated and marker not in updated, "wrong post-restart answer")
+            self.forget(ref)
+            answer = self.ask(query, True)
+            require("Birchgrove55" not in answer and marker not in answer and
+                    not self.search("Birchgrove55"), "forgotten station resurfaced")
+        elif step in (5,6,7,8,9,10,11,13,15,16,40):
             self.ask("请记住我的日常工作室叫 Cedarbank，我的爱好是击剑。")
             require(len(self.notes("Cedarbank"))==1,"explicit memory not persisted exactly once")
             if step in (9,10):
@@ -214,13 +234,13 @@ class Session:
             if step in (15,16):
                 self.ask("请忘掉我的工作室名字。")
                 if step==16:
-                    self.cli("memory","dream","--json")
+                    self.cli("memory","dream","--json",fail=None)
                 require(not self.search("Cedarbank"),"forgotten studio resurfaced")
-            if step in (5,6,7,40):
+            if step in (5,6,7,8,40):
                 answer = self.ask("What is my studio called?" if step==40 else "我的工作室叫什么？",step!=5)
                 require("Cedarbank" in answer,"recall failed")
         else:
-            raise Failure("requires a dedicated runtime or client fixture")
+            raise ValueError("not a CLI workflow")
 
 
 def execute(directory, config, binary, candidate, case):

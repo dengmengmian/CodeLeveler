@@ -314,10 +314,10 @@ pub(crate) fn render_recall_brief_with_assets(
     service: &MindSpaceService,
     session_id: &str,
     query: &str,
-    limit: usize,
-    max_bytes: usize,
+    (limit, max_bytes): (usize, usize),
     prefixes: Option<&[String]>,
     memory_scopes: &[MemoryRecallScope],
+    core_notes: &std::collections::HashMap<String, String>,
 ) -> Result<Option<Arc<str>>, String> {
     if limit == 0 || max_bytes < 256 || query.trim().is_empty() {
         return Ok(None);
@@ -372,6 +372,11 @@ pub(crate) fn render_recall_brief_with_assets(
     // blocks rather than inferring their presence from framing line counts.
     let mut emitted = false;
     for item in &result.items {
+        // Keep independent retrieval and ranking unchanged. Only suppress a
+        // revision already shown in full on this very request's stable prefix.
+        if core_notes.get(&item.node_id) == Some(&item.content_hash) {
+            continue;
+        }
         let title = escape_inline(&sanitize(session_id, &item.title));
         let excerpt = sanitize(session_id, &item.excerpt);
         // Memory filenames can retain forgotten or corrected text. Only
@@ -542,10 +547,10 @@ fn worker_knowledge_filters_recall_even_when_principal_can_read() {
             &service,
             "worker-recall",
             "Atlas",
-            5,
-            4096,
+            (5, 4096),
             Some(&[prefix.to_owned()]),
             &[],
+            &Default::default(),
         )
         .unwrap()
     };
@@ -576,10 +581,10 @@ fn worker_knowledge_filters_recall_even_when_principal_can_read() {
             &service,
             "worker-recall",
             query,
-            1,
-            4096,
+            (1, 4096),
             Some(std::slice::from_ref(&note.path)),
             &[],
+            &Default::default(),
         )
         .unwrap()
         .unwrap();

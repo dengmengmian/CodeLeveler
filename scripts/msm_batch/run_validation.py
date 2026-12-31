@@ -155,6 +155,7 @@ def main():
     mode.add_argument("--offline", action="store_true", help="only deterministic and local host cases (default)")
     mode.add_argument("--live", action="store_true", help="include metered real-provider requests")
     parser.add_argument("--config", type=Path, default=Path.home()/".leveler/config.toml")
+    parser.add_argument("--workers", type=int, choices=range(1, 7), default=1)
     parser.add_argument("--failed", action="store_true")
     parser.add_argument("--pending", action="store_true")
     args = parser.parse_args()
@@ -216,7 +217,7 @@ def main():
                     return 1
                 actual = [s for s in cohort if s.get("action") not in HOST_ACTIONS]
                 if actual:
-                    if not run_cohort(journal, actual, args.config):
+                    if not run_cohort(journal, actual, args.config, args.workers):
                         journal.status()
                         return 1
                 perf = [c for c in cases if INDEX[c]=="comparison"]

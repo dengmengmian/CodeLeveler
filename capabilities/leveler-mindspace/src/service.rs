@@ -1368,7 +1368,7 @@ impl MindSpaceService {
 
 /// Temporal validity: RFC 3339 UTC timestamps compare lexicographically. An
 /// empty/invalid boundary is treated as unbounded for that side only.
-fn node_within_validity(node: &Node, now: &str) -> bool {
+pub fn node_within_validity(node: &Node, now: &str) -> bool {
     if let Some(from) = node.valid_from.as_deref()
         && !from.trim().is_empty()
         && now < from

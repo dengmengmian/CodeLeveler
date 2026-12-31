@@ -1158,3 +1158,53 @@ fn legacy_migrate_tolerates_an_unreadable_legacy_file() {
     );
     let _ = std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
 }
+
+#[test]
+fn legacy_reapply_respects_both_user_forget_and_rollback() {
+    let root = scratch("migrate-forgotten");
+    let topics = root.join("home/leveler/memory/global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    let write = |stem: &str| {
+        std::fs::write(
+            topics.join(format!("{stem}.md")),
+            format!("# {stem}\n\n{stem}fixture.\n"),
+        )
+        .unwrap();
+    };
+    let migrate = |action: &str| json(&leveler(&root, &["memory", "migrate", action, "--json"]));
+    assert!(
+        leveler(&root, &["memory", "remember", "Control"])
+            .status
+            .success()
+    );
+    write("Copper");
+    write("Cobalt");
+    assert_eq!(migrate("--apply")["applied"], 2);
+    let (path, _) = walk_memory_files(&vault_root(&root))
+        .into_iter()
+        .find(|(_, text)| text.contains("Copperfixture"))
+        .unwrap();
+    let shown = json(&leveler(&root, &["memory", "show", &path, "--json"]));
+    let hash = shown["content_hash"].as_str().unwrap();
+    assert!(
+        leveler(&root, &["memory", "forget", &path, "--hash", hash])
+            .status
+            .success()
+    );
+    assert_eq!(migrate("--rollback")["removed"], 1);
+    write("Brass");
+    let preview = migrate("--preview");
+    assert_eq!(preview["ready"], 1, "{preview}");
+    assert_eq!(preview["conflicts"], 2, "{preview}");
+    let applied = migrate("--apply");
+    assert_eq!(applied["applied"], 1, "{applied}");
+    assert_eq!(applied["skipped"], 2, "{applied}");
+    assert_eq!(migrate("--apply")["applied"], 0);
+    let notes = walk_memory_files(&vault_root(&root));
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|(_, text)| text.contains("Brassfixture")));
+    assert!(notes.iter().any(|(_, text)| text.contains("Control")));
+    assert_eq!(migrate("--rollback")["removed"], 1);
+    assert_eq!(walk_memory_files(&vault_root(&root)).len(), 1);
+    assert_eq!(std::fs::read_dir(topics).unwrap().count(), 3);
+}

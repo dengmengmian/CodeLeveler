@@ -1663,8 +1663,9 @@ impl MindSpaceRuntime {
         &self,
         session_scope: Option<&str>,
         recall_query: Option<&str>,
+        core_notes: HashMap<String, String>,
     ) -> Option<Arc<str>> {
-        self.prompt_brief_as(session_scope, None, recall_query)
+        self.prompt_brief_as(session_scope, None, recall_query, core_notes)
             .await
     }
 
@@ -1675,6 +1676,7 @@ impl MindSpaceRuntime {
         session_scope: Option<&str>,
         principal_scope: Option<(&str, &[String])>,
         recall_query: Option<&str>,
+        core_notes: HashMap<String, String>,
     ) -> Option<Arc<str>> {
         let session_scope = session_scope?;
         // The persistent principal is shared with the parent. A Worker can
@@ -1721,10 +1723,10 @@ impl MindSpaceRuntime {
                 &service,
                 &session_for_blocking,
                 &query,
-                settings.recall_limit,
-                settings.recall_max_bytes,
+                (settings.recall_limit, settings.recall_max_bytes),
                 prefixes.as_deref(),
                 &memory_scopes,
+                &core_notes,
             ) {
                 Ok(brief) => Ok(brief),
                 Err(first_error) if first_error.contains("index") => {
@@ -1737,10 +1739,10 @@ impl MindSpaceRuntime {
                         &service,
                         &session_for_blocking,
                         &query,
-                        settings.recall_limit,
-                        settings.recall_max_bytes,
+                        (settings.recall_limit, settings.recall_max_bytes),
                         prefixes.as_deref(),
                         &memory_scopes,
+                        &core_notes,
                     )
                 }
                 Err(error) => Err(error),

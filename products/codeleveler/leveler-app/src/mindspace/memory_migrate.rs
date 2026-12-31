@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use leveler_mindspace::exchange::hash_bytes;
+use leveler_mindspace::forget::is_text_suppressed;
 use leveler_mindspace::ids::deterministic_id;
 use leveler_mindspace::markdown::parse_document;
 use leveler_mindspace::memory::{
@@ -404,6 +405,21 @@ fn preview_with_service(
                     conflicts += 1;
                     "conflict"
                 }
+            } else if service
+                .state()
+                .is_fingerprint_suppressed(&space_id, "node_id", &node_id)
+                .map_err(|error| error.to_string())?
+                || is_text_suppressed(service.state(), &space_id, &candidate.content)
+                    .map_err(|error| error.to_string())?
+                || (!candidate.content.trim_start().starts_with('#')
+                    && is_text_suppressed(service.state(), &space_id, &candidate.title)
+                        .map_err(|error| error.to_string())?)
+            {
+                // Rollback forgets the imported note. An unchanged legacy
+                // copy is not explicit resupply, and must not block newer
+                // candidates or create evidence for a suppressed fact.
+                conflicts += 1;
+                "conflict"
             } else if existing.iter().any(|(_, text)| text == &norm)
                 || seen_new.contains(&format!("{scope_key}\u{0}{norm}"))
             {
