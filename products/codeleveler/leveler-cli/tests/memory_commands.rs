@@ -701,3 +701,228 @@ fn dream_pause_status_resume_cancel_controls_through_cli() {
     assert_eq!(status["cancel_requested"], false, "{status}");
     assert_eq!(status["paused"], false, "{status}");
 }
+
+#[test]
+fn legacy_migrate_handles_empty_duplicate_conflict_and_secret_sources() {
+    // Empty legacy root: nothing to preview or apply.
+    let empty = scratch("migrate-empty");
+    let preview = json(&leveler(
+        &empty,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(preview["ready"], 0, "{preview}");
+    assert_eq!(preview["observations"], 0, "{preview}");
+    assert_eq!(preview["topics"], 0, "{preview}");
+    assert!(
+        leveler(&empty, &["memory", "remember", "Bootstrap empty note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(
+        &empty,
+        &["memory", "migrate", "--apply", "--json"],
+    ));
+    assert_eq!(applied["applied"], 0, "{applied}");
+    assert_eq!(applied["skipped"], 0, "{applied}");
+    let rolled = json(&leveler(
+        &empty,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(rolled["removed"], 0, "{rolled}");
+
+    let root = scratch("migrate-variants");
+    let legacy = root.join("home/leveler/memory");
+    let topics = legacy.join("global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    for name in ["dup-a.md", "dup-b.md"] {
+        std::fs::write(
+            topics.join(name),
+            "# Duplicate topic\n\nSame durable fact body.\n",
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        topics.join("ready.md"),
+        "# Ready topic\n\nUnique durable fact body.\n",
+    )
+    .unwrap();
+    let secret = legacy.join("global/observations/_inbox/secret.md");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(
+        &secret,
+        r#"---
+schema_version: 2
+type: user
+topic_hint: Secrets
+keywords: []
+aliases: []
+created_at: 1700000000
+---
+
+# key = sk-abcdefghijklmnopqrstuvwxyz123456
+
+Never migrate this credential.
+"#,
+    )
+    .unwrap();
+
+    let preview = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(preview["ready"], 2, "{preview}");
+    assert_eq!(preview["duplicates"], 1, "{preview}");
+    assert_eq!(preview["secret_refused"], 1, "{preview}");
+    assert_eq!(preview["observations"], 1, "{preview}");
+    assert_eq!(preview["topics"], 3, "{preview}");
+
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap variant note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(applied["applied"], 2, "{applied}");
+    assert_eq!(applied["skipped"], 2, "{applied}");
+    let notes = walk_memory_files(&vault_root(&root));
+    assert_eq!(
+        notes.len(),
+        3,
+        "{:?}",
+        notes.iter().map(|n| &n.0).collect::<Vec<_>>()
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|(_, content)| !content.contains("abcdefghijklmnopqrstuvwxyz123456")),
+        "secret content entered the Vault: {:?}",
+        notes.iter().map(|n| &n.0).collect::<Vec<_>>()
+    );
+
+    // After apply: deterministic node ids make the first copy "already
+    // migrated", the second remains a duplicate, and the secret stays refused.
+    let after = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(after["ready"], 0, "{after}");
+    assert_eq!(after["already_migrated"], 2, "{after}");
+    assert_eq!(after["duplicates"], 1, "{after}");
+    assert_eq!(after["secret_refused"], 1, "{after}");
+
+    // Editing the migrated Vault note makes the same deterministic source a
+    // conflict instead of overwriting the user's bytes.
+    let migrated = notes
+        .iter()
+        .find(|(_, content)| content.contains("Unique durable fact body."))
+        .map(|(path, _)| path.clone())
+        .expect("migrated ready note");
+    let edited = leveler(
+        &root,
+        &[
+            "memory",
+            "update",
+            &migrated,
+            "--content",
+            "User corrected the unique fact.",
+        ],
+    );
+    assert!(
+        edited.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let conflicted = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(conflicted["conflicts"], 1, "{conflicted}");
+    assert_eq!(
+        std::fs::read_to_string(vault_root(&root).join(&migrated))
+            .unwrap()
+            .contains("User corrected the unique fact."),
+        true,
+        "conflict preview must not rewrite the user's note"
+    );
+}
+
+#[test]
+fn legacy_migration_rollback_skips_user_edited_notes_and_repeats_truthfully() {
+    let root = scratch("migrate-rollback");
+    let legacy = root.join("home/leveler/memory");
+    let topics = legacy.join("global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    std::fs::write(
+        topics.join("first.md"),
+        "# First migrated topic\n\nFirst durable fact body.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        topics.join("second.md"),
+        "# Second migrated topic\n\nSecond durable fact body.\n",
+    )
+    .unwrap();
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap rollback note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(applied["applied"], 2, "{applied}");
+    let notes = walk_memory_files(&vault_root(&root));
+    let edited_path = notes
+        .iter()
+        .find(|(_, content)| content.contains("First durable fact body."))
+        .map(|(path, _)| path.clone())
+        .expect("first note");
+    let edited = leveler(
+        &root,
+        &[
+            "memory",
+            "update",
+            &edited_path,
+            "--content",
+            "User edited the first migrated fact.",
+        ],
+    );
+    assert!(
+        edited.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+
+    let rolled = json(&leveler(
+        &root,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(rolled["removed"], 1, "{rolled}");
+    assert_eq!(rolled["skipped_edited"], 1, "{rolled}");
+    assert!(
+        vault_root(&root).join(&edited_path).is_file(),
+        "user-edited note must stay"
+    );
+    let remaining = walk_memory_files(&vault_root(&root));
+    assert_eq!(
+        remaining.len(),
+        2,
+        "bootstrap + edited note remain: {:?}",
+        remaining.iter().map(|n| &n.0).collect::<Vec<_>>()
+    );
+    assert!(
+        remaining
+            .iter()
+            .any(|(_, content)| content.contains("User edited the first migrated fact."))
+    );
+
+    // Repeating rollback stays truthful: the removed entry counts as already
+    // removed, the user-edited entry remains reported as skipped rather than
+    // silently counted as already removed.
+    let repeated = json(&leveler(
+        &root,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(repeated["removed"], 0, "{repeated}");
+    assert_eq!(repeated["already_removed"], 1, "{repeated}");
+    assert_eq!(repeated["skipped_edited"], 1, "{repeated}");
+    assert!(vault_root(&root).join(&edited_path).is_file());
+}
