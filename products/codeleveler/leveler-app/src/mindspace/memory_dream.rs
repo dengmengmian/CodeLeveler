@@ -146,10 +146,17 @@ impl MemoryDreamReport {
 }
 
 fn dream_scopes(context: &super::memory::MemorySessionContext) -> Vec<MemoryScope> {
-    // Bot-private scopes stay out of the shared Dream pass: Dream runs with
-    // the ordinary host authority and must not rewrite Bot-private notes.
     let mut scopes = vec![MemoryScope::Global];
     if let Some(scope) = context.project_scope() {
+        scopes.push(scope);
+    }
+    // Bot-private scopes are only visible to a Dream pass started from that
+    // Bot's own session (which carries the Bot actor and authority). The
+    // shared ordinary/CLI Dream pass never rewrites Bot-private notes.
+    if let Some(scope) = context.bot_scope() {
+        scopes.push(scope);
+    }
+    if let Some(scope) = context.bot_project_scope() {
         scopes.push(scope);
     }
     scopes
@@ -1085,5 +1092,59 @@ impl MindSpaceRuntime {
             token.cancel();
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mindspace::memory::MemorySessionContext;
+
+    #[test]
+    fn dream_scopes_include_bot_private_only_for_a_bot_session() {
+        let ordinary = MemorySessionContext {
+            session_id: Some("ordinary-session".to_owned()),
+            project_key: Some("project-a".to_owned()),
+            bot_id: None,
+            project_ephemeral: false,
+        };
+        let scopes = dream_scopes(&ordinary);
+        assert!(scopes.contains(&MemoryScope::Global));
+        assert!(scopes.contains(&MemoryScope::Project {
+            project_key: "project-a".to_owned()
+        }));
+        assert!(scopes.iter().all(|scope| !matches!(
+            scope,
+            MemoryScope::Bot { .. } | MemoryScope::BotProject { .. }
+        )));
+
+        let bot = MemorySessionContext {
+            bot_id: Some("bot-1".to_owned()),
+            ..ordinary
+        };
+        let scopes = dream_scopes(&bot);
+        assert!(scopes.contains(&MemoryScope::Bot {
+            bot_id: "bot-1".to_owned()
+        }));
+        assert!(scopes.contains(&MemoryScope::BotProject {
+            bot_id: "bot-1".to_owned(),
+            project_key: "project-a".to_owned()
+        }));
+
+        let projectless_bot = MemorySessionContext {
+            session_id: Some("bot-chat".to_owned()),
+            project_key: None,
+            bot_id: Some("bot-1".to_owned()),
+            project_ephemeral: false,
+        };
+        let scopes = dream_scopes(&projectless_bot);
+        assert!(scopes.contains(&MemoryScope::Bot {
+            bot_id: "bot-1".to_owned()
+        }));
+        assert!(
+            scopes
+                .iter()
+                .all(|scope| !matches!(scope, MemoryScope::BotProject { .. }))
+        );
     }
 }
