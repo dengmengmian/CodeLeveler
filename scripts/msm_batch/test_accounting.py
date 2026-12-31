@@ -87,6 +87,20 @@ class Ledger(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_deadline_is_a_failed_result_and_keeps_partial_output(self):
+        from subprocess import TimeoutExpired
+        from unittest.mock import patch
+        from live import rust_case
+        with patch("live.run", side_effect=TimeoutExpired("child", 1, output=b"before timeout test-key")):
+            result = rust_case(self.out, self.config, Path(__file__), {"commit":"test"},
+                               "REAL-21", "deadline")
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["code"], 124)
+        output = (self.out/"result.log").read_text()
+        self.assertIn("before timeout", output)
+        self.assertNotIn("test-key", output)
+        self.assertTrue((self.out/"product.json").is_file())
+
     def test_rejected_before_dispatch_does_not_create_a_billable_call(self):
         with self.recording(limit=0) as (_,_,relay):
             self.assertEqual(self.send(relay,"ok"),403)

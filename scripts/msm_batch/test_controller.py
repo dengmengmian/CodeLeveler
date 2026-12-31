@@ -18,6 +18,16 @@ class ControllerTests(unittest.TestCase):
         self.run = Journal(self.root, self.head)
         self.run.directory.mkdir(parents=True)
 
+    def test_metered_suites_share_one_lock_per_kind(self):
+        from run_validation import release_slots
+        import fcntl
+        with release_slots(self.root,["comparison","provider"]):
+            with (self.root/".metered-provider.lock").open("a") as handle:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with (self.root/".metered-provider.lock").open("a") as handle:
+            fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
     def test_business_matrix_is_unique_and_complete(self):
         self.assertEqual(len(matrix()), 160)
         self.assertEqual(sum(len(ids) for _, ids in SUITES.values()), len(INDEX))
@@ -98,12 +108,46 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn("synthetic", json.dumps(selected))
         self.assertNotIn("other", json.dumps(selected))
 
+    def test_recorder_refuses_additional_authorization_headers(self):
+        cfg = self.root / "config.toml"
+        cfg.write_text('default_model="demo/local"\n[providers.demo]\napi_key="synthetic"\n'
+                       'base_url="http://127.0.0.1:1234/v1"\nheaders={X-Api-Key="private"}\n'
+                       '[models.local]\nprovider="demo"\n')
+        with self.assertRaisesRegex(ValueError, "headers"):
+            profile(cfg)
+
+    def test_release_driver_uses_only_the_selected_release_and_matching_test_sources(self):
+        from run_validation import check_release_inputs
+        source = self.root / "build"
+        binary = source/"target/release/leveler"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("binary")
+        local = self.root / "local"
+        local.mkdir()
+        (source/"driver").write_text("original")
+        (local/"driver").write_text("original")
+        check_release_inputs(source,binary,local,[local/"driver"])
+        (local/"driver").write_text("changed")
+        with self.assertRaisesRegex(ValueError,"driver"):
+            check_release_inputs(source,binary,local,[local/"driver"])
+        with self.assertRaisesRegex(ValueError,"binary"):
+            check_release_inputs(source,local/"driver",local,[])
+
     def test_isolation(self):
         with isolated() as (base, env):
             self.assertEqual(Path(env["LEVELER_HOME"]), Path(env["HOME"]) / ".leveler")
             self.assertTrue(all(Path(env[key]).resolve().is_relative_to(base)
                                 for key in ("HOME", "LEVELER_HOME", "TMPDIR", "XDG_CONFIG_HOME")))
             self.assertNotIn("OPENAI_API_KEY", env)
+
+
+class ReleaseValidation(unittest.TestCase):
+    def test_reject_missing_or_dirty_release_before_send(self):
+        from engine import identity, ROOT
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                identity(Path(tmp))
+        self.assertEqual(identity(ROOT)["commit"], identity()["commit"])
 
 
 if __name__ == "__main__":

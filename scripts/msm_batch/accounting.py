@@ -48,6 +48,8 @@ def summarize(root, output, candidate=None):
         info = json.loads(identity.read_text())
         if "run_id" not in info or "candidate_binary_sha256" not in info:
             continue
+        if str(info.get("candidate_commit","")).startswith("offline-"):
+            continue
         if candidate is not None and info.get("candidate") != candidate:
             continue
         key = info["run_id"]
@@ -72,6 +74,14 @@ def summarize(root, output, candidate=None):
     results["known_total"] = sum(e["input_tokens"]+e["output_tokens"] for e in events
                                  if e["input_tokens"] is not None and e["output_tokens"] is not None)
     results["total_tokens"] = None if results["unknown"] else results["known_total"]
+    results["known_input"] = sum(e["input_tokens"] for e in events if e["input_tokens"] is not None)
+    results["known_output"] = sum(e["output_tokens"] for e in events if e["output_tokens"] is not None)
+    results["per_purpose"] = {}
+    for purpose in sorted({e["purpose"] for e in events}):
+        subset = [e for e in events if e["purpose"]==purpose]
+        results["per_purpose"][purpose] = dict(**tally(subset), known_total=sum(
+            e["input_tokens"]+e["output_tokens"] for e in subset
+            if e["input_tokens"] is not None and e["output_tokens"] is not None))
     results["cost_usd"] = None
     results["refusals"] = refusals
     results["by_purpose"] = dict(Counter(e["purpose"] for e in events))
@@ -81,21 +91,30 @@ def summarize(root, output, candidate=None):
         "missing_product_snapshot","invalid","mismatches","duplicates"))
         and any(e["status"]=="SETTLED" for e in events) and any(e["cancelled"] for e in events))
     atomic(output/"usage.json",results)
-    counts = Counter()
-    changes = Counter()
-    for e in events:
-        counts.update({k:v["bytes"] for k,v in e["segments"].items()})
-        changes[e.get("first_changed_field") or "first_or_identical"] += 1
-    cached = results["cached_input_tokens"]
-    prefix = dict(segments_bytes=counts, first_changed=changes, input_tokens=results["input_tokens"],
-                  cached_input_tokens=cached, cached_input_ratio=cached/results["input_tokens"]
-                  if cached is not None and results["input_tokens"] else None,
-                  samples=len(events), passed=bool(events and cached is not None and results["input_tokens"]
-                               and any(e["common_prefix"] for e in events)))
-    atomic(output/"prefix.json",prefix)
     from prefix_analysis import analyze
-    analyze(root, output, events)
+    details = analyze(root, output, events)
+    prefix = prefix_result(events, results, details)
+    atomic(output/"prefix.json",prefix)
     return results,prefix
+
+
+def prefix_result(events, results, details):
+    # Segment estimates and upstream-reported cache counters are distinct.
+    # Missing upstream counters must not be replaced with local byte matches.
+    counts, changes = Counter(), Counter()
+    for event in events:
+        counts.update({k:v["bytes"] for k,v in event.get("segments",{}).items()})
+        changes[event.get("first_changed_field") or "first_or_identical"] += 1
+    cached, inputs = results["cached_input_tokens"], results["input_tokens"]
+    measured = bool(inputs and cached is not None and details["cache_reported"] == len(events))
+    complete = bool(events and inputs and details["segmented"] == len(events)
+                    and details["same_session_pairs"] > 0
+                    and details["cache_reported"] + details["cache_missing"] == len(events)
+                    and any(e["common_prefix"] for e in events))
+    return dict(segments_bytes=counts, first_changed=changes, input_tokens=inputs,
+                cached_input_tokens=cached, cached_input_ratio=cached/inputs if measured else None,
+                cache_ratio_verified=measured, samples=len(events), segmented=details["segmented"],
+                wire_verified=details["wire_verified"], passed=complete)
 
 
 if __name__=="__main__":

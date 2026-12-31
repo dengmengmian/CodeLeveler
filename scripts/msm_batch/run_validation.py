@@ -3,6 +3,7 @@
 import argparse
 import collections
 import datetime
+from contextlib import contextmanager, ExitStack
 import fcntl
 import json
 import subprocess
@@ -10,7 +11,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from engine import HERE, OUT, ROOT, append, atomic, build_tests, digest, identity, matrix, run, test_case
+from engine import git, HERE, OUT, ROOT, append, atomic, build_tests, digest, identity, matrix, run, test_case
 from baseline import collect
 from evaluation import HOST_ACTIONS, fixtures, host_quality, month
 from cohort import run_cohort
@@ -38,12 +39,29 @@ REAL = {"semantic", "relations", "quality", "provider", "comparison"}
 INDEX = {case: suite for suite, (_, cases) in SUITES.items() for case in cases}
 
 
+def raw_files(directory, case):
+    paths = {}
+    for name in (case, case+"-0", case+"-1"):
+        folder = directory/name
+        if not folder.exists():
+            continue
+        if folder.is_symlink():
+            raise ValueError("unexpected linked evidence folder")
+        for path in folder.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("unexpected linked evidence")
+            if path.is_file():
+                paths[str(path.relative_to(directory))] = digest(path)
+    return paths
+
+
 def valid(row, root, candidate):
     if row.get("candidate") != candidate or row.get("state") not in {"PASSED", "VERIFIED"}:
         return False
     path = root / row["path"]
     return (path.resolve().is_relative_to(root.resolve()) and path.is_file()
-            and digest(path) == row["sha256"])
+            and digest(path) == row["sha256"]
+            and ("raw" not in row or row["raw"] == raw_files(path.parent, row["case"])))
 
 
 class Journal:
@@ -71,7 +89,7 @@ class Journal:
         log = self.directory / (case + ".log")
         log.write_text(output, encoding="utf-8")
         self.save(case, "PASSED" if passed else "FAILED", path=str(log.relative_to(self.root)),
-                  sha256=digest(log))
+                  sha256=digest(log), raw=raw_files(self.directory, case))
         print(case, self.entries[case]["state"], flush=True)
 
     def verify(self):
@@ -141,12 +159,37 @@ def run_resilience(journal, suite, cases, binary):
                        result.read_text())
 
 
+def check_release_inputs(source, binary, local, drivers):
+    # External test clients link the selected release libraries. The working
+    # repository may advance independently, but client inputs must still match.
+    if binary.resolve(strict=True) != source.resolve(strict=True)/"target/release/leveler":
+        raise ValueError("binary outside the selected release checkout")
+    for driver in drivers:
+        original = source/driver.relative_to(local)
+        if not original.is_file() or digest(driver)!=digest(original):
+            raise ValueError("driver source differs from release checkout")
+
+
+@contextmanager
+def release_slots(cache, suites):
+    # Serialize metered release shards of the same type before timing any
+    # journey. A blocked shard owns no product session or provider request.
+    with ExitStack() as stack:
+        for suite in sorted(set(suites) & {"provider","comparison"}):
+            cache.mkdir(parents=True,exist_ok=True)
+            handle=stack.enter_context((cache/(".metered-"+suite+".lock")).open("a"))
+            fcntl.flock(handle,fcntl.LOCK_EX)
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "status", "run", "resume", "retry", "verify"))
     parser.add_argument("--suite", choices=SUITES, action="append")
     parser.add_argument("--case", choices=INDEX, action="append", metavar="ID")
     parser.add_argument("--candidate")
+    parser.add_argument("--product-source",type=Path,
+                        help="separate clean release checkout for provider and comparison only")
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/leveler")
     parser.add_argument("--base-binary", type=Path, default=ROOT / "target/msm-batch/base/target/release/leveler")
@@ -161,9 +204,21 @@ def main():
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(exist_ok=True, parents=True)
-    with (root / ".lock").open("a") as lock:
+    slots = (args.suite or SUITES) if args.live and args.action in {"run","resume","retry"} else []
+    with release_slots(ROOT/"target/msm-batch",slots), (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        candidate = identity()
+        harness = identity()
+        candidate = harness
+        if args.product_source:
+            candidate = identity(args.product_source)
+            if candidate["worktree"] is not None:
+                parser.error("the product checkout must be clean")
+            if not args.suite or set(args.suite)-{"provider","comparison"}:
+                parser.error("a separate release checkout requires explicit provider/comparison suites")
+            from roles_perf import SOURCES
+            check_release_inputs(args.product_source,args.binary,ROOT,[p for p in SOURCES if p.suffix==".rs"])
+            from live import selected_revision
+            selected_revision(args.binary.resolve(), candidate["commit"])
         if args.candidate and args.candidate != candidate["commit"]:
             parser.error("candidate must equal the checked-out commit")
         journal = Journal(root, candidate)
@@ -185,6 +240,7 @@ def main():
             cases = [c for c in selected_cases if journal.needs(c, args.action == "retry" or args.failed)]
             journal.directory.mkdir(parents=True)
             atomic(journal.directory / "candidate.json", candidate)
+            atomic(journal.directory / "runner.json", harness)
             if "B0" in cases:
                 journal.record("B0", *collect(journal.directory, candidate))
             rows = [r for r in matrix() if r["case"] in cases]
@@ -212,7 +268,7 @@ def main():
                     run_resilience(journal, suite, selected, args.binary.resolve())
             if args.live:
                 real = [c for c in cases if INDEX[c]=="provider"]
-                if real and not provider(journal,real,args.binary.resolve(),args.config):
+                if real and not provider(journal,real,args.binary.resolve(),args.config,release=bool(args.product_source)):
                     journal.status()
                     return 1
                 actual = [s for s in cohort if s.get("action") not in HOST_ACTIONS]

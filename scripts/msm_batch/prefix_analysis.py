@@ -21,6 +21,7 @@ HEADERS = {
     "## Asking the user": "system_prompt",
     "## Skills": "system_prompt",
     "## Sub-agents": "system_prompt",
+    "You are continuing an interrupted task.": "dynamic_status",
     "Operating rules for this mode:": "operating_rules",
     "Project rules:": "project_rules",
     "Project rule delivery:": "project_rules",
@@ -75,12 +76,13 @@ def chunks(message, ids, purpose):
 
 
 def inspect_request(payload, event):
-    """Split the compact encoding, assigning JSON framing to fixed_protocol."""
+    """Split the compact encoding, assigning JSON framing to wire_framing."""
     body = compact(payload)
     ids = []
     spans = []
     totals = defaultdict(list)
     timestamps = Counter()
+    leading = None
 
     def add(name, start, end):
         if end <= start:
@@ -93,9 +95,11 @@ def inspect_request(payload, event):
         position += len(compact(field)) + 1
         if field == "messages" and isinstance(value, list):
             position += 1
-            for message in value:
+            for number, message in enumerate(value):
                 raw = compact(message)
                 role = message.get("role") if isinstance(message, dict) else None
+                if number == 0 and role in ("system", "developer"):
+                    leading = dict(sha256=sha(raw), bytes=len(raw), timestamps=len(STAMP.findall(raw.decode())))
                 name = ROLES.get(role, "other_message")
                 if (role in ("user", "system", "developer")
                         and isinstance(message.get("content"), str)):
@@ -123,9 +127,9 @@ def inspect_request(payload, event):
         position += 1
     previous = 0
     for start, end, _ in list(spans):
-        add("fixed_protocol", previous, start)
+        add("wire_framing", previous, start)
         previous = end
-    add("fixed_protocol", previous, len(body))
+    add("wire_framing", previous, len(body))
     detail = {}
     for name, blocks in totals.items():
         size = sum(map(len, blocks))
@@ -133,7 +137,8 @@ def inspect_request(payload, event):
                             sha256=sha(b"".join(blocks)), timestamps=timestamps[name])
     tools = payload.get("tools")
     row = dict(request_id=event["request_id"], exact_wire=event["sha256"] == sha(body),
-               canonical_bytes=len(body), segments=detail, memory_references=len(ids),
+               canonical_bytes=len(body), segments=detail, leading_message=leading,
+               memory_references=len(ids),
                repeated_node_ids=len(ids)-len(set(ids)),
                tool_set_sha256=sha(compact(sorted(map(sha, map(compact, tools)))))
                if isinstance(tools, list) else None)
@@ -190,11 +195,18 @@ def cache(rows):
 
 def comparison(old, current, intervening):
     stable = {}
+    changes = []
+    leading_same = None
     if current["detail"] and old["detail"]:
-        for name, block in current["detail"]["segments"].items():
-            previous = old["detail"]["segments"].get(name)
-            if previous:
+        last, now = old["detail"], current["detail"]
+        for name in sorted(last["segments"].keys() | now["segments"].keys()):
+            previous, block = last["segments"].get(name), now["segments"].get(name)
+            if previous and block:
                 stable[name] = block["sha256"] == previous["sha256"]
+            if not stable.get(name):
+                changes.append(name)
+        if last.get("leading_message") and now.get("leading_message"):
+            leading_same = last["leading_message"]["sha256"] == now["leading_message"]["sha256"]
     # For a historic record the independent field LCP is useful only for the
     # immediate predecessor, never across an intervening background request.
     if not intervening and "tool_schema" not in stable:
@@ -209,6 +221,8 @@ def comparison(old, current, intervening):
     before = old["segments"].get("messages.tool", {}).get("bytes", 0)
     after = current["segments"].get("messages.tool", {}).get("bytes", 0)
     return dict(previous=old["request_id"], intervening=intervening, stable=stable,
+                changed_segments=changes if old["detail"] and current["detail"] else None,
+                same_leading_message=leading_same,
                 tool_order_only=order_only, tool_result_delta_bytes=after-before)
 
 
@@ -225,7 +239,7 @@ def requests(root, events):
                     raise ValueError("duplicate prefix record")
                 details[key] = detail
     previous = {}
-    intervening = defaultdict(list)
+    purposes = []
     rows = []
     for event in sorted(events, key=lambda e: (e["run_id"], e["attempt_id"])):
         row = {key: event.get(key) for key in (
@@ -238,14 +252,15 @@ def requests(root, events):
         row["changed_segment"] = ((row["detail"] or {}).get("changed_segment")
                                   or row["first_changed_field"])
         key = tuple(event.get(k) for k in ("run_id", "provider", "model", "session_id", "purpose"))
+        if rows and row["run_id"] != rows[-1]["run_id"]:
+            previous.clear()
+            purposes.clear()
         if key in previous:
-            row["comparison"] = comparison(previous[key], row, intervening[key])
+            prior, start = previous[key]
+            row["comparison"] = comparison(prior, row, purposes[start:])
+        purposes.append(event.get("purpose"))
         if event.get("session_id") and event.get("purpose") not in (None, "unattributed"):
-            previous[key] = row
-            intervening[key] = []
-        for other in previous:
-            if other != key and other[0] == key[0]:
-                intervening[other].append(event.get("purpose"))
+            previous[key] = row, len(purposes)
         rows.append(row)
     return rows
 
@@ -265,6 +280,11 @@ def analyze(root, output, events):
     report["segmented"] = len(detail)
     report["wire_verified"] = sum(d["exact_wire"] for d in detail)
     report["repeated_id_requests"] = sum(d["repeated_node_ids"] > 0 for d in detail)
+    report["leading_messages"] = sum(bool(d.get("leading_message")) for d in detail)
+    report["leading_with_time"] = sum(bool((d.get("leading_message") or {}).get("timestamps"))
+                                      for d in detail)
+    report["compaction_with_repeated_ids"] = sum("compaction" in d["segments"] and
+                                                 d["repeated_node_ids"] > 0 for d in detail)
     report["by_segment"] = {}
     names = set(ROLES.values()) | set(HEADERS.values()) | {
         "tool_schema", "automatic_memory", "compaction", "capture_candidates"}
@@ -280,6 +300,13 @@ def analyze(root, output, events):
             timestamps=sum(b["timestamps"] for b in blocks), pairs=len(stable),
             stable=sum(stable))
     report["same_session_pairs"] = len(comparisons)
+    report["leading_checked"] = sum(c["same_leading_message"] is not None for c in comparisons)
+    report["leading_stable"] = sum(c["same_leading_message"] is True for c in comparisons)
+    for name in ("core_memory", "automatic_memory", "mindspace_recall"):
+        changed = [c for c in comparisons if name in (c["changed_segments"] or [])]
+        report[name] = dict(changed=len(changed),
+                            leading_checked=sum(c["same_leading_message"] is not None for c in changed),
+                            leading_stable=sum(c["same_leading_message"] is True for c in changed))
     report["tool_result_grew"] = sum(c["tool_result_delta_bytes"] > 0 for c in comparisons)
     report["order_only"] = sum(c["tool_order_only"] is True for c in comparisons)
     report["order_checked"] = sum(c["tool_order_only"] is not None for c in comparisons)
@@ -320,11 +347,18 @@ def markdown(report):
     lines.extend(["", "## 稳定性与边界", "",
         "逐请求数据见 [requests.json](requests.json)，分用途、结果和版本用量见 [summary.json](summary.json)。"
         "原始前缀以同一运行的上次物理请求为基准，首条无对照。细分对照只比较同一运行、提供商、模型、会话和用途。"
-        "历史角色字节是上级消息字段的子集，禁止相加。协议项含 JSON 外壳和未细分的协议字段。",
+        "历史角色字节是上级消息字段的子集，禁止相加。wire_framing 含 JSON 外壳和未细分的协议字段。",
+        f"可识别首条系统消息 {report['leading_messages']} 次，内含时间戳 {report['leading_with_time']} 次。"
+        f"同会话前后可对照 {report['leading_checked']} 对，其中 {report['leading_stable']} 对首消息完全相同。",
         f"同会话对照共 {report['same_session_pairs']} 对，工具结果字节增长 {report['tool_result_grew']} 对。"
         f"可复核顺序的工具变动 {report['order_checked']} 对，仅顺序变化 {report['order_only']} 对。"
-        f"同一请求内检测到重复节点标识 {report['repeated_id_requests']} 次。"
+        f"同一请求内检测到重复节点标识 {report['repeated_id_requests']} 次，"
+        f"其中同时携带压缩标记的有 {report['compaction_with_repeated_ids']} 次。"
         "节点重复不等同于语义事实重复。时间戳只识别含时分秒的日期时间，可能来自正文。"])
+    for name in ("core_memory", "automatic_memory", "mindspace_recall"):
+        b = report[name]
+        lines.append(f"- {name} 变化 {b['changed']} 对，首消息可比较 {b['leading_checked']} 对，"
+                     f"其中 {b['leading_stable']} 对一致。")
     for background in ("memory_capture", "memory_dream"):
         b = report[background]
         lines.append(f"- {background} 出现在 {b['pairs']} 对请求之间，工具定义可比较 "

@@ -49,21 +49,36 @@ def run(cmd, *, cwd=ROOT, timeout=240, env=None, stdout=subprocess.PIPE):
     return child.returncode, output
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT).decode().strip()
+def git(*args, cwd=ROOT):
+    return subprocess.check_output(["git", *args], cwd=cwd).decode().strip()
 
 
-def identity():
-    revision = git("rev-parse", "HEAD")
-    changes = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=ROOT)
-    extra = git("ls-files", "-z", "--others", "--exclude-standard")
+def identity(root=ROOT):
+    root = root.resolve(strict=True)
+    if not (root/".git").exists():
+        raise ValueError("expected a checkout root")
+    revision = git("rev-parse", "HEAD", cwd=root)
+    changes = subprocess.check_output(["git", "diff", "--binary", "HEAD"], cwd=root)
+    extra = git("ls-files", "-z", "--others", "--exclude-standard", cwd=root)
     h = hashlib.sha256(changes)
     for name in filter(None, extra.split("\0")):
-        path = ROOT / name
+        path = root / name
         h.update(os.fsencode(name))
         h.update(os.fsencode(os.readlink(path)) if path.is_symlink() else digest(path).encode())
-    return dict(commit=revision, tree=git("rev-parse", "HEAD^{tree}"),
-                worktree=h.hexdigest() if changes or extra else None, lock=digest(ROOT / "Cargo.lock"))
+    return dict(commit=revision, tree=git("rev-parse", "HEAD^{tree}", cwd=root),
+                worktree=h.hexdigest() if changes or extra else None, lock=digest(root / "Cargo.lock"))
+
+
+def fence_fixture_git(base, env):
+    """Keep Worker Git discovery inside a newly allocated disposable root."""
+    root = base.resolve(strict=True)
+    env["GIT_CEILING_DIRECTORIES"] = str(root)
+    # Some child processes sanitize Git environment variables. A gitfile
+    # pointing to a deliberately absent local path also stops upward search,
+    # without making an empty fixture look like a Git checkout. An actual
+    # repository created by a test below this boundary still takes priority.
+    with (root / ".git").open("x", encoding="ascii") as boundary:
+        boundary.write("gitdir: .msm-no-repository\n")
 
 
 @contextlib.contextmanager
@@ -89,6 +104,7 @@ def isolated():
                 raise ValueError("fixture path escaped")
             env[key] = str(path)
         (base / "workspace").mkdir()
+        fence_fixture_git(base, env)
         yield base, env
 
 

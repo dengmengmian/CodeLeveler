@@ -37,3 +37,15 @@ class Checks(unittest.TestCase):
                 self.assertEqual(call.call_count, 1)
                 self.assertFalse(j.needs("SEM-001"))
                 self.assertTrue(j.needs("SEM-002"))
+
+
+class ServiceFailureRecovery(unittest.TestCase):
+    def test_recovery_excludes_model_errors_successes_and_unknown_delivery(self):
+        from retry_cohort import eligible
+        incomplete = {"score": {"incomplete":True}, "usage":{"http":{"500":1}}}
+        gateway = {"http_status":500, "status":"FAILED", "error_code":"http_500"}
+        self.assertTrue(eligible(incomplete,[gateway]))
+        self.assertFalse(eligible(incomplete,[dict(gateway, status="UNKNOWN")]))
+        self.assertFalse(eligible(incomplete,[dict(gateway, http_status=200)]))
+        self.assertFalse(eligible({"score":{"passed":False}},[gateway]))
+        self.assertFalse(eligible({"score":{"passed":True}},[gateway]))

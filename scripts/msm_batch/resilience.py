@@ -14,6 +14,8 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
+from engine import fence_fixture_git
+
 ROOT = Path(__file__).resolve().parents[2]
 SCALE = {"SCALE-S": 100, "SCALE-M": 1000, "SCALE-L": 10000, "SCALE-XL": 50000}
 CASES = {"scale": list(SCALE), "migration": ["MIGRATION"],
@@ -65,6 +67,7 @@ def isolated(root):
         require(path.resolve().is_relative_to(root), "invalid isolation root")
         env[key] = str(path)
     (root / "project").mkdir(mode=0o700)
+    fence_fixture_git(root, env)
     return env
 
 

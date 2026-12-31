@@ -55,8 +55,14 @@ def rust_case(directory, config, binary, candidate, case, test, limit=24, sample
     with recorded(directory, config, binary, candidate, "provider", case, limit) as (base, env, proxy):
         if sample:
             env["LEVELER_MSM_SAMPLE"] = json.dumps(sample, ensure_ascii=False)
-        code, output = run([binary, "--ignored", "--exact", test, "--nocapture"],
-                           cwd=base / "workspace", env=env, timeout=1200)
+        try:
+            code, output = run([binary, "--ignored", "--exact", test, "--nocapture"],
+                               cwd=base / "workspace", env=env, timeout=1200)
+        except subprocess.TimeoutExpired as exc:
+            output = exc.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            code, output = 124, output + "\nConsumer exceeded its deadline. Check the per-request ledger.\n"
         output = output.replace(proxy.token, "[local]").replace(proxy.secret, "[redacted]").replace(str(base), "[run]")
         (directory / "result.log").write_text(output)
     evidence = dict(code=code, test=test, passed=code == 0 and "1 passed; 0 failed" in output,

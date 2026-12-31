@@ -85,11 +85,14 @@ def ui(directory, binary, config, candidate, case):
                 and bool(proxy.events), **tally(proxy.events))
 
 
-def provider(journal, cases, binary, config):
+def provider(journal, cases, binary, config, *, release=False):
     targets = sorted({RUST[c][0] for c in cases if c in RUST})
     if any(c in SAMPLES for c in cases):
         targets = sorted(set(targets) | {"mindspace_real_provider"})
-    if targets:
+    if targets and release:
+        driver = roles_perf.build_memory(binary, journal.directory)
+        artifacts = {("leveler-app",target):(driver,None) for target in targets}
+    elif targets:
         artifacts = build_tests([dict(package="leveler-app",target=t) for t in targets],
                                 journal.directory/"live-build.log")
     for case in cases:
@@ -102,6 +105,8 @@ def provider(journal, cases, binary, config):
             result = exercise(app, config, directory, journal.candidate, case)
         elif case in RUST:
             target, test = RUST[case]
+            if release:
+                test = {"msm_roles_real":"roles::","msm_real_provider":"extra::"}.get(target,"")+test
             result = rust_case(directory,config,artifacts["leveler-app",target][0],journal.candidate,case,test)
         elif case in {"REAL-41","REAL-42"}:
             result = ui(directory,binary,config,journal.candidate,case)

@@ -51,6 +51,9 @@ def profile(path):
     if not key:
         raise ValueError("missing configured credential")
     model = source["models"][name]
+    if any(obj.get(key) for obj in (cfg,model)
+           for key in ("headers","extra_headers","default_headers","http_headers","auth_headers")):
+        raise ValueError("custom headers are not supported by the loopback recorder")
     if model["provider"] != provider:
         raise ValueError("inconsistent provider")
     selected = {k: source[k] for k in ("lang", "default_model", "thinking") if k in source}
