@@ -50,6 +50,7 @@ import { emptyMcpView } from './mcp-settings.mjs';
 import { skillSlashState, skillDeliveryNotice } from './skills-settings.mjs';
 import { reviewDimensionLabel, reviewCountsText } from './review.mjs';
 import { matchShortcut, isStopEscape, shortcutDisplay } from './shortcuts.mjs';
+import { planMainForward, createSideParentUi } from './side-parent.mjs';
 // Cross-module live bindings. Feature code runs inside its factory closure;
 // every shared read/write goes through these explicit accessors.
 const coreApi = {
@@ -274,6 +275,21 @@ const sideMode = window.parent !== window && location.search === '?side-chat=1';
 let sideReady = !sideMode;
 const api = sideMode ? window.parent.bindSideChat(window) : window.desktop;
 const $ = id => document.getElementById(id);
+const sideParentUi = createSideParentUi({
+  sideMode,
+  $,
+  el,
+  draftKey: () => runtimeApi.draftKey(),
+  sessionId: () => current?.session?.id ?? null,
+  sourceId: () => currentSource ?? null,
+  workspaceId: () => selection?.id ?? null,
+  composerError: message => runtimeApi.composerError(message),
+  controls: () => runtimeApi.controls(),
+  setSubmitting: value => { composerSubmitting = value; },
+  forwardToParent: body => api.forwardToParent(body),
+  clearDraft: () => clearDraft(),
+  resizeComposer: () => resizeComposer(),
+});
 // Remember the last chat for restoration in the main window only.
 let publishedMindspaceSession = null;
 function publishMindspaceSession() {
@@ -545,7 +561,7 @@ const composerModule = createComposerModule(moduleDeps([
   'current', 'currentExecutionKind', 'currentSource', 'deliver', 'draftKey', 'drafts', 'forkTask', 'hasWorkspace', 'history', 'homeSkills', 'isHome',
   'leaveActiveSession', 'loading', 'memoryView', 'newSession', 'openCheckpointDialog', 'openDiagnosticsDialog', 'openFeedbackDialog', 'openFind',
   'openMemoryDialog', 'openProviderEditor', 'openRecoveryDialog', 'openReviewDialog', 'openRightbarTab', 'openSchedulesPage', 'openSecretPaste',
-  'openSettings', 'openSideParentPreview', 'openSidebarSearch', 'openTokenStats', 'openToolOutput', 'paintComposerCommand', 'pendingCollaboration',
+  'openSettings', 'openSideChat', 'openSideParentPreview', 'openSidebarSearch', 'openTokenStats', 'openToolOutput', 'paintComposerCommand', 'pendingCollaboration',
   'pendingModel', 'pendingSubmit', 'presetPane', 'providerState', 'queueDraftScan', 'refreshMetadata', 'refreshProviders', 'render',
   'renderAttachments', 'renderComposerMeta', 'requestDiagnostics', 'requestDiff', 'requestHomeSkills', 'requestSkills', 'resetTranscriptSurface',
   'resizeComposer', 'reviewEntry', 'rightbarOpen', 'selectedTask', 'selection', 'sendMemoryAction', 'sessionFileRoot', 'settings', 'sideMode',
@@ -610,7 +626,7 @@ for (const name of [
   'childFollowupRunning', 'childHistoryBuffers', 'childPendingSubmissions', 'clearAcceptedChildDraft', 'clearAgentDrilldown', 'closeAgentDrilldown',
   'closeRightbar', 'closeTab', 'closeTemporarySummary', 'drilldownChild', 'drilldownDraftKey', 'dropChildPendingSubmission', 'ensureBrowserTab',
   'ensureRightbarSession', 'floatTab', 'loadPreview', 'loadRightbar', 'markChildFollowupRunning', 'mergeChildHistoryEntries', 'nextSummaryMode',
-  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideQuestionTab',
+  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab',
   'persistRightbar', 'previewCodeBody', 'previewCsvBody', 'previewDiffFile', 'previewIsImage', 'previewIsText', 'previewRenderers',
   'previewUnavailable', 'refreshWorkspaceViews', 'releaseSideChatOnOwnerChange', 'renderRightbar', 'renderSummary', 'renderedRightWidth',
   'requestDiff', 'rightbarActivePane', 'rightbarExpanded', 'rightbarFloats', 'rightbarOpen', 'rightbarPanes', 'rightbarSessionKey', 'rightbarTabs',
@@ -1222,6 +1238,7 @@ function installTransientScrollbars() {
 function boot() {
   installTooltips();
   installTransientScrollbars();
+  if (sideMode) sideParentUi.setup();
   document.querySelector('.brand-mark').append(brandLogo(18));
   $('hero-mark').append(brandLogo(25));
   $('sidebar-toggle').append(iconNode('panel', { size: 16 }));
@@ -1414,12 +1431,17 @@ function boot() {
   });
   $('message').addEventListener('input', event => {
     if (runtimeApi.composingCommand || event.isComposing) return;
+    sideParentUi.clearReceipt();
     if (botNav.active() && $('message').value === '@') {
       syncComposerDraft();
       botNav.pickRecipient(true);
       return;
     }
     syncComposerDraft();
+    if (sideParentUi.hasDestination($('message').value)) {
+      runtimeApi.closeComposerPopovers();
+      return;
+    }
     runtimeApi.openSlashMenu();
   });
   $('message').addEventListener('keydown', event => {
@@ -1657,6 +1679,7 @@ function syncComposerDraft() {
   resizeComposer();
   runtimeApi.controls();
   const value = $('message').value;
+  if (sideMode) sideParentUi.paint();
   if (runtimeApi.agentDrilldown) {
     runtimeApi.agentDrilldownDrafts.set(
       runtimeApi.drilldownDraftKey(runtimeApi.agentDrilldown.parentSessionId, runtimeApi.agentDrilldown.childId),
@@ -1740,6 +1763,21 @@ async function submitComposer(complement = false) {
     if (!command) { runtimeApi.composerError('在 ! 后输入要执行的命令'); return; }
     await runtimeApi.submitUserShellCommand(content, command);
     return;
+  }
+  if (sideMode) {
+    const rawValue = $('message').value;
+    const plan = planMainForward(rawValue, {
+      attachments: runtimeApi.attachments().length,
+      uploadPending: runtimeApi.uploadPending(),
+    });
+    if (plan) {
+      if (plan.action === 'reject') {
+        runtimeApi.composerError(plan.message);
+        return;
+      }
+      await sideParentUi.submit(plan, rawValue);
+      return;
+    }
   }
   const intent = slashIntent(content, runtimeApi.commandCatalog());
   if (intent.kind === 'action') { runtimeApi.executeCommand(intent.id, intent.argument ?? ''); return; }
@@ -1856,6 +1894,9 @@ try {
   wideSidebarCollapsed = localStorage.getItem('codeleveler.sidebar.collapsed') === 'true';
 } catch { /* optional */ }
 window.addEventListener('pagehide', () => runtimeApi.sideChats?.dispose());
+if (sideMode) {
+  window.addEventListener('pagehide', () => sideParentUi.dispose());
+}
 
 async function startSideChat() {
   try {
@@ -1872,6 +1913,11 @@ async function startSideChat() {
     sideReady = true;
     runtimeApi.controls();
     saveDrafts();
+    if (typeof api.onParentStatus === 'function') {
+      sideParentUi.subscribeParentStatus(handler => api.onParentStatus(handler));
+    }
+    sideParentUi.paint();
+    $('message')?.focus({ preventScroll: true });
   } catch (error) {
     sideReady = false;
     runtimeApi.controls();
