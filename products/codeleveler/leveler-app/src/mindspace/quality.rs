@@ -207,40 +207,6 @@ const WINDOWS_RESERVED: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-fn is_vague_suffix(stem: &str) -> bool {
-    let lower = stem.to_lowercase();
-    let chinese_markers = ["最终版", "新总结", "副本"];
-    let english_markers = ["final", "final version", "final copy", "new summary"];
-    for marker in chinese_markers {
-        if let Some(position) = lower.rfind(marker) {
-            let after = &lower[position + marker.len()..];
-            let after_ok = after
-                .chars()
-                .all(|c| c.is_whitespace() || c.is_ascii_digit() || matches!(c, ')' | '）'));
-            if after_ok {
-                return true;
-            }
-        }
-    }
-    for marker in english_markers {
-        if let Some(position) = lower.rfind(marker) {
-            let before_ok = position == 0
-                || lower[..position]
-                    .chars()
-                    .last()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, '-' | '_' | '(' | '（'));
-            let after = &lower[position + marker.len()..];
-            let after_ok = after
-                .chars()
-                .all(|c| c.is_whitespace() || c.is_ascii_digit() || matches!(c, ')' | '）'));
-            if before_ok && after_ok {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Naming Gate for a generated filename stem (without `.md`).
 pub(crate) fn validate_filename_stem(
     stem: &str,
@@ -298,12 +264,6 @@ pub(crate) fn validate_filename_stem(
         return Err(gate_error(
             QualityGate::Naming,
             "filename stem collides with the Vault home file",
-        ));
-    }
-    if is_vague_suffix(stem) {
-        return Err(gate_error(
-            QualityGate::Naming,
-            format!("filename stem `{stem}` has a vague version/summary suffix"),
         ));
     }
     Ok(())
@@ -446,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn naming_gate_rejects_illegal_reserved_vague_and_nf_conflicts() {
+    fn naming_gate_rejects_illegal_reserved_and_nf_conflicts() {
         assert!(validate_filename_stem("SQLite 事务隔离", VaultLayout::English).is_ok());
         assert!(
             validate_filename_stem("sqlite-transaction-isolation", VaultLayout::English).is_ok()
@@ -460,11 +420,6 @@ mod tests {
             "CON",
             "Home",
             "首页",
-            "最终版2",
-            "最终版",
-            "final",
-            "final2",
-            "项目最终版2",
             ".hidden",
             "trailing.",
             "bad\u{0007}name",

@@ -5,7 +5,7 @@ use super::*;
 use crate::sqlite_journal::JournalMode;
 use crate::{
     CaptureOutcomeDraft, CaptureRange, CaptureStore, ClaimRequest, ObservationDraft,
-    ObservationType, ensure_scope_initialized,
+    ObservationRelation, ObservationType, ensure_scope_initialized,
 };
 use tempfile::TempDir;
 
@@ -82,6 +82,8 @@ impl Fixture {
                     prompt_version: "test".to_owned(),
                     created_at: now,
                     body: None,
+                    relation: ObservationRelation::New,
+                    existing_path: None,
                 }]),
                 now + 1,
             )
@@ -1746,7 +1748,7 @@ fn a_dead_lease_owner_does_not_block_the_next_dream() {
 fn external_proposal_plan_reuses_claim_lease_and_archives_observations() {
     use crate::capture_store::{
         CaptureOutcomeDraft, CaptureRange, CaptureScopeLayout, CaptureStore, ClaimRequest,
-        ObservationDraft, ObservationFormat, ObservationType,
+        ObservationDraft, ObservationFormat, ObservationRelation, ObservationType,
     };
     use std::time::Duration;
 
@@ -1790,6 +1792,8 @@ fn external_proposal_plan_reuses_claim_lease_and_archives_observations() {
                 prompt_version: "mkp-v1".to_owned(),
                 created_at: 1_001,
                 body: None,
+                relation: ObservationRelation::New,
+                existing_path: None,
             }]),
             1_001,
         )

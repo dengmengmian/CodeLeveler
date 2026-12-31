@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::capture_store::{
     CaptureOutcomeDraft, MAX_ALIASES, MAX_BODY_BYTES, MAX_KEYWORDS, MAX_OBSERVATIONS,
     MAX_STATEMENT_BYTES, MAX_TERM_BYTES, MAX_TOPIC_BYTES, ObservationBasis, ObservationCategory,
-    ObservationDraft, ObservationType,
+    ObservationDraft, ObservationRelation, ObservationType,
 };
 
 /// Version recorded on every observation this contract produces.
@@ -23,7 +23,7 @@ use crate::capture_store::{
 /// forbids recording inference-only mechanisms, environment/clock assumptions
 /// and unscoped sandbox facts. Bump so a later audit can tell which contract
 /// produced an observation.
-pub const CAPTURE_PROMPT_VERSION: &str = "memory-v3-capture-1";
+pub const CAPTURE_PROMPT_VERSION: &str = "memory-v4-capture-1";
 
 /// Name of the forced tool call the model must answer with.
 pub const CAPTURE_TOOL_NAME: &str = "record_memory_observations";
@@ -84,6 +84,10 @@ struct ModelObservation {
     #[serde(default)]
     aliases: Vec<String>,
     body: Option<String>,
+    #[serde(default)]
+    relation: Option<String>,
+    #[serde(default)]
+    existing_path: Option<String>,
 }
 
 /// Parse and normalize the forced tool call's arguments.
@@ -154,6 +158,16 @@ pub fn parse_model_outcome(
                     prompt_version: CAPTURE_PROMPT_VERSION.to_owned(),
                     created_at,
                     body: observation.body.as_deref().and_then(normalize_body),
+                    relation: match observation.relation.as_deref() {
+                        Some(value) => {
+                            ObservationRelation::parse(value).map_err(|error| error.to_string())?
+                        }
+                        None => ObservationRelation::New,
+                    },
+                    existing_path: observation
+                        .existing_path
+                        .as_deref()
+                        .and_then(|path| normalize_term(path, 1024)),
                 })
             })
             .collect::<Result<Vec<_>, String>>()
@@ -183,7 +197,12 @@ pub fn extraction_schema() -> serde_json::Value {
                         "statement": { "type": "string", "minLength": 1, "maxLength": MAX_STATEMENT_BYTES },
                         "keywords": { "type": "array", "items": { "type": "string" } },
                         "aliases": { "type": "array", "items": { "type": "string" } },
-                        "body": { "type": ["string", "null"] }
+                        "body": { "type": ["string", "null"] },
+                        "relation": {
+                            "type": ["string", "null"],
+                            "enum": [null, "new", "duplicate", "supersedes", "conflict"]
+                        },
+                        "existing_path": { "type": ["string", "null"] }
                     }
                 }
             }

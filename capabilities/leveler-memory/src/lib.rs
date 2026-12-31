@@ -52,7 +52,7 @@ pub use capture_store::{
     CaptureScopeLayout, CaptureStore, CaptureWorkState, ClaimRequest, CommitResult, MAX_ALIASES,
     MAX_BODY_BYTES, MAX_KEYWORDS, MAX_OBSERVATIONS, MAX_STATEMENT_BYTES, MAX_TERM_BYTES,
     MAX_TOPIC_BYTES, ObservationBasis, ObservationCategory, ObservationDraft, ObservationFormat,
-    ObservationType, PendingBatchStats,
+    ObservationRelation, ObservationType, PendingBatchStats,
 };
 pub use clock::{MemoryClock, SharedMemoryClock, SystemMemoryClock, system_memory_clock};
 pub use consolidation::{

@@ -169,7 +169,7 @@ fn assist_request(
 ) -> ModelRequest {
     let (instruction, max_output_tokens) = match kind {
         AssistKind::PromptSuggestion => (
-            "Predict the single most likely next message the user would type. Use the user's language. Output only that message, with no quotes, label, explanation, or markdown. Base it only on the supplied context; do not invent completed work.",
+            "Predict the single most likely next message the user would type. Use the user's language. Output only that message, with no quotes, label, explanation, or markdown. Base it only on the supplied context; do not invent completed work. If no useful suggestion exists, return an empty response.",
             256,
         ),
         AssistKind::AwaySummary => (
@@ -344,30 +344,21 @@ fn bounded_tail(text: &str, max_chars: usize) -> String {
 }
 
 fn normalize_prediction(text: &str, max_chars: usize) -> Option<String> {
-    let line = text.lines().find(|line| !line.trim().is_empty())?.trim();
-    let line = line
-        .trim_start_matches(['-', '•'])
-        .trim()
-        .strip_prefix("建议：")
-        .or_else(|| line.strip_prefix("建议:"))
-        .or_else(|| line.strip_prefix("Suggestion:"))
-        .or_else(|| line.strip_prefix("suggestion:"))
-        .or_else(|| line.strip_prefix("recap:"))
-        .unwrap_or(line)
-        .trim()
-        .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '“' | '”'))
+    // Presentation-only normalization: take the first non-empty line, strip
+    // generic quote/backtick wrapping and bound its length. The model owns the
+    // prose; no language-specific prefix or refusal phrase is interpreted.
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?
+        .trim_matches(|character| matches!(character, '`' | '"' | '\'' | '“' | '”'))
         .trim();
-    let lower = line.to_ascii_lowercase();
-    if line.is_empty()
-        || matches!(lower.as_str(), "none" | "n/a")
-        || line.contains("没有合适的建议")
-        || line.contains("无法生成")
-    {
+    if line.is_empty() {
         return None;
     }
-    let chars = line.chars().collect::<Vec<_>>();
+    let chars: Vec<char> = line.chars().collect();
     if chars.len() <= max_chars {
-        return Some(line.to_string());
+        return Some(line.to_owned());
     }
     Some(format!(
         "{}…",
@@ -382,15 +373,20 @@ mod tests {
     #[test]
     fn prediction_is_one_clean_line_without_model_wrapping() {
         assert_eq!(
-            normalize_prediction("  建议：`检查配置覆盖顺序`\n额外解释", 80).as_deref(),
+            normalize_prediction("  `检查配置覆盖顺序`\n额外解释", 80).as_deref(),
             Some("检查配置覆盖顺序")
+        );
+        // A line the model intended as prose is not reinterpreted by phrase
+        // matching; only blank output is rejected.
+        assert_eq!(
+            normalize_prediction("没有合适的建议", 80).as_deref(),
+            Some("没有合适的建议")
         );
     }
 
     #[test]
-    fn blank_or_meta_prediction_is_rejected() {
+    fn blank_prediction_is_rejected() {
         assert_eq!(normalize_prediction("   \n", 80), None);
-        assert_eq!(normalize_prediction("没有合适的建议", 80), None);
     }
 
     #[test]
