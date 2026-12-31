@@ -926,3 +926,61 @@ fn legacy_migration_rollback_skips_user_edited_notes_and_repeats_truthfully() {
     assert_eq!(repeated["skipped_edited"], 1, "{repeated}");
     assert!(vault_root(&root).join(&edited_path).is_file());
 }
+
+#[test]
+fn legacy_migration_reapply_repairs_a_journal_missing_after_interrupt() {
+    let root = scratch("migrate-interrupt");
+    let legacy = root.join("home/leveler/memory");
+    let topics = legacy.join("global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    for (name, title, body) in [
+        ("one.md", "Interrupted one", "First interrupted fact body."),
+        ("two.md", "Interrupted two", "Second interrupted fact body."),
+    ] {
+        std::fs::write(topics.join(name), format!("# {title}\n\n{body}\n")).unwrap();
+    }
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap interrupt note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(applied["applied"], 2, "{applied}");
+    let journal_path = std::path::PathBuf::from(applied["journal_path"].as_str().unwrap());
+    // Simulate a SIGKILL after one note was created but before its journal
+    // entry reached disk: drop one entry from the journal.
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    let entries = journal["entries"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 2, "{journal}");
+    let removed_entry = entries.remove(0);
+    std::fs::write(&journal_path, serde_json::to_vec_pretty(&journal).unwrap()).unwrap();
+
+    // One migrated note now has no rollback entry; re-running apply repairs
+    // the journal from the deterministic note identity without duplicating.
+    let repaired = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(repaired["applied"], 0, "{repaired}");
+    assert_eq!(repaired["skipped"], 2, "{repaired}");
+    let repaired_journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    let repaired_entries = repaired_journal["entries"].as_array().unwrap();
+    assert_eq!(repaired_entries.len(), 2, "{repaired_journal}");
+    assert!(
+        repaired_entries
+            .iter()
+            .any(|entry| entry["node_id"] == removed_entry["node_id"]),
+        "{repaired_journal}"
+    );
+
+    // The repaired journal rolls back both migrated notes.
+    let rolled = json(&leveler(
+        &root,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(rolled["removed"], 2, "{rolled}");
+    assert_eq!(
+        walk_memory_files(&vault_root(&root)).len(),
+        1,
+        "only the bootstrap note remains"
+    );
+}
