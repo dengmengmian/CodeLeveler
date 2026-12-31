@@ -1202,8 +1202,15 @@ fn available_bytes(path: &Path) -> Option<u64> {
         }
         probe = probe.parent()?;
     }
-    let stats = rustix::fs::statvfs(probe).ok()?;
-    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    #[cfg(windows)]
+    {
+        fs2::available_space(probe).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let stats = rustix::fs::statvfs(probe).ok()?;
+        Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    }
 }
 
 /// Inspect target's current tombstones against the backup's payload/state.
@@ -2482,5 +2489,25 @@ mod restore_recovery_tests {
             "keep me"
         );
         assert!(restore_journal_path(&config).exists());
+    }
+
+    #[test]
+    fn available_bytes_probes_real_temp_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            available_bytes(dir.path()).is_some(),
+            "available_bytes must probe an existing temporary directory"
+        );
+    }
+
+    #[test]
+    fn available_bytes_resolves_missing_subpath_to_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing").join("nested");
+        assert!(!missing.exists());
+        assert!(
+            available_bytes(&missing).is_some(),
+            "available_bytes must resolve a missing subpath to its nearest existing ancestor"
+        );
     }
 }

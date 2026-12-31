@@ -356,35 +356,50 @@ async function waitBanner(fixture, text, timeout = 30000) {
   await fixture.page.waitForFunction(value => document.querySelector('.ms-banner')?.innerText.includes(value), text, { timeout });
 }
 
+// The independent MindSpace window has no chat session: its preload routes
+// commands through the fixed workspace channel. Envelopes mirror
+// commandEnvelope('mindspace:workspace', command): non-versioned MindSpace
+// commands carry expected_version: null, matching validateMindspaceEnvelope.
+const workspaceChannel = 'mindspace:workspace';
+
 async function deliverTyped(fixture, command) {
-  return fixture.page.evaluate(async ({ spaceId, payload }) => {
-    const session = await window.desktop.getSession();
-    const sid = session.session_id;
+  return fixture.page.evaluate(async ({ spaceId, payload, channel }) => {
     const queryId = crypto.randomUUID();
-    const commandPayload = { ...payload, session_id: sid, query_id: queryId, space_id: spaceId };
+    const commandPayload = { ...payload, session_id: channel, query_id: queryId, space_id: spaceId };
     const frames = [];
     const off = window.desktop.onEvent(frame => {
       if (frame?.event === 'runtime' && frame.data?.query_id === queryId) frames.push(frame.data);
     });
     try {
-      const ack = await window.desktop.deliver({
-        command_id: crypto.randomUUID(),
-        session_id: sid,
-        expected_version: null,
-        issued_at: new Date().toISOString(),
-        command: commandPayload,
-      });
+      let ack;
+      try {
+        ack = await window.desktop.deliver({
+          command_id: crypto.randomUUID(),
+          session_id: channel,
+          expected_version: null,
+          issued_at: new Date().toISOString(),
+          command: commandPayload,
+        });
+      } catch (error) {
+        throw new Error(`deliver failed: ${String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 240)}`);
+      }
+      if (ack?.ok !== true) {
+        const kind = typeof ack?.error?.kind === 'string' ? ack.error.kind : null;
+        const rawReason = typeof ack?.error?.message === 'string' ? ack.error.message
+          : typeof ack?.error === 'string' ? ack.error
+            : typeof ack?.message === 'string' ? ack.message : null;
+        const reason = rawReason ? rawReason.replace(/\s+/g, ' ').slice(0, 240) : 'no reason';
+        throw new Error(`deliver rejected: ack.ok=false ack.error.kind=${kind ?? 'null'} reason=${reason}`);
+      }
       const deadline = Date.now() + 15000;
       while (Date.now() < deadline && !frames.some(item => item.type === 'mind_space_action_finished')) {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       return { ack, event: frames.find(item => item.type === 'mind_space_action_finished') ?? null };
-    } catch (error) {
-      return { ack: null, error: String(error?.message ?? error), event: null };
     } finally {
       off?.();
     }
-  }, { spaceId: fixture.spaceId, payload: command });
+  }, { spaceId: fixture.spaceId, payload: command, channel: workspaceChannel });
 }
 
 const expectedBridgeExecutable = (() => {
@@ -451,6 +466,20 @@ async function ownedBridgePid(fixture, expectedParent, expectedPid = null) {
     }
   }
   throw lastError;
+}
+
+// Confirms the paused bridge is still the same direct child of this fixture's
+// Electron process before resuming it. Kept outside the top-level finally so a
+// verification failure is handled by the caller's try/catch instead of throwing
+// from the finally block itself.
+function restorePausedBridge() {
+  const appPid = fixture?.app?.process?.()?.pid;
+  const record = processRecord(pausedBridge);
+  if (!record || record.parent !== appPid || !isSharedBridge(record)) {
+    throw new Error(`cannot confirm ownership of paused bridge ${pausedBridge}; leaving it untouched`);
+  }
+  process.kill(pausedBridge, 'SIGCONT');
+  evidence.paused_bridge_restored = pausedBridge;
 }
 
 let fixture = null;
@@ -691,13 +720,7 @@ try {
 } finally {
   if (pausedBridge != null) {
     try {
-      const appPid = fixture?.app?.process?.()?.pid;
-      const record = processRecord(pausedBridge);
-      if (!record || record.parent !== appPid || !isSharedBridge(record)) {
-        throw new Error(`cannot confirm ownership of paused bridge ${pausedBridge}; leaving it untouched`);
-      }
-      process.kill(pausedBridge, 'SIGCONT');
-      evidence.paused_bridge_restored = pausedBridge;
+      restorePausedBridge();
     } catch (error) {
       evidence.paused_bridge_restore_error = error?.message || String(error);
       evidence.passed = false;

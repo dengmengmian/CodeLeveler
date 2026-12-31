@@ -1,6 +1,7 @@
 // Isolated Electron acceptance, no chat session or provider traffic required.
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,25 @@ const env = {
   LEVELER_BINARY: process.env.LEVELER_BINARY || path.resolve(root, '../../..', 'target/debug', process.platform === 'win32' ? 'leveler.exe' : 'leveler'),
 };
 const errors = [];
+// Snapshot user-visible Vault files without reading implementation metadata.
+const snapshotFiles = async rootDir => {
+  const entries = [];
+  const walk = async current => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(current, entry.name);
+      const relative = path.relative(rootDir, full);
+      if (entry.isDirectory()) {
+        entries.push([relative, 'dir']);
+        await walk(full);
+      } else {
+        entries.push([relative, createHash('sha256').update(await readFile(full)).digest('hex')]);
+      }
+    }
+  };
+  await walk(rootDir);
+  return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+};
 let app;
 try {
   await mkdir(home);
@@ -52,15 +72,15 @@ try {
   assert.equal(await page.locator('.ms-crumb').innerText(), '知识空间');
   assert.equal(await page.getByText('创建知识空间', { exact: true }).count(), 1, await page.locator('.ms-content').innerText());
   assert.equal(await page.getByText('打开已有知识空间', { exact: true }).count(), 1);
-  const create = async (name, vaultPath, statePath) => {
+  const create = async (name, vaultPath, statePath, runtimeHome = home, expectedVaultSuggestion = path.join(userHome, 'Documents', 'leveler-mindspace')) => {
     await page.getByRole('button', { name: '创建知识空间', exact: true }).click();
     const form = page.locator('dialog[open]');
     await form.getByLabel('空间名称').fill(name);
     const database = form.getByLabel('状态目录', { exact: true });
     assert.equal(await database.isVisible(), false, 'the advanced state directory starts collapsed');
     await form.locator('summary').filter({ hasText: '高级存储设置' }).click();
-    assert.equal(await form.getByLabel('笔记与资料目录', { exact: true }).inputValue(), path.join(userHome, 'Documents', 'leveler-mindspace'));
-    assert.equal(await database.inputValue(), path.join(home, 'mindspace'));
+    assert.equal(await form.getByLabel('笔记与资料目录', { exact: true }).inputValue(), expectedVaultSuggestion);
+    assert.equal(await database.inputValue(), path.join(runtimeHome, 'mindspace'));
     await form.getByLabel('笔记与资料目录', { exact: true }).fill(vaultPath);
     await database.fill(statePath);
     if (vaultPath === vault) await shot('create');
@@ -150,57 +170,137 @@ try {
   await main.getByRole('button', { name: '配置存储路径' }).click();
   await page.getByText(vault, { exact: true }).waitFor();
   assert.equal(await main.locator('.session-row').count(), 0);
-  // A second Runtime home can see the same Documents folder but have no
-  // corresponding state. A completed Vault must not be diagnosed as a failed
-  // creation or silently rebound to the new state directory.
+  // An explicit Runtime home with no config must protect the real Documents
+  // default Vault. Its recovery check only looks at the explicit Runtime
+  // home's own default paths, and must never rebind the old Vault or create
+  // state for it.
   const defaultVault = path.join(userHome, 'Documents', 'leveler-mindspace');
   const defaultState = path.join(home, 'mindspace');
   await create('默认目录知识库', defaultVault, defaultState);
   const original = await readFile(path.join(defaultVault, 'Home.md'));
   assert.ok((await stat(path.join(defaultState, 'state.sqlite'))).isFile());
-  const openWithEmptyHome = async runtimeHome => {
+  const firstConfig = await readFile(path.join(home, 'config.toml'), 'utf8');
+  const closeApp = async () => {
+    if (!app) return;
     await app.evaluate(({ app: desktop }) => desktop.exit(0));
     app = null;
-    await mkdir(runtimeHome);
+  };
+  await closeApp();
+  const defaultVaultSnapshot = await snapshotFiles(defaultVault);
+  const readConfigIfPresent = async file => {
+    try { return await readFile(file, 'utf8'); } catch (error) {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    }
+  };
+  const openWithHome = async runtimeHome => {
+    await closeApp();
+    await mkdir(runtimeHome, { recursive: true });
     app = await electron.launch(desktopLaunchOptions({
       root, profile: runtimeHome + '-profile', env: { ...env, LEVELER_HOME: runtimeHome },
     }));
     const window = await app.firstWindow();
     window.on('pageerror', error => errors.push(error.message));
     page = await openWindow(window.locator('#nav-knowledge'));
-    const recovery = page.locator('.ms-setup-recovery');
-    await recovery.waitFor();
-    return { window, recovery, setup: page.locator('dialog.ms-setup-dialog[open]') };
+    await page.waitForFunction(() => document.querySelector('.ms-setup, .ms-state button, .ms-backend-card'));
+    return { window, recovery: page.locator('.ms-setup-recovery'), setup: page.locator('dialog.ms-setup-dialog[open]') };
   };
   const otherHome = path.join(temporary, 'other-home');
-  const { window: second, recovery, setup } = await openWithEmptyHome(otherHome);
+  const empty = await openWithHome(otherHome);
+  await shot('unbound-new-home');
+  assert.equal(await empty.recovery.count(), 0, 'a completed Documents Vault must not trigger recovery in a new explicit Runtime home');
+  const welcome = await page.locator('.ms-setup').innerText();
+  assert.ok(welcome.includes(path.join(otherHome, 'mindspace', 'vault')), welcome);
+  assert.ok(!welcome.includes(defaultVault), welcome);
+  assert.equal(await page.getByText('创建知识空间', { exact: true }).count(), 1, welcome);
+  assert.equal(await page.getByText('打开已有知识空间', { exact: true }).count(), 1, welcome);
+  const otherConfigAfterWelcome = await readConfigIfPresent(path.join(otherHome, 'config.toml'));
+  assert.ok(!otherConfigAfterWelcome.includes(defaultVault), otherConfigAfterWelcome);
+  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'vault', 'Home.md')), { code: 'ENOENT' });
+  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'state', 'state.sqlite')), { code: 'ENOENT' });
+  assert.deepEqual(await snapshotFiles(defaultVault), defaultVaultSnapshot);
+  assert.equal(await empty.window.locator('.session-row').count(), 0);
+  // Place a real created Vault at the new home's recovery-check path while
+  // its matching state stays absent. Explicit paths stay inside this temp root.
+  const creatorHome = path.join(temporary, 'creator-home');
+  const recoveryVault = path.join(otherHome, 'mindspace', 'vault');
+  const recoveryState = path.join(otherHome, 'mindspace', 'state');
+  const recoveryStateOrigin = path.join(temporary, '恢复原状态');
+  const recoveryName = '恢复原状态知识库';
+  const creator = await openWithHome(creatorHome);
+  assert.equal(await creator.recovery.count(), 0);
+  await create(recoveryName, recoveryVault, recoveryStateOrigin, creatorHome, defaultVault + '-2');
+  await page.locator('.ms-explorer-action').filter({ hasText: '新建笔记' }).click();
+  await checkNote();
+  const recoveryHome = await readFile(path.join(recoveryVault, 'Home.md'));
+  const recoveryNote = await readFile(path.join(recoveryVault, '00-Inbox', '未命名笔记.md'));
+  assert.ok((await stat(path.join(recoveryStateOrigin, 'state.sqlite'))).isFile());
+  await assert.rejects(stat(path.join(recoveryState, 'state.sqlite')), { code: 'ENOENT' });
+  await closeApp();
+  const recoverySnapshot = await snapshotFiles(recoveryVault);
+  const freshHome = path.join(temporary, 'fresh-home');
+  const freshVaultCopy = path.join(freshHome, 'mindspace', 'vault');
+  await mkdir(path.join(freshHome, 'mindspace'), { recursive: true });
+  await cp(recoveryVault, freshVaultCopy, { recursive: true });
+  const freshCopySnapshot = await snapshotFiles(freshVaultCopy);
+  assert.deepEqual(freshCopySnapshot, recoverySnapshot, 'the second Runtime home gets an independent copy of the real Vault');
+  const { window: second, recovery, setup } = await openWithHome(otherHome);
+  await recovery.waitFor();
   await shot('existing-default-vault');
   const copy = await recovery.innerText();
-  assert.ok(copy.includes(defaultVault) && copy.includes(path.join(otherHome, 'mindspace')), copy);
+  assert.ok(copy.includes(recoveryVault) && copy.includes(recoveryState), copy);
+  assert.ok(!copy.includes(defaultVault), copy);
   assert.doesNotMatch(copy, /上次创建未完成/);
   assert.match(copy, /原状态目录/);
+  // Refuses silent initialization: no state, config binding, or file changes.
+  const otherConfigAfterRecovery = await readConfigIfPresent(path.join(otherHome, 'config.toml'));
+  assert.ok(!otherConfigAfterRecovery.includes(recoveryVault) && !otherConfigAfterRecovery.includes(recoveryStateOrigin), otherConfigAfterRecovery);
+  assert.ok(!otherConfigAfterRecovery.includes(defaultVault), otherConfigAfterRecovery);
+  await assert.rejects(stat(path.join(recoveryState, 'state.sqlite')), { code: 'ENOENT' });
+  assert.deepEqual(await snapshotFiles(recoveryVault), recoverySnapshot);
+  assert.deepEqual(await snapshotFiles(defaultVault), defaultVaultSnapshot);
+  assert.equal(await second.locator('.session-row').count(), 0);
   await recovery.getByRole('button', { name: '恢复初始化' }).click();
-  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), defaultVault);
-  assert.equal(await setup.getByLabel('状态目录', { exact: true }).inputValue(), path.join(otherHome, 'mindspace'));
+  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), recoveryVault);
+  assert.equal(await setup.getByLabel('状态目录', { exact: true }).inputValue(), recoveryState);
   await setup.getByRole('button', { name: '取消' }).click();
+  await setup.waitFor({ state: 'detached' });
+  assert.deepEqual(await snapshotFiles(recoveryVault), recoverySnapshot);
+  await assert.rejects(stat(path.join(recoveryState, 'state.sqlite')), { code: 'ENOENT' });
   await recovery.getByRole('button', { name: '换目录创建' }).click();
   assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), '');
   assert.equal(await setup.getByLabel('状态目录', { exact: true }).inputValue(), '');
   await setup.getByRole('button', { name: '取消' }).click();
-  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  await setup.waitFor({ state: 'detached' });
+  await assert.rejects(stat(path.join(recoveryState, 'state.sqlite')), { code: 'ENOENT' });
+  assert.deepEqual(await snapshotFiles(recoveryVault), recoverySnapshot);
   await recovery.getByRole('button', { name: '打开已有知识空间' }).click();
-  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), defaultVault);
-  await setup.getByLabel('状态目录', { exact: true }).fill(defaultState);
+  assert.equal(await setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), recoveryVault);
+  await setup.getByLabel('状态目录', { exact: true }).fill(recoveryStateOrigin);
   await setup.getByRole('button', { name: '打开并启用' }).click();
-  await page.locator('.ms-space-name').filter({ hasText: '默认目录知识库' }).waitFor();
-  assert.deepEqual(await readFile(path.join(defaultVault, 'Home.md')), original);
-  await assert.rejects(stat(path.join(otherHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  await page.locator('.ms-space-name').filter({ hasText: recoveryName }).waitFor();
+  assert.deepEqual(await readFile(path.join(recoveryVault, 'Home.md')), recoveryHome);
+  assert.deepEqual(await readFile(path.join(recoveryVault, '00-Inbox', '未命名笔记.md')), recoveryNote);
+  assert.deepEqual(await snapshotFiles(recoveryVault), recoverySnapshot);
+  await assert.rejects(stat(path.join(recoveryState, 'state.sqlite')), { code: 'ENOENT' });
+  const otherConfigAfterOpen = await readConfigIfPresent(path.join(otherHome, 'config.toml'));
+  assert.ok(otherConfigAfterOpen.includes(recoveryVault) && otherConfigAfterOpen.includes(recoveryStateOrigin), otherConfigAfterOpen);
+  assert.ok(!otherConfigAfterOpen.includes(defaultVault), otherConfigAfterOpen);
+  assert.deepEqual(await snapshotFiles(defaultVault), defaultVaultSnapshot);
   assert.equal(await second.locator('.session-row').count(), 0);
-  const freshHome = path.join(temporary, 'fresh-home');
-  const fresh = await openWithEmptyHome(freshHome);
+  const fresh = await openWithHome(freshHome);
+  await fresh.recovery.waitFor();
+  const freshCopy = await fresh.recovery.innerText();
+  assert.ok(freshCopy.includes(freshVaultCopy) && freshCopy.includes(path.join(freshHome, 'mindspace', 'state')), freshCopy);
+  assert.doesNotMatch(freshCopy, /上次创建未完成/);
+  assert.match(freshCopy, /原状态目录/);
+  await assert.rejects(stat(path.join(freshHome, 'mindspace', 'state', 'state.sqlite')), { code: 'ENOENT' });
+  assert.deepEqual(await snapshotFiles(freshVaultCopy), freshCopySnapshot);
   const freshVault = path.join(temporary, '新知识库');
   const freshState = path.join(temporary, '新状态目录');
   await fresh.recovery.getByRole('button', { name: '换目录创建' }).click();
+  assert.equal(await fresh.setup.getByLabel('笔记与资料目录', { exact: true }).inputValue(), '');
+  assert.equal(await fresh.setup.getByLabel('状态目录', { exact: true }).inputValue(), '');
   await fresh.setup.getByLabel('空间名称').fill('另建知识库');
   await fresh.setup.getByLabel('笔记与资料目录', { exact: true }).fill(freshVault);
   await fresh.setup.getByLabel('状态目录', { exact: true }).fill(freshState);
@@ -210,10 +310,14 @@ try {
   assert.ok((await stat(path.join(freshVault, 'Home.md'))).isFile());
   assert.ok((await stat(path.join(freshState, 'state.sqlite'))).isFile());
   assert.deepEqual(await readFile(path.join(defaultVault, 'Home.md')), original);
-  await assert.rejects(stat(path.join(freshHome, 'mindspace', 'state.sqlite')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(home, 'config.toml'), 'utf8'), firstConfig);
+  assert.ok((await stat(path.join(defaultState, 'state.sqlite'))).isFile());
+  assert.deepEqual(await snapshotFiles(defaultVault), defaultVaultSnapshot);
+  assert.deepEqual(await snapshotFiles(freshVaultCopy), freshCopySnapshot);
+  await assert.rejects(stat(path.join(freshHome, 'mindspace', 'state', 'state.sqlite')), { code: 'ENOENT' });
   assert.equal(await fresh.window.locator('.session-row').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: first run, create, reopen, settings, switch, open an existing default Vault and create in new folders from empty Runtime homes without chat');
+  console.log('PASS: first run, create, reopen, settings, switch, protect Documents from empty explicit Runtime homes, recover a completed Vault without silent rebinding and create in new folders without chat');
 } catch (error) {
   for (const page of app?.windows() ?? []) {
     if (!page.isClosed() && page.url().includes('mindspace.html')) console.error(await page.locator('body').innerText());
