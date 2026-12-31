@@ -111,9 +111,10 @@ impl Tool for MemoryRememberTool {
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
          general). When the user corrects or replaces a stored fact, pass the old note's Vault \
          path as `supersedes` so the previous note becomes superseded history instead of staying \
-         active. Do not use it for inferences, guesses, temporary task constraints, credentials, \
-         or ordinary conversation; background capture classifies inferred material as pending \
-         rather than active."
+         active. Do not use it for inferences, guesses, temporary task constraints, future \
+         plans, conditional or hypothetical statements, third-party reports or quotations, \
+         credentials, or ordinary conversation, unless the user explicitly asks to save them; \
+         background capture classifies inferred material as pending rather than active."
     }
 
     fn requires_workspace(&self) -> bool {
