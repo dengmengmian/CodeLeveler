@@ -1053,7 +1053,37 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
     for cue in PROSE_CUES {
         let mut search = 0usize;
         while let Some(rel) = lower[search..].find(cue) {
-            let after_cue = search + rel + cue.len();
+            let cue_start = search + rel;
+            if cue.is_ascii() {
+                // ASCII cue 必须是完整词：`taotoken` 里的 `token` 不是凭据线索。
+                let bytes = lower.as_bytes();
+                let before = cue_start.checked_sub(1).map(|i| bytes[i]);
+                let after = bytes.get(cue_start + cue.len()).copied();
+                let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+                if before.is_some_and(is_word) || after.is_some_and(is_word) {
+                    search = cue_start + cue.len();
+                    if search >= lower.len() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            let after_cue = cue_start + cue.len();
+            let strict_credential_cue = matches!(
+                *cue,
+                "api key"
+                    | "api_key"
+                    | "apikey"
+                    | "token"
+                    | "password"
+                    | "passwd"
+                    | "secret"
+                    | "credential"
+                    | "密钥"
+                    | "令牌"
+                    | "密码"
+                    | "凭据"
+            );
             let window_end = (after_cue + 64).min(line.len());
             let window_start = crate::text::floor_char_boundary(line, after_cue);
             let window_end = crate::text::ceil_char_boundary(line, window_end);
@@ -1066,7 +1096,22 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
                 let start = window_start + start;
                 let end = window_start + end;
                 let value = &line[start..end];
-                if plausible_unlabelled_credential(value) {
+                // 结构化模型引用（provider/model 等）不是凭据——但只在明确的
+                // 模型语境下豁免；显式凭据值（`密码：x9k2m7q4w1/abc-1`）不能被
+                // 结构相似的字符串绕过。
+                if looks_like_model_reference(value)
+                    && model_reference_cue_context(
+                        line,
+                        cue_start,
+                        after_cue,
+                        start,
+                        end,
+                        strict_credential_cue,
+                    )
+                {
+                    continue;
+                }
+                if plausible_unlabelled_credential(value, strict_credential_cue) {
                     out.push(SecretFinding {
                         start: offset + start,
                         end: offset + end,
@@ -1118,6 +1163,8 @@ fn is_credential_token_byte(byte: u8) -> bool {
         || matches!(
             byte,
             b'_' | b'-'
+                | b'/'
+                | b'.'
                 | b'!'
                 | b'@'
                 | b'#'
@@ -1132,7 +1179,156 @@ fn is_credential_token_byte(byte: u8) -> bool {
         )
 }
 
-fn plausible_unlabelled_credential(value: &str) -> bool {
+/// A provider/model reference such as `taotoken/deepseek-v4.1-flash-1214`,
+/// `bigmodel/glm-5.3-flash`, `anthropic/claude-sonnet-4-20250514` or
+/// `openrouter/anthropic/claude-3.5-sonnet`. Structural, not a fixed allowlist:
+/// 2..=4 path segments of lowercase identifier characters, at least one digit
+/// and at least one `-`/`.`, no credential characters (`@ # $ = !`).
+fn looks_like_model_reference(value: &str) -> bool {
+    if value.len() < 4 || value.len() > 120 {
+        return false;
+    }
+    // `:thinking` suffix is not part of the credential token byte set, so a
+    // token never carries it; no stripping needed.
+    let parts: Vec<&str> = value.split('/').collect();
+    if parts.len() < 2 || parts.len() > 4 {
+        return false;
+    }
+    if parts.iter().any(|part| {
+        part.is_empty() || part.len() > 64 || part.starts_with('.') || part.ends_with('.')
+    }) {
+        return false;
+    }
+    let valid_char =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-');
+    if !parts.iter().all(|part| {
+        part.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+            && part.chars().all(valid_char)
+    }) {
+        return false;
+    }
+    // 至少一个字母段 + 版本/连字符特征，排除纯路径或纯数字片段。
+    let has_alpha = value.chars().any(|c| c.is_ascii_lowercase());
+    let has_digit = value.chars().any(|c| c.is_ascii_digit());
+    let has_version_sep = value.contains('-') || value.contains('.');
+    has_alpha && has_digit && has_version_sep
+}
+
+/// 是否处于模型引用语境：附近有 model / 模型 / provider / 使用 等语义。
+/// ASCII 语境词按完整词匹配，避免 `user` / `because` 里的 `use` 误放行；
+/// 显式凭据值形式（`密码：<值>`、`password: <值>`）只允许 cue 之后、直接
+/// 修饰该值的强模型名词豁免（如 `密码：模型 model/abc-1`），不能被前置从句
+/// 里的 `使用/use` 豁免。
+fn has_ascii_word(text: &str, word: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = word.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut search = 0usize;
+    while let Some(rel) = lower[search..].find(word) {
+        let start = search + rel;
+        let end = start + needle.len();
+        let before = start.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(end).copied();
+        if !before.is_some_and(is_word) && !after.is_some_and(is_word) {
+            return true;
+        }
+        search = start + 1;
+        if search >= lower.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn model_reference_cue_context(
+    line: &str,
+    cue_start: usize,
+    cue_end: usize,
+    value_start: usize,
+    value_end: usize,
+    strict_credential_cue: bool,
+) -> bool {
+    const ASCII_CONTEXT: &[&str] = &[
+        "model",
+        "models",
+        "provider",
+        "providers",
+        "use",
+        "used",
+        "using",
+        "uses",
+        "usage",
+    ];
+    const CJK_CONTEXT: &[&str] = &[
+        "模型",
+        "供应商",
+        "使用",
+        "调用",
+        "指定",
+        "切换",
+        "路由",
+        "用量",
+    ];
+    const STRONG_ASCII: &[&str] = &["model", "models", "provider", "providers"];
+    const STRONG_CJK: &[&str] = &["模型", "供应商"];
+    let has_ascii =
+        |text: &str, words: &[&str]| words.iter().any(|word| has_ascii_word(text, word));
+    let has_cjk = |text: &str, words: &[&str]| words.iter().any(|word| text.contains(word));
+    let has_context = |text: &str| has_ascii(text, ASCII_CONTEXT) || has_cjk(text, CJK_CONTEXT);
+    let has_strong_context =
+        |text: &str| has_ascii(text, STRONG_ASCII) || has_cjk(text, STRONG_CJK);
+    let pre_start = crate::text::floor_char_boundary(line, cue_start.saturating_sub(24));
+    let pre = &line[pre_start..cue_start];
+    let between = &line[cue_end..value_start];
+    let cue_text = line[cue_start..cue_end].to_ascii_lowercase();
+    let between_trim = between.trim_start();
+    // `token usage for <model>` / `token 用量统计使用 <model>` and
+    // `API key is used with <model>` are usage statements, not credentials.
+    // Only the connector form is exempt; direct assignment after the phrase
+    // (`token usage: <value>`) is still checked in the normal cue path.
+    let usage_rest = if cue_text == "token" && between_trim.starts_with("usage") {
+        Some(between_trim[5..].trim_start())
+    } else if cue_text == "token" && between_trim.starts_with("用量") {
+        Some(between_trim.strip_prefix("用量").unwrap_or("").trim_start())
+    } else if matches!(cue_text.as_str(), "api key" | "api_key" | "apikey")
+        && between_trim.starts_with("is used")
+    {
+        Some(between_trim[7..].trim_start())
+    } else {
+        None
+    };
+    if let Some(rest) = usage_rest {
+        let value = &line[value_start..value_end];
+        let provider_alpha = value
+            .split('/')
+            .next()
+            .is_some_and(|part| part.len() >= 2 && part.chars().all(|c| c.is_ascii_alphabetic()));
+        if provider_alpha
+            && (rest.starts_with("for")
+                || rest.starts_with("of")
+                || rest.starts_with("with")
+                || rest.starts_with("统计")
+                || rest.starts_with("使用"))
+        {
+            return true;
+        }
+    }
+    if strict_credential_cue {
+        // 凭据线索（密码/password/token/api key 等）只允许 cue 之后、值之前
+        // 的直接强模型名词豁免；`使用/using/is/because` 以及值之后从句里的
+        // model 都不算语境（R-08 反向绕过）。通用线索（设置为/填入/配置到等）
+        // 保留 pre/between/after 的模型语境判断。
+        return has_strong_context(between);
+    }
+    let after_end = crate::text::ceil_char_boundary(line, (value_end + 24).min(line.len()));
+    let after = &line[value_end..after_end];
+    has_context(pre) || has_context(between) || has_context(after)
+}
+
+fn plausible_unlabelled_credential(value: &str, strict_cue: bool) -> bool {
     if value.len() < 8 || value.len() > 120 {
         return false;
     }
@@ -1147,7 +1343,17 @@ fn plausible_unlabelled_credential(value: &str) -> bool {
         && value.chars().any(|c| c.is_ascii_lowercase());
     let has_digit = value.chars().any(|c| c.is_ascii_digit());
     let has_separator = value.contains('-') || value.contains('_');
-    has_digit && (has_mixed || has_separator || shannon_entropy(value) >= 3.4)
+    if has_digit && (has_mixed || has_separator || shannon_entropy(value) >= 3.4) {
+        return true;
+    }
+    // An explicit credential cue (密码/password/token/...) followed by a long,
+    // high-entropy alphabetic value is still a secret even without digits
+    // (`密码：mysecretpassword`). Generic prose cues keep requiring a digit so
+    // ordinary words after "设置为"/"填入" are not flagged.
+    strict_cue
+        && value.len() >= 10
+        && value.chars().all(|c| c.is_ascii_alphabetic())
+        && shannon_entropy(value) >= 3.2
 }
 
 // ── Value shape helpers ───────────────────────────────────────────────────
@@ -2550,6 +2756,28 @@ mod tests {
             "注释：token= 之后没有值",
         ] {
             let _ = sanitize_model_visible(input);
+        }
+    }
+
+    #[test]
+    fn pure_alpha_secret_after_strict_cue_is_detected_without_flagging_model_refs() {
+        let findings = detect_secrets("密码：mysecretpassword");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.kind == SecretKind::ProseCredential),
+            "pure-alpha credential after strict CJK cue was not detected: {findings:?}"
+        );
+        // Legitimate model references must stay unflagged.
+        for input in [
+            "使用 taotoken/deepseek-v4.1-flash-1214 模型",
+            "provider bigmodel/glm-5.3-flash",
+        ] {
+            let findings = detect_secrets(input);
+            assert!(
+                findings.is_empty(),
+                "model reference was flagged: {input:?} -> {findings:?}"
+            );
         }
     }
 

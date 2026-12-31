@@ -28,6 +28,7 @@ mod diagnostic_log;
 mod eval_cmd;
 mod eval_commitment;
 mod eval_signals;
+mod headless_control;
 mod info_cmds;
 mod init_cmd;
 mod login_cmd;
@@ -526,6 +527,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         } => crate::trace_cmd::cmd_trace(layout, session, seq, before, after, json).await,
         Command::Run {
             task,
+            task_file,
+            approval_channel,
+            control_channel,
             resume,
             model,
             mode,
@@ -544,6 +548,43 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             parallel,
             allow_plaintext_secrets,
         } => {
+            if let Some(channel) = approval_channel.as_deref()
+                && !matches!(channel, "prompt" | "jsonl")
+            {
+                anyhow::bail!(
+                    "--approval-channel `{channel}` is not supported (expected `prompt` or `jsonl`)"
+                );
+            }
+            if let Some(channel) = control_channel.as_deref()
+                && channel != "jsonl"
+            {
+                anyhow::bail!("--control-channel `{channel}` is not supported (expected `jsonl`)");
+            }
+            let approval_channel = approval_channel.as_deref();
+            let control_channel = control_channel.as_deref();
+            if control_channel == Some("jsonl")
+                && !auto_approve
+                && approval_channel != Some("jsonl")
+            {
+                anyhow::bail!(
+                    "--control-channel jsonl shares stdin with approvals; also pass --approval-channel jsonl or --auto-approve"
+                );
+            }
+            let task = match (task, task_file) {
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("provide either a positional task or --task-file, not both")
+                }
+                (None, Some(path)) => {
+                    let text = std::fs::read_to_string(&path).map_err(|e| {
+                        anyhow::anyhow!("cannot read --task-file {}: {e}", path.display())
+                    })?;
+                    if text.trim().is_empty() {
+                        anyhow::bail!("--task-file {} is empty", path.display());
+                    }
+                    Some(text)
+                }
+                (task, None) => task,
+            };
             // `--resume <id>` continues an interrupted non-interactive run
             // (headless event stream); it does not take a fresh task.
             if let Some(id) = resume {
@@ -567,6 +608,8 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     deny_network,
                     max_model_steps,
                     allow_plaintext_secrets,
+                    approval_channel,
+                    control_channel,
                 )
                 .await;
             }
@@ -584,6 +627,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 pr_base,
             };
             if parallel > 1 {
+                if control_channel.is_some() {
+                    anyhow::bail!("--control-channel is not supported with --parallel");
+                }
                 cmd_run_parallel(
                     layout,
                     task,
@@ -597,6 +643,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     output,
                     ship,
                     allow_plaintext_secrets,
+                    approval_channel,
                 )
                 .await
             } else {
@@ -613,6 +660,8 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                     collab,
                     max_model_steps,
                     allow_plaintext_secrets,
+                    approval_channel,
+                    control_channel,
                 )
                 .await
             }

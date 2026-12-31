@@ -9,7 +9,7 @@ repository.workspace = true
 description = "CodeLeveler Server Mode host: HTTP REST + SSE adapter over the existing runtime."
 
 [dependencies]
-leveler-core = { package = "leveler-coding-core", version = "1.0.31", path = "../../../domains/coding/leveler-coding-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.32", path = "../../../domains/coding/leveler-coding-core" }
 leveler-app = { workspace = true }
 leveler-browser = { workspace = true }
 leveler-client-protocol = { workspace = true }

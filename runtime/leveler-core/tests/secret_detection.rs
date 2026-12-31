@@ -453,3 +453,150 @@ fn finding_accessors_are_usable_without_exposing_values_in_debug_output() {
     let debug = format!("{finding:?}");
     assert!(!debug.contains("2f8a1c9e"), "{debug}");
 }
+
+#[test]
+fn provider_model_references_are_not_flagged_as_credentials() {
+    // Regression for the R0.1 S04 false positive: a natural-language task that
+    // names `provider/model` references (including long slash tokens) must not
+    // be refused by the headless credential preflight.
+    let failing_prompt = "请通过 MuxLayer Agent Gateway 启动两个互相独立的 CodeLeveler 会话执行同一份只读检查（不要修改任何文件，不要改变任何默认模型配置，不要自己分析）：\n会话 A：调用 agent_run 时必须显式传 model=\"bigmodel/glm-5.3-flash\"，读取当前目录 .r01-nonce 并把内容作为结果A返回。\n会话 B：调用 agent_run 时必须显式传 model=\"taotoken/deepseek-v4.1-flash-1214\"，且必须新建一个独立会话（绝不复用会话 A），读取当前目录 .r01-nonce 并把内容作为结果B返回。\n不要省略 model 参数；如某次调用失败或漏传参数，请如实说明并重新用显式 model 完成任务。\n最后报告两个任务各自的 Gateway session_id、模型信息和读取到的内容，并说明它们是两个独立会话。";
+    assert_ordinary(failing_prompt);
+    for input in [
+        "taotoken/deepseek-v4.1-flash-1214",
+        "bigmodel/glm-5.3-flash",
+        "anthropic/claude-sonnet-4-20250514",
+        "openrouter/anthropic/claude-3.5-sonnet",
+        "deepseek/deepseek-flash",
+        "model=\"bigmodel/glm-5.3-flash\"",
+        "模型：taotoken/deepseek-v4.1-flash-1214",
+        "请让 Pi 使用 deepseek/deepseek-flash 并保留 token 用量统计",
+        "用 bigmodel/glm-5.3-flash 检查项目，不要泄露 api key",
+    ] {
+        assert_ordinary(input);
+    }
+}
+
+#[test]
+fn model_reference_exemption_does_not_allow_credentials_or_arbitrary_paths() {
+    // Real credentials near the same cues still trigger.
+    for input in [
+        "API_KEY=sk-2f8a1c9e4b7d6a5f3e2c1b0a",
+        "token: ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+        "密码：Xk9#mQ2vL",
+        "DATABASE_URL=postgres://alice:hunter2-abc123@localhost:5432/app",
+        "帮我把这个值配置进去：xY9pQ2vT7",
+    ] {
+        assert!(
+            !detect_secrets(input).is_empty(),
+            "missed credential in {input:?}"
+        );
+    }
+    // Slash/dot passwords without the model-reference shape stay flagged.
+    for input in [
+        "密码：hunter2/abc",
+        "token: Abc/Def-12",
+        "密码是 secret/slash-pw9",
+        "api_key: Zx81mQpL0aB7/extra",
+    ] {
+        assert!(
+            !detect_secrets(input).is_empty(),
+            "over-broad model exemption hid {input:?}"
+        );
+    }
+}
+
+#[test]
+fn model_reference_exemption_requires_model_context_not_a_password_cue() {
+    // R-08: a password whose value happens to have provider/model shape must
+    // still be detected, while real model references in model context stay
+    // ordinary.
+    for input in [
+        "密码：x9k2m7q4w1/abc-1",
+        "密码：x9k2m7q4w1/abc-1，其他正常",
+        "password is x9k2m7q4w1/abc-1",
+        "密码：model/abc-1",
+        "密码 model/abc-1",
+        "token: x9k2m7q4w1/abc-1",
+        "让 Pi 使用 taotoken/deepseek-v4.1-flash-1214，密码：x9k2m7q4w1/abc-1",
+    ] {
+        let findings = detect_secrets(input);
+        assert!(
+            !findings.is_empty(),
+            "model-reference exemption hid a credential in {input:?}"
+        );
+    }
+    for input in [
+        "taotoken/deepseek-v4.1-flash-1214",
+        "bigmodel/glm-5.3-flash",
+        "模型：taotoken/deepseek-v4.1-flash-1214",
+        "token 用量统计使用 deepseek/deepseek-flash",
+        "API key is used with taotoken/deepseek-v4.1-flash-1214",
+        "请检查 src/foo/bar-1.rs 这个文件",
+        "请让 Pi 使用 deepseek/deepseek-flash 并保留 token 用量统计",
+    ] {
+        assert_ordinary(input);
+    }
+    // Mixed text: the model reference stays ordinary, the credential after the
+    // password cue is still found and redacted.
+    let mixed = "让 Pi 使用 taotoken/deepseek-v4.1-flash-1214，密码：x9k2m7q4w1/abc-1";
+    let findings = detect_secrets(mixed);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        &mixed[findings[0].start..findings[0].end],
+        "x9k2m7q4w1/abc-1"
+    );
+}
+
+#[test]
+fn model_reference_exemption_cannot_be_bypassed_by_use_substrings_or_prior_clause() {
+    // R-08 bypasses found in independent review: `use` inside user/because must
+    // not count as model context, and an earlier `使用` clause must not exempt a
+    // following explicit credential cue.
+    for input in [
+        "user password is x9k2m7q4w1/abc-1",
+        "password is x9k2m7q4w1/abc-1 because it is long",
+        "让 Pi 使用 a/b-1，密码：x9k2m7q4w1/abc-1",
+        "让 Pi 使用 model/abc-1，密码：x9k2m7q4w1/abc-1",
+        "密码是使用 x9k2m7q4w1/abc-1",
+        "模型配置里 token: x9k2m7q4w1/abc-1",
+        "密码使用 x9k2m7q4w1/abc-1",
+        "password using x9k2m7q4w1/abc-1",
+        "password is x9k2m7q4w1/abc-1 for the model",
+        "token is x9k2m7q4w1/abc-1 for the model",
+        "token usage: x9k2m7q4w1/abc-1",
+        "API key is used: x9k2m7q4w1/abc-1",
+        "token usage x9k2m7q4w1/abc-1",
+        "API key is used with x9k2m7q4w1/abc-1",
+        "token usage for x9k2m7q4w1/abc-1",
+    ] {
+        let findings = detect_secrets(input);
+        let values: Vec<&str> = findings.iter().map(|f| f.value(input)).collect();
+        assert!(
+            values.contains(&"x9k2m7q4w1/abc-1"),
+            "model-reference exemption hid a credential in {input:?}: {values:?}"
+        );
+    }
+    // Legitimate model references with nearby usage/context words stay ordinary.
+    for input in [
+        "token usage for taotoken/deepseek-v4.1-flash-1214",
+        "API key is used with bigmodel/glm-5.3-flash",
+        "token 用量统计使用 deepseek/deepseek-flash",
+        "模型：taotoken/deepseek-v4.1-flash-1214",
+        "密码：模型 model/abc-1 不是凭据",
+        "把模型设置为：bigmodel/glm-5.3-flash",
+        "把模型配置到：taotoken/deepseek-v4.1-flash-1214",
+    ] {
+        assert_ordinary(input);
+    }
+}
+
+#[test]
+fn config_text_with_model_reference_and_synthetic_credential_flags_only_the_credential() {
+    let text = "model = \"bigmodel/glm-5.3-flash\"\napi_key = \"sk-2f8a1c9e4b7d6a5f3e2c1b0a\"\n";
+    let findings = detect_secrets(text);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        &text[findings[0].start..findings[0].end],
+        "sk-2f8a1c9e4b7d6a5f3e2c1b0a"
+    );
+}

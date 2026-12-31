@@ -53,6 +53,36 @@ impl leveler_agent::SteeringSource for HeadlessPlaintextSeed {
     }
 }
 
+/// Preserves the one-shot plaintext-seed permit while a control source
+/// supplies mid-turn input.
+struct CombinedSteering {
+    seed: Arc<dyn leveler_agent::SteeringSource>,
+    control: Arc<dyn leveler_agent::SteeringSource>,
+}
+
+impl leveler_agent::SteeringSource for CombinedSteering {
+    fn take_pending(&self) -> Vec<String> {
+        self.control.take_pending()
+    }
+
+    fn take_seed_model_text(&self, seed_input_id: Option<&str>) -> Option<String> {
+        self.seed.take_seed_model_text(seed_input_id)
+    }
+
+    fn try_close_input_admission(
+        &self,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<bool, leveler_engine::ports::PortError>>
+                + Send
+                + '_,
+        >,
+    > {
+        self.control.try_close_input_admission(cancellation)
+    }
+}
+
 fn goal_from_content(content: &[ContentPart]) -> String {
     content
         .iter()
@@ -998,6 +1028,55 @@ impl Application {
                 sandbox,
             },
         }
+    }
+
+    /// Like `run_in_session`, but with a caller-supplied mid-turn steering
+    /// source (headless control channel). The explicit plaintext-seed permit
+    /// is still honoured when both are present.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_in_session_with_steering(
+        &self,
+        session_id: &leveler_core::SessionId,
+        model: &ModelRef,
+        mode: PermissionProfile,
+        goal: &str,
+        approver: Arc<dyn Approver>,
+        sandbox: bool,
+        steering: Option<Arc<dyn leveler_agent::SteeringSource>>,
+        observer: &mut (dyn FnMut(AgentEvent) + Send),
+        cancellation: CancellationToken,
+    ) -> Result<AgentOutcome, AppError> {
+        let seed: Option<Arc<dyn leveler_agent::SteeringSource>> =
+            self.plaintext_seed_ack.then(|| {
+                Arc::new(HeadlessPlaintextSeed::new(goal.to_string()))
+                    as Arc<dyn leveler_agent::SteeringSource>
+            });
+        let steering = match (seed, steering) {
+            (None, None) => None,
+            (Some(seed), None) => Some(seed),
+            (None, Some(control)) => Some(control),
+            (Some(seed), Some(control)) => Some(Arc::new(CombinedSteering { seed, control })
+                as Arc<dyn leveler_agent::SteeringSource>),
+        };
+        self.run_in_session_with_policy(
+            session_id,
+            model,
+            mode,
+            goal,
+            approver,
+            Arc::new(AutoClarify),
+            sandbox,
+            steering,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            &mut |event| forward_engine_event(event, observer),
+            cancellation,
+            leveler_agent::ContinuationPolicy::UntilTerminal,
+            unattended_limits(self.top_level_limits()),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Run a previously-created session to completion (or cancellation),
