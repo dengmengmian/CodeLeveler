@@ -13,7 +13,7 @@ use leveler_client_protocol::bot::{
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
-use leveler_model::ModelRef;
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
 use leveler_storage::SessionRepository;
 
@@ -63,6 +63,7 @@ fn create_payload(workspace: &Path, name: &str, soul: &str) -> BotCreate {
         description: format!("tightly scoped {name}"),
         soul: Some(soul.into()),
         model: None,
+        thinking: None,
         default_workspace: Some(workspace.display().to_string()),
         permission_mode: None,
     }
@@ -533,6 +534,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: update_a.description,
                     config: update_a.config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         ),
@@ -546,6 +548,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: update_b.description,
                     config: update_b.config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -583,4 +586,134 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         1,
         "two concurrent updates never create a second authority"
     );
+
+    // --- Thinking override preservation and explicit clear semantics ---
+    // No launch model here: the legacy update must preserve the override
+    // even before a compatible model has been configured.
+    let client = Arc::new(InProcessRuntimeClient::new_without_model(
+        app.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+        false,
+    ));
+    let thinking_bot = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Create {
+                request_id: None,
+                create: BotCreate {
+                    name: "Thinking Bot".into(),
+                    description: "Keeps its thinking override".into(),
+                    soul: Some("# Thinking\n".into()),
+                    model: None,
+                    thinking: Some(ThinkingLevel::Off),
+                    default_workspace: Some(workspace.path().display().to_string()),
+                    permission_mode: None,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(thinking_bot.config.thinking, Some(ThinkingLevel::Off));
+
+    // An older client that renames without knowing `thinking` omits both
+    // `config.thinking` and `clear_thinking`; the saved override must survive.
+    let legacy_update: BotUpdate = serde_json::from_value(serde_json::json!({
+        "name": "Renamed by old client",
+        "description": thinking_bot.description.clone(),
+        "config": {
+            "default_workspace": thinking_bot.config.default_workspace.clone(),
+            "permission_mode": "request_approval"
+        }
+    }))
+    .unwrap();
+    assert!(!legacy_update.clear_thinking);
+    let renamed = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Update {
+                bot_ref: thinking_bot.id.to_string(),
+                expected_version: thinking_bot.config_version,
+                update: legacy_update,
+            },
+        )
+        .await,
+    );
+    assert_eq!(renamed.name, "Renamed by old client");
+    assert_eq!(
+        renamed.config.thinking,
+        Some(ThinkingLevel::Off),
+        "an update that omits thinking must keep the existing override"
+    );
+
+    // An explicit value sets the override; Auto stays distinct from inherit.
+    let mut set_auto = renamed.config.clone();
+    set_auto.thinking = Some(ThinkingLevel::Auto);
+    let auto = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Update {
+                bot_ref: renamed.id.to_string(),
+                expected_version: renamed.config_version,
+                update: BotUpdate {
+                    name: renamed.name.clone(),
+                    description: renamed.description.clone(),
+                    config: set_auto,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: false,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(auto.config.thinking, Some(ThinkingLevel::Auto));
+
+    // Setting a value and clearing it in the same update is rejected rather
+    // than silently ordered.
+    let mut conflicting = auto.config.clone();
+    conflicting.thinking = Some(ThinkingLevel::Off);
+    let (code, message) = expect_error(
+        ask_bots(
+            &client,
+            BotRequest::Update {
+                bot_ref: auto.id.to_string(),
+                expected_version: auto.config_version,
+                update: BotUpdate {
+                    name: auto.name.clone(),
+                    description: auto.description.clone(),
+                    config: conflicting,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: true,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        code, "invalid",
+        "explicit set and clear must conflict: {message}"
+    );
+    assert!(message.to_lowercase().contains("thinking"), "{message}");
+
+    // No thinking value plus clear_thinking=true restores inheritance.
+    let mut cleared_config = auto.config.clone();
+    cleared_config.thinking = None;
+    let cleared = expect_bot(
+        ask_bots(
+            &client,
+            BotRequest::Update {
+                bot_ref: auto.id.to_string(),
+                expected_version: auto.config_version,
+                update: BotUpdate {
+                    name: auto.name.clone(),
+                    description: auto.description.clone(),
+                    config: cleared_config,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: true,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(cleared.config.thinking, None);
 }

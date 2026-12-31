@@ -5,6 +5,7 @@
 //! and recovery paths; it never implements a second agent loop or approval
 //! decision.
 
+use leveler_model::ModelRuntime;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -15,9 +16,8 @@ use leveler_client_protocol::bot::{
     BotWorkspaceKind,
 };
 use leveler_client_protocol::{CommandId, PermissionProfile as WireMode, RuntimeEvent, SessionId};
-use leveler_local_transport::{
-    CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
-};
+use leveler_local_transport::{CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection};
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_storage::{SessionAutomaticBehavior, SessionIdentity, SessionRepository};
 use sha2::{Digest, Sha256};
 
@@ -506,7 +506,7 @@ impl InProcessRuntimeClient {
             } => {
                 let store = self.bot_store()?;
                 let record = resolve_bot(&store, &bot_ref)?;
-                let update = self.validate_update(&record, update)?;
+                let update = self.validate_update(&record, update).await?;
                 let record = store.update(&record.id, expected_version, &update, "user:local")?;
                 super::bot_work_host::hit_worker_crash_barrier(
                     "LEVELER_TEST_AFTER_BOT_CONFIG_UPDATE_BARRIER",
@@ -1159,20 +1159,54 @@ impl InProcessRuntimeClient {
             false
         };
         let session_request_id = request_id.cloned().unwrap_or_else(CommandId::generate);
+        // Resolve the Bot's model for this placement BEFORE creating anything.
+        // An explicit Bot model wins; otherwise the target project's default
+        // model wins; the host's configured global default is left to the
+        // ordinary session creator (reusing its single authority).
+        let request_model = self.bot_session_request_model(record, target)?;
+        // A creation-receipt replay returns the existing session. Its stored
+        // model and Thinking choice belong to that session and must not be
+        // validated or overwritten from the Bot's current configuration.
+        if !had_creation_receipt {
+            let effective_model = self.effective_model_for_thinking(request_model.as_ref());
+            self.validate_thinking_for_model(
+                record.config.thinking,
+                effective_model.as_ref(),
+                &format!("Bot {}", record.name),
+            )
+            .await?;
+        }
         let request = CreateSessionRequest {
             request_id: Some(session_request_id),
             workspace: target.selection.clone(),
             goal: "interactive session".to_owned(),
-            model: record.config.model.clone(),
+            model: request_model,
             mode: record.config.permission_mode,
             permission_contract: Some(leveler_client_protocol::PermissionContract::V2),
             approval_policy: leveler_client_protocol::ApprovalPolicy::Interactive,
             collaboration: CollaborationMode::Chat,
         };
-        let bootstrap = self.create_session(request).await.map_err(|error| {
-            BotError::internal(format!("could not create Bot session: {error}"))
-        })?;
+        let bootstrap = self
+            .create_session_with_thinking(request, record.config.thinking)
+            .await
+            .map_err(|error| {
+                BotError::internal(format!("could not create Bot session: {error}"))
+            })?;
         let session_id = bootstrap.session.id;
+        // The initial override committed with the creation receipt. A replay
+        // must preserve later user edits, including a reset to inheritance.
+        if !had_creation_receipt
+            && let Err(error) = self
+                .validate_thinking_for_model(
+                    record.config.thinking,
+                    bootstrap.session.model.as_ref(),
+                    &format!("Bot {}", record.name),
+                )
+                .await
+        {
+            self.discard_session(&session_id).await;
+            return Err(error);
+        }
         super::bot_work_host::hit_worker_crash_barrier(
             "LEVELER_TEST_AFTER_BOT_SESSION_CREATE_BARRIER",
             b"after_bot_session_create\n",
@@ -1796,10 +1830,11 @@ impl InProcessRuntimeClient {
         let permission_mode = create.permission_mode.unwrap_or(WireMode::RequestApproval);
         let config = BotConfig {
             model: create.model,
+            thinking: create.thinking,
             default_workspace,
             permission_mode,
         };
-        self.validate_model(&config)?;
+        self.validate_config_for_environment(&config).await?;
         let fingerprint = if request_id.is_some() {
             Some(command_fingerprint(&serde_json::json!({
                 "action": "create",
@@ -1826,7 +1861,11 @@ impl InProcessRuntimeClient {
         Ok(record)
     }
 
-    fn validate_model(&self, config: &BotConfig) -> Result<(), BotError> {
+    /// Reject a Bot configuration whose model is not configured here or whose
+    /// explicit Thinking choice the model cannot express. A Bot with no
+    /// resolvable default model is still saveable; execution reports the
+    /// missing model instead of inventing one.
+    async fn validate_config_for_environment(&self, config: &BotConfig) -> Result<(), BotError> {
         if let Some(model) = &config.model
             && !self.app.model_refs().contains(model)
         {
@@ -1834,15 +1873,47 @@ impl InProcessRuntimeClient {
                 "model `{model}` is not configured in this environment"
             )));
         }
-        Ok(())
+        let effective_model = if let Some(model) = &config.model {
+            Some(model.clone())
+        } else if config.thinking.is_some() {
+            match self
+                .app
+                .config_snapshot()
+                .project_default_model(config.default_workspace.as_deref().map(Path::new))
+                .map_err(BotError::invalid)?
+            {
+                Some(project_model) => Some(project_model),
+                None => self.ordinary_default_model(),
+            }
+        } else {
+            None
+        };
+        self.validate_thinking_for_model(
+            config.thinking,
+            effective_model.as_ref(),
+            "Bot configuration",
+        )
+        .await
     }
 
-    fn validate_update(
+    async fn validate_update(
         &self,
         existing: &BotRecord,
         update: BotUpdate,
     ) -> Result<BotUpdate, BotError> {
         let mut update = update;
+        if update.clear_thinking && update.config.thinking.is_some() {
+            return Err(BotError::invalid(
+                "BotUpdate cannot both set and clear thinking",
+            ));
+        }
+        // Older clients replace the full config without a thinking field; an
+        // omitted value keeps the committed override unless explicitly cleared.
+        if update.clear_thinking {
+            update.config.thinking = None;
+        } else if update.config.thinking.is_none() {
+            update.config.thinking = existing.config.thinking;
+        }
         update.config.default_workspace = match &update.default_workspace_change {
             BotDefaultWorkspaceChange::Keep => existing.config.default_workspace.clone(),
             BotDefaultWorkspaceChange::Set { path } => Some(
@@ -1853,8 +1924,85 @@ impl InProcessRuntimeClient {
             BotDefaultWorkspaceChange::Clear => None,
         };
         update.config = crate::bot::store::validate_config(update.config)?;
-        self.validate_model(&update.config)?;
+        self.validate_config_for_environment(&update.config).await?;
         Ok(update)
+    }
+
+    /// Validate an explicit Thinking Level against the resolved capabilities of
+    /// the model that will actually serve the request. `None` inherits; `Auto`
+    /// is always expressible as "no override".
+    pub(super) async fn validate_thinking_for_model(
+        &self,
+        thinking: Option<ThinkingLevel>,
+        model: Option<&ModelRef>,
+        subject: &str,
+    ) -> Result<(), BotError> {
+        let Some(level) = thinking else {
+            return Ok(());
+        };
+        if level == ThinkingLevel::Auto {
+            return Ok(());
+        }
+        let Some(model) = model else {
+            // No model resolves here: creation/configuration is allowed, and
+            // execution reports the missing model before sending a request.
+            return Ok(());
+        };
+        let profile = self.app.registry().profile(model).await.map_err(|error| {
+            BotError::invalid(format!(
+                "{subject}: model `{model}` cannot be resolved in this environment: {error}"
+            ))
+        })?;
+        crate::model_resolver::validate_thinking_level(&model.to_string(), &profile, level)
+            .map_err(|error| BotError::invalid(format!("{subject}: {error}")))
+    }
+
+    fn bot_session_request_model(
+        &self,
+        record: &BotRecord,
+        target: &BotSessionTarget,
+    ) -> Result<Option<ModelRef>, BotError> {
+        if let Some(model) = &record.config.model {
+            if !self.app.model_refs().contains(model) {
+                return Err(BotError::invalid(format!(
+                    "Bot {} uses model `{model}`, which is not configured in this environment",
+                    record.name
+                )));
+            }
+            return Ok(Some(model.clone()));
+        }
+        if target.kind == BotWorkspaceKind::Project
+            && let Some(project_model) = self
+                .app
+                .config_snapshot()
+                .project_default_model(target.workspace.as_deref().map(Path::new))
+                .map_err(BotError::invalid)?
+        {
+            return Ok(Some(project_model));
+        }
+        Ok(None)
+    }
+
+    /// The default model an ordinary session creator would start a new session
+    /// on, kept in one place so Bot Thinking validation never invents a model
+    /// the ordinary session path would not use.
+    pub(super) fn ordinary_default_model(&self) -> Option<ModelRef> {
+        let preferred = self
+            .app
+            .configured_default_model()
+            .or_else(|| self.default_runtime.model.clone());
+        match preferred {
+            Some(model) if self.app.model_refs().contains(&model) => Some(model),
+            Some(_) => self.app.fallback_default_model(),
+            None => None,
+        }
+    }
+
+    fn effective_model_for_thinking(&self, request_model: Option<&ModelRef>) -> Option<ModelRef> {
+        if let Some(model) = request_model {
+            return Some(model.clone());
+        }
+        self.ordinary_default_model()
     }
 }
 

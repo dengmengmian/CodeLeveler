@@ -243,6 +243,7 @@ async fn independent_clients_race_approval_then_reject_stale_cancel_pause_and_na
                                 description: current.description,
                                 config,
                                 default_workspace_change: Default::default(),
+                                clear_thinking: false,
                             },
                         },
                     )

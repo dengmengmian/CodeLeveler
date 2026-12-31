@@ -3656,6 +3656,33 @@ impl InProcessRuntimeClient {
         })
     }
 
+    /// A Bot session's explicit Thinking Choice must be expressible by the
+    /// model that will serve the request. Reject an incompatible switch with
+    /// the model's real options instead of sending an invalid parameter or
+    /// silently falling back to another level.
+    async fn validate_bot_session_thinking(
+        &self,
+        session_id: &SessionId,
+        bot_name: &str,
+        model: &ModelRef,
+        level: ThinkingLevel,
+    ) -> Result<(), ClientError> {
+        if level == ThinkingLevel::Auto {
+            return Ok(());
+        }
+        let profile = self.app.registry().profile(model).await.map_err(|error| {
+            ClientError::Runtime(format!(
+                "model `{model}` cannot be resolved in this environment: {error}"
+            ))
+        })?;
+        crate::model_resolver::validate_thinking_level(&model.to_string(), &profile, level)
+            .map_err(|error| {
+                ClientError::Runtime(format!(
+                    "Bot {bot_name} session {session_id} cannot use thinking = \"{level}\" with model `{model}`: {error}; clear the Bot/session Thinking level to inherit or choose a compatible model/level"
+                ))
+            })
+    }
+
     /// Only the CAS transaction authorizes replacing a setting. Runtime views
     /// read the committed row; they never persist a cached full-row replacement.
     async fn edit_session_settings(
@@ -3673,6 +3700,40 @@ impl InProcessRuntimeClient {
         let session_id = command
             .session_id()
             .ok_or_else(|| ClientError::Runtime("setting command requires a session".into()))?;
+        let bot_identity_check = matches!(
+            command,
+            ClientCommand::SelectModel { .. }
+                | ClientCommand::SetDefaultModel { .. }
+                | ClientCommand::SetThinkingLevel { .. }
+                | ClientCommand::SetPermissionProfile { .. }
+        );
+        // A dangling Bot identity is a definite refusal before any write; it
+        // must never collapse to `None` and take the ordinary-Chat path.
+        let bot_session = if bot_identity_check {
+            self.app
+                .session_bot_record(session_id)
+                .await
+                .map_err(|error| match error {
+                    crate::AppError::Bot(message) => ClientError::Rejected(message),
+                    other => ClientError::Runtime(other.to_string()),
+                })?
+        } else {
+            None
+        };
+        let bot_session_thinking = if bot_session.is_some() {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            SessionRepository::new(&db)
+                .settings_snapshot(session_id)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+                .and_then(|settings| settings.thinking)
+        } else {
+            None
+        };
         let edit = match command {
             ClientCommand::RenameSession { name, .. } => {
                 let name = name.trim();
@@ -3688,10 +3749,21 @@ impl InProcessRuntimeClient {
                         "model `{model}` is not configured"
                     )));
                 }
+                if let Some(bot) = &bot_session
+                    && let Some(raw) = bot_session_thinking.as_deref()
+                {
+                    let level = ThinkingLevel::parse(raw).ok_or_else(|| {
+                        ClientError::Runtime(format!(
+                            "session {session_id} stores invalid thinking level `{raw}`"
+                        ))
+                    })?;
+                    self.validate_bot_session_thinking(session_id, &bot.name, model, level)
+                        .await?;
+                }
                 SessionEdit::Model(model.to_string())
             }
             ClientCommand::SetPermissionProfile { mode, contract, .. } => {
-                if let Ok(Some(bot)) = self.app.session_bot_record(session_id).await
+                if let Some(bot) = &bot_session
                     && crate::bot::policy::mode_rank(*mode)
                         > crate::bot::policy::mode_rank(bot.config.permission_mode)
                 {
@@ -3709,6 +3781,16 @@ impl InProcessRuntimeClient {
                 }
             }
             ClientCommand::SetThinkingLevel { level, .. } => {
+                if let Some(bot) = &bot_session
+                    && let Some(level) = level
+                    && *level != ThinkingLevel::Auto
+                {
+                    let config = self.runtime_config(session_id).await?;
+                    if let Some(model) = config.model.as_ref() {
+                        self.validate_bot_session_thinking(session_id, &bot.name, model, *level)
+                            .await?;
+                    }
+                }
                 SessionEdit::Thinking(level.map(|level| level.as_str().to_string()))
             }
             ClientCommand::SetProductAxes { collaboration, .. } => {
@@ -3812,11 +3894,11 @@ impl InProcessRuntimeClient {
         }
         if matches!(command, ClientCommand::SetPermissionProfile { .. }) {
             let config = self.runtime_config(session_id).await?;
-            let mode = match self.app.session_bot_record(session_id).await {
-                Ok(Some(bot)) => {
+            let mode = match &bot_session {
+                Some(bot) => {
                     crate::bot::policy::clamp_runtime_mode(config.mode, bot.config.permission_mode)
                 }
-                _ => config.mode,
+                None => config.mode,
             };
             self.app.set_live_permission_state(
                 session_id.as_str(),
@@ -3825,7 +3907,11 @@ impl InProcessRuntimeClient {
             );
             supersede_pending_approvals(&self.pending, session_id);
         }
-        if let ClientCommand::SetDefaultModel { model, .. } = command {
+        // A Bot session's model picker must never rewrite the user's global
+        // default model: Bot model selection is scoped to the Bot/session.
+        if let ClientCommand::SetDefaultModel { model, .. } = command
+            && bot_session.is_none()
+        {
             // A persistent default is read by the NEXT bare launch, whose
             // environment may not contain a model that only a `--config-dir`
             // bundle offered. Writing it anyway is how a temporary environment
@@ -8694,6 +8780,9 @@ impl InProcessRuntimeClient {
                         .profile(&model)
                         .await
                         .map_err(|e| e.to_string())?;
+                    app.validate_bot_session_thinking_for_model(&session_id, &model)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     let overrides = app
                         .execution_overrides_for_session(Some(session_id.as_str()), Some(&model))
                         .await
@@ -10002,6 +10091,10 @@ impl InProcessRuntimeClient {
         }
         let config = self.runtime_config(&session_id).await?;
         let model = require_model(&config, &session_id)?;
+        self.app
+            .validate_bot_session_thinking_for_model(&session_id, &model)
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
         let approver = self.approver(&session_id, cancel.clone());
         let clarifier = self.clarifier(&session_id, cancel.clone());
         let engine = self
@@ -16325,6 +16418,269 @@ impl InProcessRuntimeClient {
     }
 }
 
+impl InProcessRuntimeClient {
+    // A host-resolved setting belongs to the first insertion, just like the
+    // effective default model. It is not new caller intent on receipt replay.
+    async fn create_session_with_thinking(
+        &self,
+        request: leveler_local_transport::CreateSessionRequest,
+        initial_thinking: Option<ThinkingLevel>,
+    ) -> Result<leveler_local_transport::SessionBootstrap, ClientError> {
+        use leveler_local_transport::CreateWorkspaceSelection;
+        match &request.workspace {
+            CreateWorkspaceSelection::RuntimeDefault => {},
+            CreateWorkspaceSelection::None if self.app.layout.primary_workspace().is_none() => {},
+            CreateWorkspaceSelection::Managed { .. }
+                if self.app.layout.primary_workspace().is_none() && request.request_id.is_some() => {}
+            CreateWorkspaceSelection::Managed { .. } => return Err(ClientError::Runtime(
+                "A managed workspace requires identified creation on the no-project runtime.".into(),
+            )),
+            CreateWorkspaceSelection::Workspace { path } => {
+                let root = std::fs::canonicalize(path).map_err(|error| ClientError::Runtime(error.to_string()))?;
+                let primary = self
+                    .app
+                    .layout
+                    .primary_workspace()
+                    .and_then(|primary| std::fs::canonicalize(primary).ok());
+                if primary.as_deref() != Some(root.as_path()) {
+                    return Err(ClientError::Runtime("workspace belongs to a different runtime source; connect to its owner".into()));
+                }
+            },
+            _ => return Err(ClientError::Runtime("no-workspace session belongs to the no-workspace runtime source; connect to its owner".into())),
+        }
+        // The base is a Desktop preference, not intent sent by the user.
+        // A lost response can be retried after that preference changes.
+        let mut intent = request.clone();
+        if let CreateWorkspaceSelection::Managed { base } = &mut intent.workspace {
+            base.clear();
+        }
+        let fingerprint = format!(
+            "create_session:{}",
+            serde_json::to_string(&intent)
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+        );
+        if let Some(request_id) = request.request_id.as_ref() {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|e| ClientError::Runtime(e.to_string()))?;
+            if let Some(session_id) = leveler_storage::CommandReceiptRepository::new(&db)
+                .completed_creation(request_id, &fingerprint)
+                .await
+                .map_err(|e| ClientError::Runtime(e.to_string()))?
+            {
+                let session = self.snapshot(&session_id).await?;
+                // A deterministic-only session has no model and therefore no
+                // context window. Zero is the wire's absent value; clients
+                // already treat it as unknown.
+                let context_window = match session.model.as_ref() {
+                    Some(model) => {
+                        self.app
+                            .registry()
+                            .profile(model)
+                            .await
+                            .map_err(|e| ClientError::Runtime(e.to_string()))?
+                            .limits
+                            .context_window
+                    }
+                    None => 0,
+                };
+                return Ok(leveler_local_transport::SessionBootstrap {
+                    session,
+                    context_window,
+                    // A retried creation returns the receipt of the first call;
+                    // the substitution notice was delivered there.
+                    notice: None,
+                });
+            }
+        }
+        // An EXPLICIT request is the user's own intent and stays a hard error.
+        // A DEFAULT that this environment cannot resolve (a leftover from a
+        // bundle that is gone, a hand-edited config) must not leave the UI
+        // unable to start: fall back to a configured model and say so.
+        let mut substitution: Option<(ModelRef, ModelRef)> = None;
+        let model = match request.model.clone() {
+            Some(explicit) => {
+                if !self.app.model_refs().contains(&explicit) {
+                    return Err(ClientError::Runtime(format!(
+                        "model `{explicit}` is not configured"
+                    )));
+                }
+                Some(explicit)
+            }
+            None => {
+                // A session created NOW starts on the configuration in force
+                // now, not on the model this process launched with.
+                let preferred = self
+                    .app
+                    .configured_default_model()
+                    .or_else(|| self.default_runtime.model.clone());
+                match preferred {
+                    Some(preferred) if self.app.model_refs().contains(&preferred) => {
+                        Some(preferred)
+                    }
+                    Some(preferred) => {
+                        let fallback = self.app.fallback_default_model().ok_or_else(|| {
+                            ClientError::Runtime(format!(
+                                "model `{preferred}` is not configured, and this environment has no\
+                                 other configured model to fall back to"
+                            ))
+                        })?;
+                        substitution = Some((fallback.clone(), preferred));
+                        Some(fallback)
+                    }
+                    // No model exists anywhere in this environment. That is a
+                    // legitimate deterministic execution context, not a
+                    // reason to block the runtime: the session is created
+                    // with model = NULL and agent turns fail loudly.
+                    None => None,
+                }
+            }
+        };
+        let substitution_notice = substitution.as_ref().map(|(used, missing)| {
+            format!(
+                "默认模型 {missing} 在本环境不可用（已从配置中移除？），本次改用 {used}\
+                 ；用 /model 选择并确认一个可用的模型"
+            )
+        });
+        // The composition root may already have learned this while resolving the
+        // default model (the daemon path resolves before any session exists, and
+        // its stderr is a log file nobody reads).
+        let substitution_notice =
+            substitution_notice.or_else(|| self.app.take_default_model_notice());
+        let managed_binding = match &request.workspace {
+            CreateWorkspaceSelection::Managed { base } => Some(
+                crate::managed_workspace::plan_workspace(base, self.app.layout.home().root())
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
+            ),
+            _ => None,
+        };
+        let identified = request.request_id.is_some();
+        let (session_id, inserted) = if let Some(request_id) = request.request_id.as_ref() {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            self.app
+                .task_engine(&db)
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+                .create_task_identified_with_thinking(
+                    &leveler_engine::NewSession {
+                        workspace: self
+                            .app
+                            .layout
+                            .primary_workspace()
+                            .map(|root| root.display().to_string()),
+                        goal: request.goal.clone(),
+                        model: model.as_ref().map(ToString::to_string),
+                        mode: execution_mode(request.mode).as_str().to_string(),
+                        permission_contract: contract_code(
+                            request
+                                .permission_contract
+                                .unwrap_or(leveler_client_protocol::PermissionContract::V2),
+                        ),
+                        sandbox: self.default_runtime.sandbox,
+                        kind: leveler_engine::ExecutionKind::Direct,
+                        axes: Some(leveler_engine::NewSessionAxes {
+                            collaboration: request.collaboration.as_str().to_string(),
+                        }),
+                        // An explicit create request chose this model.
+                        model_pinned: request.model.is_some(),
+                    },
+                    request_id,
+                    &fingerprint,
+                    managed_binding
+                        .as_ref()
+                        .map(|(id, path)| (id, path.as_str())),
+                    initial_thinking.map(|level| level.as_str()),
+                )
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+        } else {
+            (
+                self.app
+                    .create_daemon_session(
+                        model.as_ref(),
+                        &request.goal,
+                        execution_contract(
+                            request
+                                .permission_contract
+                                .unwrap_or(leveler_client_protocol::PermissionContract::V2),
+                        ),
+                        execution_mode(request.mode),
+                        request.collaboration,
+                        request.model.is_some(),
+                    )
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
+                true,
+            )
+        };
+        if inserted && identified {
+            // The Desktop creates sessions through the identified-receipt
+            // path, which inserts the durable row without passing through
+            // `Application::create_session_*`. Capture the same creation
+            // baseline here: without it a later switch to FullAccess has no
+            // pre-session bytes to adopt and refuses every project skill.
+            // A receipt replay (`inserted == false`) must not recapture —
+            // the agent may already have run in that session.
+            self.app
+                .register_created_definition_session(
+                    session_id.as_str(),
+                    execution_mode(request.mode),
+                )
+                .await;
+        }
+        if inserted {
+            let config = SessionRuntimeConfig {
+                model: model.clone(),
+                mode: execution_mode(request.mode),
+                permission_contract: execution_contract(
+                    request
+                        .permission_contract
+                        .unwrap_or(leveler_client_protocol::PermissionContract::V2),
+                ),
+                sandbox: self.default_runtime.sandbox,
+                collaboration: request.collaboration.as_str().to_string(),
+                approval_policy: request.approval_policy,
+                thinking: initial_thinking,
+            };
+            if request.request_id.is_some() {
+                // All durable profile fields already committed with the receipt.
+                // Install only this boot's live projection; retries never rewrite it.
+                self.app
+                    .set_live_permission_profile(session_id.as_str(), config.mode);
+                self.session_runtime
+                    .lock()
+                    .unwrap()
+                    .insert(session_id.clone(), config);
+            } else {
+                self.persist_runtime_config(&session_id, config).await?;
+            }
+        }
+        let session = self.snapshot(&session_id).await?;
+        // No model means no context window. Zero is the wire's absent value;
+        // clients already treat it as unknown.
+        let context_window = match session.model.as_ref() {
+            Some(model) => self
+                .app
+                .registry()
+                .profile(model)
+                .await
+                .map(|profile| profile.limits.context_window)
+                .map_err(|error| ClientError::Runtime(error.to_string()))?,
+            None => 0,
+        };
+        Ok(leveler_local_transport::SessionBootstrap {
+            session,
+            context_window,
+            notice: substitution_notice,
+        })
+    }
+}
+
 #[async_trait]
 impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
     async fn task_statuses(
@@ -16489,257 +16845,7 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         &self,
         request: leveler_local_transport::CreateSessionRequest,
     ) -> Result<leveler_local_transport::SessionBootstrap, ClientError> {
-        use leveler_local_transport::CreateWorkspaceSelection;
-        match &request.workspace {
-            CreateWorkspaceSelection::RuntimeDefault => {},
-            CreateWorkspaceSelection::None if self.app.layout.primary_workspace().is_none() => {},
-            CreateWorkspaceSelection::Managed { .. }
-                if self.app.layout.primary_workspace().is_none() && request.request_id.is_some() => {}
-            CreateWorkspaceSelection::Managed { .. } => return Err(ClientError::Runtime(
-                "A managed workspace requires identified creation on the no-project runtime.".into(),
-            )),
-            CreateWorkspaceSelection::Workspace { path } => {
-                let root = std::fs::canonicalize(path).map_err(|error| ClientError::Runtime(error.to_string()))?;
-                let primary = self
-                    .app
-                    .layout
-                    .primary_workspace()
-                    .and_then(|primary| std::fs::canonicalize(primary).ok());
-                if primary.as_deref() != Some(root.as_path()) {
-                    return Err(ClientError::Runtime("workspace belongs to a different runtime source; connect to its owner".into()));
-                }
-            },
-            _ => return Err(ClientError::Runtime("no-workspace session belongs to the no-workspace runtime source; connect to its owner".into())),
-        }
-        // The base is a Desktop preference, not intent sent by the user.
-        // A lost response can be retried after that preference changes.
-        let mut intent = request.clone();
-        if let CreateWorkspaceSelection::Managed { base } = &mut intent.workspace {
-            base.clear();
-        }
-        let fingerprint = format!(
-            "create_session:{}",
-            serde_json::to_string(&intent)
-                .map_err(|error| ClientError::Runtime(error.to_string()))?
-        );
-        if let Some(request_id) = request.request_id.as_ref() {
-            let db = self
-                .app
-                .open_database()
-                .await
-                .map_err(|e| ClientError::Runtime(e.to_string()))?;
-            if let Some(session_id) = leveler_storage::CommandReceiptRepository::new(&db)
-                .completed_creation(request_id, &fingerprint)
-                .await
-                .map_err(|e| ClientError::Runtime(e.to_string()))?
-            {
-                let session = self.snapshot(&session_id).await?;
-                // A deterministic-only session has no model and therefore no
-                // context window. Zero is the wire's absent value; clients
-                // already treat it as unknown.
-                let context_window = match session.model.as_ref() {
-                    Some(model) => {
-                        self.app
-                            .registry()
-                            .profile(model)
-                            .await
-                            .map_err(|e| ClientError::Runtime(e.to_string()))?
-                            .limits
-                            .context_window
-                    }
-                    None => 0,
-                };
-                return Ok(leveler_local_transport::SessionBootstrap {
-                    session,
-                    context_window,
-                    // A retried creation returns the receipt of the first call;
-                    // the substitution notice was delivered there.
-                    notice: None,
-                });
-            }
-        }
-        // An EXPLICIT request is the user's own intent and stays a hard error.
-        // A DEFAULT that this environment cannot resolve (a leftover from a
-        // bundle that is gone, a hand-edited config) must not leave the UI
-        // unable to start: fall back to a configured model and say so.
-        let mut substitution: Option<(ModelRef, ModelRef)> = None;
-        let model = match request.model.clone() {
-            Some(explicit) => {
-                if !self.app.model_refs().contains(&explicit) {
-                    return Err(ClientError::Runtime(format!(
-                        "model `{explicit}` is not configured"
-                    )));
-                }
-                Some(explicit)
-            }
-            None => {
-                // A session created NOW starts on the configuration in force
-                // now, not on the model this process launched with.
-                let preferred = self
-                    .app
-                    .configured_default_model()
-                    .or_else(|| self.default_runtime.model.clone());
-                match preferred {
-                    Some(preferred) if self.app.model_refs().contains(&preferred) => {
-                        Some(preferred)
-                    }
-                    Some(preferred) => {
-                        let fallback = self.app.fallback_default_model().ok_or_else(|| {
-                            ClientError::Runtime(format!(
-                                "model `{preferred}` is not configured, and this environment has no\
-                                 other configured model to fall back to"
-                            ))
-                        })?;
-                        substitution = Some((fallback.clone(), preferred));
-                        Some(fallback)
-                    }
-                    // No model exists anywhere in this environment. That is a
-                    // legitimate deterministic execution context, not a
-                    // reason to block the runtime: the session is created
-                    // with model = NULL and agent turns fail loudly.
-                    None => None,
-                }
-            }
-        };
-        let substitution_notice = substitution.as_ref().map(|(used, missing)| {
-            format!(
-                "默认模型 {missing} 在本环境不可用（已从配置中移除？），本次改用 {used}\
-                 ；用 /model 选择并确认一个可用的模型"
-            )
-        });
-        // The composition root may already have learned this while resolving the
-        // default model (the daemon path resolves before any session exists, and
-        // its stderr is a log file nobody reads).
-        let substitution_notice =
-            substitution_notice.or_else(|| self.app.take_default_model_notice());
-        let managed_binding = match &request.workspace {
-            CreateWorkspaceSelection::Managed { base } => Some(
-                crate::managed_workspace::plan_workspace(base, self.app.layout.home().root())
-                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
-            ),
-            _ => None,
-        };
-        let identified = request.request_id.is_some();
-        let (session_id, inserted) = if let Some(request_id) = request.request_id.as_ref() {
-            let db = self
-                .app
-                .open_database()
-                .await
-                .map_err(|error| ClientError::Runtime(error.to_string()))?;
-            self.app
-                .task_engine(&db)
-                .map_err(|error| ClientError::Runtime(error.to_string()))?
-                .create_task_identified(
-                    &leveler_engine::NewSession {
-                        workspace: self
-                            .app
-                            .layout
-                            .primary_workspace()
-                            .map(|root| root.display().to_string()),
-                        goal: request.goal.clone(),
-                        model: model.as_ref().map(ToString::to_string),
-                        mode: execution_mode(request.mode).as_str().to_string(),
-                        permission_contract: contract_code(
-                            request
-                                .permission_contract
-                                .unwrap_or(leveler_client_protocol::PermissionContract::V2),
-                        ),
-                        sandbox: self.default_runtime.sandbox,
-                        kind: leveler_engine::ExecutionKind::Direct,
-                        axes: Some(leveler_engine::NewSessionAxes {
-                            collaboration: request.collaboration.as_str().to_string(),
-                        }),
-                        // An explicit create request chose this model.
-                        model_pinned: request.model.is_some(),
-                    },
-                    request_id,
-                    &fingerprint,
-                    managed_binding
-                        .as_ref()
-                        .map(|(id, path)| (id, path.as_str())),
-                )
-                .await
-                .map_err(|error| ClientError::Runtime(error.to_string()))?
-        } else {
-            (
-                self.app
-                    .create_daemon_session(
-                        model.as_ref(),
-                        &request.goal,
-                        execution_contract(
-                            request
-                                .permission_contract
-                                .unwrap_or(leveler_client_protocol::PermissionContract::V2),
-                        ),
-                        execution_mode(request.mode),
-                        request.collaboration,
-                        request.model.is_some(),
-                    )
-                    .await
-                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
-                true,
-            )
-        };
-        if inserted && identified {
-            // The Desktop creates sessions through the identified-receipt
-            // path, which inserts the durable row without passing through
-            // `Application::create_session_*`. Capture the same creation
-            // baseline here: without it a later switch to FullAccess has no
-            // pre-session bytes to adopt and refuses every project skill.
-            // A receipt replay (`inserted == false`) must not recapture —
-            // the agent may already have run in that session.
-            self.app
-                .register_created_definition_session(
-                    session_id.as_str(),
-                    execution_mode(request.mode),
-                )
-                .await;
-        }
-        if inserted {
-            let config = SessionRuntimeConfig {
-                model: model.clone(),
-                mode: execution_mode(request.mode),
-                permission_contract: execution_contract(
-                    request
-                        .permission_contract
-                        .unwrap_or(leveler_client_protocol::PermissionContract::V2),
-                ),
-                sandbox: self.default_runtime.sandbox,
-                collaboration: request.collaboration.as_str().to_string(),
-                approval_policy: request.approval_policy,
-                thinking: None,
-            };
-            if request.request_id.is_some() {
-                // All durable profile fields already committed with the receipt.
-                // Install only this boot's live projection; retries never rewrite it.
-                self.app
-                    .set_live_permission_profile(session_id.as_str(), config.mode);
-                self.session_runtime
-                    .lock()
-                    .unwrap()
-                    .insert(session_id.clone(), config);
-            } else {
-                self.persist_runtime_config(&session_id, config).await?;
-            }
-        }
-        let session = self.snapshot(&session_id).await?;
-        // No model means no context window. Zero is the wire's absent value;
-        // clients already treat it as unknown.
-        let context_window = match session.model.as_ref() {
-            Some(model) => self
-                .app
-                .registry()
-                .profile(model)
-                .await
-                .map(|profile| profile.limits.context_window)
-                .map_err(|error| ClientError::Runtime(error.to_string()))?,
-            None => 0,
-        };
-        Ok(leveler_local_transport::SessionBootstrap {
-            session,
-            context_window,
-            notice: substitution_notice,
-        })
+        self.create_session_with_thinking(request, None).await
     }
 
     async fn fetch_session_attachment(
@@ -17212,6 +17318,13 @@ async fn compact_conversation(
     // The manual fold is still a background-quality call, but it must respect
     // the session's own thinking choice: `off` stays non-thinking and `low`
     // must not become a high-reasoning request.
+    if let Err(error) = app
+        .validate_bot_session_thinking_for_model(session_id, model)
+        .await
+    {
+        fail(format!("压缩失败：{error}（原历史未改动）"));
+        return false;
+    }
     let overrides = match app
         .execution_overrides_for_session(Some(session_id.as_str()), Some(model))
         .await

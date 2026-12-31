@@ -273,6 +273,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Exercises human approvals".into(),
                     soul: Some("# Interaction SOUL\n".into()),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                 },

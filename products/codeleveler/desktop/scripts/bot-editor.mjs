@@ -40,6 +40,8 @@ auto_dream=false
   await page.locator('#bot-add').click();
   await page.getByRole('menuitem', { name: /^(?:新建 Bot|New Bot)$/ }).click();
   await act('choose-bot-folder').waitFor();
+  await act('bot-model').waitFor();
+  assert.equal(await act('bot-model').innerText(), '跟随默认模型');
   assert.ok(await act('create-bot').isEnabled());
   assert.equal(await act('choose-bot-folder').getAttribute('title'), '');
   await act('choose-bot-folder').click();
@@ -123,6 +125,7 @@ auto_dream=false
   await fixture.resize(1024, 768);
   await screenshot('english');
   await tab('model').click();
+  await manager().locator('[data-bot-field="thinkingMode"]').waitFor();
   await act('bot-permission').click();
   assert.deepEqual((await page.getByRole('menuitemradio').allInnerTexts()).sort(), ['Assisted', 'Full', 'Request approval']);
   await page.getByRole('menuitemradio', { name: 'Full' }).click();

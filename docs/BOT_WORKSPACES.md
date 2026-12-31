@@ -10,6 +10,15 @@ A Bot is a long-lived assistant identity (`<home>/bots/bots.db`, `bots/<id>/SOUL
 - Deleting or archiving a Bot checks every known runtime store for running sessions, pending interactions, and active work. History transcripts and user files stay; the Bot identity reference is cleared in all stores.
 - Groups have global identity too. Their collaboration happens in a **GroupConversation** bound to one project or the no-project context, with isolated member sessions, messages, tasks, delegations, and budgets.
 
+## Model and thinking
+
+- A Bot stores only optional overrides. On create, an omitted `model` inherits; on update, an omitted `model` keeps the current value. `leveler bot update <bot> --model provider/model` sets an override and `--clear-model` restores inheritance for new sessions. Changing a Bot's name, description, permission mode, or default project never clears `model` or `thinking`.
+- A new session resolves its inherited model in order: an explicit Bot `model` (never rewritten); otherwise, in a project context, that project's `.leveler/config.yaml` `model` when the project is accessible and the model is configured in this environment; otherwise the host's configured default (then the first configured model at execution when no default resolves). Projectless sessions use the host's configured default. A project default that is unreadable, malformed, not a valid reference, or not configured fails closed as unavailable/unknown: it is never silently replaced by the global default, and the remaining configured models stay usable for repair.
+- Existing sessions keep their persisted context and session-level `model`/`thinking`; changing the Bot's `model`, `thinking`, default project, or a project's `model` never rewrites them and applies to new sessions only. A session created without its own pinned model or Thinking choice keeps following the host's configured defaults like an ordinary Agent session. `--clear-model` and `--clear-thinking` remove the Bot override for new sessions (restoring project/host model inheritance and model-configured Thinking inheritance); `auto` remains an explicit non-inherited Thinking override. `--clear-default-workspace` removes the default project preselection so new default sessions are projectless.
+- `thinking` accepts CodeLeveler's Thinking Level vocabulary: `auto`, `off`, `minimal`, `low`, `medium`, `high`, `max`. `--thinking <level>` sets an explicit override; omitting it on create inherits the configured default, and omitting it on update keeps the current value. `--clear-thinking` removes the override and restores inheritance.
+- Inheritance (`None`) is distinct from `auto`: inherited follows the effective model's configured Thinking Level (`[models.<id>] thinking`, then the global `thinking`, then `high`), while `auto` is an explicit request to send no reasoning override and let the provider's own default apply.
+- `leveler bot show <bot>` reports the current configuration, whether `model` and `thinking` come from a Bot override or inheritance, and the determinable effective model (explicit model, else the accessible Bot default project's configured model when it is configured, else the host's configured default, else the first configured model in stable order; otherwise unavailable/unknown). `create` and `update` print the same projection. Inheritance is evaluated against the Bot's `default_workspace`, which may differ from the caller's `--repo`; an inaccessible project is reported as unavailable/unknown, never as the global default. `--json` keeps the `BotView` document and adds `config.thinking` as a backward-compatible field.
+
 ## Execution contexts
 
 | Context | Where it runs | Notes |
@@ -22,7 +31,7 @@ An existing session always reopens in its durable context. Opening a different p
 
 ## Capabilities and permissions
 
-- **Agent Capability Parity:** Bots and ordinary Agents share the same Tool Registry, capability discovery and activation, Skills, MCP, Browser, Computer Use, Native Actions, Web, Code Intelligence, Memory, MindSpace, Subagent, approval, and sandbox mechanisms. A Bot's configuration keeps only `model`, optional `default_workspace`, and `permission_mode` (`request_approval` default / `assisted` / `full_access`); there are no Bot-specific tool, Skills, MCP, or knowledge-directory allowlists.
+- **Agent Capability Parity:** Bots and ordinary Agents share the same Tool Registry, capability discovery and activation, Skills, MCP, Browser, Computer Use, Native Actions, Web, Code Intelligence, Memory, MindSpace, Subagent, approval, and sandbox mechanisms. A Bot's configuration keeps only `model`, optional `thinking`, optional `default_workspace`, and `permission_mode` (`request_approval` default / `assisted` / `full_access`); there are no Bot-specific tool, Skills, MCP, or knowledge-directory allowlists.
 - In the same execution context, every capability discoverable and executable by an ordinary Agent is equally available to a Bot. Project-scoped Skills, MCP, instructions, and knowledge never leak into another project or a projectless context. A Bot's `/remember`, automatic capture and knowledge contributions use the unified MindSpace Vault Markdown authority: memory lands only in the Bot's own `06-Memory/Bots/<bot-id>/…` (or `Bot×Project`) scope, shared knowledge stays available in the bound Space, and revision provenance keeps the `bot:<id>` principal for audit. There is no Bot-specific memory engine or legacy fallback store.
 - Workers retain real execution constraints: no Task/Worker/Group orchestration-management tools, read-only Workers remain limited to the read-only tool subset, and the permission ceiling is the strictest of the Bot, recipient, and creation snapshot with live narrowing. Group rosters project the member's real effective capability surface for the current execution context. Automations keep independent rules, fixed targets, explicit unattended grants, budgets, and definition fingerprints; widening a Bot's permission never inherits an old grant, while name or default-project changes keep it valid.
 - Legacy Bot databases — including versions carrying the retired capability allowlist fields — are never migrated or silently widened; the Runtime rejects them explicitly and leaves the file untouched.
@@ -49,11 +58,17 @@ An automation can delegate again after a Worker returns. The host groups new res
 ```bash
 leveler bot create "Helper"                 # projectless default
 leveler bot create "Reviewer" --project /path/to/repo
-leveler bot update "Helper" --clear-default-workspace
-leveler bot chat "Helper" --no-project
-leveler bot chat "Helper" --project /path/to/repo
-leveler bot chat "Helper" --managed-base /path/to/base
-leveler bot task create "Helper" "Think" --no-project
+leveler bot create "Helper" --model provider/model --thinking high
+leveler bot update "Helper" --name "Renamed Helper"   # keeps model and thinking
+leveler bot update "Renamed Helper" --thinking auto
+leveler bot update "Renamed Helper" --clear-thinking
+leveler bot update "Renamed Helper" --clear-model
+leveler bot show "Renamed Helper"
+leveler bot update "Renamed Helper" --clear-default-workspace
+leveler bot chat "Renamed Helper" --no-project
+leveler bot chat "Renamed Helper" --project /path/to/repo
+leveler bot chat "Renamed Helper" --managed-base /path/to/base
+leveler bot task create "Renamed Helper" "Think" --no-project
 leveler bot automation create ... --no-project
 leveler tui --no-workspace                    # TUI against the no-project host
 ```

@@ -419,6 +419,7 @@ async fn create_bot(f: &Fixture) -> SessionId {
                     description: "Efficiency fixture".into(),
                     soul: Some("# AEO SOUL\n\nBe brief.\n".into()),
                     model: Some(f.model.clone()),
+                    thinking: None,
                     default_workspace: Some(f.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(match f.profile {
                         leveler_execution::PermissionProfile::FullAccess => {

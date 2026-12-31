@@ -10,10 +10,30 @@
 //! credentials, query and fragment.
 
 use leveler_client_protocol::settings::{
-    UiConfigSource, UiProviderSetting, UiSettingSource, UiSettingsSnapshot,
+    UiConfigSource, UiModelThinking, UiProviderSetting, UiSettingSource, UiSettingsSnapshot,
 };
 
 use crate::Application;
+
+/// The effective default model for a new session in this host's project.
+///
+/// A project override in `<workspace>/.leveler/config.yaml` wins when it is
+/// valid and configured; an absent override falls back to the global configured
+/// default. An unusable project override is reported as unknown (`None`) rather
+/// than silently replaced by the global default.
+fn resolved_default_model(
+    app: &Application,
+    generation: &crate::ConfigSnapshot,
+) -> Option<leveler_model::ModelRef> {
+    if let Some(workspace) = app.layout.primary_workspace() {
+        match generation.project_default_model(Some(workspace)) {
+            Ok(Some(model)) => return Some(model),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+    }
+    generation.configured_default_model()
+}
 
 /// Build one settings answer from the current generation.
 pub(crate) fn snapshot(app: &Application) -> UiSettingsSnapshot {
@@ -50,6 +70,23 @@ pub(crate) fn snapshot(app: &Application) -> UiSettingsSnapshot {
         })
         .collect();
 
+    // Thinking capability is a fact about each configured model profile in this
+    // runtime's generation. It is never inferred from a model name, and models
+    // owned by another workspace's configuration are never fabricated here.
+    let mut thinking_by_model = loaded
+        .models
+        .iter()
+        .map(|entry| UiModelThinking {
+            model: leveler_model::ModelRef::new(
+                entry.profile.provider.clone(),
+                entry.profile.id.clone(),
+            ),
+            ui_thinking_state: crate::ui_thinking_state(Some(&entry.profile), None),
+        })
+        .collect::<Vec<_>>();
+    thinking_by_model.sort_by_key(|entry| entry.model.to_string());
+    thinking_by_model.dedup_by(|a, b| a.model == b.model);
+
     let mut sources = Vec::new();
     if let Some(path) = crate::global_config::GlobalConfig::path() {
         sources.push(UiConfigSource {
@@ -82,10 +119,11 @@ pub(crate) fn snapshot(app: &Application) -> UiSettingsSnapshot {
             .map(|path| path.display().to_string()),
         project_config_dir: Some(app.layout.config_dir.display().to_string()),
         default_model: loaded.default_model.clone(),
-        resolved_default_model: app.configured_default_model(),
+        resolved_default_model: resolved_default_model(app, &generation),
         thinking_default: loaded.thinking_default,
         theme_default: loaded.theme_default.clone(),
         context_soft_percent: loaded.context_soft_percent,
+        thinking_by_model,
         providers,
         sources,
     }

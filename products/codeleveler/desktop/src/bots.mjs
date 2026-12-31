@@ -1,11 +1,14 @@
 /* global document */
 // Desktop Bots page. Projection over the trusted-local `ManageBots` command;
 // no Bot business state is stored here beyond view selection and form drafts.
-import { el, iconNode, toast, trapTab, openDialog, closeDialog, wireTabs } from './ui.mjs';
+import { el, iconNode, toast, trapTab, openDialog, closeDialog, wireTabs, openMenu } from './ui.mjs';
 import { createBotTasks, managerTaskRoute } from './bot-tasks.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
-import { esc, field, select, botDisplay } from './bot-display.mjs';
+import {
+  esc, field, select, botDisplay, createModelCatalog, thinkingStateFor,
+  thinkingChoices, thinkingModeValue, thinkingLevelText, isThinkingStrength, applyThinkingChoice,
+} from './bot-display.mjs';
 import { workspaceLabel } from './presentation.mjs';
 import {
   suggestedBotName, createBotInput, createBotDialog, editorHtml, settingsFor,
@@ -60,6 +63,7 @@ const RUN_STATE = {
 };
 let ctx = null;
 let host = null;
+let catalog = null;
 let state = {};
 let generation = 0;
 let snapshot = 0;
@@ -163,6 +167,120 @@ async function call(request) {
 const entryName = bot => ctx.entryName?.(bot) || bot.name;
 const selectedBot = () => state.bots.find(b => b.id === state.selectedBot) || null;
 function setState(patch) { state = { ...state, ...patch }; }
+function workspaceCatalogKey(workspace) {
+  const path = (workspace || '').trim();
+  if (!path) return { key: null, known: true };
+  const folder = ctx.folder?.(path);
+  return folder?.id ? { key: folder.id, known: true } : { key: null, known: false };
+}
+function catalogStateOf(key) {
+  return catalog?.state(key) ?? { status: 'idle', data: null, error: null };
+}
+function catalogSnapshot(key, known) {
+  const current = catalogStateOf(key);
+  return { status: current.status, data: current.data ?? null, error: current.error ?? null, key, known };
+}
+async function ensureSettingsCatalog({ refresh = false, paintAfter = true } = {}) {
+  const settings = state.settings;
+  if (!settings) return null;
+  const settingsId = settings.id;
+  const page = generation;
+  const { key, known } = workspaceCatalogKey(settings.workspace);
+  const token = (state.catalogToken || 0) + 1;
+  state.catalogToken = token;
+  const apply = snapshot => {
+    if (page !== generation || state.catalogToken !== token || state.settings?.id !== settingsId) return false;
+    const now = workspaceCatalogKey(state.settings.workspace);
+    if (now.key !== key || now.known !== known) return false;
+    state.settingsCatalog = { ...snapshot, key, known };
+    return true;
+  };
+  if (!catalog) {
+    apply({ status: 'error', data: null, error: ui('模型列表不可用。', 'Model listing is unavailable.') });
+    return null;
+  }
+  const current = catalogStateOf(key);
+  if (!refresh && current.status === 'ready') {
+    const applied = apply({ status: 'ready', data: current.data, error: null });
+    if (applied && paintAfter) paint(true);
+    return current.data;
+  }
+  apply({ status: 'loading', data: current.data ?? null, error: null });
+  if (paintAfter) paint(true);
+  try {
+    const data = await catalog.load(key, { refresh });
+    if (apply({ status: 'ready', data, error: null }) && paintAfter) paint(true);
+    return data;
+  } catch (error) {
+    if (apply({ status: 'error', data: null, error: error?.message || String(error) }) && paintAfter) paint(true);
+    return null;
+  }
+}
+async function ensureModalCatalog(m, { refresh = false, paintAfter = true } = {}) {
+  if (!m) return null;
+  const page = generation;
+  const { key, known } = workspaceCatalogKey(m.workspace);
+  const token = (m.catalogToken || 0) + 1;
+  m.catalogToken = token;
+  m.workspaceKnown = known;
+  const apply = snapshot => {
+    if (page !== generation || state.modal !== m || m.catalogToken !== token) return false;
+    const now = workspaceCatalogKey(m.workspace);
+    if (now.key !== key || now.known !== known) return false;
+    m.workspaceKnown = known;
+    m.catalog = { ...snapshot, key, known };
+    return true;
+  };
+  if (!catalog) {
+    apply({ status: 'error', data: null, error: ui('模型列表不可用。', 'Model listing is unavailable.') });
+    return null;
+  }
+  const current = catalogStateOf(key);
+  if (!refresh && current.status === 'ready') {
+    const applied = apply({ status: 'ready', data: current.data, error: null });
+    if (applied && paintAfter) paint(true);
+    return current.data;
+  }
+  apply({ status: 'loading', data: current.data ?? null, error: null });
+  if (paintAfter) paint(true);
+  try {
+    const data = await catalog.load(key, { refresh });
+    if (apply({ status: 'ready', data, error: null }) && paintAfter) paint(true);
+    return data;
+  } catch (error) {
+    if (apply({ status: 'error', data: null, error: error?.message || String(error) }) && paintAfter) paint(true);
+    return null;
+  }
+}
+function settingsEffectiveModel() {
+  const settings = state.settings;
+  const info = state.settingsCatalog;
+  const defaultModel = info && info.known !== false ? (info.data?.default_model ?? null) : null;
+  const model = settings?.model ?? defaultModel;
+  return { model, followsDefault: !settings?.model, state: thinkingStateFor(info?.data ?? null, model) };
+}
+function modalEffectiveModel(m) {
+  const info = m?.catalog || {};
+  const draft = m?.draft || {};
+  const defaultModel = (m?.workspaceKnown ?? info.known ?? true) ? (info.data?.default_model ?? null) : null;
+  const model = draft.newModel ?? defaultModel;
+  return { model, followsDefault: !draft.newModel, state: thinkingStateFor(info.data ?? null, model) };
+}
+function chooseThinkingLevel(anchor, { thinkingState, thinking, ui, onPick }) {
+  const offMode = thinkingState?.off_mode ?? null;
+  const locale = ui('zh', 'en');
+  const choices = thinkingChoices(thinkingState);
+  const items = [{ heading: ui('选择兼容配置', 'Choose a compatible option') }];
+  for (const level of choices) {
+    items.push({
+      label: thinkingLevelText(level, offMode, locale),
+      checked: thinking === level,
+      onSelect: () => onPick(level),
+    });
+  }
+  if (!choices.length) items.push({ label: ui('此模型没有可用的思考选项', 'This model offers no thinking options'), disabled: true });
+  openMenu({ anchor, items, width: 240, side: 'bottom' });
+}
 // Never persist unreviewed instructions or grant drafts to localStorage.
 const drafts = new Map();
 const draftKey = id => JSON.stringify([state.source, id]);
@@ -177,7 +295,7 @@ function resetViewForBot(bot) {
   setState({
     selectedBot: bot?.id || null, view: 'history', taskId: null, ruleId: null,
     tasks: null, rules: null, runs: null, search: '', filter: '', taskRoute: null,
-    modal: null, error: null, notice: null, settings: null,
+    modal: null, error: null, notice: null, settings: null, settingsCatalog: null, catalogToken: 0,
     configDirty: false, soulDirty: false,
   });
 }
@@ -256,21 +374,62 @@ async function load({ silent = false } = {}) {
   }
 }
 
+function attrValue(value) {
+  return String(value).replace(/["\\]/g, '\\$&');
+}
+
+function focusSelector(node) {
+  const data = node?.dataset || {};
+  if (data.botField) return `[data-bot-field="${attrValue(data.botField)}"]`;
+  if (data.botAct) {
+    let selector = `[data-bot-act="${attrValue(data.botAct)}"]`;
+    for (const key of ['tab', 'view', 'session', 'id', 'bot']) {
+      if (data[key]) {
+        selector += `[data-${key}="${attrValue(data[key])}"]`;
+        break;
+      }
+    }
+    return selector;
+  }
+  return node?.id ? `#${attrValue(node.id)}` : null;
+}
+
+function focusableInHost(node, modalScope) {
+  if (!node || !host || node === host || !node.isConnected || node.disabled || node.hidden) return false;
+  if (node.closest?.('[inert]')) return false;
+  const owner = node.closest?.('dialog');
+  if (owner && !owner.open) return false;
+  if (modalScope != null && (!!node.closest?.('.bot-modal')) !== modalScope) return false;
+  const rects = node.getClientRects?.();
+  return !rects || rects.length > 0;
+}
+
+function findFocusTarget(selector, modalScope) {
+  if (!selector || !host) return null;
+  return [...host.querySelectorAll(selector)].find(node => focusableInHost(node, modalScope)) ?? null;
+}
+
 function paint(silent = false) {
   if (!host) return;
   const next = pageHtml();
   if (silent && fingerprint === next) return;
   fingerprint = next;
   const focused = document.activeElement;
-  const field = host.contains(focused) && focused.dataset.botField;
+  const focusedInHost = !!(focused && host.contains(focused));
+  const focusedField = focusedInHost && focused.dataset.botField;
+  const focusedModalScope = focusedInHost ? !!focused.closest?.('.bot-modal') : null;
+  const focusedPath = focusedInHost ? focusSelector(focused) : null;
   const positions = ['.bots-main-scroll', '.bot-manager-scroll', '.bot-task-list', '.bot-modal'].map(selector => [selector, host.querySelector(selector)?.scrollTop || 0]);
-  const advancedOpen = host.querySelector('.bot-modal details')?.open;
+  const openDetails = [...host.querySelectorAll('details')].map(node => node.open);
   host.innerHTML = next;
   for (const nav of host.querySelectorAll('.bot-manager-tabs, .bot-tabs')) wireTabs(nav);
+  host.querySelectorAll('details').forEach((node, index) => {
+    if (openDetails[index]) node.open = true;
+  });
   const modal = host.querySelector('.bot-modal');
   const advanced = modal?.querySelector('details');
   if (advanced) {
-    advanced.open = advancedOpen ?? !!state.modal.advanced;
+    if (!openDetails.length && state.modal?.advanced) advanced.open = true;
     advanced.addEventListener('toggle', () => { if (advanced.isConnected && state.modal) state.modal.advanced = advanced.open; });
   }
   for (const node of host.querySelectorAll('.bot-body, .bot-top, .bot-manager-nav, .bot-manager-main')) node.inert = !!modal;
@@ -289,18 +448,26 @@ function paint(silent = false) {
       else node.value = state.modal.draft[key];
     }
   }
-  const restored = field && formNode(field);
+  const restored = focusedField ? formNode(focusedField) : null;
   const tabFocus = state.tabFocus;
   if (tabFocus) state.tabFocus = null;
-  if (restored) {
-    restored.focus({ preventScroll: true });
-    if (focused.selectionStart != null) restored.setSelectionRange(focused.selectionStart, focused.selectionEnd);
-    restored.scrollTop = focused.scrollTop;
-  } else if (tabFocus) {
+  let focusTarget = restored && focusableInHost(restored, focusedModalScope) ? restored : null;
+  if (!focusTarget && tabFocus) {
     const attr = tabFocus.act === 'manager-tab' ? 'data-tab' : 'data-view';
-    host.querySelector(`[data-bot-act="${tabFocus.act}"][${attr}="${tabFocus.value}"]`)?.focus({ preventScroll: true });
-  } else if (modal) (modal.querySelector('[autofocus]') || modal.querySelector('button'))?.focus({ preventScroll: true });
-  else if (state.manager && (managerOpened || state.focusHeading)) {
+    focusTarget = findFocusTarget(`[data-bot-act="${attrValue(tabFocus.act)}"][${attr}="${attrValue(tabFocus.value)}"]`, false);
+  }
+  if (!focusTarget && focusedPath) focusTarget = findFocusTarget(focusedPath, focusedModalScope);
+  if (focusTarget) {
+    focusTarget.focus({ preventScroll: true });
+    if (focusTarget === restored) {
+      if (focused.selectionStart != null) focusTarget.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      focusTarget.scrollTop = focused.scrollTop;
+    }
+  } else if (modal) {
+    const target = [modal.querySelector('[autofocus]'), ...modal.querySelectorAll('button')]
+      .find(node => focusableInHost(node, true));
+    target?.focus({ preventScroll: true });
+  } else if (state.manager && (managerOpened || state.focusHeading)) {
     managerOpened = false;
     state.focusHeading = false;
     host.querySelector('#bot-manager-heading')?.focus({ preventScroll: true });
@@ -528,11 +695,16 @@ function ruleScopeHtml(bot, rule) {
   const targetText = rule?.target
     ? (rule.target.kind === 'projectless' ? ui('无项目', 'No project') : rule.target.path)
     : null;
+  const thinking = c.thinking ?? null;
+  const thinkingText = thinkingModeValue(thinking) === 'inherit'
+    ? ui('跟随模型默认', 'Follow model default')
+    : thinkingLevelText(thinking, null, ui('zh', 'en'));
   const rows = [
     [ui('默认项目（仅预选）', 'Default project (preselect only)'), c.default_workspace || ui('无项目', 'No project')],
     ...(targetText ? [[ui('执行目标', 'Execution target'), targetText]] : []),
     [ui('权限', 'Permission'), permLabel(c.permission_mode)],
     [ui('模型', 'Model'), c.model ? c.model.model + ' · ' + c.model.provider : ui('跟随默认模型', 'Use default model')],
+    [ui('思考', 'Thinking'), thinkingText],
   ];
   return `<section class="bot-scope"><h4>${ui('执行范围', 'Execution scope')} · ${esc(ruleVersions(bot, rule))}</h4>
     <div class="bot-kv">${rows.map(([label, value]) => {
@@ -832,7 +1004,14 @@ async function act(name, data, anchor) {
   try {
     const bot = selectedBot();
     if (name === 'language') { language = ui('en', 'zh'); ctx.onLanguage?.(language); paint(); return; }
-    if (name === 'refresh') { await subscribe(); await load(); return; }
+    if (name === 'refresh') {
+      await subscribe(); await load();
+      if (page === generation && state.modal?.type === 'new-bot') void ensureModalCatalog(state.modal, { refresh: true });
+      else if (page === generation && state.manager && state.view === 'settings' && managerTab() === 'model' && state.settings) {
+        void ensureSettingsCatalog({ refresh: true });
+      }
+      return;
+    }
     if (name === 'manager-close' || name === 'close-bots') {
       if (state.manager || name === 'manager-close') closeManagerDialog();
       else ctx.close();
@@ -842,7 +1021,9 @@ async function act(name, data, anchor) {
       const tab = data.tab;
       if (MANAGER_EDITOR_TABS.includes(tab)) {
         setState({ view: 'settings', settingsTab: tab, modal: null, error: null });
-        paint(); return;
+        paint();
+        if (tab === 'model') void ensureSettingsCatalog({ refresh: true });
+        return;
       }
       setState({
         view: tab, modal: null, error: null,
@@ -877,8 +1058,11 @@ async function act(name, data, anchor) {
       await load(); return;
     }
     if (name === 'new-bot') {
-      setState({ modal: { type: 'new-bot', workspace: state.transfer?.workspace || '' } });
-      paint(); return;
+      const modal = { type: 'new-bot', workspace: state.transfer?.workspace || '', draft: {} };
+      setState({ modal });
+      paint();
+      void ensureModalCatalog(modal);
+      return;
     }
     if (name === 'close-modal') { closeModal(); return; }
     if (name === 'suggest-role') {
@@ -889,50 +1073,212 @@ async function act(name, data, anchor) {
       return;
     }
     if (name === 'choose-bot-recent') {
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : (state.view === 'settings' ? state.settings : null);
+      const botId = bot?.id ?? null;
+      if (!modal && !settings) return;
+      const workspaceAtStart = modal ? (modal.workspace || '') : (settings.workspace || '');
       ctx.pickRecentProject?.(anchor, folder => {
         if (!folder || page !== generation) return;
-        if (state.modal) state.modal.workspace = folder.path;
-        else if (state.settings) {
-          state.settings.workspace = folder.path;
-          state.configDirty = true;
+        if (modal) {
+          if (state.modal !== modal || (modal.workspace || '') !== workspaceAtStart) return;
+          modal.workspace = folder.path;
+          paint();
+          void ensureModalCatalog(modal);
+          return;
         }
+        if (state.settings !== settings || settings.id !== botId || state.view !== 'settings'
+          || (settings.workspace || '') !== workspaceAtStart) return;
+        settings.workspace = folder.path;
+        state.settingsCatalog = null;
+        state.configDirty = true;
         paint();
+        void ensureSettingsCatalog();
       });
       return;
     }
     if (name === 'choose-bot-folder') {
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : (state.view === 'settings' ? state.settings : null);
+      const botId = bot?.id ?? null;
+      if (!modal && !settings) return;
+      const workspaceAtStart = modal ? (modal.workspace || '') : (settings.workspace || '');
       const folder = await ctx.chooseFolder();
       if (!folder || page !== generation) return;
-      if (state.modal) state.modal.workspace = folder.path;
-      else {
-        state.settings.workspace = folder.path;
-        state.configDirty = true;
+      if (modal) {
+        if (state.modal !== modal || (modal.workspace || '') !== workspaceAtStart) return;
+        modal.workspace = folder.path;
+        paint();
+        void ensureModalCatalog(modal);
+        return;
       }
-      paint(); return;
+      if (state.settings !== settings || settings.id !== botId || state.view !== 'settings'
+        || (settings.workspace || '') !== workspaceAtStart) return;
+      settings.workspace = folder.path;
+      state.settingsCatalog = null;
+      state.configDirty = true;
+      paint();
+      void ensureSettingsCatalog();
+      return;
     }
     if (name === 'clear-bot-default-workspace') {
-      if (state.modal) state.modal.workspace = '';
-      else if (state.settings) {
-        state.settings.workspace = '';
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : (state.view === 'settings' ? state.settings : null);
+      if (!modal && !settings) return;
+      if (modal) modal.workspace = '';
+      else {
+        settings.workspace = '';
+        state.settingsCatalog = null;
         state.configDirty = true;
       }
       paint();
+      if (modal) void ensureModalCatalog(modal);
+      else void ensureSettingsCatalog();
       return;
     }
-    if (name === 'bot-model' || name === 'bot-permission') {
-      const key = name === 'bot-model' ? 'model' : 'permission';
-      const choose = value => {
-        if (generation !== page || state.settings?.id !== bot.id || state.view !== 'settings') return;
-        state.settings[key] = value;
+    if (name === 'bot-permission') {
+      const settings = state.settings;
+      const botId = bot?.id ?? null;
+      if (!settings || state.view !== 'settings') return;
+      const permissionAnchor = anchor?.isConnected ? anchor : host.querySelector('[data-bot-act="bot-permission"]');
+      ctx.pickPermission(permissionAnchor || anchor, settings.permission, value => {
+        if (generation !== page || state.settings !== settings || settings.id !== botId || state.view !== 'settings') return;
+        settings.permission = value;
         state.configDirty = true;
         paint();
-        host.querySelector(`[data-bot-act="${name}"]`)?.focus({ preventScroll: true });
-      };
-      if (key === 'permission') ctx.pickPermission(anchor, state.settings.permission, choose, permLabel);
+        host.querySelector('[data-bot-act="bot-permission"]')?.focus({ preventScroll: true });
+      }, permLabel);
+      return;
+    }
+    if (name === 'bot-model' || name === 'bot-model-replace') {
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : state.settings;
+      const botId = bot?.id ?? null;
+      if (modal) {
+        if (state.modal !== modal) return;
+      } else if (!settings || settings.id !== botId || state.view !== 'settings') return;
+      const workspace = modal ? (modal.workspace || '') : (settings.workspace || '');
+      const { key, known } = workspaceCatalogKey(workspace);
+      let snap;
+      if (!catalog) snap = { status: 'error', data: null, error: ui('模型列表不可用。', 'Model listing is unavailable.'), key, known };
       else {
-        const models = (await ctx.api.listModels(ctx.folder(state.settings.workspace)?.id || null)).models;
-        if (page === generation) ctx.pickModel(anchor, models, state.settings.model, choose, ui('跟随默认模型', 'Use default model'));
+        snap = catalogSnapshot(key, known);
+        try {
+          const data = await catalog.load(key, { refresh: true });
+          snap = { status: 'ready', data, error: null, key, known };
+        } catch (error) {
+          snap = { status: 'error', data: null, error: error?.message || String(error), key, known };
+        }
       }
+      if (page !== generation) return;
+      if (modal) {
+        if (state.modal !== modal) return;
+        const now = workspaceCatalogKey(modal.workspace);
+        if (now.key !== key || now.known !== known) return;
+        modal.workspaceKnown = known;
+        modal.catalog = snap;
+        modal.catalogToken = (modal.catalogToken || 0) + 1;
+      } else {
+        if (state.settings !== settings || settings.id !== botId || state.view !== 'settings') return;
+        const now = workspaceCatalogKey(settings.workspace);
+        if (now.key !== key || now.known !== known) return;
+        state.settingsCatalog = snap;
+        state.catalogToken = (state.catalogToken || 0) + 1;
+      }
+      if (snap.status === 'error') {
+        paint(true);
+        toast(ui(`无法读取模型配置：${snap.error}`, `Cannot load model configuration: ${snap.error}`), { tone: 'error', holdMs: 4200 });
+        return;
+      }
+      const selected = modal ? (modal.draft?.newModel ?? null) : (settings.model ?? null);
+      const pickerAnchor = anchor?.isConnected
+        ? anchor
+        : (modal ? host.querySelector('.bot-modal') : host)?.querySelector('[data-bot-act="bot-model"]') || anchor;
+      ctx.pickModel(pickerAnchor, snap.data, selected, value => {
+        if (generation !== page) return;
+        const next = value ? { provider: value.provider, model: value.model } : null;
+        if (modal) {
+          if (state.modal !== modal) return;
+          modal.draft ??= {};
+          modal.draft.newModel = next;
+          paint();
+          (host.querySelector('.bot-modal') || host).querySelector('[data-bot-act="bot-model"]')?.focus({ preventScroll: true });
+        } else {
+          if (state.settings !== settings || settings.id !== botId || state.view !== 'settings') return;
+          settings.model = next;
+          state.configDirty = true;
+          paint();
+          host.querySelector('[data-bot-act="bot-model"]')?.focus({ preventScroll: true });
+        }
+      }, ui('跟随默认模型', 'Use default model'), ui);
+      return;
+    }
+    if (name === 'bot-model-reset') {
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : state.settings;
+      const botId = bot?.id ?? null;
+      if (modal) {
+        if (state.modal !== modal) return;
+        modal.draft ??= {};
+        modal.draft.newModel = null;
+        paint();
+        (host.querySelector('.bot-modal') || host).querySelector('[data-bot-act="bot-model"]')?.focus({ preventScroll: true });
+        return;
+      }
+      if (!settings || settings.id !== botId || state.view !== 'settings') return;
+      settings.model = null;
+      state.configDirty = true;
+      paint();
+      host.querySelector('[data-bot-act="bot-model"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (name === 'refresh-catalog') {
+      if (state.modal?.type === 'new-bot') await ensureModalCatalog(state.modal, { refresh: true, paintAfter: true });
+      else if (state.settings) await ensureSettingsCatalog({ refresh: true, paintAfter: true });
+      return;
+    }
+    if (name === 'bot-thinking-reset' || name === 'bot-thinking-compatible') {
+      const modal = state.modal?.type === 'new-bot' ? state.modal : null;
+      const settings = modal ? null : state.settings;
+      const botId = bot?.id ?? null;
+      if (!modal && (!settings || state.view !== 'settings')) return;
+      const target = modal ? (modal.draft ??= {}) : settings;
+      const prop = modal ? 'newThinking' : 'thinking';
+      if (name === 'bot-thinking-reset') {
+        if (modal) {
+          if (state.modal !== modal) return;
+        } else if (state.settings !== settings || settings.id !== botId || state.view !== 'settings') return;
+        target[prop] = null;
+        if (!modal) state.configDirty = true;
+        paint();
+        (host.querySelector('.bot-modal') || host).querySelector(`[data-bot-act="${name}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      const effective = modal ? modalEffectiveModel(modal) : settingsEffectiveModel();
+      const scope = modal ? host.querySelector('.bot-modal') : host;
+      const anchorNode = (scope || host).querySelector('[data-bot-act="bot-thinking-compatible"]') || anchor;
+      chooseThinkingLevel(anchorNode, {
+        thinkingState: effective.state, thinking: target[prop], ui,
+        onPick: level => {
+          if (generation !== page) return;
+          if (modal) {
+            if (state.modal !== modal) return;
+            if (!thinkingChoices(modalEffectiveModel(modal).state).includes(level)) return;
+            modal.draft ??= {};
+            modal.draft.newThinking = level;
+          } else {
+            if (state.settings !== settings || settings.id !== botId || state.view !== 'settings') return;
+            if (!thinkingChoices(settingsEffectiveModel().state).includes(level)) return;
+            settings.thinking = level;
+            state.configDirty = true;
+          }
+          paint();
+          const currentScope = modal ? host.querySelector('.bot-modal') : host;
+          const nextFocus = (currentScope || host).querySelector('[data-bot-act="bot-thinking-compatible"]')
+            || (currentScope || host).querySelector(`[data-bot-field="${modal ? 'new' : ''}ThinkingMode"]`);
+          nextFocus?.focus({ preventScroll: true });
+        },
+      });
       return;
     }
     if (name === 'create-bot') {
@@ -1076,7 +1422,11 @@ async function act(name, data, anchor) {
       if ((state.configDirty || state.soulDirty) && !await confirmDialog({ title: ui('放弃未保存的草稿？', 'Discard unsaved edits?'), body: ui('会重新读取最新的设置和 SOUL。', 'Reload the latest configuration and SOUL.'), confirm: ui('重新读取', 'Reload'), danger: true })) return;
       if (page !== generation) return;
       state.configDirty = state.soulDirty = false;
-      await load(); return;
+      await load();
+      if (page === generation && state.settings && state.manager && managerTab() === 'model') {
+        await ensureSettingsCatalog({ refresh: true });
+      }
+      return;
     }
     if (name === 'save-config') {
       const s = state.settings;
@@ -1127,6 +1477,34 @@ function readDraft(event) {
   const node = event.target.closest?.('[data-bot-field]');
   if (!node || !host) return;
   const key = node.dataset.botField;
+  if (key === 'thinkingMode' || key === 'thinkingStrength' || key === 'newThinkingMode' || key === 'newThinkingStrength') {
+    if (event.type !== 'change' || node.tagName !== 'SELECT') return;
+    const isModal = key.startsWith('new');
+    const field = key.endsWith('Mode') ? 'mode' : 'strength';
+    if (isModal) {
+      const m = state.modal;
+      if (!m || m.type !== 'new-bot') return;
+      m.draft ??= {};
+      if (!applyThinkingChoice(m.draft, 'newThinking', field, node.value, modalEffectiveModel(m).state)) {
+        node.value = field === 'mode'
+          ? thinkingModeValue(m.draft.newThinking)
+          : (isThinkingStrength(m.draft.newThinking) ? m.draft.newThinking : '');
+        return;
+      }
+      paint();
+      return;
+    }
+    if (!state.settings || state.view !== 'settings') return;
+    if (!applyThinkingChoice(state.settings, 'thinking', field, node.value, settingsEffectiveModel().state)) {
+      node.value = field === 'mode'
+        ? thinkingModeValue(state.settings.thinking)
+        : (isThinkingStrength(state.settings.thinking) ? state.settings.thinking : '');
+      return;
+    }
+    state.configDirty = true;
+    paint();
+    return;
+  }
   if (key === 'attentionOwner' && event.type === 'change') {
     state.attentionOwner = node.value;
     paint();
@@ -1261,6 +1639,7 @@ function keyboard(event) {
 
 export function createBotsPage(context) {
   ctx = context;
+  catalog = context.catalog || createModelCatalog(context.api);
   const page = {
     async open(targetHost, route = {}) {
       if (host) this.close();
@@ -1276,6 +1655,10 @@ export function createBotsPage(context) {
       paint();
       await subscribe();
       if (current === generation) await load();
+      if (current === generation && state.modal?.type === 'new-bot') void ensureModalCatalog(state.modal, { refresh: true });
+      else if (current === generation && state.manager && state.view === 'settings' && managerTab() === 'model' && state.settings) {
+        void ensureSettingsCatalog({ refresh: true });
+      }
       if (current === generation && route.lifecycleAction && selectedBot()) {
         await act(route.lifecycleAction, { id: route.selectedBot });
       }

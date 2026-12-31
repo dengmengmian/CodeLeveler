@@ -247,6 +247,7 @@ pub(crate) fn delegated_worker_effective_config(
             .clone()
             .or_else(|| snapshot.model.clone())
             .or_else(|| owner.model.clone()),
+        thinking: recipient.thinking.or(snapshot.thinking).or(owner.thinking),
         default_workspace: None,
         permission_mode: strictest,
     }
@@ -262,6 +263,7 @@ pub(crate) fn effective_worker_config(
 ) -> BotConfig {
     BotConfig {
         model: snapshot.model.clone().or_else(|| current.model.clone()),
+        thinking: snapshot.thinking.or(current.thinking),
         default_workspace: None,
         permission_mode: if mode_rank(snapshot.permission_mode) < mode_rank(current.permission_mode)
         {
@@ -392,6 +394,7 @@ mod tests {
     fn config_with(mode: WireMode) -> BotConfig {
         BotConfig {
             model: None,
+            thinking: None,
             default_workspace: None,
             permission_mode: mode,
         }
@@ -407,6 +410,7 @@ mod tests {
         let member = config_with(WireMode::FullAccess);
         let snapshot = BotConfig {
             model: None,
+            thinking: None,
             default_workspace: None,
             permission_mode: WireMode::Assisted,
         };
@@ -439,6 +443,44 @@ mod tests {
         let narrowed =
             effective_worker_config(&config_with(WireMode::RequestApproval), &snapshot, false);
         assert_eq!(narrowed.permission_mode, WireMode::RequestApproval);
+    }
+
+    #[test]
+    fn worker_thinking_follows_the_same_snapshot_inheritance_as_model() {
+        use leveler_model::ThinkingLevel;
+        let current = BotConfig {
+            model: None,
+            thinking: Some(ThinkingLevel::High),
+            default_workspace: None,
+            permission_mode: WireMode::Assisted,
+        };
+        let fixed = BotConfig {
+            model: None,
+            thinking: Some(ThinkingLevel::Low),
+            default_workspace: None,
+            permission_mode: WireMode::Assisted,
+        };
+        assert_eq!(
+            effective_worker_config(&current, &fixed, false).thinking,
+            Some(ThinkingLevel::Low),
+            "an explicit Worker snapshot thinking is not rewritten by later Bot edits"
+        );
+        let inherited = BotConfig {
+            model: None,
+            thinking: None,
+            default_workspace: None,
+            permission_mode: WireMode::Assisted,
+        };
+        assert_eq!(
+            effective_worker_config(&current, &inherited, false).thinking,
+            Some(ThinkingLevel::High),
+            "an inherited snapshot still resolves the current Bot thinking"
+        );
+        assert_eq!(
+            delegated_worker_effective_config(&fixed, &current, &inherited, false).thinking,
+            Some(ThinkingLevel::High),
+            "a delegated Worker uses the recipient's thinking before owner/snapshot fallback"
+        );
     }
 
     #[test]

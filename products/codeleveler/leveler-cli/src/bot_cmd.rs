@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use leveler_model::ModelRef;
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
 
 use crate::cli::{
@@ -121,6 +121,7 @@ pub async fn cmd_bot(
 #[cfg(any(unix, windows))]
 mod imp {
     use super::*;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1283,7 +1284,150 @@ mod imp {
         }
     }
 
-    fn print_bot(bot: &BotView) {
+    /// Where a Bot's inherited model comes from in this workspace.
+    enum DefaultModel {
+        Unknown,
+        Configured(ModelRef),
+        ProjectConfigured(ModelRef),
+        FirstConfigured(ModelRef),
+        Unavailable(String),
+    }
+
+    impl DefaultModel {
+        fn resolved(&self) -> Option<&ModelRef> {
+            match self {
+                Self::Configured(model)
+                | Self::ProjectConfigured(model)
+                | Self::FirstConfigured(model) => Some(model),
+                Self::Unknown | Self::Unavailable(_) => None,
+            }
+        }
+    }
+
+    struct ConfiguredDefaults {
+        default_model: DefaultModel,
+        thinking: BTreeMap<(String, String), ThinkingLevel>,
+    }
+
+    /// The deterministic effective default for new sessions: the configured
+    /// default when this environment resolves it, else the first configured
+    /// model in stable order, else unknown.
+    fn effective_default_model(
+        configured: Option<ModelRef>,
+        sorted_models: &[ModelRef],
+    ) -> DefaultModel {
+        if let Some(preferred) = configured
+            && sorted_models.contains(&preferred)
+        {
+            return DefaultModel::Configured(preferred);
+        }
+        match sorted_models.first() {
+            Some(first) => DefaultModel::FirstConfigured(first.clone()),
+            None => DefaultModel::Unknown,
+        }
+    }
+
+    fn describe_model(explicit: Option<&ModelRef>, default: &DefaultModel) -> String {
+        match explicit {
+            Some(model) => format!("{model} (Bot override; effective: {model})"),
+            None => match default {
+                DefaultModel::Configured(model) => {
+                    format!("(inherited; configured default: {model}; effective: {model})")
+                }
+                DefaultModel::ProjectConfigured(model) => {
+                    format!("(inherited; project default: {model}; effective: {model})")
+                }
+                DefaultModel::FirstConfigured(model) => format!(
+                    "(inherited; no configured default; first configured model: {model}; effective: {model})"
+                ),
+                DefaultModel::Unavailable(reason) => format!(
+                    "(inherited; project default unavailable: {reason}; effective model unknown)"
+                ),
+                DefaultModel::Unknown => {
+                    "(inherited; effective model unknown: no configured model)".to_owned()
+                }
+            },
+        }
+    }
+
+    fn describe_thinking(
+        thinking: Option<ThinkingLevel>,
+        effective_model: Option<&ModelRef>,
+        configured_default: Option<ThinkingLevel>,
+    ) -> String {
+        match thinking {
+            Some(level) => format!("{level} (Bot override)"),
+            None => match (configured_default, effective_model) {
+                (Some(level), _) => format!("(inherited; configured default: {level})"),
+                (None, Some(model)) => {
+                    format!("(inherited; configured default unknown for {model})")
+                }
+                (None, None) => {
+                    "(inherited; configured default unknown: no configured model)".to_owned()
+                }
+            },
+        }
+    }
+
+    fn configured_defaults(
+        layout: &Layout,
+        bot_workspace: Option<&str>,
+    ) -> Result<ConfiguredDefaults, String> {
+        let manager =
+            leveler_app::ConfigManager::load(layout.clone()).map_err(|error| error.to_string())?;
+        Ok(configured_defaults_from_snapshot(
+            &manager.snapshot(),
+            bot_workspace,
+        ))
+    }
+
+    fn configured_defaults_from_snapshot(
+        snapshot: &leveler_app::ConfigSnapshot,
+        bot_workspace: Option<&str>,
+    ) -> ConfiguredDefaults {
+        let mut models = snapshot.registry.model_refs();
+        models.sort_by_key(|model| model.to_string());
+        let configured = snapshot
+            .loaded
+            .default_model
+            .as_deref()
+            .and_then(ModelRef::parse);
+        let thinking = snapshot
+            .loaded
+            .models
+            .iter()
+            .filter_map(|entry| {
+                entry.profile.thinking.map(|level| {
+                    (
+                        (entry.profile.provider.clone(), entry.profile.id.clone()),
+                        level,
+                    )
+                })
+            })
+            .collect();
+        let default_model = match bot_workspace {
+            Some(workspace) => {
+                if !std::path::Path::new(workspace).is_dir() {
+                    DefaultModel::Unavailable(format!(
+                        "project workspace `{workspace}` is not accessible"
+                    ))
+                } else {
+                    match snapshot.project_default_model(Some(std::path::Path::new(workspace))) {
+                        Ok(Some(model)) => DefaultModel::ProjectConfigured(model),
+                        Ok(None) => effective_default_model(configured, &models),
+                        Err(error) => DefaultModel::Unavailable(error),
+                    }
+                }
+            }
+            None => effective_default_model(configured, &models),
+        };
+        ConfiguredDefaults {
+            default_model,
+            thinking,
+        }
+    }
+
+    fn print_bot(bot: &BotView, defaults: &Result<ConfiguredDefaults, String>) {
         println!("{}  {}", bot.id, bot.name);
         println!("  lifecycle:   {}", bot.lifecycle.as_str());
         println!("  runtime:     {}", runtime_state_label(bot.runtime_state));
@@ -1302,14 +1446,46 @@ mod imp {
                 .as_deref()
                 .unwrap_or("(none; new sessions are projectless)")
         );
-        println!(
-            "  model:       {}",
-            bot.config
-                .model
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "(configured default)".to_owned())
-        );
+        match defaults {
+            Ok(defaults) => {
+                println!(
+                    "  model:       {}",
+                    describe_model(bot.config.model.as_ref(), &defaults.default_model)
+                );
+                let effective_model = bot
+                    .config
+                    .model
+                    .as_ref()
+                    .or_else(|| defaults.default_model.resolved());
+                let configured_thinking = effective_model.and_then(|model| {
+                    defaults
+                        .thinking
+                        .get(&(model.provider.clone(), model.model.clone()))
+                        .copied()
+                });
+                println!(
+                    "  thinking:    {}",
+                    describe_thinking(bot.config.thinking, effective_model, configured_thinking)
+                );
+            }
+            Err(error) => {
+                match &bot.config.model {
+                    Some(model) => {
+                        println!("  model:       {model} (Bot override; effective: {model})")
+                    }
+                    None => {
+                        println!("  model:       (inherited; configured default unavailable)")
+                    }
+                }
+                match bot.config.thinking {
+                    Some(level) => println!("  thinking:    {level} (Bot override)"),
+                    None => {
+                        println!("  thinking:    (inherited; configured default unavailable)")
+                    }
+                }
+                println!("  config:      {error}");
+            }
+        }
         println!("  permission:  {}", bot.config.permission_mode.as_str());
         println!(
             "  surface:     ordinary Agent capabilities (tools, Skills, MCP and knowledge follow the execution context)"
@@ -1360,6 +1536,50 @@ mod imp {
                 .ok_or_else(|| anyhow::anyhow!("`{text}` is not a valid model reference"))
         })
         .transpose()
+    }
+
+    fn parse_thinking_opt(raw: Option<String>) -> anyhow::Result<Option<ThinkingLevel>> {
+        raw.map(|text| {
+            ThinkingLevel::parse(&text).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "`{text}` is not a valid Thinking Level; expected one of: {}",
+                    ThinkingLevel::values()
+                )
+            })
+        })
+        .transpose()
+    }
+
+    #[derive(Debug)]
+    struct ThinkingUpdate {
+        thinking: Option<ThinkingLevel>,
+        clear_thinking: bool,
+    }
+
+    fn apply_thinking_update(
+        current: Option<ThinkingLevel>,
+        requested: Option<ThinkingLevel>,
+        clear: bool,
+    ) -> anyhow::Result<ThinkingUpdate> {
+        if clear && requested.is_some() {
+            anyhow::bail!("--clear-thinking cannot be combined with --thinking");
+        }
+        Ok(if clear {
+            ThinkingUpdate {
+                thinking: None,
+                clear_thinking: true,
+            }
+        } else if requested.is_some() {
+            ThinkingUpdate {
+                thinking: requested,
+                clear_thinking: false,
+            }
+        } else {
+            ThinkingUpdate {
+                thinking: current,
+                clear_thinking: false,
+            }
+        })
     }
 
     fn mode_wire(mode: Option<RunMode>) -> Option<leveler_client_protocol::PermissionProfile> {
@@ -3310,12 +3530,14 @@ mod imp {
                 description,
                 soul_file,
                 model,
+                thinking,
                 workspace,
                 no_project,
                 mode,
                 request_id,
                 json,
             } => {
+                let thinking = parse_thinking_opt(thinking)?;
                 let soul =
                     match soul_file {
                         Some(path) => Some(std::fs::read_to_string(&path).map_err(|error| {
@@ -3344,6 +3566,7 @@ mod imp {
                         description,
                         soul,
                         model: parse_model_opt(model)?,
+                        thinking,
                         default_workspace,
                         permission_mode: mode_wire(mode),
                     },
@@ -3353,7 +3576,9 @@ mod imp {
                     print_json(&bot)?;
                 } else {
                     println!("{}", Line::heading("Created persistent Bot"));
-                    print_bot(&bot);
+                    let defaults =
+                        configured_defaults(&layout, bot.config.default_workspace.as_deref());
+                    print_bot(&bot, &defaults);
                 }
                 Ok(std::process::ExitCode::SUCCESS)
             }
@@ -3362,7 +3587,9 @@ mod imp {
                 if json {
                     print_json(&view)?;
                 } else {
-                    print_bot(&view);
+                    let defaults =
+                        configured_defaults(&layout, view.config.default_workspace.as_deref());
+                    print_bot(&view, &defaults);
                 }
                 drop(client);
                 Ok(std::process::ExitCode::SUCCESS)
@@ -3373,6 +3600,8 @@ mod imp {
                 description,
                 model,
                 clear_model,
+                thinking,
+                clear_thinking,
                 workspace,
                 clear_default_workspace,
                 mode,
@@ -3381,6 +3610,10 @@ mod imp {
             } => {
                 if clear_model && model.is_some() {
                     anyhow::bail!("--clear-model cannot be combined with --model");
+                }
+                let requested_thinking = parse_thinking_opt(thinking)?;
+                if clear_thinking && requested_thinking.is_some() {
+                    anyhow::bail!("--clear-thinking cannot be combined with --thinking");
                 }
                 let (client, current) = connect_management(&layout, &bot).await?;
                 let mut config = current.config.clone();
@@ -3391,6 +3624,9 @@ mod imp {
                 } else {
                     config.model
                 };
+                let thinking_update =
+                    apply_thinking_update(config.thinking, requested_thinking, clear_thinking)?;
+                config.thinking = thinking_update.thinking;
                 let default_workspace_change = if clear_default_workspace {
                     config.default_workspace = None;
                     BotDefaultWorkspaceChange::Clear
@@ -3409,6 +3645,7 @@ mod imp {
                     description: description.unwrap_or(current.description),
                     config,
                     default_workspace_change,
+                    clear_thinking: thinking_update.clear_thinking,
                 };
                 let expected_version = expected_version.unwrap_or(current.config_version);
                 let updated = unwrap_bot(
@@ -3426,7 +3663,9 @@ mod imp {
                     print_json(&updated)?;
                 } else {
                     println!("updated Bot {}", updated.id);
-                    print_bot(&updated);
+                    let defaults =
+                        configured_defaults(&layout, updated.config.default_workspace.as_deref());
+                    print_bot(&updated, &defaults);
                 }
                 Ok(std::process::ExitCode::SUCCESS)
             }
@@ -3862,6 +4101,315 @@ mod imp {
                     other => anyhow::bail!("unexpected response: {other:?}"),
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod thinking_update_tests {
+        use super::*;
+
+        fn model(provider: &str, name: &str) -> ModelRef {
+            ModelRef::new(provider, name)
+        }
+
+        #[test]
+        fn parse_thinking_uses_the_public_vocabulary_and_rejects_unknown_levels() {
+            assert_eq!(parse_thinking_opt(None).unwrap(), None);
+            assert_eq!(
+                parse_thinking_opt(Some(" HIGH ".into())).unwrap(),
+                Some(ThinkingLevel::High)
+            );
+            assert_eq!(
+                parse_thinking_opt(Some("auto".into())).unwrap(),
+                Some(ThinkingLevel::Auto)
+            );
+            assert_eq!(
+                parse_thinking_opt(Some("off".into())).unwrap(),
+                Some(ThinkingLevel::Off)
+            );
+            let error = parse_thinking_opt(Some("xhigh".into()))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("xhigh"), "{error}");
+            let values = ThinkingLevel::values();
+            assert!(error.contains(values.as_str()), "{error}");
+        }
+
+        #[test]
+        fn update_thinking_keeps_omitted_values_and_separates_auto_from_inherit() {
+            let kept = apply_thinking_update(Some(ThinkingLevel::Auto), None, false).unwrap();
+            assert_eq!(
+                kept.thinking,
+                Some(ThinkingLevel::Auto),
+                "omitting --thinking keeps an explicit auto override"
+            );
+            assert!(
+                !kept.clear_thinking,
+                "omitting --thinking never clears the saved override"
+            );
+            let cleared = apply_thinking_update(Some(ThinkingLevel::Auto), None, true).unwrap();
+            assert_eq!(
+                cleared.thinking, None,
+                "--clear-thinking restores inheritance even from auto"
+            );
+            assert!(
+                cleared.clear_thinking,
+                "--clear-thinking must reach the wire as clear_thinking=true"
+            );
+            let auto = apply_thinking_update(None, Some(ThinkingLevel::Auto), false).unwrap();
+            assert_eq!(
+                auto.thinking,
+                Some(ThinkingLevel::Auto),
+                "explicit auto is distinct from inherited None"
+            );
+            assert!(!auto.clear_thinking);
+            let off =
+                apply_thinking_update(Some(ThinkingLevel::High), Some(ThinkingLevel::Off), false)
+                    .unwrap();
+            assert_eq!(off.thinking, Some(ThinkingLevel::Off));
+            assert!(!off.clear_thinking);
+            let error =
+                apply_thinking_update(Some(ThinkingLevel::High), Some(ThinkingLevel::Low), true)
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains("--clear-thinking"), "{error}");
+            assert!(error.contains("--thinking"), "{error}");
+        }
+
+        #[test]
+        fn show_describes_config_source_and_the_determinable_effective_model() {
+            let explicit = model("mock", "m");
+            let default = model("other", "d");
+            let first = model("aaa", "first");
+            let configured =
+                effective_default_model(Some(default.clone()), &[first.clone(), default.clone()]);
+            assert_eq!(
+                configured.resolved(),
+                Some(&default),
+                "a resolvable configured default wins over the first model"
+            );
+            let fallback = effective_default_model(
+                Some(model("missing", "gone")),
+                std::slice::from_ref(&first),
+            );
+            assert_eq!(
+                fallback.resolved(),
+                Some(&first),
+                "an unresolvable configured default falls back to the first model"
+            );
+            let unknown = effective_default_model(None, &[]);
+            assert_eq!(
+                unknown.resolved(),
+                None,
+                "no configured model means the effective model is unknown"
+            );
+            assert_eq!(
+                describe_model(Some(&explicit), &DefaultModel::Configured(default.clone())),
+                "mock/m (Bot override; effective: mock/m)"
+            );
+            assert_eq!(
+                describe_model(None, &DefaultModel::Configured(default.clone())),
+                "(inherited; configured default: other/d; effective: other/d)"
+            );
+            assert_eq!(
+                describe_model(None, &DefaultModel::FirstConfigured(first.clone())),
+                "(inherited; no configured default; first configured model: aaa/first; effective: aaa/first)"
+            );
+            assert_eq!(
+                describe_model(None, &DefaultModel::Unknown),
+                "(inherited; effective model unknown: no configured model)"
+            );
+            assert_eq!(
+                describe_thinking(
+                    Some(ThinkingLevel::Auto),
+                    Some(&explicit),
+                    Some(ThinkingLevel::Low)
+                ),
+                "auto (Bot override)",
+                "explicit auto must not read as inherited"
+            );
+            assert_eq!(
+                describe_thinking(None, Some(&explicit), Some(ThinkingLevel::Auto)),
+                "(inherited; configured default: auto)",
+                "inherited auto must not read as an explicit override"
+            );
+            assert_eq!(
+                describe_thinking(None, Some(&explicit), None),
+                "(inherited; configured default unknown for mock/m)"
+            );
+            assert_eq!(
+                describe_thinking(None, None, None),
+                "(inherited; configured default unknown: no configured model)"
+            );
+        }
+
+        fn write_test_model(
+            config_dir: &std::path::Path,
+            provider: &str,
+            id: &str,
+            thinking: Option<&str>,
+        ) {
+            std::fs::create_dir_all(config_dir.join("providers")).unwrap();
+            std::fs::create_dir_all(config_dir.join("models")).unwrap();
+            std::fs::write(
+                config_dir
+                    .join("providers")
+                    .join(format!("{provider}.yaml")),
+                format!("id: {provider}\nprotocol: openai_chat\nbase_url: http://127.0.0.1:9\n"),
+            )
+            .unwrap();
+            let thinking_line = thinking
+                .map(|level| format!("thinking: {level}\n"))
+                .unwrap_or_default();
+            std::fs::write(
+                config_dir
+                    .join("models")
+                    .join(format!("{provider}-{id}.yaml")),
+                format!(
+                    r#"
+id: {id}
+provider: {provider}
+model_id: {provider}-{id}
+protocol: openai_chat
+{thinking_line}capabilities: {{ streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }}
+limits: {{ context_window: 131072, reliable_context: 65536, max_output_tokens: 1024, max_tool_schema_bytes: 8192, max_parallel_tool_calls: 1 }}
+compatibility: {{ synthesize_tool_call_ids: true, drop_unsupported_fields: true }}
+"#
+                ),
+            )
+            .unwrap();
+        }
+
+        fn project_defaults_fixture() -> (
+            tempfile::TempDir,
+            std::path::PathBuf,
+            std::path::PathBuf,
+            std::sync::Arc<leveler_app::ConfigManager>,
+            ModelRef,
+            ModelRef,
+        ) {
+            let temp = tempfile::tempdir().unwrap();
+            let project = temp.path().join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            let config_dir = temp.path().join("configs");
+            write_test_model(&config_dir, "a09", "a", Some("high"));
+            write_test_model(&config_dir, "a09", "b", Some("low"));
+            let global_file = temp.path().join("config.toml");
+            std::fs::write(&global_file, "default_model = \"a09/a\"\n").unwrap();
+            let layout = Layout::from_parts(
+                project.clone(),
+                config_dir.clone(),
+                temp.path().join("state"),
+            );
+            let manager =
+                leveler_app::ConfigManager::load_with_global_file(layout, &global_file).unwrap();
+            (
+                temp,
+                project,
+                config_dir,
+                manager,
+                model("a09", "a"),
+                model("a09", "b"),
+            )
+        }
+
+        #[test]
+        fn project_default_override_wins_for_bot_effective_model_and_thinking() {
+            let (_temp, project, _config_dir, manager, a, b) = project_defaults_fixture();
+            let snapshot = manager.snapshot();
+            let project_text = project.to_string_lossy().into_owned();
+
+            let no_override = configured_defaults_from_snapshot(&snapshot, Some(&project_text));
+            assert_eq!(
+                no_override.default_model.resolved(),
+                Some(&a),
+                "a project without a model override uses the ordinary host default"
+            );
+
+            std::fs::create_dir_all(project.join(".leveler")).unwrap();
+            std::fs::write(project.join(".leveler/config.yaml"), "model: \"a09/b\"\n").unwrap();
+            let overridden = configured_defaults_from_snapshot(&snapshot, Some(&project_text));
+            assert_eq!(
+                overridden.default_model.resolved(),
+                Some(&b),
+                "the Bot default project's model is the effective inherited model"
+            );
+            assert_eq!(
+                describe_model(None, &overridden.default_model),
+                "(inherited; project default: a09/b; effective: a09/b)"
+            );
+            assert_eq!(
+                describe_thinking(
+                    None,
+                    Some(&b),
+                    overridden
+                        .thinking
+                        .get(&("a09".to_owned(), "b".to_owned()))
+                        .copied()
+                ),
+                "(inherited; configured default: low)",
+                "inherited Thinking follows the project model's profile"
+            );
+            assert_eq!(
+                describe_model(Some(&a), &overridden.default_model),
+                "a09/a (Bot override; effective: a09/a)",
+                "an explicit Bot model is never rewritten by the project default"
+            );
+        }
+
+        #[test]
+        fn invalid_or_inaccessible_project_default_is_unavailable_not_global() {
+            let (temp, project, _config_dir, manager, a, _b) = project_defaults_fixture();
+            let snapshot = manager.snapshot();
+            let project_text = project.to_string_lossy().into_owned();
+            std::fs::create_dir_all(project.join(".leveler")).unwrap();
+
+            for (yaml, expected) in [
+                (
+                    "model: \"not-a-model-reference\"\n",
+                    "not a valid model reference",
+                ),
+                (
+                    "model: \"a09/missing\"\n",
+                    "not configured in this environment",
+                ),
+                ("model: [unclosed\n", "invalid"),
+            ] {
+                std::fs::write(project.join(".leveler/config.yaml"), yaml).unwrap();
+                let defaults = configured_defaults_from_snapshot(&snapshot, Some(&project_text));
+                assert_eq!(
+                    defaults.default_model.resolved(),
+                    None,
+                    "an unusable project default must not resolve to a model: {yaml}"
+                );
+                let reason = match &defaults.default_model {
+                    DefaultModel::Unavailable(error) => error.clone(),
+                    other => panic!(
+                        "expected unavailable for {yaml}, got {}",
+                        describe_model(None, other)
+                    ),
+                };
+                assert!(reason.contains(expected), "{reason}");
+                let shown = describe_model(None, &defaults.default_model);
+                assert!(
+                    shown.contains("unavailable") && !shown.contains("a09/a"),
+                    "the global default must not silently replace the project default: {shown}"
+                );
+                assert_eq!(
+                    describe_model(Some(&a), &defaults.default_model),
+                    "a09/a (Bot override; effective: a09/a)"
+                );
+            }
+
+            let missing = temp.path().join("missing-project");
+            let missing_text = missing.to_string_lossy().into_owned();
+            let inaccessible = configured_defaults_from_snapshot(&snapshot, Some(&missing_text));
+            assert_eq!(inaccessible.default_model.resolved(), None);
+            assert!(
+                matches!(&inaccessible.default_model, DefaultModel::Unavailable(error) if error.contains("not accessible")),
+                "{}",
+                describe_model(None, &inaccessible.default_model)
+            );
         }
     }
 }

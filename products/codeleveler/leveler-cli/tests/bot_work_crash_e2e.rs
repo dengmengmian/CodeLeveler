@@ -273,6 +273,7 @@ async fn create_bot_and_task(env: &Env, client: &LocalSocketRuntimeClient) -> (S
                     description: String::new(),
                     soul: Some("# Crash Recovery Bot SOUL\n".into()),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
+                    thinking: None,
                     default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
@@ -1677,6 +1678,7 @@ async fn trusted_done_task_restart_preserves_evidence_session_usage_and_no_repla
                     description: String::new(),
                     soul: Some("# P8 Trusted Done SOUL\n".into()),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
+                    thinking: None,
                     default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                 },
@@ -2021,6 +2023,7 @@ async fn create_p8_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(ModelRef::parse("mock/m").unwrap()),
+                    thinking: None,
                     default_workspace: Some(env.repo.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                 },

@@ -1,6 +1,7 @@
 /* global document, localStorage */
 import { el, iconButton, iconNode, openMenu, toast, confirmDialog, openDialog, closeDialog } from './ui.mjs';
 import { RUNTIME_BLOCKING_STATES } from './connection-state.mjs';
+import { botModelSummary, createModelCatalog } from './bot-display.mjs';
 
 const $ = id => document.getElementById(id);
 const prefsKey = 'codeleveler.botNavigation.v1';
@@ -34,6 +35,19 @@ function preferences() {
     }
   }
   return { pins: ids(value?.pins), recent: ids(value?.recent), folded: value?.folded === true, groupContext: contexts, botContext: botContexts };
+}
+
+// Main tags structured IPC failures; contextBridge copies thrown Errors by
+// message only, so connectBotProject returns the tag as plain data. Rebuild
+// the typed Error in the page so navigation can classify machine codes.
+export function restoreBotProjectResult(value) {
+  if (!value || typeof value !== 'object' || !Object.hasOwn(value, '__levelerIpcError')) return value;
+  const info = value.__levelerIpcError;
+  const error = new Error(String(info?.message ?? ''));
+  for (const key of ['kind', 'code', 'state', 'nextStep']) {
+    if (info?.[key] !== undefined && info?.[key] !== null) error[key] = info[key];
+  }
+  throw error;
 }
 
 export function botConnectionBlocked(frame, switching = false) {
@@ -174,8 +188,10 @@ export async function taskSearch(request, bots, query) {
   }
 }
 
-export function botSidebar({ api, locale, session, sessionScope, openSession, manage, repaint, busy, openingSession, directoryChanged, consumeMention, syncTasks, onDirectory, switchProject, appendDraft, headerChanged, workspace }) {
+export function botSidebar({ api, locale, session, sessionScope, openSession, manage, repaint, busy, openingSession, directoryChanged, consumeMention, syncTasks, onDirectory, switchProject, appendDraft, headerChanged, workspace, catalog: sharedCatalog = null, folder = null, defaultModel = null }) {
   const ui = (zh, en) => locale() === 'en' ? en : zh;
+  const modelCatalog = sharedCatalog || (typeof api?.listModels === 'function' ? createModelCatalog(api) : null);
+  let modelCatalogRequested = false;
   const prefs = preferences();
   const quick = $('bot-shortcuts');
   let shortcutRecent = prefs.recent;
@@ -501,6 +517,29 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     openMenu({ anchor, items, point, width: 200 });
   }
 
+  async function loadModelCatalog() {
+    if (!modelCatalog || modelCatalogRequested) return;
+    const current = modelCatalog.state(null);
+    if (current.status === 'ready' || current.status === 'loading') return;
+    modelCatalogRequested = true;
+    try { await modelCatalog.load(null); }
+    catch { modelCatalogRequested = false; return; }
+    if (connected) draw();
+  }
+  function modelCatalogFor(entry) {
+    const path = entry.config?.default_workspace || '';
+    const shared = typeof defaultModel === 'function' ? defaultModel() : null;
+    const fallback = shared ? { models: null, default_model: shared, thinking: [] } : null;
+    if (path) {
+      const key = folder?.(path)?.id;
+      const cached = key && modelCatalog ? modelCatalog.ready(key) : null;
+      if (cached) return cached;
+      if (shared && workspace?.() === path) return fallback;
+      return null;
+    }
+    return (modelCatalog ? modelCatalog.ready(null) : null) || fallback;
+  }
+
   function row(entry, dialog, existing) {
     const wrapper = existing || el('div', 'bot-quick-row');
     wrapper.dataset.entryId = entry.id;
@@ -508,12 +547,19 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     const button = wrapper.firstElementChild || el('button', 'bot-quick');
     button.type = 'button';
     const name = label(entry);
-    button.dataset.tooltip = name;
+    const modelInfo = entry.members ? null : botModelSummary(entry, modelCatalogFor(entry), ui);
+    button.dataset.tooltip = modelInfo ? `${name} · ${modelInfo.tooltip}` : name;
     button.setAttribute('aria-label', name);
     button.setAttribute('aria-description', entry.members ? ui('群组', 'Group') : 'Bot');
     if (entry.id === selected) wrapper.setAttribute('aria-current', 'true');
     else wrapper.removeAttribute('aria-current');
     const contents = [avatar(entry), el('span', 'bot-quick-name', name)];
+    if (modelInfo) {
+      const model = el('span', 'bot-quick-model' + (modelInfo.unavailable ? ' unavailable' : ''), modelInfo.text);
+      model.dataset.model = modelInfo.inherit ? 'inherit' : 'explicit';
+      model.title = modelInfo.tooltip;
+      contents.push(model);
+    }
     if (!entry.members && (entry.lifecycle !== 'active' || !entry.config.default_workspace)) {
       const note = el('span', 'bot-quick-note', entry.lifecycle === 'archived' ? ui('已归档', 'Archived') : entry.lifecycle === 'paused' ? ui('已暂停', 'Paused') : ui('无项目', 'No project'));
       note.title = entry.config.default_workspace || ui('无默认项目', 'No default project');
@@ -856,6 +902,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
       setDirectory(directory.bots, membership.groups);
       connected = true;
       onDirectory();
+      void loadModelCatalog();
       const sessions = bots.flatMap(b => b.sessions.map(s => JSON.stringify([s.source_id, s.session_id])));
       if (sessions.length !== priorSessions.size || sessions.some(id => !priorSessions.has(id)) || searchQuery) directoryChanged();
       if (searchQuery) {

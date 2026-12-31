@@ -105,6 +105,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 description: "Does nothing until asked".into(),
                 soul: Some("# Idle SOUL\n".into()),
                 model: None,
+                thinking: None,
                 default_workspace: Some(workspace.path().display().to_string()),
                 permission_mode: None,
             },

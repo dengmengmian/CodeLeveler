@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_client_protocol::bot::{
-    BotAttentionItem, BotAttentionKind, BotExecutionTarget, BotId, BotInteractionKind,
+    BotAttentionItem, BotAttentionKind, BotConfig, BotExecutionTarget, BotId, BotInteractionKind,
     BotLifecycle, BotRequest, BotResponse, BotRuntimeState, BotView, BotWorkspaceKind,
 };
 use leveler_client_protocol::bot_automation::{
@@ -318,6 +318,7 @@ fn definition_hash(
             "soul": record.soul_sha256,
             "permission_mode": record.config.permission_mode.as_str(),
             "model": record.config.model.as_ref().map(ToString::to_string),
+            "thinking": record.config.thinking.map(|level| level.as_str()),
         }
     }))
 }
@@ -400,10 +401,12 @@ fn skill_script_manifest(
 /// Bind unattended work to the definitions and policy for its fixed target.
 /// Only the digest leaves this process. User content and UI preferences are excluded.
 fn authority_digest(
-    app: &crate::Application,
+    client: &InProcessRuntimeClient,
     target: &BotExecutionTarget,
-    implicit_model: bool,
+    bot_config: &BotConfig,
 ) -> Result<String, BotError> {
+    let app = &client.app;
+    let implicit_model = bot_config.model.is_none();
     let project = target.workspace_key().map(std::path::Path::new);
     let snapshot = app.config_snapshot();
     let cfg = &snapshot.loaded;
@@ -518,12 +521,50 @@ fn authority_digest(
         .iter()
         .map(|b| (&b.id, &b.executable, &b.application_path))
         .collect();
+    // Bind the effective inherited model (project override, then configured
+    // global default, then the ordinary launch model) and the real inherited
+    // Thinking configuration into the digest, so changing either invalidates
+    // unattended authorization. Explicit Bot overrides ignore defaults.
+    let inherited_model = if implicit_model {
+        snapshot
+            .project_default_model(project)
+            .map_err(|error| {
+                BotError::blocked(format!("cannot verify project default model: {error}"))
+            })?
+            .or_else(|| client.ordinary_default_model())
+    } else {
+        None
+    };
+    let effective_model = bot_config.model.clone().or_else(|| inherited_model.clone());
+    let inherited_thinking = if bot_config.thinking.is_none() {
+        effective_model
+            .as_ref()
+            .map(|model| {
+                snapshot
+                    .registry
+                    .profile_snapshot(model)
+                    .map(|profile| {
+                        profile
+                            .thinking
+                            .or(cfg.thinking_default)
+                            .unwrap_or(leveler_model::ThinkingLevel::High)
+                    })
+                    .map_err(|_| {
+                        BotError::blocked(format!("cannot verify Thinking for model {model}"))
+                    })
+            })
+            .transpose()?
+    } else {
+        None
+    };
     command_fingerprint(&json!({
         "definitions":definitions, "mcp":servers, "tools":tools,
         "delegation":cfg.agents_delegation && project_policy.agents.delegation,
         "project_permissions":project_policy.permission_contract,
         "execution_policy": execution_policy,
-        "default_model":implicit_model.then_some(project_policy.model.as_ref().or(cfg.default_model.as_ref())), "browser":[cfg.browser.default,browsers],
+        "default_model": inherited_model.as_ref().map(ToString::to_string),
+        "thinking_default": inherited_thinking.map(|level| level.as_str()),
+        "browser":[cfg.browser.default,browsers],
         "web":cfg.web_search.as_ref().map(|w| (format!("{:?}", w.provider), &w.base_url, &w.api_key_env)),
         "mindspace":policy, "memory":[format!("{:?}", cfg.memory.rollout), cfg.memory.file_writes_enabled, cfg.memory.capture_enabled],
     }))
@@ -543,11 +584,11 @@ fn check_confirmed_bot(record: &BotRecord, expected: Option<u64>) -> Result<(), 
 }
 
 fn scope_matches(
-    app: &crate::Application,
+    client: &InProcessRuntimeClient,
     record: &BotRecord,
     automation: &BotAutomationRecord,
 ) -> Result<bool, BotError> {
-    let authority = authority_digest(app, &automation.target, record.config.model.is_none())?;
+    let authority = authority_digest(client, &automation.target, &record.config)?;
     matches_authority(&authority, record, automation)
 }
 
@@ -1018,7 +1059,7 @@ impl InProcessRuntimeClient {
         // Returning a committed receipt above never issues a fresh grant.
         check_confirmed_bot(&record, create.expected_bot_version)?;
         let mut hash = definition_hash(
-            &authority_digest(&self.app, &target, record.config.model.is_none())?,
+            &authority_digest(self, &target, &record.config)?,
             &record,
             &automation_id,
             &target,
@@ -1393,7 +1434,7 @@ impl InProcessRuntimeClient {
             ));
         }
         let mut hash = definition_hash(
-            &authority_digest(&self.app, &target, record.config.model.is_none())?,
+            &authority_digest(self, &target, &record.config)?,
             &record,
             automation_id,
             &target,
@@ -1410,7 +1451,7 @@ impl InProcessRuntimeClient {
         if !new_is_schedule
             && !renew_event
             && matches!(existing.trigger, BotAutomationTrigger::Event { .. })
-            && (target != existing.target || !scope_matches(&self.app, &record, &existing)?)
+            && (target != existing.target || !scope_matches(self, &record, &existing)?)
         {
             return Err(BotError::blocked(
                 "automation scope changed; review and explicitly enable the event rule",
@@ -1569,7 +1610,7 @@ impl InProcessRuntimeClient {
                 Some(existing.version),
             ));
         }
-        if enabled && !scope_matches(&self.app, &record, &existing)? {
+        if enabled && !scope_matches(self, &record, &existing)? {
             return Err(BotError::blocked(
                 "automation scope changed; review and renew its authorization",
             ));
@@ -1739,7 +1780,7 @@ impl InProcessRuntimeClient {
         if matches!(rule.trigger, BotAutomationTrigger::Schedule { .. }) {
             self.verify_schedule_link(owner, &rule, Some(&run.source))
                 .await?;
-        } else if !scope_matches(&self.app, owner, &rule)? {
+        } else if !scope_matches(self, owner, &rule)? {
             return Err(BotError::blocked(
                 "automation authority changed; review the event rule",
             ));
@@ -1765,7 +1806,7 @@ impl InProcessRuntimeClient {
                 "schedule automation has no linked schedule definition",
             ));
         };
-        if !scope_matches(&self.app, record, automation)? {
+        if !scope_matches(self, record, automation)? {
             return Err(BotError::blocked(
                 "the Bot scope changed; re-issue the unattended grant",
             ));
@@ -2318,11 +2359,12 @@ impl InProcessRuntimeClient {
             }) && {
                 let key = (
                     rule.target.workspace_key().map(str::to_owned),
-                    record.config.model.is_none(),
+                    record.config.model.clone(),
+                    record.config.thinking,
                 );
-                let digest = authorities.entry(key).or_insert_with(|| {
-                    authority_digest(&self.app, &rule.target, record.config.model.is_none())
-                });
+                let digest = authorities
+                    .entry(key)
+                    .or_insert_with(|| authority_digest(self, &rule.target, &record.config));
                 match digest {
                     Ok(value) => matches_authority(value, record, &rule)?,
                     Err(_) => false,
@@ -2386,7 +2428,7 @@ impl InProcessRuntimeClient {
                                 && automation_revision == &automation.definition_hash
                         );
                         valid = (view.enabled || !automation.enabled)
-                            && scope_matches(&self.app, record, automation).unwrap_or(false)
+                            && scope_matches(self, record, automation).unwrap_or(false)
                             && view.grant.granted
                             && !view.grant.requires_regrant
                             && view.grant.external_side_effects
@@ -4830,6 +4872,7 @@ mod tests {
             lifecycle: BotLifecycle::Active,
             config: BotConfig {
                 model: None,
+                thinking: None,
                 default_workspace: Some("/tmp/unit-workspace".into()),
                 permission_mode,
             },

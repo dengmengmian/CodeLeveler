@@ -1313,6 +1313,7 @@ mod tests {
             let config = BotConfig {
                 default_workspace: Some(workspace.into()),
                 model: None,
+                thinking: None,
                 permission_mode: PermissionProfile::Assisted,
             };
             store
@@ -1388,6 +1389,7 @@ mod tests {
                     config: target.config.clone(),
                     default_workspace_change:
                         leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep,
+                    clear_thinking: false,
                 },
                 "user:local",
             )

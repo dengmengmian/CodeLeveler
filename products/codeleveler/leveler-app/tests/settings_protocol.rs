@@ -10,11 +10,13 @@ use std::time::Duration;
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::settings::UiSettingSource;
 use leveler_client_protocol::{
-    ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
+    ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId, UiThinkingAccess,
 };
 use leveler_execution::PermissionProfile;
 use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
+
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn write_home_config(home: &std::path::Path) -> std::path::PathBuf {
     let config = home.join("config.toml");
@@ -67,6 +69,7 @@ async fn ask_settings(
 
 #[tokio::test]
 async fn the_settings_projection_names_its_sources_without_secrets() {
+    let _guard = ENV_LOCK.lock().await;
     let home = tempfile::tempdir().unwrap();
     unsafe {
         std::env::set_var("LEVELER_HOME", home.path());
@@ -108,6 +111,34 @@ async fn the_settings_projection_names_its_sources_without_secrets() {
     // (deepseek-flash, deepseek-v4-pro) alongside the explicit `m` model.
     assert_eq!(provider.model_count, 3);
     assert_eq!(provider.source, UiSettingSource::GlobalConfig);
+    // Thinking capability is carried per configured model, from the profile's
+    // real capability rather than a model-name guess. A model from another
+    // workspace is never included.
+    let thinking = settings
+        .thinking_by_model
+        .iter()
+        .find(|entry| entry.model == model)
+        .expect("the configured model carries a thinking projection");
+    let state = thinking
+        .ui_thinking_state
+        .as_ref()
+        .expect("a configured profile projects a thinking state");
+    assert!(
+        matches!(
+            state.access,
+            UiThinkingAccess::Adjustable
+                if state.choices.first() == Some(&ThinkingLevel::Auto)
+        ) || (!matches!(state.access, UiThinkingAccess::Adjustable) && state.choices.is_empty()),
+        "choices come from the profile's capability: {:?}",
+        state
+    );
+    assert!(
+        settings
+            .thinking_by_model
+            .windows(2)
+            .all(|pair| pair[0].model.to_string() <= pair[1].model.to_string()),
+        "thinking projections stay in stable model order"
+    );
     assert!(
         settings
             .sources
@@ -173,6 +204,133 @@ provider = "deepseek"
     let settings = ask_settings(&client, &session).await;
     assert_eq!(settings.thinking_default, Some(ThinkingLevel::Low));
     assert!(settings.config_version >= 2);
+
+    unsafe {
+        std::env::remove_var("DEEPSEEK_API_KEY");
+    }
+}
+
+fn write_two_model_home_config(home: &std::path::Path) -> std::path::PathBuf {
+    let config = home.join("config.toml");
+    std::fs::write(
+        &config,
+        r#"
+default_model = "deepseek/a"
+thinking = "high"
+
+[providers.deepseek]
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[models."a"]
+provider = "deepseek"
+
+[models."b"]
+provider = "deepseek"
+"#,
+    )
+    .unwrap();
+    config
+}
+
+#[tokio::test]
+async fn the_settings_projection_uses_the_host_project_default_without_rewriting_global() {
+    let _guard = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "planted-settings-secret");
+    }
+    write_two_model_home_config(home.path());
+    let workspace = tempfile::tempdir().unwrap();
+    let project_config = workspace.path().join(".leveler/config.yaml");
+    std::fs::create_dir_all(workspace.path().join(".leveler")).unwrap();
+    std::fs::write(&project_config, "model: \"deepseek/b\"\n").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        workspace.path().join("configs"),
+        state.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let a = ModelRef::parse("deepseek/a").unwrap();
+    let b = ModelRef::parse("deepseek/b").unwrap();
+    let session = app.create_session(&a, "project settings").await.unwrap();
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        a.clone(),
+        PermissionProfile::Assisted,
+        false,
+    ));
+
+    let settings = ask_settings(&client, &session).await;
+    assert_eq!(
+        settings.default_model.as_deref(),
+        Some("deepseek/a"),
+        "the global default_model field stays as written"
+    );
+    assert_eq!(
+        settings.resolved_default_model.as_ref(),
+        Some(&b),
+        "the settings projection resolves the current host project's default"
+    );
+    let thinking_count = settings.thinking_by_model.len();
+    assert!(
+        settings
+            .thinking_by_model
+            .iter()
+            .any(|entry| entry.model == a)
+            && settings
+                .thinking_by_model
+                .iter()
+                .any(|entry| entry.model == b),
+        "configured model thinking projections remain available"
+    );
+
+    std::fs::write(&project_config, "{}\n").unwrap();
+    let settings = ask_settings(&client, &session).await;
+    assert_eq!(
+        settings.resolved_default_model.as_ref(),
+        Some(&a),
+        "a project without a model override falls back to the ordinary host default"
+    );
+
+    for (yaml, why) in [
+        ("model: \"not-a-model-reference\"\n", "invalid reference"),
+        ("model: \"deepseek/missing\"\n", "unconfigured reference"),
+        ("model: [unclosed\n", "malformed project config"),
+    ] {
+        std::fs::write(&project_config, yaml).unwrap();
+        let settings = ask_settings(&client, &session).await;
+        assert_eq!(
+            settings.default_model.as_deref(),
+            Some("deepseek/a"),
+            "{why}: the global field stays as written"
+        );
+        assert_eq!(
+            settings.resolved_default_model, None,
+            "{why}: must not silently fall back to the global default"
+        );
+        assert_eq!(
+            settings.thinking_by_model.len(),
+            thinking_count,
+            "{why}: the list must not invent thinking entries"
+        );
+        assert!(
+            settings
+                .thinking_by_model
+                .iter()
+                .any(|entry| entry.model == a),
+            "{why}: configured models stay available for repair"
+        );
+        assert!(
+            settings
+                .providers
+                .iter()
+                .any(|provider| provider.id == "deepseek"),
+            "{why}: providers stay available for repair"
+        );
+    }
 
     unsafe {
         std::env::remove_var("DEEPSEEK_API_KEY");

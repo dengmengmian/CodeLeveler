@@ -173,6 +173,7 @@ async fn create_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
                 },

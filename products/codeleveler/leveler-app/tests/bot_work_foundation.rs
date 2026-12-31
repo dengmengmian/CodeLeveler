@@ -20,7 +20,7 @@ use leveler_client_protocol::bot_work::{
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
-use leveler_model::ModelRef;
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
 use leveler_storage::{EventStore, ModelRequestStore};
 use leveler_test_support::git as test_git;
@@ -219,6 +219,7 @@ async fn create_bot(h: &Harness, name: &str) -> leveler_client_protocol::bot::Bo
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(h.main_model.clone()),
+                    thinking: None,
                     default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(
                         leveler_client_protocol::PermissionProfile::RequestApproval,
@@ -3697,6 +3698,7 @@ async fn create_direct_bot(h: &Harness, name: &str) -> leveler_client_protocol::
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: Some(h.main_model.clone()),
+                    thinking: None,
                     default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                     permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
                 },
@@ -4054,6 +4056,7 @@ async fn group_leader_delegation_projects_delivery_contract_and_completes() {
                     description: member.description.clone(),
                     config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -5238,6 +5241,7 @@ async fn group_budget_exhaustion_cancels_the_waiting_leader_turn_and_clarificati
                     description: member.description.clone(),
                     config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -7012,6 +7016,7 @@ async fn coordinator_leader_without_file_tools_delegates_to_authorized_developer
                     description: member.description.clone(),
                     config: member_config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -9075,5 +9080,328 @@ async fn child_followup_can_be_stopped_and_continued_again() {
         message_text.contains("CHILD_FIRST_ANSWER")
             && message_text.contains("SECOND_FOLLOW_UP_AFTER_STOP"),
         "post-stop follow-up carries prior child context and new input: {message_text}"
+    );
+}
+
+#[tokio::test]
+async fn worker_snapshots_bot_thinking_and_rejects_incompatible_model_override() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        goal_complete_response("worker one done"),
+        goal_complete_response("worker two done"),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let h = harness_with_workspace(
+        tempfile::tempdir().unwrap(),
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let config_path = h._home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!(
+            "{text}\n[models.\"think\"]\nprovider = \"mockw\"\nmodel_id = \"wire-think\"\nreasoning = true\nreasoning_style = \"open_ai_effort\"\nsupported_efforts = [\"low\", \"high\"]\nreasoning_effort = \"low\"\n"
+        ),
+    )
+    .unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        matches!(outcome, leveler_app::ReloadOutcome::Applied(_)),
+        "{outcome:?}"
+    );
+    let m2 = ModelRef::new("mockw", "think");
+    let bot = create_bot(&h, "Thinking Worker Lead").await;
+    let mut config = bot.config.clone();
+    config.model = Some(m2.clone());
+    config.thinking = Some(ThinkingLevel::Low);
+    let bot = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: bot.id.to_string(),
+                expected_version: bot.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: bot.name.clone(),
+                    description: bot.description.clone(),
+                    config,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: false,
+                },
+            },
+        )
+        .await,
+    );
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Thinking task",
+        "Worker snapshots the Bot Thinking choice",
+        vec![],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Thinking worker",
+            "Do the thinking work.",
+            Some(CommandId::generate()),
+            None,
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    let session = completed.session_id.clone().expect("worker session");
+    let db = h.app.open_database().await.unwrap();
+    let settings = leveler_storage::SessionRepository::new(&db)
+        .settings_snapshot(&session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.thinking.as_deref(), Some("low"));
+    let bodies = worker_server.request_bodies().await;
+    let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(
+        first["reasoning_effort"], "low",
+        "Worker inherited the Bot's Thinking snapshot: {first}"
+    );
+
+    // An explicit Worker model override that cannot express the snapshot
+    // Thinking is refused before a Worker record is persisted.
+    let plain_task = create_task(
+        &h,
+        &bot_id,
+        "Incompatible worker task",
+        "must refuse incompatible thinking",
+        vec![],
+    )
+    .await;
+    let (code, message) = expect_error(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &plain_task.id,
+            "Plain worker",
+            "Do the work.",
+            Some(CommandId::generate()),
+            Some(h.main_model.clone()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(code, "invalid", "{message}");
+    assert!(message.contains("thinking"), "{message}");
+
+    // Editing the Bot later does not rewrite the existing Worker snapshot,
+    // while a new Worker captures the new Thinking choice.
+    let mut high_config = bot.config.clone();
+    high_config.thinking = Some(ThinkingLevel::High);
+    expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: bot.id.to_string(),
+                expected_version: bot.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: bot.name.clone(),
+                    description: bot.description.clone(),
+                    config: high_config,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: false,
+                },
+            },
+        )
+        .await,
+    );
+    let settings = leveler_storage::SessionRepository::new(&db)
+        .settings_snapshot(&session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settings.thinking.as_deref(),
+        Some("low"),
+        "existing Worker keeps its creation snapshot"
+    );
+    let task_two = create_task(
+        &h,
+        &bot_id,
+        "Second thinking task",
+        "new Worker uses current Bot thinking",
+        vec![],
+    )
+    .await;
+    let worker_two = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task_two.id,
+            "High worker",
+            "Do more thinking work.",
+            Some(CommandId::generate()),
+            None,
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed_two =
+        wait_worker_state(&h, &bot_id, &worker_two.id, BotWorkerState::Completed).await;
+    let session_two = completed_two
+        .session_id
+        .clone()
+        .expect("second worker session");
+    let settings_two = leveler_storage::SessionRepository::new(&db)
+        .settings_snapshot(&session_two)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings_two.thinking.as_deref(), Some("high"));
+    let bodies = worker_server.request_bodies().await;
+    let second: serde_json::Value = bodies
+        .iter()
+        .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .find(|body| {
+            body["messages"]
+                .to_string()
+                .contains("Do more thinking work.")
+        })
+        .expect("second Worker request");
+    assert_eq!(second["reasoning_effort"], "high", "{second}");
+}
+
+#[tokio::test]
+async fn worker_inherits_project_default_when_bot_and_worker_have_no_override() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server =
+        MockServer::start(vec![goal_complete_response("project model worker done")]).await;
+    let main_server = MockServer::start(vec![]).await;
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workspace.path().join(".leveler")).unwrap();
+    std::fs::write(
+        workspace.path().join(".leveler/config.yaml"),
+        "model: \"mockw/think\"\n",
+    )
+    .unwrap();
+    let h = harness_with_workspace(
+        workspace,
+        main_server,
+        vec![("mockw", "m2", &worker_server)],
+    )
+    .await;
+    let config_path = h._home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!(
+            "{text}\n[models.\"think\"]\nprovider = \"mockw\"\nmodel_id = \"wire-think\"\nreasoning = true\nreasoning_style = \"open_ai_effort\"\nsupported_efforts = [\"low\", \"high\"]\nreasoning_effort = \"low\"\nthinking = \"low\"\n"
+        ),
+    )
+    .unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        matches!(outcome, leveler_app::ReloadOutcome::Applied(_)),
+        "{outcome:?}"
+    );
+    let project_model = ModelRef::new("mockw", "think");
+    let bot = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Create {
+                request_id: Some(CommandId::generate()),
+                create: BotCreate {
+                    name: "Project Default Lead".into(),
+                    description: String::new(),
+                    soul: Some("# Project Default Lead SOUL\n".into()),
+                    model: None,
+                    thinking: None,
+                    default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    permission_mode: Some(
+                        leveler_client_protocol::PermissionProfile::RequestApproval,
+                    ),
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(bot.config.model, None, "Bot has no model override");
+    assert_eq!(bot.config.thinking, None, "Bot has no Thinking override");
+    let bot_id = bot.id.to_string();
+    let task = create_task(
+        &h,
+        &bot_id,
+        "Project model task",
+        "Worker inherits the project default model",
+        vec![],
+    )
+    .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &bot_id,
+            &task.id,
+            "Project model worker",
+            "Do the project-model work.",
+            Some(CommandId::generate()),
+            None,
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(
+        worker.model,
+        Some(project_model.clone()),
+        "Worker creation resolves the task project's default model"
+    );
+    let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
+    assert_eq!(completed.model, Some(project_model));
+    let session = completed.session_id.clone().expect("worker session");
+    let snapshot = h.client.snapshot(&session).await.unwrap();
+    let identity = snapshot.identity.expect("worker session identity");
+    assert_eq!(identity.kind, "bot");
+    assert_eq!(identity.id, bot_id);
+    assert_eq!(identity.worker_id.as_deref(), Some(worker.id.as_str()));
+    let bodies = worker_server.request_bodies().await;
+    let first: serde_json::Value = serde_json::from_str(
+        bodies
+            .iter()
+            .find(|body| {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .map(|value| {
+                        value["messages"]
+                            .to_string()
+                            .contains("Do the project-model work.")
+                    })
+                    .unwrap_or(false)
+            })
+            .expect("worker request reached the project model server"),
+    )
+    .unwrap();
+    assert_eq!(
+        first["model"], "wire-think",
+        "Worker request must use the project model: {first}"
+    );
+    assert_eq!(
+        first["reasoning_effort"], "low",
+        "inherited Thinking follows the project model configuration: {first}"
+    );
+    assert!(
+        h.main_server.request_bodies().await.is_empty(),
+        "Worker must not fall back to the host default model"
     );
 }

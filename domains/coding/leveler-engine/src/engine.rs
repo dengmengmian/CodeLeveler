@@ -565,7 +565,10 @@ impl TaskEngine {
     /// Create and persist the session row, including its execution config,
     /// and the durable task row associated with it.
     pub async fn create_task(&self, session: &NewSession) -> Result<SessionId, EngineError> {
-        Ok(self.create_task_with_identity(session, None, None).await?.0)
+        Ok(self
+            .create_task_with_identity(session, None, None, None)
+            .await?
+            .0)
     }
 
     /// Create using an issuer identity bound to the caller's original intent.
@@ -580,6 +583,28 @@ impl TaskEngine {
             session,
             Some((request_id, fingerprint)),
             execution_workspace,
+            None,
+        )
+        .await
+    }
+
+    /// Create using an issuer identity bound to the caller's original intent,
+    /// persisting the initial Thinking Level override in the same creation
+    /// transaction. `initial_thinking = None` keeps configuration inheritance.
+    /// A replayed creation identity never rewrites the stored value.
+    pub async fn create_task_identified_with_thinking(
+        &self,
+        session: &NewSession,
+        request_id: &leveler_core::CommandId,
+        fingerprint: &str,
+        execution_workspace: Option<(&SessionId, &str)>,
+        initial_thinking: Option<&str>,
+    ) -> Result<(SessionId, bool), EngineError> {
+        self.create_task_with_identity(
+            session,
+            Some((request_id, fingerprint)),
+            execution_workspace,
+            initial_thinking,
         )
         .await
     }
@@ -589,6 +614,7 @@ impl TaskEngine {
         session: &NewSession,
         identity: Option<(&leveler_core::CommandId, &str)>,
         execution_workspace: Option<(&SessionId, &str)>,
+        initial_thinking: Option<&str>,
     ) -> Result<(SessionId, bool), EngineError> {
         let now = leveler_core::now();
         let mut record = SessionRecord::new_with_optional_model(
@@ -608,7 +634,7 @@ impl TaskEngine {
             let (task, inserted) = self
                 .stores
                 .task_creation
-                .create_task_identified(
+                .create_task_identified_with_thinking(
                     &record,
                     &session.mode,
                     session.permission_contract,
@@ -617,10 +643,15 @@ impl TaskEngine {
                     request_id,
                     fingerprint,
                     execution_workspace.map(|(_, path)| path),
+                    initial_thinking,
                 )
                 .await?;
             return Ok((SessionId::new(task.as_str()), inserted));
         }
+        debug_assert!(
+            initial_thinking.is_none(),
+            "only identified creation persists an initial Thinking Level"
+        );
         let id = SessionId::new(record.id.clone());
         self.stores
             .task_creation

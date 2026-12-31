@@ -163,6 +163,7 @@ fn simple_create(name: &str) -> BotCreate {
         description: String::new(),
         soul: None,
         model: None,
+        thinking: None,
         default_workspace: None,
         permission_mode: None,
     }
@@ -511,6 +512,7 @@ async fn permission_narrowing_on_peer_host_applies_to_running_turn_before_next_t
                     },
                     default_workspace_change:
                         leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep,
+                    clear_thinking: false,
                 },
             },
         )
@@ -883,6 +885,7 @@ async fn stale_approval_rejected_after_peer_host_narrows_permission() {
                     },
                     default_workspace_change:
                         leveler_client_protocol::bot::BotDefaultWorkspaceChange::Keep,
+                    clear_thinking: false,
                 },
             },
         )
@@ -1157,6 +1160,7 @@ async fn group_mutations_publish_the_peer_host_change_signal() {
                     description: String::new(),
                     soul: None,
                     model: None,
+                    thinking: None,
                     default_workspace: None,
                     permission_mode: None,
                 },

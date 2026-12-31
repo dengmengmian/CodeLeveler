@@ -149,6 +149,7 @@ fn simple_create(name: &str) -> BotCreate {
         description: String::new(),
         soul: None,
         model: None,
+        thinking: None,
         default_workspace: None,
         permission_mode: None,
     }
@@ -769,6 +770,7 @@ async fn global_group_owns_isolated_conversations_across_projects_and_projectles
                     description: beta.description.clone(),
                     config: beta.config.clone(),
                     default_workspace_change: BotDefaultWorkspaceChange::Clear,
+                    clear_thinking: false,
                 },
             },
         )
@@ -897,6 +899,7 @@ async fn projectless_automation_schedule_links_fixed_target_and_survives_default
                     default_workspace_change: BotDefaultWorkspaceChange::Set {
                         path: ws.path().display().to_string(),
                     },
+                    clear_thinking: false,
                 },
             },
         )

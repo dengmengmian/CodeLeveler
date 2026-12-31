@@ -38,6 +38,7 @@ async fn foreign_driver_cannot_settle_another_workspaces_worker_or_run() {
     let config = BotConfig {
         default_workspace: Some(workspace.clone()),
         model: None,
+        thinking: None,
         permission_mode: PermissionProfile::RequestApproval,
     };
     let (bot, _) = store
@@ -180,6 +181,7 @@ async fn group_worker_results_are_bound_to_delivery_and_assignment() {
     let config = BotConfig {
         default_workspace: Some(workspace.into()),
         model: None,
+        thinking: None,
         permission_mode: PermissionProfile::RequestApproval,
     };
     let bot = store

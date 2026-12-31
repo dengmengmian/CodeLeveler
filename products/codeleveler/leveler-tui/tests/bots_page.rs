@@ -8,10 +8,12 @@ use leveler_client_protocol::bot::{
     BotInteractionView, BotLifecycle, BotRequest, BotResponse, BotRuntimeState, BotSessionView,
     BotView,
 };
+use leveler_client_protocol::settings::{UiModelThinking, UiSettingsSnapshot};
 use leveler_client_protocol::{
     ClientCommand, CommandId, PermissionContract, PermissionProfile, RuntimeEvent, SessionId,
-    UiSessionIdentity, UiSessionSnapshot,
+    UiSessionIdentity, UiSessionSnapshot, UiThinkingAccess, UiThinkingState,
 };
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_tui::action::{Action, Effect};
 use leveler_tui::reducer::reduce;
 use leveler_tui::render::render;
@@ -59,6 +61,7 @@ fn bot_view(
         lifecycle,
         config: BotConfig {
             model: None,
+            thinking: None,
             default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
         },
@@ -1225,11 +1228,11 @@ fn profile_picker_does_not_change_session_and_full_needs_confirmation() {
     refresh_list(&mut s, vec![]);
     press(&mut s, KeyCode::Char('c'));
     press(&mut s, KeyCode::F(2));
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut s, KeyCode::Tab);
     }
     assert!(press(&mut s, KeyCode::BackTab).is_empty());
-    assert_eq!(s.bots.form.as_ref().unwrap().focus, 4);
+    assert_eq!(s.bots.form.as_ref().unwrap().focus, 5);
     press(&mut s, KeyCode::Char(' '));
     for _ in 0..2 {
         press(&mut s, KeyCode::Down);
@@ -1899,4 +1902,873 @@ fn pending_managed_namesake_reopens_the_existing_chat_without_creating_a_directo
         state.bots.list[0].pending[0].state,
         BotInteractionState::Pending
     );
+}
+
+fn thinking_state(
+    access: UiThinkingAccess,
+    configured: ThinkingLevel,
+    choices: Vec<ThinkingLevel>,
+) -> UiThinkingState {
+    UiThinkingState {
+        configured,
+        session_override: None,
+        current: configured,
+        effective: configured,
+        access,
+        choices,
+        off_mode: None,
+    }
+}
+
+fn settings_snapshot(
+    default: Option<&str>,
+    models: Vec<(&str, Option<UiThinkingState>)>,
+) -> UiSettingsSnapshot {
+    UiSettingsSnapshot {
+        generated_at: "2026-12-31T00:00:00Z".into(),
+        config_version: 1,
+        config_path: None,
+        project_config_dir: None,
+        default_model: default.map(|raw| raw.to_owned()),
+        resolved_default_model: default.map(|raw| ModelRef::parse(raw).unwrap()),
+        thinking_default: None,
+        theme_default: None,
+        context_soft_percent: None,
+        thinking_by_model: models
+            .into_iter()
+            .map(|(raw, ui_thinking_state)| UiModelThinking {
+                model: ModelRef::parse(raw).unwrap(),
+                ui_thinking_state,
+            })
+            .collect(),
+        providers: Vec::new(),
+        sources: Vec::new(),
+    }
+}
+
+fn settings_queries(effects: &[Effect]) -> Vec<CommandId> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send(ClientCommand::QuerySettings { query_id, .. }) => Some(query_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn no_bot_or_settings_commands(effects: &[Effect]) -> bool {
+    !effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Send(ClientCommand::QuerySettings { .. } | ClientCommand::ManageBots { .. })
+        )
+    })
+}
+
+fn apply_settings(
+    state: &mut AppState,
+    query_id: CommandId,
+    snapshot: UiSettingsSnapshot,
+) -> Vec<Effect> {
+    let requester_session_id = state.session_id.clone();
+    reduce(
+        state,
+        Action::Runtime(RuntimeEvent::SettingsLoaded {
+            requester_session_id,
+            query_id,
+            settings: Box::new(snapshot),
+        }),
+    )
+}
+
+fn create_after_enter(effects: &[Effect]) -> leveler_client_protocol::bot::BotCreate {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots { request, .. }) => match request.as_ref() {
+                BotRequest::Create { create, .. } => Some(create.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("create command")
+}
+
+fn update_after_enter(effects: &[Effect]) -> leveler_client_protocol::bot::BotUpdate {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ManageBots { request, .. }) => match request.as_ref() {
+                BotRequest::Update { update, .. } => Some(update.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("update command")
+}
+
+fn open_create_with_snapshot(state: &mut AppState, snapshot: UiSettingsSnapshot) {
+    let opening = press(state, KeyCode::Char('c'));
+    let queries = settings_queries(&opening);
+    assert_eq!(
+        queries.len(),
+        1,
+        "form opens exactly one query: {opening:?}"
+    );
+    let applied = apply_settings(state, queries[0].clone(), snapshot);
+    assert!(
+        settings_queries(&applied).is_empty(),
+        "the answer never starts another query: {applied:?}"
+    );
+    press(state, KeyCode::F(2));
+    for _ in 0..4 {
+        let effects = press(state, KeyCode::Tab);
+        assert!(
+            settings_queries(&effects).is_empty(),
+            "navigation never polls: {effects:?}"
+        );
+    }
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 4);
+}
+
+#[test]
+fn bot_create_form_queries_thinking_once_and_uses_real_model_capability() {
+    let snapshot = settings_snapshot(
+        Some("deepseek/m"),
+        vec![(
+            "deepseek/m",
+            Some(thinking_state(
+                UiThinkingAccess::Adjustable,
+                ThinkingLevel::High,
+                vec![
+                    ThinkingLevel::Auto,
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Low,
+                    ThinkingLevel::High,
+                    ThinkingLevel::Max,
+                ],
+            )),
+        )],
+    );
+
+    let mut state = fresh_state();
+    refresh_list(&mut state, Vec::new());
+    open_create_with_snapshot(&mut state, snapshot.clone());
+    let inherit = render_text(&mut state, 90, 26);
+    assert!(inherit.contains("跟随模型默认 (high)"), "{inherit}");
+    press(&mut state, KeyCode::Char(' '));
+    let picker = render_text(&mut state, 90, 26);
+    assert!(
+        picker.contains("跟随模型默认 (high)")
+            && picker.contains("关闭额外推理")
+            && picker.contains("深度推理"),
+        "options come from the model's real capability: {picker}"
+    );
+    // inherit -> auto -> off
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    let chosen = render_text(&mut state, 90, 26);
+    assert!(chosen.contains("off · 关闭额外推理"), "{chosen}");
+    let effects = press(&mut state, KeyCode::Enter);
+    assert!(settings_queries(&effects).is_empty());
+    let create = create_after_enter(&effects);
+    assert_eq!(create.model, None, "creating a Bot never forces a model");
+    assert_eq!(create.thinking, Some(ThinkingLevel::Off));
+
+    // Explicit `auto` is distinct from inheritance.
+    let mut auto_state = fresh_state();
+    refresh_list(&mut auto_state, Vec::new());
+    open_create_with_snapshot(&mut auto_state, snapshot.clone());
+    press(&mut auto_state, KeyCode::Char(' '));
+    press(&mut auto_state, KeyCode::Down);
+    press(&mut auto_state, KeyCode::Enter);
+    let explicit_auto = render_text(&mut auto_state, 90, 26);
+    assert!(
+        explicit_auto.contains("auto · 由模型决定"),
+        "{explicit_auto}"
+    );
+    let effects = press(&mut auto_state, KeyCode::Enter);
+    assert_eq!(
+        create_after_enter(&effects).thinking,
+        Some(ThinkingLevel::Auto)
+    );
+
+    // Following the default keeps `None`: a third state, never coerced to auto.
+    let mut inherit_state = fresh_state();
+    refresh_list(&mut inherit_state, Vec::new());
+    open_create_with_snapshot(&mut inherit_state, snapshot);
+    press(&mut inherit_state, KeyCode::Char(' '));
+    press(&mut inherit_state, KeyCode::Enter);
+    let effects = press(&mut inherit_state, KeyCode::Enter);
+    assert_eq!(create_after_enter(&effects).thinking, None);
+}
+
+#[test]
+fn bot_edit_form_preserves_thinking_across_cancel_and_clears_to_inherit() {
+    let snapshot = settings_snapshot(
+        Some("deepseek/m"),
+        vec![(
+            "deepseek/m",
+            Some(thinking_state(
+                UiThinkingAccess::Adjustable,
+                ThinkingLevel::Low,
+                vec![
+                    ThinkingLevel::Auto,
+                    ThinkingLevel::Off,
+                    ThinkingLevel::Low,
+                    ThinkingLevel::High,
+                    ThinkingLevel::Max,
+                ],
+            )),
+        )],
+    );
+    let make_state = || {
+        let mut state = fresh_state();
+        let mut bot = bot_view(
+            "a",
+            "Alpha",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::Idle,
+        );
+        bot.config.model = Some(ModelRef::parse("deepseek/m").unwrap());
+        bot.config.thinking = Some(ThinkingLevel::High);
+        refresh_list(&mut state, vec![bot]);
+        state
+    };
+
+    // A changed Thinking draft then Esc must not send an Update or leak on reopen.
+    let mut state = make_state();
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    assert_eq!(queries.len(), 1);
+    apply_settings(&mut state, queries[0].clone(), snapshot.clone());
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 4);
+    let original = render_text(&mut state, 84, 24);
+    assert!(original.contains("high · 深度推理"), "{original}");
+    press(&mut state, KeyCode::Char(' '));
+    press(&mut state, KeyCode::Up); // high -> low
+    press(&mut state, KeyCode::Enter);
+    let changed = render_text(&mut state, 84, 24);
+    assert!(changed.contains("low · 轻量推理"), "{changed}");
+    let escaped = press(&mut state, KeyCode::Esc);
+    assert!(
+        no_bot_or_settings_commands(&escaped),
+        "Esc cancels without sending a Bot command: {escaped:?}"
+    );
+    assert!(state.bots.form.is_none());
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    apply_settings(&mut state, queries[0].clone(), snapshot);
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    let reopened = render_text(&mut state, 84, 24);
+    assert!(
+        reopened.contains("high · 深度推理") && !reopened.contains("low · 轻量推理"),
+        "reopening reads the saved value again: {reopened}"
+    );
+
+    // Esc inside the picker also leaves the explicit value untouched.
+    press(&mut state, KeyCode::Char(' '));
+    let picker_escaped = press(&mut state, KeyCode::Esc);
+    assert!(no_bot_or_settings_commands(&picker_escaped));
+    let after_picker_esc = render_text(&mut state, 84, 24);
+    assert!(
+        after_picker_esc.contains("high · 深度推理"),
+        "{after_picker_esc}"
+    );
+
+    // Clearing to inheritance: focus starts on high; Up four rows reaches inherit.
+    press(&mut state, KeyCode::Char(' '));
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Up);
+    }
+    press(&mut state, KeyCode::Enter);
+    let inherited = render_text(&mut state, 84, 24);
+    assert!(inherited.contains("跟随模型默认 (low)"), "{inherited}");
+    let effects = press(&mut state, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(update.config.thinking, None);
+    assert!(
+        update.clear_thinking,
+        "restoring inheritance must explicitly clear the saved override"
+    );
+    assert_eq!(
+        update
+            .config
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("deepseek/m")
+    );
+}
+
+#[test]
+fn bot_edit_without_clearing_thinking_keeps_existing_override_or_inheritance() {
+    let snapshot = settings_snapshot(
+        Some("thinking/m"),
+        vec![(
+            "thinking/m",
+            Some(thinking_state(
+                UiThinkingAccess::Adjustable,
+                ThinkingLevel::High,
+                vec![ThinkingLevel::Auto, ThinkingLevel::Off, ThinkingLevel::Max],
+            )),
+        )],
+    );
+
+    // Saving an edit while an explicit override exists must not clear it.
+    let mut state = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    bot.config.model = Some(ModelRef::parse("thinking/m").unwrap());
+    bot.config.thinking = Some(ThinkingLevel::Off);
+    refresh_list(&mut state, vec![bot]);
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    assert_eq!(queries.len(), 1);
+    apply_settings(&mut state, queries[0].clone(), snapshot.clone());
+    let effects = press(&mut state, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(update.config.thinking, Some(ThinkingLevel::Off));
+    assert!(!update.clear_thinking);
+
+    // Saving an inherited Bot unchanged sends no value and no clear flag.
+    let mut inherited = fresh_state();
+    let mut bot = bot_view(
+        "b",
+        "Beta",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    bot.config.model = Some(ModelRef::parse("thinking/m").unwrap());
+    bot.config.thinking = None;
+    refresh_list(&mut inherited, vec![bot]);
+    let opening = press(&mut inherited, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    assert_eq!(queries.len(), 1);
+    apply_settings(&mut inherited, queries[0].clone(), snapshot);
+    let effects = press(&mut inherited, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(update.config.thinking, None);
+    assert!(!update.clear_thinking);
+}
+
+#[test]
+fn switching_bot_model_keeps_explicit_thinking_and_warns_when_incompatible() {
+    let snapshot = settings_snapshot(
+        Some("thinking/m"),
+        vec![
+            (
+                "thinking/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::Off, ThinkingLevel::Max],
+                )),
+            ),
+            (
+                "plain/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Unsupported,
+                    ThinkingLevel::Auto,
+                    Vec::new(),
+                )),
+            ),
+            (
+                "alt/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::Medium,
+                    vec![
+                        ThinkingLevel::Auto,
+                        ThinkingLevel::Off,
+                        ThinkingLevel::Medium,
+                        ThinkingLevel::Max,
+                    ],
+                )),
+            ),
+        ],
+    );
+    let make_state = || {
+        let mut state = fresh_state();
+        state.available_models = vec![
+            ModelRef::parse("thinking/m").unwrap(),
+            ModelRef::parse("plain/m").unwrap(),
+            ModelRef::parse("alt/m").unwrap(),
+        ];
+        let mut bot = bot_view(
+            "a",
+            "Alpha",
+            BotLifecycle::Active,
+            true,
+            BotRuntimeState::Idle,
+        );
+        bot.config.model = Some(ModelRef::parse("thinking/m").unwrap());
+        bot.config.thinking = Some(ThinkingLevel::Off);
+        refresh_list(&mut state, vec![bot]);
+        state
+    };
+
+    let mut state = make_state();
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    assert_eq!(queries.len(), 1);
+    apply_settings(&mut state, queries[0].clone(), snapshot.clone());
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Tab);
+    }
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 3);
+    press(&mut state, KeyCode::Char(' '));
+    press(&mut state, KeyCode::Down); // thinking/m -> plain/m
+    press(&mut state, KeyCode::Enter);
+    let incompatible = render_text(&mut state, 96, 26);
+    assert!(incompatible.contains("plain/m"), "{incompatible}");
+    assert!(
+        incompatible.contains("当前模型的 Thinking 不可调整"),
+        "the incompatible override is called out: {incompatible}"
+    );
+    assert!(
+        incompatible.contains("off · 关闭额外推理"),
+        "the explicit value is preserved, not silently rewritten: {incompatible}"
+    );
+
+    press(&mut state, KeyCode::Tab); // Thinking
+    press(&mut state, KeyCode::Char(' '));
+    let thinking_picker = render_text(&mut state, 96, 26);
+    assert!(
+        thinking_picker.contains("跟随模型默认") && thinking_picker.contains("该模型不提供此选项"),
+        "{thinking_picker}"
+    );
+    // Enter on the disabled current row cannot rewrite the value.
+    let disabled = press(&mut state, KeyCode::Enter);
+    assert!(no_bot_or_settings_commands(&disabled));
+    assert_eq!(render_text(&mut state, 96, 26), thinking_picker);
+    press(&mut state, KeyCode::Esc);
+    let retained = render_text(&mut state, 96, 26);
+    assert!(retained.contains("当前模型的 Thinking 不可调整"));
+    assert!(retained.contains("off · 关闭额外推理"));
+    press(&mut state, KeyCode::Char(' '));
+    press(&mut state, KeyCode::Up); // auto
+    press(&mut state, KeyCode::Up); // inherit
+    press(&mut state, KeyCode::Enter);
+    let cleared = render_text(&mut state, 96, 26);
+    assert!(
+        cleared.contains("跟随模型默认") && !cleared.contains("不可调整"),
+        "{cleared}"
+    );
+    let effects = press(&mut state, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(update.config.thinking, None);
+    assert!(
+        update.clear_thinking,
+        "choosing inherit after an explicit override must clear it"
+    );
+    assert_eq!(
+        update
+            .config
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("plain/m")
+    );
+
+    // A compatible model switch keeps the explicit override without a warning.
+    let mut compatible = make_state();
+    let opening = press(&mut compatible, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    apply_settings(&mut compatible, queries[0].clone(), snapshot);
+    for _ in 0..3 {
+        press(&mut compatible, KeyCode::Tab);
+    }
+    press(&mut compatible, KeyCode::Char(' '));
+    press(&mut compatible, KeyCode::Down); // plain/m
+    press(&mut compatible, KeyCode::Down); // alt/m
+    press(&mut compatible, KeyCode::Enter);
+    let kept = render_text(&mut compatible, 96, 26);
+    assert!(
+        kept.contains("alt/m") && kept.contains("off · 关闭额外推理"),
+        "{kept}"
+    );
+    assert!(
+        !kept.contains("不可调整") && !kept.contains("不提供"),
+        "{kept}"
+    );
+    let effects = press(&mut compatible, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(
+        update
+            .config
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("alt/m")
+    );
+    assert_eq!(update.config.thinking, Some(ThinkingLevel::Off));
+    assert!(
+        !update.clear_thinking,
+        "a kept override is set, never cleared"
+    );
+}
+
+#[test]
+fn thinking_options_never_guess_when_the_projection_is_missing_or_stale() {
+    let mut state = fresh_state();
+    refresh_list(&mut state, Vec::new());
+    let opening = press(&mut state, KeyCode::Char('c'));
+    let first_queries = settings_queries(&opening);
+    assert_eq!(first_queries.len(), 1);
+    press(&mut state, KeyCode::F(2));
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    press(&mut state, KeyCode::Char(' '));
+    let pending = render_text(&mut state, 90, 26);
+    assert!(pending.contains("正在读取选项"), "{pending}");
+    assert!(
+        pending.contains("由模型决定"),
+        "explicit auto needs no capability guess: {pending}"
+    );
+    assert!(
+        !pending.contains("深度推理") && !pending.contains("关闭额外推理"),
+        "no invented options while pending: {pending}"
+    );
+    press(&mut state, KeyCode::Esc); // close picker
+    press(&mut state, KeyCode::Esc); // close form
+    assert!(state.bots.form.is_none());
+
+    // An answer after close must not resurrect or pollute the form.
+    let after_close = apply_settings(
+        &mut state,
+        first_queries[0].clone(),
+        settings_snapshot(
+            Some("deepseek/m"),
+            vec![(
+                "deepseek/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::Low, ThinkingLevel::Max],
+                )),
+            )],
+        ),
+    );
+    assert!(no_bot_or_settings_commands(&after_close));
+    assert!(state.bots.form.is_none());
+
+    let opening = press(&mut state, KeyCode::Char('c'));
+    let second_queries = settings_queries(&opening);
+    assert_eq!(second_queries.len(), 1);
+    assert_ne!(first_queries[0], second_queries[0]);
+    press(&mut state, KeyCode::F(2));
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    press(&mut state, KeyCode::Char(' '));
+    let reopened = render_text(&mut state, 90, 26);
+    assert!(
+        reopened.contains("正在读取选项") && !reopened.contains("深度推理"),
+        "the closed form's snapshot is not reused: {reopened}"
+    );
+
+    // A stale query id and another session's answer are both ignored.
+    let stale = apply_settings(
+        &mut state,
+        first_queries[0].clone(),
+        settings_snapshot(
+            Some("deepseek/m"),
+            vec![(
+                "deepseek/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::High, ThinkingLevel::Max],
+                )),
+            )],
+        ),
+    );
+    assert!(no_bot_or_settings_commands(&stale));
+    let other_session = reduce(
+        &mut state,
+        Action::Runtime(RuntimeEvent::SettingsLoaded {
+            requester_session_id: SessionId::new("another-session"),
+            query_id: second_queries[0].clone(),
+            settings: Box::new(settings_snapshot(
+                Some("deepseek/m"),
+                vec![(
+                    "deepseek/m",
+                    Some(thinking_state(
+                        UiThinkingAccess::Adjustable,
+                        ThinkingLevel::High,
+                        vec![ThinkingLevel::Auto, ThinkingLevel::High, ThinkingLevel::Max],
+                    )),
+                )],
+            )),
+        }),
+    );
+    assert!(no_bot_or_settings_commands(&other_session));
+    assert!(
+        render_text(&mut state, 90, 26).contains("正在读取选项"),
+        "still waiting for its own answer"
+    );
+
+    // The form's own answer rebuilds even an already-open picker.
+    apply_settings(
+        &mut state,
+        second_queries[0].clone(),
+        settings_snapshot(
+            Some("deepseek/m"),
+            vec![(
+                "deepseek/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::Low, ThinkingLevel::Max],
+                )),
+            )],
+        ),
+    );
+    let answered = render_text(&mut state, 90, 26);
+    assert!(
+        answered.contains("跟随模型默认 (high)") && answered.contains("轻量推理"),
+        "{answered}"
+    );
+    assert!(
+        !answered.contains("深度推理"),
+        "only the runtime's projected levels are offered: {answered}"
+    );
+
+    // A projection without an entry for the model fabricates nothing.
+    press(&mut state, KeyCode::Esc);
+    press(&mut state, KeyCode::Esc);
+    let opening = press(&mut state, KeyCode::Char('c'));
+    let third_queries = settings_queries(&opening);
+    apply_settings(
+        &mut state,
+        third_queries[0].clone(),
+        settings_snapshot(Some("ghost/m"), Vec::new()),
+    );
+    press(&mut state, KeyCode::F(2));
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    press(&mut state, KeyCode::Char(' '));
+    let unavailable = render_text(&mut state, 90, 26);
+    assert!(unavailable.contains("选项不可用"), "{unavailable}");
+    assert!(
+        !unavailable.contains("轻量推理") && !unavailable.contains("深度推理"),
+        "{unavailable}"
+    );
+    press(&mut state, KeyCode::Down); // inherit -> explicit auto
+    press(&mut state, KeyCode::Enter);
+    let effects = press(&mut state, KeyCode::Enter);
+    let create = create_after_enter(&effects);
+    assert_eq!(create.model, None);
+    assert_eq!(create.thinking, Some(ThinkingLevel::Auto));
+}
+
+#[test]
+fn model_picker_uses_session_models_not_projection_entries() {
+    let mut state = fresh_state();
+    state.available_models = vec![ModelRef::parse("deepseek/a").unwrap()];
+    refresh_list(&mut state, Vec::new());
+    open_create_with_snapshot(
+        &mut state,
+        settings_snapshot(
+            Some("deepseek/a"),
+            vec![
+                (
+                    "deepseek/a",
+                    Some(thinking_state(
+                        UiThinkingAccess::Adjustable,
+                        ThinkingLevel::High,
+                        vec![ThinkingLevel::Auto, ThinkingLevel::Max],
+                    )),
+                ),
+                (
+                    "other/b",
+                    Some(thinking_state(
+                        UiThinkingAccess::Adjustable,
+                        ThinkingLevel::Low,
+                        vec![ThinkingLevel::Auto, ThinkingLevel::Low],
+                    )),
+                ),
+            ],
+        ),
+    );
+    press(&mut state, KeyCode::Up); // Thinking(4) -> Model(3)
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 3);
+    press(&mut state, KeyCode::Char(' '));
+    let picker = render_text(&mut state, 90, 26);
+    assert!(
+        picker.contains("跟随默认模型") && picker.contains("deepseek/a"),
+        "{picker}"
+    );
+    assert!(
+        !picker.contains("other/b"),
+        "projection-only models are not session choices: {picker}"
+    );
+}
+
+#[test]
+fn saved_model_and_effective_thinking_outside_the_selector_are_kept() {
+    let mut state = fresh_state();
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    bot.config.model = Some(ModelRef::parse("elsewhere/m").unwrap());
+    bot.config.thinking = Some(ThinkingLevel::High);
+    refresh_list(&mut state, vec![bot]);
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    apply_settings(
+        &mut state,
+        queries[0].clone(),
+        settings_snapshot(
+            Some("deepseek/m"),
+            vec![(
+                "elsewhere/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::Low, ThinkingLevel::Max],
+                )),
+            )],
+        ),
+    );
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Tab);
+    }
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 3);
+    press(&mut state, KeyCode::Char(' '));
+    let model_picker = render_text(&mut state, 96, 26);
+    assert!(
+        model_picker.contains("elsewhere/m") && model_picker.contains("已保存，当前环境未列出"),
+        "the saved model stays visible: {model_picker}"
+    );
+    press(&mut state, KeyCode::Enter); // select the current saved model again
+    press(&mut state, KeyCode::Tab); // Thinking
+    let thinking = render_text(&mut state, 96, 26);
+    assert!(
+        thinking.contains("high · 深度推理")
+            && !thinking.contains("不可调整")
+            && !thinking.contains("不提供"),
+        "the runtime says this level is in effect, so it is not flagged: {thinking}"
+    );
+    press(&mut state, KeyCode::Char(' '));
+    press(&mut state, KeyCode::Enter); // current high row
+    let effects = press(&mut state, KeyCode::Enter);
+    let update = update_after_enter(&effects);
+    assert_eq!(
+        update
+            .config
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("elsewhere/m")
+    );
+    assert_eq!(update.config.thinking, Some(ThinkingLevel::High));
+    assert!(
+        !update.clear_thinking,
+        "an explicit saved level is not cleared"
+    );
+}
+
+#[test]
+fn bot_thinking_form_renders_long_models_and_warnings_in_narrow_terminals() {
+    let long = "provider-with-a-very-long-name/model-with-a-very-long-name";
+    let mut state = fresh_state();
+    state.available_models = vec![
+        ModelRef::parse(long).unwrap(),
+        ModelRef::parse("plain/m").unwrap(),
+    ];
+    let mut bot = bot_view(
+        "a",
+        "Alpha",
+        BotLifecycle::Active,
+        true,
+        BotRuntimeState::Idle,
+    );
+    bot.config.model = Some(ModelRef::parse(long).unwrap());
+    bot.config.thinking = Some(ThinkingLevel::Off);
+    refresh_list(&mut state, vec![bot]);
+    let snapshot = settings_snapshot(
+        Some(long),
+        vec![
+            (
+                long,
+                Some(thinking_state(
+                    UiThinkingAccess::Adjustable,
+                    ThinkingLevel::High,
+                    vec![ThinkingLevel::Auto, ThinkingLevel::Off, ThinkingLevel::Max],
+                )),
+            ),
+            (
+                "plain/m",
+                Some(thinking_state(
+                    UiThinkingAccess::Unsupported,
+                    ThinkingLevel::Auto,
+                    Vec::new(),
+                )),
+            ),
+        ],
+    );
+    let opening = press(&mut state, KeyCode::Char('e'));
+    let queries = settings_queries(&opening);
+    apply_settings(&mut state, queries[0].clone(), snapshot);
+
+    let zh_narrow = render_text(&mut state, 44, 14);
+    assert!(
+        zh_narrow.contains("思考强度") && zh_narrow.contains("off"),
+        "{zh_narrow}"
+    );
+    let en_narrow = {
+        state.locale = leveler_tui::Locale::En;
+        render_text(&mut state, 44, 14)
+    };
+    assert!(
+        en_narrow.contains("Thinking level") && en_narrow.contains("off"),
+        "{en_narrow}"
+    );
+
+    // Switch to a model without thinking support and keep the explicit value.
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Tab);
+    }
+    assert_eq!(state.bots.form.as_ref().unwrap().focus, 3);
+    press(&mut state, KeyCode::Char(' '));
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    let narrow_warning = render_text(&mut state, 56, 16);
+    assert!(
+        narrow_warning.contains("Thinking is not adjustable")
+            && narrow_warning.contains("explicit value")
+            && narrow_warning.contains("kept")
+            && narrow_warning.contains("off"),
+        "the warning wraps and stays visible: {narrow_warning}"
+    );
+    let zh_warning = {
+        state.locale = leveler_tui::Locale::Zh;
+        render_text(&mut state, 48, 16)
+    };
+    assert!(zh_warning.contains("不可调整"), "{zh_warning}");
 }
