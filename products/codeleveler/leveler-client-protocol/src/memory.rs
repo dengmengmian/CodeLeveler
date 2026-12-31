@@ -144,4 +144,3 @@ pub struct UiMemoryDreamState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_dream_at: Option<String>,
 }
-

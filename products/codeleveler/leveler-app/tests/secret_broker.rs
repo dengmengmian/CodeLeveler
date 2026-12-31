@@ -888,6 +888,28 @@ fn a_captured_reference_survives_an_interrupt_and_finishes_the_task() {
                 })
                 .await
                 .unwrap();
+            // The second target needs its own approval after the interrupt.
+            let approval = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match rx.recv().await.expect("event stream") {
+                        RuntimeEvent::ApprovalRequested { request } => break request,
+                        RuntimeEvent::TurnFailed { error, .. } => panic!("turn failed: {error}"),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("secret_apply must request approval for the new target");
+            assert_eq!(approval.tool, "secret_apply");
+            assert!(!f._tmp.path().join(".env.local").exists());
+            f.client
+                .send(ClientCommand::ApprovalDecision {
+                    request_id: approval.id,
+                    decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+                    session_id: f.session.clone(),
+                })
+                .await
+                .unwrap();
             f.wait_for_turn_end(&mut rx).await;
             assert_eq!(
                 std::fs::read_to_string(f._tmp.path().join(".env.local")).unwrap(),

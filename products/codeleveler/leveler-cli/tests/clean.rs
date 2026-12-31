@@ -54,6 +54,16 @@ impl Sandbox {
         dir
     }
 
+    fn automation_state(&self, id: &str, owner: &str) -> PathBuf {
+        let dir = self.project_state(id, owner);
+        fs::write(
+            dir.join(leveler_project::layout::AUTOMATION_STATE_MARKER_FILE),
+            b"automation",
+        )
+        .unwrap();
+        dir
+    }
+
     fn cache_entry(&self, name: &str, bytes: usize) -> PathBuf {
         let dir = self.home.join("cache/tools").join(name);
         fs::create_dir_all(&dir).unwrap();
@@ -74,7 +84,7 @@ impl Sandbox {
 #[test]
 fn c1_dry_run_deletes_nothing() {
     let sandbox = Sandbox::new();
-    let automation = sandbox.project_state(
+    let automation = sandbox.automation_state(
         "-tmp-leveler-eval-rust-case-abcd0123456789abcdef",
         "/tmp/leveler-eval-rust-case",
     );
@@ -90,7 +100,7 @@ fn c1_dry_run_deletes_nothing() {
 #[test]
 fn c2_c3_safe_removes_safe_and_keeps_durable() {
     let sandbox = Sandbox::new();
-    let automation = sandbox.project_state(
+    let automation = sandbox.automation_state(
         "-tmp-leveler-eval-rust-case-abcd0123456789abcdef",
         "/tmp/leveler-eval-rust-case",
     );
@@ -178,7 +188,7 @@ fn gc_over_budget_reclaims_oldest_entry() {
 #[test]
 fn json_plan_lists_entries() {
     let sandbox = Sandbox::new();
-    sandbox.project_state(
+    sandbox.automation_state(
         "-tmp-leveler-eval-x-abcd0123456789abcdef",
         "/tmp/leveler-eval-x",
     );

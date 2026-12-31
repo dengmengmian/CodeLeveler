@@ -2472,7 +2472,7 @@ mod plan_sync_contract_tests {
     /// A descriptive two-command target is warned about at declaration time,
     /// not at settlement. The check is deliberately narrow: real shell
     /// operators and ordinary sentences are not re-interpreted.
-
+    ///
     /// GLM omitted the operation discriminator on the first `declare_scope`
     /// call in every real sample even though it was required. The schema now
     /// carries a complete example, so the model sees the whole operation
