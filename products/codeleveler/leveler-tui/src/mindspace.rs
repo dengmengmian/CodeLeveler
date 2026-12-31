@@ -1843,6 +1843,12 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     if state.mindspace.memory_prompt.is_some() {
         return handle_memory_prompt_key(state, key);
     }
+    // Local filter text owns every character while editing; otherwise a
+    // query containing `s/t/g/a/c/f/p/d/u/x/i` would trigger governance keys.
+    if state.mindspace.filter_editing {
+        handle_filter_key(state, key);
+        return Vec::new();
+    }
     // The unified memory tab owns its letters before the global overlay keys
     // (for example `c` would otherwise open the Space setup form).
     if memory_tab_list(state) && key.modifiers.is_empty() && primary_ready(state) {
@@ -1878,10 +1884,6 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             KeyCode::Char('i') => return memory_reindex(state),
             _ => {}
         }
-    }
-    if state.mindspace.filter_editing {
-        handle_filter_key(state, key);
-        return Vec::new();
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         if key.code == KeyCode::Char('f') {
@@ -4706,6 +4708,28 @@ mod tests {
         assert!(state.mindspace.nodes.is_empty() && state.mindspace.preview.is_none());
         assert!(state.mindspace.proposals.is_empty() && state.mindspace.issues.is_empty());
         assert!(!state.mindspace.nodes_loaded);
+    }
+
+    #[test]
+    fn memory_filter_text_does_not_trigger_governance_shortcuts_while_typing() {
+        let mut state = active_state();
+        state.mindspace.tab = MindSpaceTab::Memory;
+        assert!(handle_key(&mut state, &KeyEvent::from(KeyCode::Char('/'))).is_empty());
+        assert!(state.mindspace.filter_editing);
+        for ch in "status".chars() {
+            assert!(
+                handle_key(&mut state, &KeyEvent::from(KeyCode::Char(ch))).is_empty(),
+                "typing {ch} must stay in the filter field"
+            );
+        }
+        assert_eq!(state.mindspace.filter, "status");
+        assert_eq!(
+            state.mindspace.memory_status_filter, None,
+            "status filter cycled while typing"
+        );
+        assert!(state.mindspace.memory_prompt.is_none());
+        assert!(handle_key(&mut state, &KeyEvent::from(KeyCode::Enter)).is_empty());
+        assert!(!state.mindspace.filter_editing);
     }
 
     #[test]

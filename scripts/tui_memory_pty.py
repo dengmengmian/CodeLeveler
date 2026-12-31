@@ -5,7 +5,9 @@ Boots the real `leveler` TUI in an isolated HOME/LEVELER_HOME/Vault/workspace
 through a real pseudo-terminal and verifies the unified memory tab: path-derived
 scope/category/status rows, scope/status filters, fact-level correction,
 archive/restore against Vault Markdown, Dream pause/resume, index rebuild,
-preview detail and terminal resize at 80x24, 100x30, 120x36 and 160x48.
+preview detail, source line, filter typing, explicit /remember, CLI/external refresh,
+promote, fact forget, error recovery, draft preservation and terminal resize at
+80x24, 100x30, 120x36, 120x40 and 160x48.
 """
 from __future__ import annotations
 
@@ -26,9 +28,9 @@ import pty_dogfood as dog  # noqa: E402
 BIN = os.environ.get("LEVELER_BIN", str(ROOT / "target/debug/leveler"))
 EVIDENCE = os.environ.get(
     "LEVELER_TUI_MEMORY_EVIDENCE",
-    str(ROOT / "docs/dev/msm-gsa-final-execution-v3/v3.1/evidence/tui-memory-pty.json"),
+    str(ROOT / "docs/dev/msm-gsa-final-execution-v3/v3.2/evidence/tui-memory-pty.json"),
 )
-SIZES = [(80, 24), (100, 30), (120, 36), (160, 48)]
+SIZES = [(80, 24), (100, 30), (120, 36), (120, 40), (160, 48)]
 GLOBAL_TEXT = "TUI_GLOBAL 用户偏好：回答先给结论。"
 NEW_FACT = "TUI_GLOBAL 用户偏好：先给结论再解释。"
 
@@ -43,7 +45,8 @@ def run_cli(env: dict[str, str], args: list[str], cwd: Path) -> str:
 
 
 def make_fixture():
-    temp = Path(tempfile.mkdtemp(prefix=".leveler-tui-memory-", dir=os.path.expanduser("~")))
+    sandbox_base = "/Users/Shared" if sys.platform == "darwin" and os.path.isdir("/Users/Shared") else os.path.expanduser("~")
+    temp = Path(tempfile.mkdtemp(prefix="leveler-v32-tui-memory-", dir=sandbox_base))
     user_home = temp / "user-home"
     home = temp / "leveler-home"
     workspace = temp / "workspace"
@@ -338,7 +341,9 @@ def main() -> int:
             pty.key("\r")
             if not pty.wait_for(NEW_FACT, timeout=20):
                 raise RuntimeError(f"note detail did not show the fact:\n{pty.screen.text()}")
-            check("Enter opens the memory note detail", NEW_FACT in pty.screen.text())
+            detail_text = pty.screen.text()
+            check("Enter opens the memory note detail", NEW_FACT in detail_text)
+            check("memory detail projects its recorded sources", "sources:" in detail_text, detail_text)
             pty.key("\x1b")
             pty.wait_stable(0.6, 5)
 
@@ -355,6 +360,111 @@ def main() -> int:
             pty.key("\x1b")
             pty.wait_stable(0.6, 5)
             check("Esc closes the memory overlay back to the conversation", "scope=global" not in pty.screen.text(), pty.screen.text())
+
+            # /remember explicit append through the typed command.
+            pty.write("/remember TUI_TUIADDED 通过 TUI 新增的全局记忆。")
+            time.sleep(0.3)
+            pty.key("\r")
+            if not (pty.wait_for("Memory saved", timeout=25) or pty.wait_for("记忆已保存", timeout=1)):
+                raise RuntimeError(f"/remember result missing:\n{pty.screen.text()}")
+            preferences = vault / "06-Memory" / "Preferences"
+            added = [path for path in preferences.glob("*.md") if "TUI_TUIADDED" in path.read_text()]
+            check("TUI /remember writes a global memory note through the Host", len(added) == 1, str(added))
+
+            open_memory(pty)
+            if not pty.wait_for("TUI_TUIADDED", timeout=15):
+                raise RuntimeError(f"new /remember note did not appear in the list:\n{pty.screen.text()}")
+
+            # CLI/another-process write while the Memory tab is open refreshes
+            # through the Runtime change event without waiting for the 6 s fallback.
+            cli_note = "TUI_CLI_FACTS\nFACT_A 喜欢茶。\nFACT_B 喜欢咖啡。"
+            started = time.time()
+            saved = run_cli(env, ["memory", "remember", cli_note], workspace).strip()
+            cli_rel = saved.replace("Saved to memory: ", "")
+            if not pty.wait_for("TUI_CLI_FACTS", timeout=10):
+                raise RuntimeError(f"CLI note not refreshed into TUI:\n{pty.screen.text()}")
+            elapsed = time.time() - started
+            check("CLI/other-client write refreshes the open TUI memory tab via event", elapsed < 6.0, f"{elapsed:.2f}s")
+
+            # Unmanaged external Markdown file is adopted and visible after reconcile.
+            external_path = preferences / "external-tui-note.md"
+            external_path.write_text("# TUI_EXTERNAL_FILE\n\n外部 Markdown 文件写入。\n")
+            if not pty.wait_for("TUI_EXTERNAL_FILE", timeout=12):
+                raise RuntimeError(f"external Markdown note not reflected in TUI:\n{pty.screen.text()}")
+            check("external Markdown file change refreshes the open TUI memory tab", True)
+
+            # Local filter typing owns governance letters; Enter ends editing.
+            pty.key("/")
+            time.sleep(0.2)
+            pty.write("TUI_CLI_FACTS")
+            time.sleep(0.4)
+            pty.key("\r")
+            pty.wait_stable(0.6, 8)
+            filtered = pty.screen.text()
+            check("local filter narrows the memory list without firing governance keys",
+                  "TUI_CLI_FACTS" in filtered and "TUI_GLOBAL" not in filtered and "TUI_PROJECT" not in filtered, filtered)
+
+            # Fact-level forget keeps the sibling fact in the same note.
+            pty.key("f")
+            if not pty.wait_for("Fact line to forget", timeout=10):
+                raise RuntimeError(f"fact forget prompt did not open:\n{pty.screen.text()}")
+            pty.write("FACT_B 喜欢咖啡。")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not (pty.wait_for("Forgot the selected fact", timeout=25) or pty.wait_for("fact removed", timeout=1)):
+                raise RuntimeError(f"fact forget result missing:\n{pty.screen.text()}")
+            note_text = (vault / cli_rel).read_text()
+            check("fact-level forget removes only the named line and keeps the sibling",
+                  "FACT_B" not in note_text and "FACT_A 喜欢茶。" in note_text, note_text[-300:])
+
+            # Error recovery: correcting a missing fact reports the Host error
+            # without wedging the memory tab.
+            pty.key("c")
+            if not pty.wait_for("Old fact line to replace", timeout=10):
+                raise RuntimeError(f"correction prompt did not open:\n{pty.screen.text()}")
+            pty.write("NO_SUCH_FACT_ZZZ")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not pty.wait_for("New fact line", timeout=10):
+                raise RuntimeError(f"correction second prompt missing:\n{pty.screen.text()}")
+            pty.write("REPLACEMENT")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not (pty.wait_for("not found", timeout=25) or pty.wait_for("no fact matching", timeout=1)):
+                raise RuntimeError(f"missing-fact error not shown:\n{pty.screen.text()}")
+            check("failed correction shows the Host error and the tab stays usable", True)
+            pty.key("c")
+            opened_again = pty.wait_for("Old fact line to replace", timeout=10)
+            pty.key("\x1b")
+            pty.wait_stable(0.4, 5)
+            check("memory tab remains usable after a failed correction", opened_again, pty.screen.text())
+
+            # Promote the filtered note: prefilled title -> body -> knowledge note.
+            pty.key("p")
+            if not pty.wait_for("Knowledge note title", timeout=10):
+                raise RuntimeError(f"promote prompt did not open:\n{pty.screen.text()}")
+            pty.key("\r")
+            if not pty.wait_for("Knowledge body", timeout=10):
+                raise RuntimeError(f"promote body prompt missing:\n{pty.screen.text()}")
+            pty.write("知识正文：茶与咖啡偏好。")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not pty.wait_for("Promoted to knowledge", timeout=30):
+                raise RuntimeError(f"promote result missing:\n{pty.screen.text()}")
+            knowledge = list((vault / "03-Knowledge").glob("*.md")) if (vault / "03-Knowledge").is_dir() else []
+            promoted_ok = any("知识正文：茶与咖啡偏好。" in path.read_text() for path in knowledge)
+            archived_ok = "mkp_status: archived" in (vault / cli_rel).read_text()
+            check("promote creates a knowledge note and archives the source memory", promoted_ok and archived_ok,
+                  f"knowledge={[str(p) for p in knowledge]} archived={archived_ok}")
+
+            # Clear the local filter so the rest of the tab is visible again.
+            pty.key("/")
+            time.sleep(0.2)
+            pty.key("\x15")
+            time.sleep(0.2)
+            pty.key("\r")
+            pty.wait_stable(0.6, 8)
+            check("Ctrl+U clears the local filter", "TUI_GLOBAL" in pty.screen.text(), pty.screen.text())
         finally:
             pty.close()
 
