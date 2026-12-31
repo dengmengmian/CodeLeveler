@@ -111,13 +111,17 @@ fn classify_cli_error(error: &anyhow::Error) -> (String, String) {
     {
         return model_failure(model);
     }
-    let message = error.to_string();
-    if message.contains("疑似凭据")
-        || message.contains("凭据")
-        || message.to_ascii_lowercase().contains("credential")
+    if let Some(client) = error
+        .chain()
+        .find_map(|source| source.downcast_ref::<leveler_client_protocol::ClientError>())
+        && let leveler_client_protocol::ClientError::CredentialNotAdmitted(message) = client
     {
-        return ("invalid_request".into(), message);
+        return (
+            "invalid_request".into(),
+            format!("runtime error: {message}"),
+        );
     }
+    let message = error.to_string();
     ("internal".into(), message)
 }
 

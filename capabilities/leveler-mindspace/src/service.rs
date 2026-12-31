@@ -770,6 +770,51 @@ impl MindSpaceService {
         )
     }
 
+    /// Generic ranked candidate retrieval over readable active/draft notes.
+    ///
+    /// Returns nodes ordered by FTS5 BM25 for the query text after checking
+    /// each hit against the current state revision and read access policy.
+    /// The caller applies scope filtering through `accept`; semantic relation
+    /// judgment is never made here.
+    pub fn retrieve_candidates(
+        &self,
+        query: &str,
+        limit: usize,
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<Vec<Node>> {
+        if limit == 0 || query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let index = SearchIndex::open_existing(&self.config.index_db_path())?;
+        let statuses = [NodeStatus::Active, NodeStatus::Draft];
+        let hits = index.search_any_terms(
+            &self.space.space_id,
+            query,
+            limit.saturating_mul(3).min(192),
+            &statuses,
+        )?;
+        let mut nodes = Vec::new();
+        for hit in hits {
+            if nodes.len() >= limit {
+                break;
+            }
+            let Some(node) = self.state.get_node(&self.space.space_id, &hit.node_id)? else {
+                continue;
+            };
+            if node.content_hash != hit.content_hash {
+                continue;
+            }
+            if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft) {
+                continue;
+            }
+            if !self.access_allowed("read", Some(&node.path)) || !accept(&node) {
+                continue;
+            }
+            nodes.push(node);
+        }
+        Ok(nodes)
+    }
+
     /// Bounded, read-only knowledge recall for a session prompt.
     ///
     /// Searches the CJK-aware index, verifies each hit against current state

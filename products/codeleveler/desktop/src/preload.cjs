@@ -1,7 +1,21 @@
 const { contextBridge, ipcRenderer } = require('electron');
+// Main returns a tagged error payload so structured fields survive Electron's
+// message-only rejection; reconstruct the typed Error for the page.
+function restoreIpcError(info) {
+  const error = new Error(String(info?.message ?? ''));
+  for (const key of ['kind', 'code', 'state', 'nextStep']) {
+    if (info?.[key] !== undefined && info?.[key] !== null) error[key] = info[key];
+  }
+  return error;
+}
 // Electron prefixes every rejected invoke with the internal channel name.
 // That is transport detail, not product feedback: keep only the Main error.
-const invoke = (...args) => ipcRenderer.invoke(...args).catch(error => {
+const invoke = (...args) => ipcRenderer.invoke(...args).then(value => {
+  if (value && typeof value === 'object' && Object.hasOwn(value, '__levelerIpcError')) {
+    throw restoreIpcError(value.__levelerIpcError);
+  }
+  return value;
+}, error => {
   const message = String(error?.message ?? error);
   const match = /^Error invoking remote method '[^']+': (?:Error: )?([\s\S]*)$/.exec(message);
   throw match ? new Error(match[1]) : error;

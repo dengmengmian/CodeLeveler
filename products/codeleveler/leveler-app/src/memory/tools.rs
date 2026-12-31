@@ -147,7 +147,7 @@ impl Tool for MemoryRememberTool {
         let scope = input.scope.as_str();
         match self
             .memory
-            .remember_in_scope_for_session(
+            .remember_outcome_in_scope_for_session(
                 session,
                 scope,
                 input.category.map(MemoryCategoryArg::as_str),
@@ -156,11 +156,33 @@ impl Tool for MemoryRememberTool {
             )
             .await
         {
-            Ok(Some(path)) => {
-                let path = path.to_string_lossy().into_owned();
-                Ok(ToolOutput::ok(format!(
-                    "Saved to {scope} memory: {path}. This fact is now recallable in matching sessions."
-                )))
+            Ok(Some(outcome)) => {
+                // Host-structured status: `unchanged`/`existing` means the
+                // fact was already current, not a fresh write.
+                let status = if matches!(outcome.status.as_str(), "unchanged" | "existing") {
+                    "already_current"
+                } else {
+                    "committed"
+                };
+                let text = if status == "already_current" {
+                    format!(
+                        "Already stored in {scope} memory: {}. This fact is recallable in matching sessions.",
+                        outcome.path
+                    )
+                } else {
+                    format!(
+                        "Saved to {scope} memory: {}. This fact is now recallable in matching sessions.",
+                        outcome.path
+                    )
+                };
+                Ok(ToolOutput::ok(text).with_metadata(serde_json::json!({
+                    "kind": "memory_operation",
+                    "operation": "remember",
+                    "status": status,
+                    "scope": scope,
+                    "path": outcome.path,
+                    "node_id": outcome.node_id,
+                })))
             }
             Ok(None) => Ok(ToolOutput::error("Nothing was saved: the note is empty.")),
             Err(error) => Ok(ToolOutput::error(format!("Nothing was saved: {error}"))),
@@ -241,10 +263,32 @@ impl Tool for MemoryCorrectTool {
             .update_memory_fact_for_session(session, &input.path, &input.fact, &input.new_fact)
             .await
         {
-            Ok(outcome) => Ok(ToolOutput::ok(format!(
-                "Corrected memory {}: {}. Later sessions recall the updated fact.",
-                outcome.path, outcome.status
-            ))),
+            Ok(outcome) => {
+                let status = match outcome.status.as_str() {
+                    "applied" => "committed",
+                    "unchanged" | "existing" => "already_current",
+                    other => other,
+                };
+                let text = if status == "already_current" {
+                    format!(
+                        "Memory {} already contains the corrected fact ({}). Later sessions recall the updated fact.",
+                        outcome.path, outcome.status
+                    )
+                } else {
+                    format!(
+                        "Corrected memory {}: {}. Later sessions recall the updated fact.",
+                        outcome.path, outcome.status
+                    )
+                };
+                Ok(ToolOutput::ok(text).with_metadata(serde_json::json!({
+                    "kind": "memory_operation",
+                    "operation": "correct",
+                    "status": status,
+                    "path": outcome.path,
+                    "node_id": outcome.node_id,
+                    "revision_id": outcome.revision_id,
+                })))
+            }
             Err(error) => Ok(ToolOutput::error(format!("Nothing was updated: {error}"))),
         }
     }
@@ -324,13 +368,27 @@ impl Tool for MemoryForgetTool {
         }
         match self
             .memory
-            .forget_for_session(session, &input.path, input.fact.as_deref())
+            .forget_outcome_for_session(session, &input.path, input.fact.as_deref())
             .await
         {
-            Ok(message) => Ok(ToolOutput::ok(format!(
-                "Forgot memory {}: {message} Later sessions will not recall it.",
-                input.path
-            ))),
+            Ok(report) => {
+                let status = if report.already_forgotten {
+                    "already_forgotten"
+                } else {
+                    "forgotten"
+                };
+                Ok(ToolOutput::ok(format!(
+                    "Forgot memory {}: {} Later sessions will not recall it.",
+                    input.path, report.message
+                ))
+                .with_metadata(serde_json::json!({
+                    "kind": "memory_operation",
+                    "operation": "forget",
+                    "status": status,
+                    "fact_level": report.fact_level,
+                    "path": input.path,
+                })))
+            }
             Err(error) => Ok(ToolOutput::error(format!("Could not forget: {error}"))),
         }
     }

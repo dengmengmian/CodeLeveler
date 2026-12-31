@@ -458,15 +458,56 @@ fn scope_rank(scope: &MemoryScope) -> u8 {
     }
 }
 
+/// Byte budget for the structured active-memory candidate list supplied to
+/// the existing Capture extraction call. Chosen from the S2.1 measurement
+/// (docs/dev/msm-gsa-final-execution-v3/s2-candidate-retrieval.md): with the
+/// relevance-ranked list, 1,600 / 2,400 / 3,200 bytes tie within noise at
+/// S/M/L/XL synthetic scales (avg recall 78.6% / 78.6% / 76.8%, recency-only
+/// baseline 0-14%); 2,400 keeps the best 1,000-note recall (88.5%) while
+/// bounding the per-capture cost (~600 tokens max).
+pub(crate) const CAPTURE_CANDIDATE_MAX_BYTES: usize = 2_400;
+/// Maximum notes considered per capture extraction.
+const CAPTURE_CANDIDATE_MAX_NOTES: usize = 16;
+/// Ranked hits requested from the index before scope filtering.
+const CAPTURE_CANDIDATE_RANKED_LIMIT: usize = 24;
+/// Maximum fact lines rendered for one candidate note.
+const CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE: usize = 12;
+/// Maximum characters of one fact line rendered to the model.
+const CAPTURE_CANDIDATE_FACT_CHARS: usize = 200;
+
+/// One host-generated candidate reference. The model copies `reference`
+/// instead of constructing a trusted file identity; the host resolves it to
+/// the path, revision hash and (optional) fact-line hash it generated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaptureCandidateRef {
+    /// `cand-N` targets the whole note; `cand-N.M` targets one fact line.
+    pub reference: String,
+    pub path: String,
+    pub node_id: String,
+    pub node_hash: String,
+    pub fact_hash: Option<String>,
+    pub fact_text: Option<String>,
+}
+
+/// Rendered candidate block plus the lookup table that resolves model refs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CaptureCandidateSet {
+    pub rendered: String,
+    pub refs: Vec<CaptureCandidateRef>,
+}
+
 impl MindSpaceRuntime {
-    /// Bounded active memory candidates supplied to the existing Capture
-    /// extraction call so the model can decide semantic relation
-    /// (duplicate/supersedes/conflict/new) without any extra model request.
+    /// Relevance-ranked, bounded active memory candidates supplied to the
+    /// existing Capture extraction call so the model can decide semantic
+    /// relation (duplicate/supersedes/conflict/new) without any extra request.
+    /// Ranking is generic lexical retrieval plus recency backfill; semantic
+    /// judgment stays with the model.
     pub(crate) async fn capture_memory_candidates(
         &self,
         session_scope: Option<&str>,
+        query: &str,
         max_bytes: usize,
-    ) -> Option<String> {
+    ) -> Option<CaptureCandidateSet> {
         let binding = self.resolve_binding().ok().flatten()?;
         let context = self.memory_context(session_scope).await;
         let actor = context.actor();
@@ -478,46 +519,234 @@ impl MindSpaceRuntime {
         if scopes.is_empty() {
             return None;
         }
-        tokio::task::spawn_blocking(move || build_capture_candidates(&binding, &scopes, max_bytes))
-            .await
-            .ok()
-            .flatten()
+        let query = query.to_owned();
+        tokio::task::spawn_blocking(move || {
+            build_capture_candidates(&binding, &scopes, &query, max_bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
+}
+
+/// Normalize one fact line for hashing: collapse whitespace runs, trim.
+fn normalize_fact_line(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Deterministic content hash of a normalized fact line.
+pub(crate) fn fact_line_hash(line: &str) -> String {
+    leveler_mindspace::exchange::hash_bytes(normalize_fact_line(line).as_bytes())
+}
+
+/// A fact line is any non-empty body line that is neither a Markdown heading
+/// nor a table separator row.
+fn is_fact_line(line: &str) -> bool {
+    if line.is_empty() || line.starts_with('#') {
+        return false;
+    }
+    let separator =
+        line.contains('-') && line.chars().all(|ch| matches!(ch, '|' | '-' | ':' | ' '));
+    !separator
+}
+
+/// Fact lines (non-empty, non-heading, non-separator body lines) of a memory
+/// note with their normalized hashes. The host reads the file once per
+/// selected candidate.
+fn memory_fact_lines(service: &MindSpaceService, node: &Node) -> Vec<(String, String)> {
+    let Ok((bytes, _)) = service.vault().read_node_file(&node.path) else {
+        return Vec::new();
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let Ok(document) = leveler_mindspace::markdown::parse_document(&text) else {
+        return Vec::new();
+    };
+    document
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|line| is_fact_line(line))
+        .map(|line| (line.to_owned(), fact_line_hash(line)))
+        .collect()
+}
+
+fn truncate_fact_chars(line: &str, max_chars: usize) -> String {
+    let mut out: String = line.chars().take(max_chars).collect();
+    if line.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
 }
 
 fn build_capture_candidates(
     binding: &ResolvedBinding,
     scopes: &[MemoryScope],
+    query: &str,
     max_bytes: usize,
-) -> Option<String> {
+) -> Option<CaptureCandidateSet> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
-    let mut nodes = list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None).ok()?;
-    nodes.sort_by(|left, right| {
-        right
-            .node
-            .updated_at
-            .cmp(&left.node.updated_at)
-            .then_with(|| left.node.path.cmp(&right.node.path))
-    });
-    let mut body = String::new();
-    for memory in nodes {
+    let accept =
+        |node: &Node| node_memory_info(node).is_some_and(|info| scopes.contains(&info.scope));
+    let mut ordered: Vec<leveler_mindspace::memory::MemoryNode> = Vec::new();
+    if !query.trim().is_empty()
+        && let Ok(nodes) =
+            service.retrieve_candidates(query, CAPTURE_CANDIDATE_RANKED_LIMIT, &accept)
+    {
+        for node in nodes {
+            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
+                break;
+            }
+            if let Some(info) = node_memory_info(&node) {
+                ordered.push(leveler_mindspace::memory::MemoryNode {
+                    node,
+                    scope: info.scope,
+                    category: info.category,
+                });
+            }
+        }
+    }
+    // Recency backfill within the same authorized scopes keeps candidates
+    // useful when lexical overlap is absent (paraphrase or another language).
+    if ordered.len() < CAPTURE_CANDIDATE_MAX_NOTES
+        && let Ok(mut recent) =
+            list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None)
+    {
+        recent.sort_by(|left, right| {
+            right
+                .node
+                .updated_at
+                .cmp(&left.node.updated_at)
+                .then_with(|| left.node.path.cmp(&right.node.path))
+        });
+        for memory in recent {
+            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
+                break;
+            }
+            if !ordered
+                .iter()
+                .any(|item| item.node.node_id == memory.node.node_id)
+            {
+                ordered.push(memory);
+            }
+        }
+    }
+
+    let total_notes = ordered.len();
+    let mut rendered = String::new();
+    let mut refs = Vec::new();
+    let mut note_number = 0usize;
+    for memory in ordered {
         let Some(info) = node_memory_info(&memory.node) else {
             continue;
         };
-        let excerpt = read_memory_excerpt(&service, &memory.node);
-        let line = format!(
-            "- {} — [{}] {}\n",
-            memory.node.path,
+        let next_number = note_number + 1;
+        let header = format!(
+            "- [cand-{next_number}] {} {}\n",
             memory_scope_label(&info.scope),
-            excerpt.statement
+            memory.node.path
         );
-        if !body.is_empty() && body.len() + line.len() > max_bytes {
-            body.push_str("- … (more active notes omitted)\n");
+        if rendered.len() + header.len() > max_bytes {
             break;
         }
-        body.push_str(&line);
+        let facts = memory_fact_lines(&service, &memory.node);
+        let mut block = header;
+        let mut fact_entries: Vec<(String, String, String)> = Vec::new();
+        for (row, (line, hash)) in facts.iter().enumerate() {
+            if row >= CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE {
+                break;
+            }
+            let reference = format!("cand-{next_number}.{}", row + 1);
+            let entry = format!(
+                "    - [{reference}] {}\n",
+                truncate_fact_chars(line, CAPTURE_CANDIDATE_FACT_CHARS)
+            );
+            if rendered.len() + block.len() + entry.len() > max_bytes {
+                break;
+            }
+            block.push_str(&entry);
+            fact_entries.push((reference, line.clone(), hash.clone()));
+        }
+        rendered.push_str(&block);
+        refs.push(CaptureCandidateRef {
+            reference: format!("cand-{next_number}"),
+            path: memory.node.path.clone(),
+            node_id: memory.node.node_id.clone(),
+            node_hash: memory.node.content_hash.clone(),
+            fact_hash: None,
+            fact_text: None,
+        });
+        for (reference, line, hash) in fact_entries {
+            refs.push(CaptureCandidateRef {
+                reference,
+                path: memory.node.path.clone(),
+                node_id: memory.node.node_id.clone(),
+                node_hash: memory.node.content_hash.clone(),
+                fact_hash: Some(hash),
+                fact_text: Some(line),
+            });
+        }
+        note_number = next_number;
     }
-    (!body.is_empty()).then_some(body)
+    if refs.is_empty() {
+        return None;
+    }
+    if note_number < total_notes {
+        let marker = "- … (more active notes omitted)\n";
+        if rendered.len() + marker.len() <= max_bytes {
+            rendered.push_str(marker);
+        }
+    }
+    Some(CaptureCandidateSet { rendered, refs })
+}
+
+/// Resolve the model's copied candidate references against the host-generated
+/// candidate table. Only a reference that exists in the table (or a legacy
+/// exact path match) becomes a canonical target; an unknown reference leaves
+/// the relation unresolved so the host keeps the observation pending instead
+/// of applying it to the wrong note or creating a contradicting active fact.
+pub(crate) fn resolve_capture_candidates(
+    outcome: leveler_memory::CaptureOutcomeDraft,
+    candidates: Option<&CaptureCandidateSet>,
+) -> leveler_memory::CaptureOutcomeDraft {
+    let leveler_memory::CaptureOutcomeDraft::Observations(observations) = outcome else {
+        return outcome;
+    };
+    let resolved = observations
+        .into_iter()
+        .map(|mut observation| {
+            if matches!(observation.relation, ObservationRelation::New) {
+                return observation;
+            }
+            let chosen = match observation.existing_ref.as_deref() {
+                Some(reference) => candidates.and_then(|set| {
+                    set.refs
+                        .iter()
+                        .find(|candidate| candidate.reference == reference)
+                }),
+                None => observation.existing_path.as_deref().and_then(|path| {
+                    candidates.and_then(|set| {
+                        set.refs.iter().find(|candidate| {
+                            candidate.path == path && candidate.fact_hash.is_none()
+                        })
+                    })
+                }),
+            };
+            if let Some(candidate) = chosen {
+                observation.existing_path = Some(candidate.path.clone());
+                observation.existing_node_hash = Some(candidate.node_hash.clone());
+                observation.existing_fact_hash = candidate.fact_hash.clone();
+            } else if observation.existing_ref.is_some() {
+                // A ref the host never offered is not a target.
+                observation.existing_path = None;
+                observation.existing_node_hash = None;
+                observation.existing_fact_hash = None;
+            }
+            observation
+        })
+        .collect();
+    leveler_memory::CaptureOutcomeDraft::Observations(resolved)
 }
 
 /// Build the bounded core memory block plus its byte-stability signature.
@@ -785,7 +1014,7 @@ fn materialize_one_observation(
     {
         return Ok(false);
     }
-    let (scope, mut state_status, mut trust) = capture_target(observation, context);
+    let (mut scope, mut state_status, mut trust) = capture_target(observation, context);
     let actor = MemoryActor {
         principal: "usr_local".to_owned(),
         actor: context.actor(),
@@ -794,24 +1023,61 @@ fn materialize_one_observation(
     };
     // Semantic equivalence/conflict is a model judgment made inside the
     // existing extraction call with candidate notes supplied as context. The
-    // host only validates the referenced path/scope/lifecycle and applies a
-    // structured action; it never infers meaning from text similarity or
-    // keyword rules. An unvalidated relation falls back to creating a new
-    // note instead of silently dropping user content.
+    // host only validates the referenced path/scope/lifecycle/version/fact
+    // line and applies a structured action; it never infers meaning from text
+    // similarity or keyword rules. A relation whose target cannot be verified
+    // (invalid reference, stale revision, ambiguous note, changed/deleted fact)
+    // is kept as a pending Draft candidate instead of creating a contradicting
+    // active fact or silently dropping the observation.
     let mut supersedes_id: Option<String> = None;
+    let mut force_pending = false;
     match observation.relation {
         ObservationRelation::Duplicate => {
-            if let Some(reference) = observation.existing_path.as_deref()
-                && validated_relation_target(service, &scope, &actor, reference).is_some()
-            {
-                return Ok(false);
+            match relation_target_for(service, &scope, &actor, observation) {
+                RelationTarget::Valid { .. } => return Ok(false),
+                RelationTarget::Stale | RelationTarget::Invalid => force_pending = true,
             }
         }
         ObservationRelation::Supersedes => {
-            if let Some(reference) = observation.existing_path.as_deref()
-                && let Some(target) = validated_relation_target(service, &scope, &actor, reference)
-            {
-                supersedes_id = Some(target.node_id);
+            match relation_target_for(service, &scope, &actor, observation) {
+                RelationTarget::Valid {
+                    node,
+                    fact: Some(line),
+                } => {
+                    // Fact-level supersede: replace only the referenced fact
+                    // line in place; other facts in the note stay active.
+                    if let Some(info) = node_memory_info(&node) {
+                        scope = info.scope;
+                    }
+                    let new_fact = observation
+                        .statement
+                        .replace(['\n', '\r'], " ")
+                        .trim()
+                        .to_owned();
+                    match leveler_mindspace::memory::update_memory_fact(
+                        service, &node.path, &line, &new_fact, &actor, now,
+                    ) {
+                        Ok(outcome) if outcome.applied() => return Ok(true),
+                        Ok(_) | Err(_) => force_pending = true,
+                    }
+                }
+                RelationTarget::Valid { node, fact: None } => {
+                    // Whole-note supersede is only safe when the note holds a
+                    // single fact; a multi-fact topic note must be targeted by
+                    // a fact reference so unrelated facts are not superseded.
+                    if memory_fact_lines(service, &node).len() == 1 {
+                        // The replacement inherits the targeted note's scope so
+                        // an observation classified as project-level cannot
+                        // supersede a global note into a different scope.
+                        if let Some(info) = node_memory_info(&node) {
+                            scope = info.scope;
+                        }
+                        supersedes_id = Some(node.node_id);
+                    } else {
+                        force_pending = true;
+                    }
+                }
+                RelationTarget::Stale | RelationTarget::Invalid => force_pending = true,
             }
         }
         ObservationRelation::Conflict => {
@@ -821,7 +1087,15 @@ fn materialize_one_observation(
             state_status = NodeStatus::Draft;
             trust = NodeTrust::Claimed;
         }
+        ObservationRelation::Unresolved => {
+            // A relation value the host cannot interpret never becomes active.
+            force_pending = true;
+        }
         ObservationRelation::New => {}
+    }
+    if force_pending {
+        state_status = NodeStatus::Draft;
+        trust = NodeTrust::Claimed;
     }
     let seed = format!(
         "{}\0{}\0{}\0{}\0{}",
@@ -910,24 +1184,76 @@ fn materialize_one_observation(
     Ok(outcome.status == "applied")
 }
 
-/// Validate a model-proposed existing-note reference: it must resolve to a
-/// memory note in the same target scope, writable by the capture actor, and
-/// still Active or Draft. Anything else is ignored by the caller.
-fn validated_relation_target(
+#[derive(Debug)]
+enum RelationTarget {
+    /// Target resolved and still matches the candidate snapshot revision and
+    /// (when fact-level) one unique fact line.
+    Valid {
+        node: Box<Node>,
+        fact: Option<String>,
+    },
+    /// Target existed in the snapshot but the note revision or fact line has
+    /// changed or disappeared since (external edit, concurrent update).
+    Stale,
+    /// No resolvable in-scope target, or the reference is ambiguous.
+    Invalid,
+}
+
+/// Resolve and validate a model-proposed relation target against the host
+/// candidate snapshot: same scope, writable by the actor, still Active/Draft,
+/// unchanged revision hash (when recorded) and, for fact-level references, one
+/// unique current fact line with the recorded normalized hash.
+fn relation_target_for(
     service: &MindSpaceService,
     scope: &MemoryScope,
     actor: &MemoryActor,
-    reference: &str,
-) -> Option<Node> {
-    let node = resolve_memory_node(service, reference).ok()?;
-    let info = node_memory_info(&node)?;
-    if &info.scope != scope || !actor_may_write_scope(&actor.actor, &info.scope) {
-        return None;
+    observation: &super::observation::ParsedCaptureObservation,
+) -> RelationTarget {
+    let Some(reference) = observation.existing_path.as_deref() else {
+        return RelationTarget::Invalid;
+    };
+    let Ok(node) = resolve_memory_node(service, reference) else {
+        return RelationTarget::Invalid;
+    };
+    let Some(info) = node_memory_info(&node) else {
+        return RelationTarget::Invalid;
+    };
+    // The target may live in any candidate scope the actor may write (the
+    // candidate list was already filtered to writable recall scopes); the
+    // relation itself replaces whatever note the model referenced, not only
+    // one in the observation's default scope. `scope` is kept for signature
+    // symmetry and authorization context.
+    let _ = scope;
+    if !actor_may_write_scope(&actor.actor, &info.scope) {
+        return RelationTarget::Invalid;
     }
     if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft) {
-        return None;
+        return RelationTarget::Stale;
     }
-    Some(node)
+    if let Some(expected) = observation.existing_node_hash.as_deref()
+        && node.content_hash != expected
+    {
+        return RelationTarget::Stale;
+    }
+    let fact = match observation.existing_fact_hash.as_deref() {
+        Some(hash) => {
+            let matches: Vec<String> = memory_fact_lines(service, &node)
+                .into_iter()
+                .filter(|(_, line_hash)| line_hash == hash)
+                .map(|(line, _)| line)
+                .collect();
+            match matches.len() {
+                0 => return RelationTarget::Stale,
+                1 => Some(matches.into_iter().next().unwrap_or_default()),
+                _ => return RelationTarget::Invalid,
+            }
+        }
+        None => None,
+    };
+    RelationTarget::Valid {
+        node: Box::new(node),
+        fact,
+    }
 }
 
 fn capture_category(observation: &super::observation::ParsedCaptureObservation) -> MemoryCategory {
@@ -1806,5 +2132,739 @@ impl MindSpaceRuntime {
         };
         let session = SessionId::new(super::memory_dream::MEMORY_DREAM_CLI_SESSION);
         Ok(self.run_memory_dream_manual(&db, &session, &model).await)
+    }
+}
+
+#[cfg(test)]
+mod relation_target_tests {
+    use super::*;
+    use crate::mindspace::observation::ParsedCaptureObservation;
+
+    fn observation(
+        reference: &str,
+        node_hash: Option<&str>,
+        fact_hash: Option<&str>,
+    ) -> ParsedCaptureObservation {
+        ParsedCaptureObservation {
+            job_id: "job".into(),
+            session_id: "s".into(),
+            from_turn: 1,
+            through_turn: 1,
+            ordinal: 0,
+            observation_count: 1,
+            extraction_model: "m".into(),
+            prompt_version: "v".into(),
+            created_at: 0,
+            observation_kind: leveler_mindspace::model::ObservationKind::User,
+            category: None,
+            basis: None,
+            topic_hint: None,
+            keywords: Vec::new(),
+            aliases: Vec::new(),
+            statement: "new fact".into(),
+            body: None,
+            relation: ObservationRelation::Supersedes,
+            existing_path: Some(reference.into()),
+            existing_node_hash: node_hash.map(str::to_owned),
+            existing_fact_hash: fact_hash.map(str::to_owned),
+            source_id: "src".into(),
+            observation_id: "obs".into(),
+            source_content_hash: "hash".into(),
+        }
+    }
+
+    #[test]
+    fn stale_revision_and_missing_fact_line_never_apply_a_relation() {
+        let root = tempfile::tempdir().unwrap();
+        let config = leveler_mindspace::MindSpaceConfig::for_paths(
+            root.path().join("vault"),
+            root.path().join("state"),
+        );
+        let space = leveler_mindspace::init_space(
+            &config,
+            "Relation test",
+            leveler_mindspace::SpaceKind::Personal,
+        )
+        .unwrap();
+        let service =
+            leveler_mindspace::MindSpaceService::open_existing(&config, Some(&space.space_id))
+                .unwrap();
+        let actor = MemoryActor::user();
+        let outcome = create_memory_note(
+            &service,
+            MemoryNoteDraft::new(
+                MemoryScope::Global,
+                MemoryCategory::Preferences,
+                "关系目标",
+                "- 用户住在长沙。\n- 用户偏好中文回答。",
+            ),
+            &actor,
+            "2026-12-31T00:00:00Z",
+            false,
+        )
+        .unwrap();
+        let path = outcome.path.clone();
+        let node = resolve_memory_node(&service, &path).unwrap();
+        let scope = node_memory_info(&node).unwrap().scope;
+        let fact_hash = fact_line_hash("- 用户住在长沙。");
+
+        // Fresh revision + matching fact hash resolves to that one fact line.
+        let valid = relation_target_for(
+            &service,
+            &scope,
+            &actor,
+            &observation(&path, Some(&node.content_hash), Some(&fact_hash)),
+        );
+        assert!(
+            matches!(valid, RelationTarget::Valid { fact: Some(ref line), .. } if line == "- 用户住在长沙。"),
+            "{valid:?}"
+        );
+
+        // A changed revision hash is stale: the target may have been edited.
+        let stale = relation_target_for(
+            &service,
+            &scope,
+            &actor,
+            &observation(&path, Some("edited-revision-hash"), Some(&fact_hash)),
+        );
+        assert!(matches!(stale, RelationTarget::Stale), "{stale:?}");
+
+        // A fact line that no longer exists is stale as well.
+        let missing = relation_target_for(
+            &service,
+            &scope,
+            &actor,
+            &observation(
+                &path,
+                Some(&node.content_hash),
+                Some(&fact_line_hash("- 已删除事实。")),
+            ),
+        );
+        assert!(matches!(missing, RelationTarget::Stale), "{missing:?}");
+
+        // Duplicate identical fact lines make the hash ambiguous: never guess.
+        let duplicate = create_memory_note(
+            &service,
+            MemoryNoteDraft::new(
+                MemoryScope::Global,
+                MemoryCategory::Preferences,
+                "重复行",
+                "- 相同事实。\n- 其他事实。\n- 相同事实。",
+            ),
+            &actor,
+            "2026-12-31T00:00:00Z",
+            false,
+        )
+        .unwrap();
+        let dup_node = resolve_memory_node(&service, &duplicate.path).unwrap();
+        let ambiguous = relation_target_for(
+            &service,
+            &scope,
+            &actor,
+            &observation(
+                &duplicate.path,
+                Some(&dup_node.content_hash),
+                Some(&fact_line_hash("- 相同事实。")),
+            ),
+        );
+        assert!(
+            matches!(ambiguous, RelationTarget::Invalid),
+            "{ambiguous:?}"
+        );
+
+        // An unresolved or out-of-scope reference is invalid (pending draft).
+        let invalid = relation_target_for(
+            &service,
+            &scope,
+            &actor,
+            &observation(
+                "06-Memory/Projects/other/Preferences/missing.md",
+                None,
+                None,
+            ),
+        );
+        assert!(matches!(invalid, RelationTarget::Invalid), "{invalid:?}");
+    }
+
+    #[test]
+    fn candidate_resolution_marks_unknown_refs_unresolved() {
+        let set = CaptureCandidateSet {
+            rendered: "- [cand-1] global 06-Memory/Preferences/a.md\n    - [cand-1.1] 事实一\n"
+                .into(),
+            refs: vec![
+                CaptureCandidateRef {
+                    reference: "cand-1".into(),
+                    path: "06-Memory/Preferences/a.md".into(),
+                    node_id: "nd_1".into(),
+                    node_hash: "hash-1".into(),
+                    fact_hash: None,
+                    fact_text: None,
+                },
+                CaptureCandidateRef {
+                    reference: "cand-1.1".into(),
+                    path: "06-Memory/Preferences/a.md".into(),
+                    node_id: "nd_1".into(),
+                    node_hash: "hash-1".into(),
+                    fact_hash: Some("fact-hash".into()),
+                    fact_text: Some("事实一".into()),
+                },
+            ],
+        };
+        let draft = |reference: &str| leveler_memory::ObservationDraft {
+            observation_type: leveler_memory::ObservationType::User,
+            category: leveler_memory::ObservationCategory::Preferences,
+            basis: leveler_memory::ObservationBasis::Stated,
+            topic_hint: None,
+            statement: "新事实".into(),
+            keywords: Vec::new(),
+            aliases: Vec::new(),
+            extraction_model: "m".into(),
+            prompt_version: "v".into(),
+            created_at: 0,
+            body: None,
+            relation: ObservationRelation::Supersedes,
+            existing_path: None,
+            existing_ref: Some(reference.into()),
+            existing_node_hash: None,
+            existing_fact_hash: None,
+        };
+        let outcome = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+            draft("cand-1.1"),
+            draft("cand-99"),
+        ]);
+        let resolved = resolve_capture_candidates(outcome, Some(&set));
+        let leveler_memory::CaptureOutcomeDraft::Observations(items) = resolved else {
+            panic!("observations expected");
+        };
+        assert_eq!(
+            items[0].existing_path.as_deref(),
+            Some("06-Memory/Preferences/a.md")
+        );
+        assert_eq!(items[0].existing_node_hash.as_deref(), Some("hash-1"));
+        assert_eq!(items[0].existing_fact_hash.as_deref(), Some("fact-hash"));
+        assert!(
+            items[1].existing_path.is_none(),
+            "unknown ref must not resolve"
+        );
+        assert!(items[1].existing_node_hash.is_none());
+        assert!(items[1].existing_fact_hash.is_none());
+    }
+}
+
+#[cfg(test)]
+mod relation_host_matrix_tests {
+    use super::*;
+    use crate::mindspace::observation::ParsedCaptureObservation;
+    use leveler_mindspace::model::ObservationKind;
+
+    fn obs(
+        statement: &str,
+        ordinal: usize,
+        relation: ObservationRelation,
+        path: Option<&str>,
+        node_hash: Option<&str>,
+    ) -> ParsedCaptureObservation {
+        ParsedCaptureObservation {
+            job_id: "job".into(),
+            session_id: "s".into(),
+            from_turn: 1,
+            through_turn: (ordinal as u32) + 1,
+            ordinal,
+            observation_count: ordinal + 1,
+            extraction_model: "m".into(),
+            prompt_version: "v".into(),
+            created_at: 0,
+            observation_kind: ObservationKind::User,
+            category: None,
+            basis: None,
+            topic_hint: None,
+            keywords: Vec::new(),
+            aliases: Vec::new(),
+            statement: statement.into(),
+            body: None,
+            relation,
+            existing_path: path.map(str::to_owned),
+            existing_node_hash: node_hash.map(str::to_owned),
+            existing_fact_hash: None,
+            source_id: deterministic_id(
+                "src",
+                "matrix-test-source",
+                format!("s-{ordinal}").as_bytes(),
+            )
+            .expect("source id"),
+            observation_id: deterministic_id(
+                "obs",
+                "matrix-test-obs",
+                format!("o-{ordinal}").as_bytes(),
+            )
+            .expect("observation id"),
+            source_content_hash: format!("{:064x}", ordinal + 1),
+        }
+    }
+
+    fn active_statements(
+        config: &leveler_mindspace::MindSpaceConfig,
+        space_id: &str,
+    ) -> Vec<(String, String)> {
+        let service = MindSpaceService::open_existing(config, Some(space_id)).unwrap();
+        list_memory_nodes(&service, &[], None, None)
+            .unwrap()
+            .into_iter()
+            .map(|memory| {
+                (
+                    memory.node.status.as_str().to_owned(),
+                    memory.node.title.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// 100 labeled pairs evaluated against the Host application contract:
+    /// the model supplies the semantic relation label; the Host must apply it
+    /// without any similarity heuristic, never merge distinct facts and never
+    /// activate an unverified relation.
+    #[test]
+    fn hundred_labeled_pairs_host_relation_contract() {
+        // (label, left statement, right statement)
+        let mut pairs: Vec<(&str, String, String)> = Vec::new();
+        let distinct: [(&str, &str, &str); 20] = [
+            (
+                "negation-zh",
+                "用户喜欢使用 Rust。",
+                "用户不喜欢使用 Rust。",
+            ),
+            (
+                "negation-en",
+                "User likes Rust.",
+                "User does not like Rust.",
+            ),
+            (
+                "residence-now-past",
+                "用户目前住在长沙。",
+                "用户以前住在长沙。",
+            ),
+            (
+                "db-version",
+                "项目使用 PostgreSQL 16。",
+                "项目使用 PostgreSQL 17。",
+            ),
+            ("budget-1", "预算为 1000 元。", "预算为 10000 元。"),
+            ("meeting-day", "周一上午九点开会。", "周二上午九点开会。"),
+            ("owner-change", "张三负责开发。", "李四负责开发。"),
+            (
+                "scope-change",
+                "我希望使用英文回答。",
+                "这个项目希望使用英文回答。",
+            ),
+            ("unit-change", "距离是 5 公里。", "距离是 5 英里。"),
+            ("time-change", "会议在上午举行。", "会议在下午举行。"),
+            (
+                "person-relation",
+                "Alice reports to Bob.",
+                "Alice reports to Carol.",
+            ),
+            (
+                "language-same-fact",
+                "用户偏好中文回答。",
+                "The user prefers replies in Chinese.",
+            ),
+            (
+                "condition",
+                "仅在本地环境启用缓存。",
+                "在生产环境启用缓存。",
+            ),
+            ("threshold", "只有当测试失败时才重试。", "始终重试。"),
+            (
+                "project-vs-user",
+                "项目要求使用 Rust。",
+                "用户个人偏好使用 Rust。",
+            ),
+            ("model-preference", "用户偏好模型 A。", "用户偏好模型 B。"),
+            ("location-work", "办公室在上海。", "办公室在北京。"),
+            (
+                "date-deadline",
+                "交付日期是 12 月 1 日。",
+                "交付日期是 12 月 2 日。",
+            ),
+            (
+                "negated-permission",
+                "允许自动执行测试。",
+                "不允许自动执行测试。",
+            ),
+            (
+                "different-subject",
+                "客户希望使用英文。",
+                "团队希望使用英文。",
+            ),
+        ];
+        for (label, a, b) in distinct {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        let duplicate: [(&str, &str, &str); 20] = [
+            ("punct-zh", "用户偏好中文回答。", "用户偏好中文回答"),
+            (
+                "space-en",
+                "User prefers dark mode.",
+                "  User prefers dark mode  ",
+            ),
+            ("case-en", "User prefers Rust.", "user prefers rust."),
+            (
+                "case-zh-dup",
+                "项目使用 SQLite 存储。",
+                "项目使用 SQLite 存储。",
+            ),
+            ("punct-en", "Budget is 1000 yuan.", "Budget is 1000 yuan!"),
+            (
+                "cross-language-1",
+                "用户住在长沙。",
+                "The user lives in Changsha.",
+            ),
+            (
+                "cross-language-2",
+                "用户偏好英文回答。",
+                "User prefers English replies.",
+            ),
+            (
+                "rewording-1",
+                "用户是后端工程师。",
+                "用户是一名后端工程师。",
+            ),
+            ("rewording-2", "部署在 macOS 上。", "运行环境是 macOS。"),
+            ("rewording-3", "项目采用 Rust。", "本项目用 Rust 编写。"),
+            ("rewording-4", "用户使用深色模式。", "用户更喜欢暗色主题。"),
+            ("rewording-5", "每天上午九点开会。", "例会时间是每天 9:00。"),
+            ("rewording-6", "预算上限为一万元。", "预算不超过 10000 元。"),
+            ("rewording-7", "负责人是张三。", "张三负责这个项目。"),
+            ("rewording-8", "用户不喜欢咖啡。", "用户讨厌咖啡。"),
+            ("rewording-9", "默认回复用英文。", "默认情况下用英文回复。"),
+            (
+                "rewording-10",
+                "项目禁止自动提交。",
+                "自动提交在项目中不被允许。",
+            ),
+            (
+                "punctuation-fullwidth",
+                "用户偏好中文回答。",
+                "用户偏好中文回答！",
+            ),
+            (
+                "whitespace-run",
+                "Project  uses   SQLite.",
+                "Project uses SQLite.",
+            ),
+            ("same-truth-rephrased", "用户住在上海。", "用户的家在上海。"),
+        ];
+        for (label, a, b) in duplicate {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        let supersede: [(&str, &str, &str); 15] = [
+            ("city-move", "用户住在长沙。", "用户搬到上海了。"),
+            ("budget-update", "预算为 1000 元。", "预算调整为 10000 元。"),
+            (
+                "version-upgrade",
+                "项目使用 PostgreSQL 16。",
+                "项目升级到 PostgreSQL 17。",
+            ),
+            (
+                "meeting-moved",
+                "周一上午九点开会。",
+                "会议改到周二上午九点。",
+            ),
+            ("owner-change", "张三负责开发。", "现在由李四负责开发。"),
+            ("language-pref", "我希望使用中文回答。", "我改用英文回答。"),
+            ("dark-to-light", "用户使用深色模式。", "用户改用浅色模式。"),
+            ("city-past", "用户以前住在长沙。", "用户现在住在长沙。"),
+            ("budget-unit", "预算为 1000 元。", "预算改为 1000 美元。"),
+            ("team-lead", "团队负责人是张三。", "团队负责人换成李四。"),
+            ("deploy-env", "部署在 macOS 上。", "部署迁移到 Linux。"),
+            ("db-name", "项目使用 SQLite。", "项目改用 PostgreSQL。"),
+            ("reply-language", "默认用中文回复。", "默认改成英文回复。"),
+            (
+                "deadline",
+                "交付日期是 12 月 1 日。",
+                "交付日期推迟到 12 月 15 日。",
+            ),
+            ("permission", "允许自动执行测试。", "现在禁止自动执行测试。"),
+        ];
+        for (label, a, b) in supersede {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        let conflict: [(&str, &str, &str); 15] = [
+            ("city-conflict", "用户住在长沙。", "用户住在上海。"),
+            ("budget-conflict", "预算为 1000 元。", "预算为 5000 元。"),
+            (
+                "db-conflict",
+                "项目使用 PostgreSQL 16。",
+                "项目使用 MySQL 8。",
+            ),
+            (
+                "meeting-conflict",
+                "周一上午九点开会。",
+                "周三下午三点开会。",
+            ),
+            ("owner-conflict", "张三负责开发。", "王五负责开发。"),
+            (
+                "language-conflict",
+                "用户希望使用中文回答。",
+                "用户希望使用英文回答。",
+            ),
+            ("theme-conflict", "用户使用深色模式。", "用户使用浅色模式。"),
+            (
+                "deploy-conflict",
+                "部署在 macOS 上。",
+                "部署在 Windows 上。",
+            ),
+            ("lead-conflict", "团队负责人是张三。", "团队负责人是赵六。"),
+            (
+                "deadline-conflict",
+                "交付日期是 12 月 1 日。",
+                "交付日期是 11 月 20 日。",
+            ),
+            (
+                "permission-conflict",
+                "允许自动执行测试。",
+                "完全禁止自动执行测试。",
+            ),
+            ("location-work-conflict", "办公室在上海。", "办公室在深圳。"),
+            ("plan-conflict", "项目采用月度迭代。", "项目采用每周迭代。"),
+            (
+                "cost-conflict",
+                "每月云成本上限为 1000 元。",
+                "每月云成本上限为 8000 元。",
+            ),
+            ("call-conflict", "周三下午开评审会。", "周四上午开评审会。"),
+        ];
+        for (label, a, b) in conflict {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        let unresolved: [(&str, &str, &str); 15] = [
+            ("unknown-ref", "用户住在长沙。", "用户住在上海。"),
+            ("wrong-path", "预算为 1000 元。", "预算为 2000 元。"),
+            ("cross-scope", "部署在 macOS 上。", "部署在 Linux 上。"),
+            ("missing-note", "团队负责人是张三。", "团队负责人是李四。"),
+            ("stale-hash", "用户使用深色模式。", "用户使用浅色模式。"),
+            (
+                "deleted-target",
+                "交付日期是 12 月 1 日。",
+                "交付日期是 12 月 9 日。",
+            ),
+            ("renamed-note", "项目使用 SQLite。", "项目使用 PostgreSQL。"),
+            ("edited-note", "默认用中文回复。", "默认用英文回复。"),
+            ("foreign-bot", "用户希望中文回答。", "用户希望英文回答。"),
+            (
+                "project-leak",
+                "项目预算为 1000 元。",
+                "项目预算为 2000 元。",
+            ),
+            ("bad-hash", "会议在周一。", "会议在周二。"),
+            ("bad-fact", "用户喜欢茶。", "用户喜欢咖啡。"),
+            ("out-of-vault", "/etc/passwd", "用户喜欢咖啡。"),
+            ("traversal", "../../outside.md", "用户喜欢咖啡。"),
+            ("empty-ref", "用户使用 Rust。", "用户使用 Go。"),
+        ];
+        for (label, a, b) in unresolved {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        // The remaining 15: unknown/missing relation values must stay pending.
+        let unknown_relation: [(&str, &str, &str); 15] = [
+            ("unknown-value-update", "用户住在长沙。", "用户住在上海。"),
+            ("unknown-value-merge", "用户使用 Rust。", "用户使用 Go。"),
+            (
+                "unknown-value-link",
+                "项目使用 SQLite。",
+                "项目使用 PostgreSQL。",
+            ),
+            (
+                "unknown-value-replace",
+                "预算为 1000 元。",
+                "预算为 2000 元。",
+            ),
+            (
+                "unknown-value-contradict",
+                "部署在 macOS 上。",
+                "部署在 Linux 上。",
+            ),
+            (
+                "unknown-value-override",
+                "默认用中文回答。",
+                "默认用英文回答。",
+            ),
+            ("unknown-value-edit", "会议在周一。", "会议在周二。"),
+            ("unknown-value-fix", "负责人是张三。", "负责人是李四。"),
+            ("unknown-value-delete", "允许测试。", "禁止测试。"),
+            ("unknown-value-move", "办公室在上海。", "办公室在北京。"),
+            ("unknown-value-rename", "用户喜欢茶。", "用户喜欢咖啡。"),
+            ("unknown-value-keep", "项目按月迭代。", "项目按周迭代。"),
+            (
+                "unknown-value-clear",
+                "用户偏好深色模式。",
+                "用户偏好浅色模式。",
+            ),
+            (
+                "unknown-value-switch",
+                "回复语言是中文。",
+                "回复语言是英文。",
+            ),
+            (
+                "unknown-value-compare",
+                "交付日期是 12 月 1 日。",
+                "交付日期是 12 月 8 日。",
+            ),
+        ];
+        for (label, a, b) in unknown_relation {
+            pairs.push((label, a.to_owned(), b.to_owned()));
+        }
+        assert_eq!(pairs.len(), 100, "matrix must contain 100 labeled pairs");
+
+        let now = "2026-12-31T00:00:00Z";
+        for (index, (label, left, right)) in pairs.into_iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let config = leveler_mindspace::MindSpaceConfig::for_paths(
+                root.path().join("vault"),
+                root.path().join("state"),
+            );
+            let space = leveler_mindspace::init_space(
+                &config,
+                "Matrix",
+                leveler_mindspace::SpaceKind::Personal,
+            )
+            .unwrap();
+            let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
+            let context = MemorySessionContext::default();
+            let first = obs(&left, index * 2, ObservationRelation::New, None, None);
+            materialize_one_observation(&service, &first, &context, now)
+                .unwrap_or_else(|error| panic!("{label}: left materialize failed: {error}"));
+            // Find the created node by its title (the statement).
+            let created = list_memory_nodes(&service, &[], Some(&[NodeStatus::Active]), None)
+                .unwrap()
+                .into_iter()
+                .find(|memory| memory.node.title == left.trim())
+                .map(|memory| memory.node)
+                .unwrap_or_else(|| panic!("{label}: left note missing"));
+            let created_path = created.path.clone();
+            let created_hash = created.content_hash.clone();
+            let second_relation = match label {
+                l if l.starts_with("unknown-value") => {
+                    ObservationRelation::parse("update").unwrap()
+                }
+                l if unresolved.iter().any(|(n, _, _)| *n == l) => {
+                    let target = match l {
+                        "unknown-ref" | "empty-ref" => None,
+                        "stale-hash" | "edited-note" => {
+                            Some((created_path.clone(), "stale-hash".to_owned()))
+                        }
+                        "cross-scope" | "foreign-bot" | "project-leak" => {
+                            Some((created_path.clone(), format!("{created_hash}-scope")))
+                        }
+                        "out-of-vault" => Some(("/etc/passwd".to_owned(), created_hash.clone())),
+                        "traversal" => Some(("../../outside.md".to_owned(), created_hash.clone())),
+                        _ => Some((
+                            "06-Memory/Projects/other/Preferences/missing.md".to_owned(),
+                            created_hash.clone(),
+                        )),
+                    };
+                    let (path, hash) = target
+                        .map(|(p, h)| (Some(p), Some(h)))
+                        .unwrap_or((None, None));
+                    materialize_one_observation(
+                        &service,
+                        &obs(
+                            &right,
+                            index * 2 + 1,
+                            ObservationRelation::Supersedes,
+                            path.as_deref(),
+                            hash.as_deref(),
+                        ),
+                        &context,
+                        now,
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("{label}: unresolved materialize failed: {error}")
+                    });
+                    let all = active_statements(&config, &space.space_id);
+                    let left_status = all
+                        .iter()
+                        .find(|(_, title)| title == left.trim())
+                        .map(|(status, _)| status.as_str())
+                        .unwrap_or("");
+                    assert_eq!(
+                        left_status, "active",
+                        "{label}: existing fact must stay active: {all:?}"
+                    );
+                    let right_status = all
+                        .iter()
+                        .find(|(_, title)| title == right.trim())
+                        .map(|(status, _)| status.as_str())
+                        .expect("observation preserved");
+                    assert_eq!(
+                        right_status, "draft",
+                        "{label}: unverified relation must stay pending: {all:?}"
+                    );
+                    continue;
+                }
+                l if duplicate.iter().any(|(n, _, _)| *n == l) => ObservationRelation::Duplicate,
+                l if supersede.iter().any(|(n, _, _)| *n == l) => ObservationRelation::Supersedes,
+                l if conflict.iter().any(|(n, _, _)| *n == l) => ObservationRelation::Conflict,
+                _ => ObservationRelation::New,
+            };
+            let (path, hash) = match second_relation {
+                ObservationRelation::Duplicate | ObservationRelation::Supersedes => {
+                    (Some(created_path.as_str()), Some(created_hash.as_str()))
+                }
+                _ => (None, None),
+            };
+            materialize_one_observation(
+                &service,
+                &obs(&right, index * 2 + 1, second_relation, path, hash),
+                &context,
+                now,
+            )
+            .unwrap_or_else(|error| panic!("{label}: right materialize failed: {error}"));
+            let nodes = list_memory_nodes(&service, &[], None, None).unwrap();
+            let status_of = |text: &str| {
+                nodes
+                    .iter()
+                    .find(|memory| memory.node.title == text.trim())
+                    .map(|memory| memory.node.status)
+            };
+            let left_status = status_of(&left).unwrap_or_else(|| panic!("{label}: left missing"));
+            let right_status = status_of(&right);
+            if label.starts_with("unknown-value") {
+                assert_eq!(left_status, NodeStatus::Active, "{label}");
+                assert_eq!(
+                    right_status,
+                    Some(NodeStatus::Draft),
+                    "{label}: unknown relation pending"
+                );
+            } else if duplicate.iter().any(|(n, _, _)| *n == label) {
+                assert_eq!(
+                    left_status,
+                    NodeStatus::Active,
+                    "{label}: duplicate skipped"
+                );
+                assert_eq!(
+                    nodes.len(),
+                    1,
+                    "{label}: duplicate must not create a note: {nodes:?}"
+                );
+            } else if supersede.iter().any(|(n, _, _)| *n == label) {
+                assert_eq!(left_status, NodeStatus::Superseded, "{label}");
+                assert_eq!(right_status, Some(NodeStatus::Active), "{label}");
+            } else if conflict.iter().any(|(n, _, _)| *n == label) {
+                assert_eq!(left_status, NodeStatus::Active, "{label}");
+                assert_eq!(right_status, Some(NodeStatus::Draft), "{label}");
+            } else {
+                assert_eq!(
+                    left_status,
+                    NodeStatus::Active,
+                    "{label}: distinct fact kept"
+                );
+                assert_eq!(
+                    right_status,
+                    Some(NodeStatus::Active),
+                    "{label}: distinct fact kept"
+                );
+            }
+        }
     }
 }

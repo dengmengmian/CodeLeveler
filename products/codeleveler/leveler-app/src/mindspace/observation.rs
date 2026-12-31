@@ -43,6 +43,8 @@ pub(crate) struct ParsedCaptureObservation {
     pub body: Option<String>,
     pub relation: ObservationRelation,
     pub existing_path: Option<String>,
+    pub existing_node_hash: Option<String>,
+    pub existing_fact_hash: Option<String>,
     pub source_id: String,
     pub observation_id: String,
     pub source_content_hash: String,
@@ -82,6 +84,12 @@ struct CaptureFrontmatter {
     relation: Option<String>,
     #[serde(default)]
     existing_path: Option<String>,
+    #[serde(default)]
+    existing_ref: Option<String>,
+    #[serde(default)]
+    existing_node_hash: Option<String>,
+    #[serde(default)]
+    existing_fact_hash: Option<String>,
 }
 
 fn deterministic(prefix: &str, namespace: &str, seed: &str) -> Result<String, String> {
@@ -155,6 +163,13 @@ pub(crate) fn parse_capture_observation(
     {
         return Err("capture observation is missing required provenance".to_owned());
     }
+    if frontmatter
+        .existing_ref
+        .as_deref()
+        .is_some_and(|reference| reference.len() > 256)
+    {
+        return Err("capture observation relation reference exceeds the size bound".to_owned());
+    }
     let observation_kind = match frontmatter.observation_type.as_str() {
         "user" => ObservationKind::User,
         "feedback" => ObservationKind::Feedback,
@@ -208,6 +223,18 @@ pub(crate) fn parse_capture_observation(
             .as_deref()
             .map(str::trim)
             .filter(|path| !path.is_empty())
+            .map(str::to_owned),
+        existing_node_hash: frontmatter
+            .existing_node_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+        existing_fact_hash: frontmatter
+            .existing_fact_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
             .map(str::to_owned),
         source_id,
         observation_id,

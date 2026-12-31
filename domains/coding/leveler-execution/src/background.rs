@@ -553,6 +553,47 @@ struct TaskInner {
     sandbox_scratch: Option<crate::command::SandboxScratch>,
 }
 
+/// Structured terminal operation failure: a stable machine code plus the
+/// diagnostic text. Clients branch on [`Self::code`], never on prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalError {
+    code: &'static str,
+    message: String,
+}
+
+impl TerminalError {
+    pub fn coded(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+impl std::fmt::Display for TerminalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for TerminalError {}
+impl From<String> for TerminalError {
+    fn from(message: String) -> Self {
+        Self::coded("terminal_failed", message)
+    }
+}
+impl From<&str> for TerminalError {
+    fn from(message: &str) -> Self {
+        Self::coded("terminal_failed", message)
+    }
+}
+impl From<TerminalError> for String {
+    fn from(error: TerminalError) -> Self {
+        error.message
+    }
+}
+
 /// Process-backed background task registry shared via [`Arc`] on tool context.
 #[derive(Clone)]
 pub struct BackgroundTaskRegistry {
@@ -1620,7 +1661,7 @@ impl BackgroundTaskRegistry {
         id: &str,
         request: ProcessRequest,
         owner: &str,
-    ) -> Result<TerminalObservation, String> {
+    ) -> Result<TerminalObservation, TerminalError> {
         if request.pty.is_none() {
             return Err("terminal requires PTY dimensions".into());
         }
@@ -1656,13 +1697,21 @@ impl BackgroundTaskRegistry {
         .await
         {
             Ok(admitted) => admitted,
+            Err(crate::execution_host::SpawnError::TerminalUnsupported(error)) => {
+                if !already_exists {
+                    self.journal()?.abandon_prepared(id)?;
+                }
+                return Err(TerminalError::coded("terminal_unsupported", error));
+            }
             Err(crate::execution_host::SpawnError::Rejected(error)) => {
                 if !already_exists {
                     self.journal()?.abandon_prepared(id)?;
                 }
-                return Err(error);
+                return Err(error.into());
             }
-            Err(crate::execution_host::SpawnError::OutcomeUnknown(error)) => return Err(error),
+            Err(crate::execution_host::SpawnError::OutcomeUnknown(error)) => {
+                return Err(error.into());
+            }
         };
         if !task.status.is_terminal() {
             self.monitor_hosted(task.clone())?;
@@ -1692,7 +1741,12 @@ impl BackgroundTaskRegistry {
         }
     }
 
-    pub async fn terminal_write(&self, id: &str, owner: &str, data: Vec<u8>) -> Result<(), String> {
+    pub async fn terminal_write(
+        &self,
+        id: &str,
+        owner: &str,
+        data: Vec<u8>,
+    ) -> Result<(), TerminalError> {
         if data.len() > 64 * 1024 {
             return Err("terminal input exceeds 64 KiB".into());
         }
@@ -1706,7 +1760,10 @@ impl BackgroundTaskRegistry {
         #[cfg(unix)]
         {
             let state = self.inner.lock().await;
-            let task = state.tasks.get(id).ok_or("unknown terminal")?;
+            let task = state
+                .tasks
+                .get(id)
+                .ok_or_else(|| TerminalError::coded("terminal_not_found", "unknown terminal"))?;
             if task.owner_scope.as_deref() != Some(owner) {
                 return Err("terminal belongs to another session".into());
             }
@@ -1724,7 +1781,7 @@ impl BackgroundTaskRegistry {
             return master
                 .write(&data)
                 .await
-                .map_err(|e| format!("terminal input outcome unknown: {e}"));
+                .map_err(|e| TerminalError::from(format!("terminal input outcome unknown: {e}")));
         }
         #[cfg(not(unix))]
         Err("Unsupported: PTY terminals on this platform".into())
@@ -1735,7 +1792,7 @@ impl BackgroundTaskRegistry {
         id: &str,
         owner: &str,
         size: crate::command::PtySize,
-    ) -> Result<(), String> {
+    ) -> Result<(), TerminalError> {
         if size.cols == 0 || size.rows == 0 || size.cols > 1000 || size.rows > 1000 {
             return Err("invalid PTY size".into());
         }
@@ -1749,7 +1806,10 @@ impl BackgroundTaskRegistry {
         #[cfg(unix)]
         {
             let mut state = self.inner.lock().await;
-            let task = state.tasks.get_mut(id).ok_or("unknown terminal")?;
+            let task = state
+                .tasks
+                .get_mut(id)
+                .ok_or_else(|| TerminalError::coded("terminal_not_found", "unknown terminal"))?;
             if task.owner_scope.as_deref() != Some(owner) {
                 return Err("terminal belongs to another session".into());
             }
@@ -1771,7 +1831,7 @@ impl BackgroundTaskRegistry {
         owner: &str,
         cursor: u64,
         max_bytes: usize,
-    ) -> Result<TerminalObservation, String> {
+    ) -> Result<TerminalObservation, TerminalError> {
         if max_bytes == 0 || max_bytes > 64 * 1024 {
             return Err("terminal read size must be 1..65536".into());
         }
@@ -1785,7 +1845,10 @@ impl BackgroundTaskRegistry {
         #[cfg(unix)]
         {
             let state = self.inner.lock().await;
-            let task = state.tasks.get(id).ok_or("unknown terminal")?;
+            let task = state
+                .tasks
+                .get(id)
+                .ok_or_else(|| TerminalError::coded("terminal_not_found", "unknown terminal"))?;
             if task.owner_scope.as_deref() != Some(owner) {
                 return Err("terminal belongs to another session".into());
             }
@@ -1862,7 +1925,8 @@ impl BackgroundTaskRegistry {
         .await
         {
             Ok(admitted) => admitted,
-            Err(crate::execution_host::SpawnError::Rejected(error)) => {
+            Err(crate::execution_host::SpawnError::TerminalUnsupported(error))
+            | Err(crate::execution_host::SpawnError::Rejected(error)) => {
                 self.journal()?.abandon_prepared(&id)?;
                 return Err(error);
             }

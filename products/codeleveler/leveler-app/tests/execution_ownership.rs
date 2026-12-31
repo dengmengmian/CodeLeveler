@@ -1048,7 +1048,8 @@ async fn a_user_shell_runs_under_assisted_and_after_a_full_access_switch() {
                 switched = true;
                 break;
             }
-            Err(ClientError::Runtime(message)) if message.starts_with("version conflict:") => {}
+            Err(ClientError::Coded { code, message })
+                if code == "version_conflict" && message.starts_with("version conflict:") => {}
             Err(error) => panic!("profile switch failed: {error}"),
         }
     }

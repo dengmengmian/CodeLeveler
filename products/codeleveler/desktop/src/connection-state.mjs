@@ -14,10 +14,11 @@ export const RUNTIME_BLOCKING_STATES = Object.freeze(['reconnecting', ...RUNTIME
 /**
  * Whether a snapshot read error is the bounded liveness timeout of a
  * read-only read (or its unknown-outcome projection), which is retryable.
- * A definitive runtime or snapshot-store failure is not.
+ * A definitive runtime or snapshot-store failure is not. Structured kind only:
+ * the renderer never classifies by diagnostic prose.
  */
-export function snapshotFailureRetryable(message) {
-  return /did not answer snapshot|timed out|outcome unknown/i.test(String(message ?? ''));
+export function snapshotFailureRetryable(error) {
+  return Boolean(error && typeof error === 'object' && error.kind === 'outcome_unknown');
 }
 
 /**
@@ -76,11 +77,11 @@ export async function confirmUncertainDelivery(envelope, {
     try {
       result = await deliver(envelope);
     } catch (error) {
-      // An IPC envelope that rejected before reaching the bridge says nothing
-      // about the original delivery either; other failures are definite.
-      const message = String(error?.message ?? error);
-      if (!/timed out|outcome unknown|did not answer|reconnecting|not sent/i.test(message)) throw error;
-      last = { ok: false, error: { kind: 'outcome_unknown', message } };
+      // An IPC failure whose structured kind is still uncertain says nothing
+      // about the original delivery either; a definite one is rethrown.
+      const kind = error?.kind;
+      if (kind !== 'outcome_unknown' && kind !== 'transport' && kind !== 'not_sent') throw error;
+      last = { ok: false, error: { kind: 'outcome_unknown', message: String(error?.message ?? error) } };
       continue;
     }
     if (result.ok) return result;

@@ -228,6 +228,10 @@ pub enum ObservationRelation {
     Duplicate,
     Supersedes,
     Conflict,
+    /// A relation value the host does not recognize. It never becomes an
+    /// active fact: materialization keeps the observation as a pending Draft
+    /// candidate so no contradicting active truth is created.
+    Unresolved,
 }
 
 impl ObservationRelation {
@@ -237,9 +241,8 @@ impl ObservationRelation {
             "duplicate" => Ok(Self::Duplicate),
             "supersedes" => Ok(Self::Supersedes),
             "conflict" => Ok(Self::Conflict),
-            _ => Err(CaptureError::Invalid(format!(
-                "unknown observation relation {value:?}"
-            ))),
+            "unresolved" => Ok(Self::Unresolved),
+            _ => Ok(Self::Unresolved),
         }
     }
 
@@ -249,11 +252,14 @@ impl ObservationRelation {
             Self::Duplicate => "duplicate",
             Self::Supersedes => "supersedes",
             Self::Conflict => "conflict",
+            Self::Unresolved => "unresolved",
         }
     }
 }
 
 const MAX_EXISTING_PATH_BYTES: usize = 1024;
+const MAX_EXISTING_REF_BYTES: usize = 256;
+const MAX_HASH_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationDraft {
@@ -272,6 +278,17 @@ pub struct ObservationDraft {
     /// Candidate memory note path the model referenced for duplicate,
     /// supersedes or conflict. Only a host-validated in-scope path is applied.
     pub existing_path: Option<String>,
+    /// Candidate reference copied from the host-supplied candidate list. The
+    /// host resolves it to a concrete path, fact line and revision hash; the
+    /// model never constructs a trusted file identity itself.
+    pub existing_ref: Option<String>,
+    /// Content hash of the targeted note revision when the candidate list was
+    /// generated. A later mismatch marks the relation stale (pending review)
+    /// instead of applying it to changed content.
+    pub existing_node_hash: Option<String>,
+    /// Normalized hash of the single fact line targeted inside the existing
+    /// note; `None` targets the whole note.
+    pub existing_fact_hash: Option<String>,
 }
 
 impl ObservationDraft {
@@ -299,6 +316,15 @@ impl ObservationDraft {
         }
         if let Some(path) = &self.existing_path {
             validate_text("existing path", path, 1, MAX_EXISTING_PATH_BYTES)?;
+        }
+        if let Some(reference) = &self.existing_ref {
+            validate_text("existing reference", reference, 1, MAX_EXISTING_REF_BYTES)?;
+        }
+        if let Some(hash) = &self.existing_node_hash {
+            validate_text("existing node hash", hash, 1, MAX_HASH_BYTES)?;
+        }
+        if let Some(hash) = &self.existing_fact_hash {
+            validate_text("existing fact hash", hash, 1, MAX_HASH_BYTES)?;
         }
         if let Some(body) = &self.body
             && (body.is_empty()
@@ -2146,6 +2172,24 @@ fn render_observation(
         .map(&json)
         .transpose()?
         .unwrap_or_else(|| "null".to_owned());
+    let existing_ref = observation
+        .existing_ref
+        .as_deref()
+        .map(&json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_owned());
+    let existing_node_hash = observation
+        .existing_node_hash
+        .as_deref()
+        .map(&json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_owned());
+    let existing_fact_hash = observation
+        .existing_fact_hash
+        .as_deref()
+        .map(&json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_owned());
     let mut rendered = match format {
         ObservationFormat::LegacyV2 => format!(
             "---\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
@@ -2167,7 +2211,8 @@ fn render_observation(
              aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
              extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
              observation_ordinal: {ordinal}\nobservation_count: {count}\nstatement: {statement}\nbody: {body}\n\
-             relation: {relation}\nexisting_path: {existing_path}\n---\n\n# {}\n",
+             relation: {relation}\nexisting_path: {existing_path}\nexisting_ref: {existing_ref}\n\
+             existing_node_hash: {existing_node_hash}\nexisting_fact_hash: {existing_fact_hash}\n---\n\n# {}\n",
             json(space_id)?,
             observation.observation_type.as_str(),
             observation.category.as_str(),
@@ -2577,6 +2622,9 @@ mod r2_layout_tests {
             body: Some("保留原始来源与证据。".to_owned()),
             relation: ObservationRelation::New,
             existing_path: None,
+            existing_ref: None,
+            existing_node_hash: None,
+            existing_fact_hash: None,
         }]);
         let committed = store.commit(&lease, &outcome, 1_001).unwrap();
         assert!(!committed.was_already_committed);

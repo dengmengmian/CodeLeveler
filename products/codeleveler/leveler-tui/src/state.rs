@@ -1040,6 +1040,9 @@ pub struct AppState {
     /// resume vs. chat from this flag.
     pub resumable_task: bool,
     pub quit_armed: bool,
+    /// The current info notification is the Ctrl+C quit-confirmation prompt.
+    /// Structured client state, so expiry/clearing never compares prose.
+    pub quit_confirm_notice: bool,
     /// An explicit exit is awaiting runtime-owned session cleanup.
     pub quit_pending: bool,
     /// This client's own cancel request reached the running turn. The turn is
@@ -1354,6 +1357,7 @@ impl AppState {
             cancel_repeat_armed: false,
             resumable_task: false,
             quit_armed: false,
+            quit_confirm_notice: false,
             quit_pending: false,
             turn_cancel_requested: false,
             runtime_outlives_client: false,
@@ -1676,5 +1680,13 @@ impl AppState {
         self.cancel_armed = false;
         self.cancel_repeat_armed = false;
         self.quit_armed = false;
+    }
+
+    /// Clear the Ctrl+C quit-confirmation notification by its structured flag.
+    pub fn clear_quit_confirm_notice(&mut self) {
+        if self.quit_confirm_notice {
+            self.notification = None;
+            self.quit_confirm_notice = false;
+        }
     }
 }

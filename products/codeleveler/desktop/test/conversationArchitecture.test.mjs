@@ -755,7 +755,7 @@ test('turn failure uses product summary before technical and legacy diagnostics'
 test('turn failure disclosure only shows diagnostics that add information', () => {
   for (const { event, text, detail } of [
     { event: {}, text: '', detail: null },
-    { event: { error: '任务执行失败' }, text: '', detail: null },
+    { event: { error: '' }, text: '', detail: null },
     { event: { error: 'provider down' }, text: 'provider down', detail: null },
     { event: { error: 'provider down\n\x1b[31mHTTP 503\x1b[0m' }, text: 'provider down', detail: 'provider down\nHTTP 503' },
     { event: { failure: { summary: '无法连接模型服务。\n请确认配置。', detail: 'HTTP 503' } }, text: '无法连接模型服务。', detail: '无法连接模型服务。\n请确认配置。\n\nHTTP 503' },

@@ -3167,11 +3167,34 @@ fn link_report(link: &RuntimeLinkState) -> Value {
 /// instead of a generic "connect failed".
 fn error_payload(error: &anyhow::Error) -> Value {
     let mut payload = json!({"message": error.to_string(), "kind": error_kind(error)});
+    if let Some(code) = error_code(error) {
+        payload["code"] = json!(code);
+    }
     if let Some(state) = lifecycle_state(error) {
         payload["state"] = json!(state.as_str());
         payload["next_step"] = json!(state.next_step().as_str());
     }
     payload
+}
+
+/// Stable machine code for failures whose source is structured (an explicit
+/// [`ClientError::Coded`] refusal or an OS `io::Error`). Desktop clients
+/// branch on this instead of matching diagnostic prose.
+fn error_code(error: &anyhow::Error) -> Option<String> {
+    use leveler_client_protocol::ClientError;
+    for cause in error.chain() {
+        if let Some(ClientError::Coded { code, .. }) = cause.downcast_ref::<ClientError>() {
+            return Some(code.clone());
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::NotFound => return Some("ENOENT".into()),
+                std::io::ErrorKind::PermissionDenied => return Some("EACCES".into()),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 fn error_kind(error: &anyhow::Error) -> &'static str {
@@ -3183,7 +3206,11 @@ fn error_kind(error: &anyhow::Error) -> &'static str {
         Some(ClientError::OwnershipConflict(_)) => "ownership_conflict",
         Some(ClientError::SteerConflict(_)) => "steer_conflict",
         Some(ClientError::SessionNotFound(_)) => "session_not_found",
-        Some(ClientError::Runtime(_)) | Some(ClientError::Rejected(_)) => "rejected",
+        Some(ClientError::Coded { code, .. }) if code == "version_conflict" => "version_conflict",
+        Some(ClientError::Runtime(_))
+        | Some(ClientError::Rejected(_))
+        | Some(ClientError::CredentialNotAdmitted(_))
+        | Some(ClientError::Coded { .. }) => "rejected",
         None if matches!(
             error.downcast_ref::<EnsureError>(),
             Some(
@@ -5058,5 +5085,23 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn structured_error_payload_exposes_machine_codes() {
+        let missing = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
+        assert_eq!(error_payload(&missing)["code"], "ENOENT");
+        let denied = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert_eq!(error_payload(&denied)["code"], "EACCES");
+        let conflict = anyhow::Error::new(leveler_client_protocol::ClientError::Coded {
+            code: "version_conflict".into(),
+            message: "version conflict: resync required".into(),
+        });
+        let payload = error_payload(&conflict);
+        assert_eq!(payload["code"], "version_conflict");
+        assert_eq!(payload["kind"], "version_conflict");
     }
 }

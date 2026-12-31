@@ -5,10 +5,9 @@ import { workspaceLabel } from './presentation.mjs';
 
 export function suggestedBotName(description, locale = 'zh') {
   const first = description.trim().split(/[\n\r，。！？；,!?;]|\.\s/u)[0]
-    .replace(/[\p{Cc}]+/gu, ' ').trim().replace(/^帮我\s*|^please\s+/iu, '');
+    .replace(/[\p{Cc}]+/gu, ' ').trim();
   if (!first) return locale === 'en' ? 'General assistant' : '通用助手';
   const chars = [...first];
-  if (/\p{Script=Han}/u.test(first)) return chars.slice(0, 12).join('').trim();
   const prefix = chars.slice(0, 32).join('');
   return chars.length > 32 && !/\s/u.test(chars[32])
     ? prefix.replace(/\s+\S*$/u, '').trim()

@@ -293,8 +293,8 @@ async fn stale_expected_version_is_rejected_body() {
     };
     let err = client.deliver(envelope).await.unwrap_err();
     assert!(
-        matches!(err, ClientError::Runtime(_)),
-        "stale version must be a runtime error, got {err:?}"
+        matches!(&err, ClientError::Coded { code, .. } if code == "version_conflict"),
+        "stale version must carry the structured version_conflict code, got {err:?}"
     );
 }
 

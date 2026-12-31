@@ -109,6 +109,20 @@ test('matching successful import before acknowledgement stays ready without file
  const ready=await f.ingress.choose('s1');assert.equal(ready.status,'ready');assert.equal(ready.attachment.name,'runtime-canonical.txt');assert.equal(f.ingress.authorize('s1',ready.attachment),true);
 });
 
+test('chosen-file ingress failures carry structured codes alongside the localized message', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'leveler-upload-codes-'));
+  try {
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+    const document = path.join(dir, 'note.txt'); await writeFile(document, 'not an image');
+    await assert.rejects(readPickedUpload(document), error => error.code === 'attachment_not_image');
+    const huge = path.join(dir, 'huge'); await writeFile(huge, ''); await truncate(huge, MAX_UPLOAD_BYTES + 1);
+    await assert.rejects(readPickedUpload(huge), error => error.code === 'attachment_too_large');
+    await assert.rejects(readPickedUpload(dir), error => error.code === 'attachment_not_regular');
+    const file = path.join(dir, 'picture.png'); await writeFile(file, image);
+    assert.equal((await readPickedUpload(file)).name, 'picture.png');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('clipboard image import is bounded, decoded and path-free', async () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const first = fixture();
@@ -123,8 +137,8 @@ test('clipboard image import is bounded, decoded and path-free', async () => {
   await assert.rejects(first.ingress.importData('other', { name: 'x.png', data_base64: png }));
   // A non-image payload and an oversized payload never reach the Runtime.
   const second = fixture();
-  await assert.rejects(second.ingress.importData('s1', { name: 'x.png', data_base64: Buffer.from('not an image').toString('base64') }), /PNG|JPEG|GIF|WebP|附件/);
+  await assert.rejects(second.ingress.importData('s1', { name: 'x.png', data_base64: Buffer.from('not an image').toString('base64') }), error => error.code === 'attachment_not_image');
   assert.equal(second.requests.length, 0);
-  await assert.rejects(second.ingress.importData('s1', { name: 'x.png', data_base64: 'A'.repeat((MAX_UPLOAD_BYTES * 4) / 3 + 9) }));
+  await assert.rejects(second.ingress.importData('s1', { name: 'x.png', data_base64: 'A'.repeat((MAX_UPLOAD_BYTES * 4) / 3 + 9) }), error => error.code === 'attachment_too_large');
   assert.equal(second.requests.length, 0);
 });

@@ -125,7 +125,9 @@ const attachments=new AttachmentIngress({pickFile:pickAttachmentFile,deliver:env
 function attachmentSession(snapshot){if(selectedSource&&snapshot?.id)attachments.activate({sourceId:selectedSource,sessionId:snapshot.id,vision:snapshot.vision===true});}
 const recentWorkspaces=new RecentWorkspaceSelection(folders);
 function authorize(event){if(!window || event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame || !event.senderFrame.url.startsWith('leveler-desktop://desktop/'))throw new Error('Unauthorized desktop frame');}
-function handle(channel,action){channelRegistrar.register('main',channel);ipcMain.handle(channel,(event,...args)=>{authorize(event);return action(...args);});}
+// Preserve structured error fields across Electron's message-only rejection.
+function ipcFailure(error){const payload={message:error&&typeof error==='object'&&error.message!==undefined?String(error.message):String(error)};if(error&&typeof error==='object'){for(const key of ['kind','code','state','nextStep'])if(error[key]!==undefined&&error[key]!==null)payload[key]=error[key];}return {__levelerIpcError:payload};}
+function handle(channel,action){channelRegistrar.register('main',channel);ipcMain.handle(channel,(event,...args)=>{authorize(event);return Promise.resolve().then(()=>action(...args)).catch(ipcFailure);});}
 function text(value,label){if(typeof value!=='string'||!value||value.length>4096)throw new Error(`Invalid ${label}`);return value;}
 // The renderer owns the live task list; the Host cannot be asked for a cheap
 // running-only inspection, so quit asks the page once and treats a missed
@@ -501,7 +503,7 @@ app.whenReady().then(async()=>{
   });
   handle('desktop:open',async task=>{if(!task||typeof task!=='object')throw new Error('Invalid task');attachments.activate(null);let result;try{result=await bridge.request('open',{source_id:text(task.source_id,'source'),session_id:text(task.id,'session')});}catch(error){// A missing workspace is an external state the person can restore; the
     // raw OS error names neither the cause nor the next step.
-    if(/No such file or directory|os error 2/i.test(String(error?.message??'')))throw new Error('会话的工作区文件夹不存在或无法访问。请恢复该文件夹后重新打开会话。');
+    if(error?.code==='ENOENT')throw new Error('会话的工作区文件夹不存在或无法访问。请恢复该文件夹后重新打开会话。');
     throw error;}selectedSource=result.source_id;trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
   handle('desktop:delete-session',async task=>{
     if(!task||typeof task!=='object'||Array.isArray(task)||Object.keys(task).length!==2||!Object.hasOwn(task,'id')||!Object.hasOwn(task,'source_id'))throw new Error('Invalid task');
@@ -853,7 +855,7 @@ app.whenReady().then(async()=>{
   handle('desktop:bots-subscribe',()=>bridge.request('bots_subscribe',{}));
   handle('desktop:bots-unsubscribe',()=>bridge.request('bots_unsubscribe',{}));
   handle('desktop:bots',request=>bridge.request('bots',request));
-  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
+  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown',...(error.code?{code:error.code}:{})}};});});
   // Read-only credential review: the host runs the same detector the runtime
   // admission uses and returns masks, names and spans — never the value.
   handle('desktop:secret-scan',content=>{if(typeof content!=='string'||content.length>200000)throw new Error('Invalid secret scan request');return bridge.request('secret_scan',{content});});

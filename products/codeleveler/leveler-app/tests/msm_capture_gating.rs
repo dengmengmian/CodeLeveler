@@ -1,8 +1,9 @@
 //! MSM capture gating: no fixed per-turn capture and no idle model request.
 //!
 //! A lone tool-less turn (greeting, plain chat) stays pending without a timer
-//! extraction; the next turn merges it so nothing is dropped. A turn whose
-//! assistant already succeeded a typed memory write is not re-extracted.
+//! extraction; the next turn merges it so nothing is dropped. A successful
+//! explicit memory write excludes only the fact it stored; other facts in the
+//! same turn stay eligible for extraction.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,6 +107,70 @@ fn capture_response_with_relation(
         "outcome": "observations",
         "observations": [observation]
     });
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_capture",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_observations",
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        })
+        .to_string(),
+    }
+}
+
+/// Capture extraction output referencing a host-generated candidate ref.
+fn capture_response_with_ref(statement: &str, relation: &str, existing_ref: &str) -> MockResponse {
+    let observation = serde_json::json!({
+        "type": "user",
+        "topic_hint": "Testing",
+        "statement": statement,
+        "keywords": ["rust"],
+        "aliases": [],
+        "body": null,
+        "relation": relation,
+        "existing_ref": existing_ref
+    });
+    let arguments = serde_json::json!({
+        "outcome": "observations",
+        "observations": [observation]
+    });
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_capture",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_observations",
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        })
+        .to_string(),
+    }
+}
+
+fn capture_noop_response() -> MockResponse {
+    let arguments = serde_json::json!({"outcome": "noop", "observations": []});
     MockResponse::SilentThenJson {
         silent_ms: 0,
         body: serde_json::json!({
@@ -341,26 +406,29 @@ async fn greeting_defers_idle_then_merges_with_the_next_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicit_memory_tool_turn_skips_background_capture() {
+async fn explicit_memory_write_does_not_hide_other_facts_in_the_same_turn() {
     let harness = harness(vec![
         tool_call_response(
             "call_remember",
             "memory_remember",
             serde_json::json!({
-                "content": "Reply in Chinese by default.",
+                "content": "User prefers English replies.",
                 "scope": "global"
             }),
         ),
-        text_response("记住了。"),
+        text_response("Saved."),
+        capture_response("The user's monthly budget is 1000 yuan."),
     ])
     .await;
-    harness.submit("请记住：以后默认用中文回复。").await;
+    harness
+        .submit("Remember I prefer English replies. Also my monthly budget is 1000 yuan.")
+        .await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         if harness
             .memory_files()
             .iter()
-            .any(|(_, content)| content.contains("Reply in Chinese by default."))
+            .any(|(_, content)| content.contains("User prefers English replies."))
         {
             break;
         }
@@ -371,26 +439,47 @@ async fn explicit_memory_tool_turn_skips_background_capture() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    tokio::time::sleep(Duration::from_millis(450)).await;
+    // The turn is still eligible: the explicit write covered only one fact,
+    // and the remaining fact must reach extraction instead of being skipped
+    // with the whole turn.
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (1, 1)).await;
     assert_eq!(
         harness.capture_requests().await,
-        0,
-        "an explicitly saved turn is not extracted again"
+        1,
+        "a partially handled turn is still captured"
     );
+    let files = harness.memory_files();
     assert_eq!(
-        harness.server.request_count(),
-        2,
-        "only the tool call and its follow-up answer"
+        files
+            .iter()
+            .filter(|(_, content)| content.contains("User prefers English replies."))
+            .count(),
+        1,
+        "the explicitly saved fact is not duplicated: {files:?}"
     );
-    assert_eq!(harness.memory_files().len(), 1, "no duplicate note");
-    assert_eq!(
-        harness
-            .app
-            .memory()
-            .activity(harness.session.as_str())
-            .last_captured_range,
-        None,
-        "automatic capture never claimed the handled turn"
+    assert!(
+        files
+            .iter()
+            .any(|(_, content)| content.contains("monthly budget is 1000 yuan")),
+        "the fact the main Agent did not save was lost: {files:?}"
+    );
+    let bodies = harness.server.request_bodies().await;
+    let capture = bodies
+        .iter()
+        .find(|body| body.contains("record_memory_observations"))
+        .expect("capture request");
+    assert!(
+        capture.contains("memory_remember"),
+        "capture sees the explicit tool result so the model can exclude the handled fact"
+    );
+    assert!(
+        capture.contains("[cand-1]") && capture.contains("existing_memory_candidates"),
+        "candidate list advertises host references: {capture}"
+    );
+    assert!(
+        capture.contains("User prefers English replies."),
+        "the explicit note is an active candidate for duplicate judgment: {capture}"
     );
 }
 
@@ -769,7 +858,8 @@ async fn model_relation_is_applied_only_after_host_path_scope_and_lifecycle_vali
     );
 
     // 4. A duplicate relation naming a path outside this scope is not trusted:
-    // the host falls back to creating the note rather than dropping content.
+    // the host keeps the claim as a pending Draft candidate (content is never
+    // dropped and never becomes an active duplicate).
     harness.server.clear().await;
     harness.server.push(text_response("d1")).await;
     harness.server.push(text_response("d2")).await;
@@ -785,12 +875,207 @@ async fn model_relation_is_applied_only_after_host_path_scope_and_lifecycle_vali
     submit_on_session(&harness.client, &second, "turn six").await;
     flush_session(&harness.client, &second).await;
     wait_captured_range(&harness.app, &second, (5, 6)).await;
+    let files = harness.memory_files();
+    let pending = files
+        .iter()
+        .find(|(_, content)| content.contains("unverifiable duplicate target"))
+        .expect("an unvalidated relation must never silently drop content");
     assert!(
-        harness
+        pending.1.contains("mkp_status: draft"),
+        "an invalid relation target must stay a pending draft, not active: {}",
+        pending.1
+    );
+}
+
+/// Create one active multi-fact note through explicit memory_remember, flush
+/// the turn with a no-op capture, and return the note path.
+async fn seed_multi_fact_note(harness: &Harness) -> String {
+    harness
+        .server
+        .push(tool_call_response(
+            "call_remember",
+            "memory_remember",
+            serde_json::json!({
+                "content": "User lives in Changsha.\nUser prefers dark mode.",
+                "scope": "global"
+            }),
+        ))
+        .await;
+    harness.server.push(text_response("Saved.")).await;
+    harness.server.push(capture_noop_response()).await;
+    harness.submit("Remember my city and theme.").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if harness
             .memory_files()
             .iter()
-            .any(|(_, content)| content.contains("unverifiable duplicate target")),
-        "an unvalidated relation must never silently drop content: {:?}",
-        harness.memory_files()
+            .any(|(_, content)| content.contains("Changsha") && content.contains("dark mode"))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "multi-fact note missing: {:?}",
+            harness.memory_files()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (1, 1)).await;
+    harness
+        .memory_files()
+        .into_iter()
+        .find(|(_, content)| content.contains("Changsha") && content.contains("dark mode"))
+        .expect("seeded note")
+        .0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fact_level_reference_supersedes_only_one_fact_in_a_multi_fact_note() {
+    let harness = harness(vec![]).await;
+    let note_path = seed_multi_fact_note(&harness).await;
+    harness.server.clear().await;
+    harness.server.push(text_response("ok")).await;
+    harness
+        .server
+        .push(capture_response_with_ref(
+            "User lives in Shanghai.",
+            "supersedes",
+            "cand-1.1",
+        ))
+        .await;
+    harness.submit("I moved to Shanghai.").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (2, 2)).await;
+    let files = harness.memory_files();
+    let note = files
+        .iter()
+        .find(|(path, _)| path == &note_path)
+        .expect("the same note keeps its identity");
+    assert!(
+        note.1.contains("User lives in Shanghai."),
+        "the referenced fact was replaced: {}",
+        note.1
+    );
+    assert!(
+        !note.1.contains("User lives in Changsha."),
+        "the replaced fact is gone from the active line: {}",
+        note.1
+    );
+    assert!(
+        note.1.contains("User prefers dark mode."),
+        "the unrelated fact in the same note must stay active: {}",
+        note.1
+    );
+    assert!(note.1.contains("mkp_status: active"), "{}", note.1);
+    assert_eq!(
+        files
+            .iter()
+            .filter(|(_, content)| content.contains("Shanghai"))
+            .count(),
+        1,
+        "fact-level supersede must not create a second active note: {files:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whole_note_supersede_on_a_multi_fact_note_stays_pending() {
+    let harness = harness(vec![]).await;
+    let note_path = seed_multi_fact_note(&harness).await;
+    harness.server.clear().await;
+    harness.server.push(text_response("ok")).await;
+    harness
+        .server
+        .push(capture_response_with_ref(
+            "User lives in Shanghai.",
+            "supersedes",
+            "cand-1",
+        ))
+        .await;
+    harness.submit("I moved to Shanghai.").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (2, 2)).await;
+    let files = harness.memory_files();
+    let note = files
+        .iter()
+        .find(|(path, _)| path == &note_path)
+        .expect("seeded note");
+    assert!(
+        note.1.contains("User lives in Changsha.") && note.1.contains("User prefers dark mode."),
+        "a whole-note supersede must not archive unrelated facts: {}",
+        note.1
+    );
+    assert!(note.1.contains("mkp_status: active"), "{}", note.1);
+    let pending = files
+        .iter()
+        .find(|(_, content)| content.contains("User lives in Shanghai."))
+        .expect("the unapplied supersede is preserved");
+    assert!(
+        pending.1.contains("mkp_status: draft"),
+        "an ambiguous whole-note supersede stays pending: {}",
+        pending.1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_with_fact_reference_creates_no_new_note() {
+    let harness = harness(vec![]).await;
+    let note_path = seed_multi_fact_note(&harness).await;
+    harness.server.clear().await;
+    harness.server.push(text_response("ok")).await;
+    harness
+        .server
+        .push(capture_response_with_ref(
+            "User lives in Changsha.",
+            "duplicate",
+            "cand-1.1",
+        ))
+        .await;
+    harness.submit("I still live in Changsha.").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (2, 2)).await;
+    let files = harness.memory_files();
+    assert_eq!(
+        files.len(),
+        1,
+        "a validated duplicate fact reference creates nothing new: {files:?}"
+    );
+    assert!(files[0].0 == note_path);
+    assert!(files[0].1.contains("User lives in Changsha."));
+    assert!(files[0].1.contains("User prefers dark mode."));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_reference_keeps_the_observation_pending_instead_of_active() {
+    let harness = harness(vec![]).await;
+    let note_path = seed_multi_fact_note(&harness).await;
+    harness.server.clear().await;
+    harness.server.push(text_response("ok")).await;
+    harness
+        .server
+        .push(capture_response_with_ref(
+            "User lives in Shanghai.",
+            "supersedes",
+            "cand-99",
+        ))
+        .await;
+    harness.submit("I moved to Shanghai.").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (2, 2)).await;
+    let files = harness.memory_files();
+    let note = files
+        .iter()
+        .find(|(path, _)| path == &note_path)
+        .expect("seeded note");
+    assert!(note.1.contains("mkp_status: active"), "{}", note.1);
+    assert!(note.1.contains("User lives in Changsha."), "{}", note.1);
+    let pending = files
+        .iter()
+        .find(|(_, content)| content.contains("User lives in Shanghai."))
+        .expect("unresolved observation is preserved");
+    assert!(
+        pending.1.contains("mkp_status: draft"),
+        "an unknown candidate reference must not become an active contradicting fact: {}",
+        pending.1
     );
 }

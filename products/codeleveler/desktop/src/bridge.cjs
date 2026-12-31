@@ -104,7 +104,7 @@ class Bridge {
       if (frame.ok) pending.resolve(frame.result);
       else {
         const error = new Error(frame.error?.message ?? 'Runtime request failed');
-        error.kind = frame.error?.kind; error.state = frame.error?.state; error.nextStep = frame.error?.next_step;
+        error.kind = frame.error?.kind; error.code = frame.error?.code; error.state = frame.error?.state; error.nextStep = frame.error?.next_step;
         pending.reject(error);
       }
     });
@@ -141,6 +141,7 @@ class Bridge {
       // A request already written to the pipe may have reached the runtime
       // before the process died; one that never got that far definitely did not.
       failure.kind = pending.sent ? 'outcome_unknown' : 'not_sent';
+      if (error?.code) failure.code = error.code;
       pending.reject(failure);
     }
     this.pending.clear();

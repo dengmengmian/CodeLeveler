@@ -46,6 +46,8 @@ pub enum MindSpaceError {
     Conflict(String),
     #[error("forbidden: {0}")]
     Forbidden(String),
+    #[error("suppressed by a forget or rejected-change record: {0}")]
+    Suppressed(String),
     #[error("not initialized: {0}")]
     NotInitialized(String),
     #[error("not supported: {0}")]
@@ -111,6 +113,7 @@ impl MindSpaceError {
             Self::NotFound(_) => "NOT_FOUND",
             Self::Conflict(_) | Self::StaleLease(_) | Self::HashMismatch(_) => "CONFLICT",
             Self::Forbidden(_) => "PERMISSION_DENIED",
+            Self::Suppressed(_) => "SUPPRESSED",
             Self::Unsupported(_) => "UNSUPPORTED",
             Self::Busy(_) => "BUSY",
             Self::BackupInvalid(_) => "BACKUP_INVALID",

@@ -337,24 +337,6 @@ function actionDetail(result = {}) {
   return message || reason || null;
 }
 
-function actionKeyOf(result = {}, title = '') {
-  const action = clean(result.action);
-  if (action) return action;
-  if (/保存/.test(title)) return 'update_note';
-  if (/重命名.*文件夹/.test(title)) return 'rename_directory';
-  if (/重命名/.test(title)) return 'rename_node';
-  if (/移动.*文件夹/.test(title)) return 'move_directory';
-  if (/移动/.test(title)) return 'move_node';
-  if (/删除.*文件夹/.test(title)) return 'delete_directory';
-  if (/删除/.test(title)) return 'delete_node';
-  if (/恢复最近删除|回收站/.test(title)) return 'restore_trash';
-  if (/新建.*笔记/.test(title)) return 'create_note';
-  if (/新建.*文件夹/.test(title)) return 'create_directory';
-  if (/历史版本/.test(title)) return 'restore_revision';
-  if (/OCR|视觉/.test(title)) return 'visual';
-  return '';
-}
-
 function effectFor(result = {}, fallback = '') {
   const action = clean(result.action);
   return ACTION_EFFECT_COPY[action] ?? fallback;
@@ -368,7 +350,7 @@ export function describeActionResult(label, result = {}) {
   const title = clean(label) || '操作';
   const status = clean(result.status);
   const detail = actionDetail(result);
-  const action = actionKeyOf(result, title);
+  const action = clean(result.action);
   if (result.ok) {
     const tone = status === 'conflicted' || status === 'consent_required' ? 'warning' : 'success';
     let message;

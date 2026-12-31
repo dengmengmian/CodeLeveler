@@ -719,30 +719,6 @@ fn requirement_target_contract() -> String {
     )
 }
 
-/// A non-blocking advisory for a `tests`/`command` target that joins two
-/// commands with prose (`cargo test and pnpm test`).
-///
-/// The declaration is still recorded: the runtime does not re-interpret the
-/// target, and refusing a string it cannot parse as shell syntax would be a
-/// guess. But the model learns at declaration time, not at settlement, that
-/// the gate will look for THIS exact line and find no such execution.
-pub(crate) fn descriptive_multi_command_hint(target: &str) -> Option<String> {
-    let words: Vec<&str> = target.split_whitespace().collect();
-    let index = words.iter().position(|word| *word == "and")?;
-    // `echo rock and roll` is one command; require a command-like phrase on
-    // BOTH sides before calling the target descriptive. This stays a
-    // conservative string shape, not a shell parse.
-    if index < 2 || index + 2 >= words.len() {
-        return None;
-    }
-    Some(format!(
-        "`{target}` looks like two commands joined by the word \"and\". `tests`/`command` takes \
-         ONE exact command line: declare one requirement per suite, or join them with `&&` when \
-         both must pass. The completion gate matches the declared line literally, so a sentence \
-         will have no execution record."
-    ))
-}
-
 fn requirement_verification_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
@@ -2496,13 +2472,6 @@ mod plan_sync_contract_tests {
     /// A descriptive two-command target is warned about at declaration time,
     /// not at settlement. The check is deliberately narrow: real shell
     /// operators and ordinary sentences are not re-interpreted.
-    #[test]
-    fn a_descriptive_two_command_target_gets_a_split_hint() {
-        assert!(super::descriptive_multi_command_hint("cargo test and pnpm test").is_some());
-        assert!(super::descriptive_multi_command_hint("cargo test && pnpm test").is_none());
-        assert!(super::descriptive_multi_command_hint("echo rock and roll").is_none());
-        assert!(super::descriptive_multi_command_hint("cargo test --lib").is_none());
-    }
 
     /// GLM omitted the operation discriminator on the first `declare_scope`
     /// call in every real sample even though it was required. The schema now

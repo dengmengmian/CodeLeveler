@@ -1570,8 +1570,8 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("[language_gate]"), "{error}");
 
-        // Naming: illegal path / vague suffix.
-        for filename in ["../escape", "final", "a/b"] {
+        // Naming: illegal path / reserved name.
+        for filename in ["../escape", "Home", "a/b"] {
             let bad = raw(serde_json::json!({
                 "decision": "create_new",
                 "category": "knowledge",

@@ -661,9 +661,9 @@ fn plan_project_state(
         if !dir.is_dir() {
             continue;
         }
-        let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
+        if dir.file_name().and_then(|n| n.to_str()).is_none() {
             continue;
-        };
+        }
         let Some(owner) = repository_owner(&dir) else {
             // No ownership marker: unknown. Keep.
             continue;
@@ -671,7 +671,7 @@ fn plan_project_state(
         if owner.is_dir() {
             continue; // real, active project
         }
-        let automation = looks_like_automation_workspace(&owner, id);
+        let automation = automation_state_marked(&dir);
         let (kind, safety) = if automation {
             (CleanupKind::HistoricalAutomation, Safety::Safe)
         } else {
@@ -766,17 +766,12 @@ fn repository_owner(project_state: &Path) -> Option<PathBuf> {
     }
 }
 
-/// A workspace whose name or project id names an automation run.
-///
-/// The signal is the **name**, not the location: a repository cloned under
-/// `/tmp` is still a real repository whose sessions are durable. Only a
-/// workspace that literally names an eval / dogfood / scratchpad / smoke run
-/// is high-confidence throwaway.
-fn looks_like_automation_workspace(owner: &Path, id: &str) -> bool {
-    let name = owner.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    const MARKERS: [&str; 4] = ["leveler-eval", "scratchpad", "dogfood", "smoke"];
-    let marked = |text: &str| MARKERS.iter().any(|marker| text.contains(marker));
-    marked(name) || marked(id)
+/// Whether the host wrote the explicit automation-state marker when it
+/// created this project state directory. Names, paths or id shapes are never
+/// evidence; an unmarked gone repository always needs confirmation.
+fn automation_state_marked(project_state: &Path) -> bool {
+    std::fs::metadata(project_state.join(crate::layout::AUTOMATION_STATE_MARKER_FILE))
+        .is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Last-used time: the marker file's mtime when present, else the entry's own
@@ -1096,6 +1091,12 @@ mod tests {
             "-tmp-leveler-eval-rust-case-1-exec0-r1-abcdef0123456789",
             &gone.display().to_string(),
         );
+        // Only the explicit host-written automation marker makes it safe.
+        fs::write(
+            dir.join(crate::layout::AUTOMATION_STATE_MARKER_FILE),
+            b"automation",
+        )
+        .unwrap();
 
         let plan = plan_cleanup(&home, &tmp.path().join("nope"), &options(SystemTime::now()));
         let entry = plan
@@ -1105,6 +1106,29 @@ mod tests {
             .expect("planned");
         assert_eq!(entry.kind, CleanupKind::HistoricalAutomation);
         assert_eq!(entry.safety, Safety::Safe);
+    }
+
+    /// A name that merely looks like an automation run is not evidence: an
+    /// unmarked gone repository always needs explicit confirmation.
+    #[test]
+    fn name_looking_automation_without_marker_needs_confirmation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = home_at(tmp.path().join("home"));
+        let gone = tmp.path().join("leveler-eval-rust-case-1-exec0-r1");
+        let dir = project_state(
+            &home,
+            "-tmp-leveler-eval-rust-case-1-exec0-r1-abcdef0123456789",
+            &gone.display().to_string(),
+        );
+
+        let plan = plan_cleanup(&home, &tmp.path().join("nope"), &options(SystemTime::now()));
+        let entry = plan
+            .entries
+            .iter()
+            .find(|e| e.path == dir)
+            .expect("planned");
+        assert_eq!(entry.kind, CleanupKind::DeletedProjectData);
+        assert_eq!(entry.safety, Safety::NeedsConfirmation);
     }
 
     // G6 — a socket with no listener is safe; a live one is not.

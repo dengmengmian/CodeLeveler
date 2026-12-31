@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use leveler_memory::chunker::{chunk_hash, chunk_markdown};
 use leveler_memory::config::MemoryIndexConfig;
 use leveler_memory::index::{
-    build_fts_match_query, fts_delete_text, fts_insert_text, tokenize_search_text,
+    build_fts_match_query, fts_delete_text, fts_insert_text, tokenize_query, tokenize_search_text,
 };
 use leveler_memory::path_safety::sync_parent_dir;
 use leveler_memory::sqlite_journal::JournalMode;
@@ -701,6 +701,79 @@ impl SearchIndex {
             results: hits,
             truncated,
         })
+    }
+
+    /// Ranked distinct-note search where any query token may match (`OR`,
+    /// FTS5 BM25). Used by generic candidate retrieval: the caller supplies
+    /// context text, statuses restrict the candidate set, and semantic
+    /// judgment stays with the model. Results are ordered by BM25 rank.
+    pub fn search_any_terms(
+        &self,
+        space_id: &str,
+        query: &str,
+        limit: usize,
+        statuses: &[NodeStatus],
+    ) -> MindSpaceResult<Vec<SearchHit>> {
+        if limit == 0 || statuses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen_tokens = HashSet::new();
+        let tokens: Vec<String> = tokenize_query(query)
+            .into_iter()
+            .filter(|token| seen_tokens.insert(token.clone()))
+            .take(48)
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let match_query = tokens
+            .iter()
+            .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let limit = limit.min(256);
+        let mut stmt = self.conn.prepare(
+            "SELECT f.rowid, f.rank, c.id, c.node_id, c.path, c.chunk_index, c.text, \
+             n.title, n.status, n.content_hash \
+             FROM chunks_fts f JOIN chunks c ON f.rowid = c.rowid \
+             JOIN nodes_index n ON n.node_id = c.node_id AND n.space_id = c.space_id \
+             WHERE chunks_fts MATCH ?1 AND c.space_id = ?2 \
+             ORDER BY f.rank, f.rowid",
+        )?;
+        let mut rows = stmt.query(params![match_query, space_id])?;
+        let mut seen = HashSet::new();
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let node_id: String = row.get(3)?;
+            if !seen.insert(node_id.clone()) {
+                continue;
+            }
+            let status: String = row.get(8)?;
+            if !statuses.iter().any(|allowed| allowed.as_str() == status) {
+                continue;
+            }
+            let title: String = row.get(7)?;
+            let chunk_index: i64 = row.get(5)?;
+            let rank: f64 = row.get(1)?;
+            let snippet = if chunk_index < 0 {
+                format!("{title} ({node_id})")
+            } else {
+                make_snippet(&row.get::<_, String>(6)?, 240)
+            };
+            hits.push(SearchHit {
+                node_id,
+                path: row.get(4)?,
+                title,
+                chunk_id: row.get(2)?,
+                snippet,
+                score: -rank,
+                content_hash: row.get(9)?,
+            });
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
     }
 
     pub fn node_rows_for_space(&self, space_id: &str) -> MindSpaceResult<Vec<GraphNode>> {

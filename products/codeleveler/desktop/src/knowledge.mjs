@@ -373,6 +373,8 @@ export function createKnowledgeSpace(ctx) {
     const pending = {
       queryId,
       label,
+      commandType: command.type,
+      referenceOnly: command.reference_only === true,
       onResult,
       timer: setTimeout(() => {
         if (state.actionPending?.queryId !== queryId) return;
@@ -1896,28 +1898,24 @@ export function createKnowledgeSpace(ctx) {
     const counts = status.counts ?? {};
     const stats = el('div', 'knowledge-stats');
     const statItems = [
-      ['总笔记', counts.nodes ?? 0],
-      ['版本', counts.revisions ?? 0],
-      ['关系', counts.relations ?? 0],
-      ['资料', counts.assets ?? 0],
-      ['待确认提案', counts.proposals_pending ?? 0],
-      ['已批准待应用', counts.proposals_approved_awaiting_commit ?? 0],
-      ['已应用', counts.proposals_applied ?? 0],
-      ['已拒绝', counts.proposals_rejected ?? 0],
-      ['暂缓提案', counts.proposals_deferred ?? 0],
-      ['冲突提案', counts.proposals_conflicted ?? 0],
-      ['待处理事项', (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0)],
-      ['已解决事项', counts.issues_resolved ?? 0],
+      ['总笔记', counts.nodes ?? 0, 'notes'],
+      ['版本', counts.revisions ?? 0, 'notes'],
+      ['关系', counts.relations ?? 0, 'notes'],
+      ['资料', counts.assets ?? 0, 'notes'],
+      ['待确认提案', counts.proposals_pending ?? 0, 'approvals'],
+      ['已批准待应用', counts.proposals_approved_awaiting_commit ?? 0, 'approvals'],
+      ['已应用', counts.proposals_applied ?? 0, 'approvals'],
+      ['已拒绝', counts.proposals_rejected ?? 0, 'approvals'],
+      ['暂缓提案', counts.proposals_deferred ?? 0, 'approvals'],
+      ['冲突提案', counts.proposals_conflicted ?? 0, 'approvals'],
+      ['待处理事项', (counts.issues_open ?? 0) + (counts.issues_deferred ?? 0) + (counts.issues_reassessing ?? 0), 'attention'],
+      ['已解决事项', counts.issues_resolved ?? 0, 'attention'],
     ];
-    for (const [label, value] of statItems) {
+    for (const [label, value, targetTab] of statItems) {
       const cardNode = el('button', 'knowledge-stat');
       cardNode.type = 'button';
       cardNode.append(el('span', 'knowledge-stat-value', String(value)), el('span', 'knowledge-stat-label', label));
-      cardNode.addEventListener('click', () => {
-        if (label.includes('提案') || label.includes('已应用')) switchTab('approvals');
-        else if (label.includes('事项') || label.includes('待处理')) switchTab('attention');
-        else switchTab('notes');
-      });
+      cardNode.addEventListener('click', () => switchTab(targetTab));
       stats.append(cardNode);
     }
     wrap.append(stats);
@@ -2080,7 +2078,8 @@ export function createKnowledgeSpace(ctx) {
       });
       toolbar.append(clear);
     }
-    const importButton = el('button', 'button primary small', state.actionPending?.label === '导入资料' ? '导入中…' : '导入资料');
+    const importing = state.actionPending?.commandType === 'import_mind_space_asset' && !state.actionPending?.referenceOnly;
+    const importButton = el('button', 'button primary small', importing ? '导入中…' : '导入资料');
     importButton.type = 'button';
     importButton.disabled = !!state.actionPending;
     importButton.addEventListener('click', () => chooseAndImportAsset(false));
@@ -4193,8 +4192,8 @@ export function createKnowledgeSpace(ctx) {
         },
       );
     };
-    const add = (label, className, handler, disabled = false) => {
-      const button = el('button', `button ${className} small`, busy && label !== '重新评估' ? `${label}…` : label);
+    const add = (label, className, handler, disabled = false, busyEllipsis = true) => {
+      const button = el('button', `button ${className} small`, busy && busyEllipsis ? `${label}…` : label);
       button.type = 'button';
       button.disabled = busy || disabled;
       button.addEventListener('click', handler);
@@ -4221,7 +4220,7 @@ export function createKnowledgeSpace(ctx) {
             readIssue(issue.issue_id);
           },
         );
-      });
+      }, false, false);
     }
     pane.append(actions);
 

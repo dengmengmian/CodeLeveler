@@ -3759,13 +3759,7 @@ fn read_clipboard_text() -> Option<String> {
 }
 
 fn clear_quit_confirm_notification(state: &mut AppState) {
-    if state
-        .notification
-        .as_ref()
-        .is_some_and(|n| n.message == QUIT_CONFIRM_MESSAGE)
-    {
-        state.notification = None;
-    }
+    state.clear_quit_confirm_notice();
 }
 
 /// Cancel the running turn; a repeat press only restates that the runtime is
@@ -3970,6 +3964,7 @@ fn handle_ctrl_c(state: &mut AppState) -> Vec<Effect> {
             return request_exit(state);
         }
         state.quit_armed = true;
+        state.quit_confirm_notice = true;
         state.notification = Some(Notification {
             level: NotificationLevel::Info,
             message: QUIT_CONFIRM_MESSAGE.to_string(),

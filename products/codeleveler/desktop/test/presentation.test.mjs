@@ -177,12 +177,17 @@ test('sidebar workspace ownership groups exact paths, never basenames, with no d
  assert.deepEqual(workspaceTaskGroups([]),{loose:[],spaces:[]});
 });
 
-test('attachment size and unreadable failures show actionable product text with complete folded diagnostics',async()=>{
+test('attachment failures choose product text from structured codes, never message text',async()=>{
  const {attachmentErrorPresentation}=await import('../src/presentation.mjs');
- const large="Error invoking remote method 'desktop:attachment': Error: 附件不能超过 20 MiB";
- const size=attachmentErrorPresentation(large);assert.equal(size.label,'附件不能超过 20 MiB，请选择较小的文件。');assert.equal(size.detail,large);
- const unreadable="Error invoking remote method 'desktop:attachment': Error: EACCES: permission denied, open '/private/user/file.txt'";
- const failure=attachmentErrorPresentation(unreadable);assert.equal(failure.label,'无法读取或上传附件，请检查文件后重试。');assert.equal(failure.detail,unreadable);
+ const large={message:'附件不能超过 20 MiB',code:'attachment_too_large'};
+ const size=attachmentErrorPresentation(large);assert.equal(size.label,'附件不能超过 20 MiB，请选择较小的文件。');assert.equal(size.detail,large.message);
+ assert.equal(attachmentErrorPresentation({message:'x',code:'attachment_not_image'}).label,'这里只能添加图片。普通文件请从工作区文件中引用。');
+ assert.equal(attachmentErrorPresentation({message:'x',code:'attachment_changed'}).label,'读取期间文件发生变化，请重新选择。');
+ assert.equal(attachmentErrorPresentation({message:'x',code:'attachment_not_regular'}).label,'请选择可读取的普通文件。');
+ const misleading={message:'附件不能超过 20 MiB',code:'unknown_code'};
+ assert.equal(attachmentErrorPresentation(misleading).label,'无法读取或上传附件，请检查文件后重试。');
+ const unreadable={message:"Error invoking remote method 'desktop:attachment': Error: EACCES: permission denied, open '/private/user/file.txt'"};
+ const failure=attachmentErrorPresentation(unreadable);assert.equal(failure.label,'无法读取或上传附件，请检查文件后重试。');assert.equal(failure.detail,unreadable.message);
  assert.ok(!failure.label.includes('desktop:')&&!failure.label.includes('/private/'));
 });
 

@@ -99,7 +99,7 @@ try {
     globalThis.__terminalCloseCalls = 0;
     ipcMain.removeHandler('desktop:terminal-create');
     ipcMain.removeHandler('desktop:terminal-close');
-    ipcMain.handle('desktop:terminal-create', () => { throw new Error('runtime error: Unsupported: Execution Host missing terminal.pty; existing services preserved'); });
+    ipcMain.handle('desktop:terminal-create', () => ({ __levelerIpcError: { message: 'runtime error: Unsupported: Execution Host missing terminal.pty; existing services preserved', kind: 'rejected', code: 'terminal_unsupported' } }));
     ipcMain.handle('desktop:terminal-close', (...args) => { globalThis.__terminalCloseCalls += 1; return globalThis.__realTerminalClose(...args); });
   });
   await openBlankStart();

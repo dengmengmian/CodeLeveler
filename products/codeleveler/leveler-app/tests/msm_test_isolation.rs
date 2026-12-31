@@ -360,3 +360,73 @@ fn wrong_obsidian_vault_path_is_rejected() {
     );
     assert!(matches!(result, Err(IsolationError::OutsideRoot { .. })));
 }
+
+#[test]
+fn inherited_config_and_existing_real_daemon_fail_closed() {
+    let env = IsolatedTestEnv::create("msm-isolation-config").unwrap();
+    let outside = outside_dir("msm-isolation-config-real");
+    let real_home = outside.path();
+    let real_leveler = real_home.join(".leveler");
+    std::fs::create_dir_all(real_leveler.join("run")).unwrap();
+    let config = real_leveler.join("config.toml");
+    std::fs::write(&config, "[mindspace]\nvault_path = \"real\"\n").unwrap();
+    let socket = real_leveler.join("run/runtime.sock");
+    std::fs::write(&socket, b"").unwrap();
+    let pid_file = real_leveler.join("run/runtime.pid");
+    std::fs::write(&pid_file, b"4242").unwrap();
+
+    // A config file or a live daemon owned by the real home must never be
+    // adopted, even when it already exists on disk.
+    for target in [&config, &socket, &pid_file] {
+        let result = validate_target(
+            env.root(),
+            Some(env.home().as_os_str()),
+            Some(env.leveler_home().as_os_str()),
+            Some(real_home),
+            target,
+        );
+        assert!(
+            matches!(
+                result,
+                Err(IsolationError::OutsideRoot { .. })
+                    | Err(IsolationError::OverlapsRealHome { .. })
+            ),
+            "{} -> {result:?}",
+            target.display()
+        );
+    }
+
+    // The isolated counterparts inside the test root are accepted.
+    for target in [
+        env.leveler_home().join("config.toml"),
+        env.leveler_home().join("run/runtime.sock"),
+        env.leveler_home().join("run/runtime.pid"),
+    ] {
+        assert!(
+            validate_target(
+                env.root(),
+                Some(env.home().as_os_str()),
+                Some(env.leveler_home().as_os_str()),
+                Some(real_home),
+                &target,
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn explicit_config_override_outside_root_is_rejected() {
+    let env = IsolatedTestEnv::create("msm-isolation-config-escape").unwrap();
+    let outside = outside_dir("msm-isolation-config-external");
+    let external_config = outside.path().join("config.toml");
+    std::fs::write(&external_config, "[mindspace]\nvault_path = \"x\"\n").unwrap();
+    let result = validate_target(
+        env.root(),
+        Some(env.home().as_os_str()),
+        Some(env.leveler_home().as_os_str()),
+        Some(env.real_home().unwrap_or(env.home())),
+        &external_config,
+    );
+    assert!(matches!(result, Err(IsolationError::OutsideRoot { .. })));
+}

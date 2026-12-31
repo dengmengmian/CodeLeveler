@@ -289,3 +289,163 @@ fn content_change_with_unchanged_mtime_is_detected_by_reconcile() {
     let stale = recall_memory(&service, "alpha", &[MemoryScope::Global], 5, 512, 4096).unwrap();
     assert!(stale.items.is_empty(), "{stale:?}");
 }
+
+#[test]
+fn fact_update_and_forget_work_on_table_rows_and_nested_lists() {
+    use leveler_mindspace::memory::forget_memory_fact;
+
+    let (_root, config, service, _space_id) = service();
+    let body = "| 项目 | 值 |\n| --- | --- |\n| 预算 | 1000 元 |\n| 负责人 | 张三 |\n\n- 外层\n  - 子项一: A\n  - 子项二: B";
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Decisions,
+            "项目约定",
+            body,
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+
+    // Table row: replace only the value in the targeted row.
+    update_memory_fact(
+        &service,
+        &path,
+        "预算 | 1000 元",
+        "预算 | 2000 元",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    let text = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+    assert!(text.contains("| 预算 | 2000 元 |"), "{text}");
+    assert!(
+        text.contains("| 负责人 | 张三 |"),
+        "other row lost:\n{text}"
+    );
+    assert!(text.contains("| 项目 | 值 |"), "table header lost:\n{text}");
+
+    // Nested list item: replace the targeted child only.
+    update_memory_fact(
+        &service,
+        &path,
+        "子项一: A",
+        "子项一: C",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    let text = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+    assert!(text.contains("  - 子项一: C"), "{text}");
+    assert!(text.contains("  - 子项二: B"), "sibling item lost:\n{text}");
+    assert!(text.contains("- 外层"), "parent item lost:\n{text}");
+
+    // Forget one table row: the rest of the note stays.
+    forget_memory_fact(
+        &service,
+        &path,
+        "| 负责人 | 张三 |",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    let text = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+    assert!(!text.contains("张三"), "forgotten row remains:\n{text}");
+    assert!(text.contains("| 预算 | 2000 元 |"), "{text}");
+    assert!(text.contains("  - 子项一: C"), "{text}");
+    assert!(text.contains("  - 子项二: B"), "{text}");
+}
+
+#[test]
+fn duplicate_fact_lines_are_ambiguous_and_never_guess() {
+    use leveler_mindspace::memory::forget_memory_fact;
+
+    let (_root, config, service, _space_id) = service();
+    let body = "重复的事实。\n其他事实保持有效。\n重复的事实。";
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(MemoryScope::Global, MemoryCategory::General, "重复行", body),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+    let before = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+
+    let updated = update_memory_fact(
+        &service,
+        &path,
+        "重复的事实。",
+        "替换后的事实。",
+        &MemoryActor::user(),
+        now(),
+    );
+    assert!(
+        matches!(updated, Err(MindSpaceError::Conflict(_))),
+        "ambiguous duplicate lines must conflict: {updated:?}"
+    );
+    let forgotten =
+        forget_memory_fact(&service, &path, "重复的事实。", &MemoryActor::user(), now());
+    assert!(
+        matches!(forgotten, Err(MindSpaceError::Conflict(_))),
+        "ambiguous duplicate lines must not be forgotten by guess: {forgotten:?}"
+    );
+    let after = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+    assert_eq!(after, before, "no partial rewrite on ambiguous selector");
+}
+
+#[test]
+fn fact_update_after_external_paragraph_reorder_targets_only_that_line() {
+    let (_root, config, service, _space_id) = service();
+    let body = "- 用户主要使用 Rust。\n- 用户偏好中文回答。\n- 用户主要使用 macOS。";
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Preferences,
+            "段落顺序",
+            body,
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+    let file = config.vault_path.join(&path);
+    let text = fs::read_to_string(&file).unwrap();
+    // A person reorders the paragraphs in an external editor.
+    let reordered = text.replace(
+        "- 用户主要使用 Rust。\n- 用户偏好中文回答。\n- 用户主要使用 macOS。",
+        "- 用户主要使用 macOS。\n- 用户主要使用 Rust。\n- 用户偏好中文回答。",
+    );
+    assert_ne!(reordered, text);
+    fs::write(&file, &reordered).unwrap();
+    service.reconcile().unwrap();
+
+    let updated = update_memory_fact(
+        &service,
+        &path,
+        "用户偏好中文回答。",
+        "用户偏好英文回答。",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(updated.status, "applied", "{updated:?}");
+    let after = fs::read_to_string(&file).unwrap();
+    let body = after
+        .splitn(3, "---\n")
+        .nth(2)
+        .expect("frontmatter delimiter")
+        .trim();
+    assert_eq!(
+        body, "# 段落顺序\n\n- 用户主要使用 macOS。\n- 用户主要使用 Rust。\n- 用户偏好英文回答。",
+        "the user's paragraph order is preserved and only the targeted fact changed:\n{after}"
+    );
+}

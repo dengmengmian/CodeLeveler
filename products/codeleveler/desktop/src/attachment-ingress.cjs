@@ -24,14 +24,14 @@ async function readPickedUpload(path){
  const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
  try{
   const before=await file.stat();
-  if(!before.isFile())throw new Error('请选择普通文件');
-  if(before.size>MAX_UPLOAD_BYTES)throw new Error('附件不能超过 20 MiB');
+  if(!before.isFile())throw Object.assign(new Error('请选择普通文件'),{code:'attachment_not_regular'});
+  if(before.size>MAX_UPLOAD_BYTES)throw Object.assign(new Error('附件不能超过 20 MiB'),{code:'attachment_too_large'});
   const bytes=Buffer.alloc(Math.min(before.size+1,MAX_UPLOAD_BYTES+1));let offset=0;
   while(offset<bytes.length){const read=await file.read(bytes,offset,bytes.length-offset,offset);if(!read.bytesRead)break;offset+=read.bytesRead;}
   const after=await file.stat();
-  if(offset!==before.size||after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw new Error('文件在上传读取期间发生变化，请重新选择');
+  if(offset!==before.size||after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs)throw Object.assign(new Error('文件在上传读取期间发生变化，请重新选择'),{code:'attachment_changed'});
   const content = bytes.subarray(0, offset);
-  if (!imageMime(content)) throw new Error('附件仅支持 PNG、JPEG、GIF 和 WebP 图片。普通文件请从工作区文件中引用。');
+  if (!imageMime(content)) throw Object.assign(new Error('附件仅支持 PNG、JPEG、GIF 和 WebP 图片。普通文件请从工作区文件中引用。'),{code:'attachment_not_image'});
   return {name:basename(path),data_base64:content.toString('base64')};
  }finally{await file.close();}
 }
@@ -87,11 +87,11 @@ class AttachmentIngress {
   const name=typeof record.name==='string'?basename(record.name).slice(0,1024):'';
   const dataBase64=typeof record.data_base64==='string'?record.data_base64:'';
   if(!name)throw new Error('粘贴的图片缺少文件名');
-  if(!dataBase64||dataBase64.length>(MAX_UPLOAD_BYTES*4)/3+8)throw new Error('附件不能超过 20 MiB');
+  if(!dataBase64||dataBase64.length>(MAX_UPLOAD_BYTES*4)/3+8)throw Object.assign(new Error('附件不能超过 20 MiB'),{code:'attachment_too_large'});
   let bytes;
-  try{bytes=Buffer.from(dataBase64,'base64');}catch{throw new Error('粘贴的图片数据无效');}
-  if(bytes.length>MAX_UPLOAD_BYTES)throw new Error('附件不能超过 20 MiB');
-  if(!imageMime(bytes))throw new Error('粘贴内容仅支持 PNG、JPEG、GIF 和 WebP 图片。');
+  try{bytes=Buffer.from(dataBase64,'base64');}catch{throw Object.assign(new Error('粘贴的图片数据无效'),{code:'attachment_invalid_data'});}
+  if(bytes.length>MAX_UPLOAD_BYTES)throw Object.assign(new Error('附件不能超过 20 MiB'),{code:'attachment_too_large'});
+  if(!imageMime(bytes))throw Object.assign(new Error('粘贴内容仅支持 PNG、JPEG、GIF 和 WebP 图片。'),{code:'attachment_not_image'});
   const generation=this.generation;
   const envelope={command_id:randomUUID(),session_id:sessionId,expected_version:null,issued_at:new Date().toISOString(),command:{type:'add_attachment_data',session_id:sessionId,name,data_base64:dataBase64}};
   const pending={context,generation,envelope:/** @type {UploadEnvelope} */(envelope),status:'queued'};this.pending=pending;

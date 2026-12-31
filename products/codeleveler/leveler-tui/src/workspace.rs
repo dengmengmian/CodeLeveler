@@ -1061,12 +1061,10 @@ fn split_hint_clause(clause: &str) -> (String, String) {
     }
 }
 
-fn is_back_clause(key: &str, label: &str) -> bool {
-    let lower = label.to_ascii_lowercase();
+/// The back clause is identified by its key token (`Esc`), never by its
+/// localized label text. A canonical Back hint is always appended below.
+fn is_back_clause(key: &str) -> bool {
     key.eq_ignore_ascii_case("esc")
-        || label.contains("返回")
-        || lower == "back"
-        || lower.starts_with("back ")
 }
 
 fn is_switch_clause(key: &str) -> bool {
@@ -1258,7 +1256,7 @@ pub fn hints(state: &AppState) -> Vec<Hint> {
                 if key.is_empty() && label.is_empty() {
                     continue;
                 }
-                if is_back_clause(&key, &label) {
+                if is_back_clause(&key) {
                     continue;
                 }
                 if is_switch_clause(&key) && (siblings.len() < 2 || !nav_free(state)) {

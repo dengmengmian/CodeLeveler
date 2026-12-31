@@ -1186,10 +1186,13 @@ pub async fn resolve_global_task_layout(
         Some(workspace) => {
             let root = PathBuf::from(workspace);
             if !root.is_dir() {
-                anyhow::bail!(
-                    "the task's primary workspace is unavailable: {}",
-                    root.display()
-                );
+                return Err(anyhow::Error::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "the task's primary workspace is unavailable: {}",
+                        root.display()
+                    ),
+                )));
             }
             Layout::ephemeral(root, config_dir, home.root())
         }

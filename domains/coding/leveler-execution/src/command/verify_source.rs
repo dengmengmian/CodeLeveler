@@ -46,32 +46,56 @@ const INPUT_RECEIPT: &str = "verified-inputs.json";
 /// Directory names that are never build inputs: version control metadata,
 /// build output in the default layout, Leveler's own runtime state, and the
 /// dependency trees of other toolchains.
-const SKIPPED_DIRS: &[&str] = &[
-    ".git",
-    "target",
-    // The repository's own shared build target (`scripts/shared-target.sh`,
-    // dogfood harnesses). It is build output under another name; hashing it
-    // would make a local verification walk gigabytes of artifacts that are
-    // not inputs.
-    ".codeleveler-target",
-    ".leveler",
-    "node_modules",
-];
+const SKIPPED_DIRS: &[&str] = &[".git", "target", ".leveler", "node_modules"];
 
-/// Whether this directory can never be a build input.
-///
-/// `docs/dev` is the repository's internal evidence tree: it is excluded from
-/// the source tree by `.gitignore`, holds experiment workspaces and session
-/// databases, and can reach tens of gigabytes. It is not read by a build, so
-/// hashing it only makes every verification walk artifacts. The name alone is
-/// not enough (a legitimate `dev/` source directory exists in other trees), so
-/// the decision is the workspace-relative path.
+/// Top-level directory name of an inherited Cargo target directory that
+/// resolves inside this workspace (a generic build-output configuration, not
+/// a repository-name convention).
+fn configured_target_dir_name(workspace: &Path) -> Option<String> {
+    for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
+        let Some(value) = std::env::var_os(key) else {
+            continue;
+        };
+        let configured = PathBuf::from(value);
+        let absolute = if configured.is_absolute() {
+            configured
+        } else {
+            workspace.join(configured)
+        };
+        let resolved = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+        let canonical_workspace =
+            std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        if let Ok(relative) = resolved.strip_prefix(&canonical_workspace)
+            && let Some(first) = relative.components().next()
+            && let Some(name) = first.as_os_str().to_str()
+        {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// Whether this directory can never be a build input: version control
+/// metadata, default build output (or the configured Cargo target directory
+/// inside the workspace), Leveler runtime state and dependency trees of other
+/// toolchains. Repository-specific directory names are never hardcoded.
 fn is_skipped_dir(workspace: &Path, path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    SKIPPED_DIRS.contains(&name) || relative_path(workspace, path).as_deref() == Some("docs/dev")
+    if SKIPPED_DIRS.contains(&name) {
+        return true;
+    }
+    let top_level = path
+        .strip_prefix(workspace)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .and_then(|component| component.as_os_str().to_str());
+    match (top_level, configured_target_dir_name(workspace)) {
+        (Some(top), Some(configured)) => top == configured,
+        _ => false,
+    }
 }
 
 /// The build-state directory this verification check uses.
@@ -343,16 +367,20 @@ mod tests {
         );
     }
 
-    /// The repository's internal evidence tree is not a build input. It is
-    /// gitignored, can hold tens of gigabytes of experiment workspaces, and
-    /// made the self-dogfood verification hash 11 GB / 610k files before it
-    /// could run the edit-contract suite.
+    /// Repository-specific directory names are never skipped; only generic
+    /// build/VCS/dependency directories are.
     #[test]
-    fn the_internal_evidence_tree_is_not_an_input_but_other_dev_dirs_are() {
+    fn repository_specific_paths_are_not_skipped_by_name() {
         let (_base, workspace) = fixture();
-        assert!(is_skipped_dir(&workspace, &workspace.join("docs/dev")));
+        assert!(!is_skipped_dir(&workspace, &workspace.join("docs/dev")));
         assert!(!is_skipped_dir(&workspace, &workspace.join("src/dev")));
         assert!(!is_skipped_dir(&workspace, &workspace.join("docs")));
+        assert!(!is_skipped_dir(
+            &workspace,
+            &workspace.join(".codeleveler-target")
+        ));
+        assert!(is_skipped_dir(&workspace, &workspace.join("target")));
+        assert!(is_skipped_dir(&workspace, &workspace.join(".git")));
     }
 
     /// Build output and version control metadata are not inputs: walking them
@@ -364,12 +392,8 @@ mod tests {
         let (_base, workspace) = fixture();
         std::fs::create_dir_all(workspace.join("target/debug")).unwrap();
         std::fs::write(workspace.join("target/debug/artifact"), "x").unwrap();
-        std::fs::create_dir_all(workspace.join(".codeleveler-target/debug/deps")).unwrap();
-        std::fs::write(
-            workspace.join(".codeleveler-target/debug/deps/artifact"),
-            "x",
-        )
-        .unwrap();
+        std::fs::create_dir_all(workspace.join(".leveler/state")).unwrap();
+        std::fs::write(workspace.join(".leveler/state/state.db"), "x").unwrap();
         std::fs::create_dir_all(workspace.join(".git")).unwrap();
         std::fs::write(workspace.join(".git/HEAD"), "ref").unwrap();
         let digests = digest_inputs(&workspace).unwrap();

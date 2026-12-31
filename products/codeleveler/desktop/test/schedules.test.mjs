@@ -218,9 +218,11 @@ test('wakeup registration and a missing grant stay independent', () => {
 
 test('badges keep enabled and paused distinct from the latest outcome', () => {
   assert.deepEqual(scheduleBadges(view()).map(badge => badge.label), ['已启用']);
+  assert.deepEqual(scheduleBadges(view()).map(badge => badge.code), ['enabled']);
   assert.deepEqual(scheduleBadges(view({ enabled: false, run_state: 'succeeded' })).map(badge => badge.label), ['已暂停']);
-  assert.deepEqual(scheduleBadges(view({ running: true, run_state: 'failed' })).map(badge => badge.label), ['正在执行', '已启用']);
+  assert.deepEqual(scheduleBadges(view({ running: true, run_state: 'failed' })).map(badge => badge.code), ['running', 'enabled']);
   assert.deepEqual(scheduleBadges(view({ run_state: 'failed' })).map(badge => badge.label), ['失败', '已启用']);
+  assert.deepEqual(scheduleBadges(view({ run_state: 'failed' })).map(badge => badge.code), ['failed', 'enabled']);
   assert.deepEqual(
     scheduleBadges(view({
       enabled: false,

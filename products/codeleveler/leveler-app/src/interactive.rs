@@ -15822,10 +15822,13 @@ impl InProcessRuntimeClient {
                 .map_err(|e| ClientError::Runtime(e.to_string()))?
                 .unwrap_or(0);
             if latest != expected {
-                return Err(ClientError::Runtime(format!(
-                    "version conflict: command expected the log at {expected}, but it is at \
-                     {latest}; resync required"
-                )));
+                return Err(ClientError::Coded {
+                    code: "version_conflict".into(),
+                    message: format!(
+                        "version conflict: command expected the log at {expected}, but it is at \
+                         {latest}; resync required"
+                    ),
+                });
             }
         }
 
@@ -15889,9 +15892,10 @@ impl InProcessRuntimeClient {
                         .mark_failed(&command_id)
                         .await
                         .map_err(|error| ClientError::Runtime(error.to_string()))?;
-                    return Err(ClientError::Runtime(
-                        "version conflict: resync required".into(),
-                    ));
+                    return Err(ClientError::Coded {
+                        code: "version_conflict".into(),
+                        message: "version conflict: resync required".into(),
+                    });
                 }
                 Err(error) => Err(error),
             }
@@ -16000,6 +16004,10 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         let id = format!("host-{}", request.terminal_id.replace('-', ""));
         let owner = request.session_id.as_str();
         let registry = self.app.background_tasks();
+        let terminal_error = |error: leveler_execution::TerminalError| ClientError::Coded {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+        };
         let observation = match request.operation {
             TerminalOperation::Create { cols, rows } => {
                 let shell = self
@@ -16018,31 +16026,40 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
                 registry
                     .create_terminal(&id, process, owner)
                     .await
-                    .map_err(ClientError::Runtime)?
+                    .map_err(terminal_error)?
             }
             TerminalOperation::Write { data } => {
                 registry
                     .terminal_write(&id, owner, data)
                     .await
-                    .map_err(ClientError::Runtime)?;
+                    .map_err(terminal_error)?;
                 return Ok(None);
             }
             TerminalOperation::Resize { cols, rows } => {
                 registry
                     .terminal_resize(&id, owner, PtySize { cols, rows })
                     .await
-                    .map_err(ClientError::Runtime)?;
+                    .map_err(terminal_error)?;
                 return Ok(None);
             }
             TerminalOperation::Observe { cursor, max_bytes } => registry
                 .terminal_observe(&id, owner, cursor, max_bytes)
                 .await
-                .map_err(ClientError::Runtime)?,
+                .map_err(terminal_error)?,
             TerminalOperation::Close => {
+                // Probe the authoritative task first so a already-missing id is
+                // reported with its structured `terminal_not_found` code.
+                registry
+                    .terminal_observe(&id, owner, 0, 65536)
+                    .await
+                    .map_err(terminal_error)?;
                 registry
                     .kill_owned(&id, owner)
                     .await
-                    .map_err(ClientError::Runtime)?;
+                    .map_err(|error| ClientError::Coded {
+                        code: "terminal_failed".into(),
+                        message: error,
+                    })?;
                 let shutdown = self.process_shutdown.clone().unwrap_or_default();
                 registry
                     .wait_owned(
@@ -16052,11 +16069,14 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
                         &shutdown,
                     )
                     .await
-                    .map_err(ClientError::Runtime)?;
+                    .map_err(|error| ClientError::Coded {
+                        code: "terminal_failed".into(),
+                        message: error,
+                    })?;
                 registry
                     .terminal_observe(&id, owner, 0, 65536)
                     .await
-                    .map_err(ClientError::Runtime)?
+                    .map_err(terminal_error)?
             }
         };
         let snapshot = observation.snapshot;

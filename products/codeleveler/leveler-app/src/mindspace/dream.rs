@@ -300,15 +300,11 @@ pub(crate) fn apply_stored_plan_with_override(
                     outcome.proposal_ids.push(proposal.proposal_id);
                 }
             }
-            Err(error) => {
-                let text = error.to_string();
-                if text.contains("suppressed") || text.contains("forgotten") {
-                    outcome.suppressed_skipped += 1;
-                    tracing::info!(error = %text, "MindSpace Organizer skipped a suppressed proposal");
-                } else {
-                    return Err(text);
-                }
+            Err(leveler_mindspace::MindSpaceError::Suppressed(text)) => {
+                outcome.suppressed_skipped += 1;
+                tracing::info!(error = %text, "MindSpace Organizer skipped a suppressed proposal");
             }
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(outcome)

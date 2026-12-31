@@ -1233,11 +1233,16 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                         detail: failure_detail_text(f, t),
                     },
                     // A failure the runtime could not type (legacy event, or a
-                    // non-provider failure): show the string as the summary.
+                    // non-provider failure): show the string as the summary;
+                    // an absent reason falls back to the product failure label.
                     (None, None) => crate::transcript::FailureBlock {
                         display: crate::fold::DisplayMode::Collapsed,
                         title: t.failure_title.to_string(),
-                        summary: error.clone(),
+                        summary: if error.trim().is_empty() {
+                            t.failure_title.to_string()
+                        } else {
+                            error.clone()
+                        },
                         subtitle: None,
                         detail: String::new(),
                     },

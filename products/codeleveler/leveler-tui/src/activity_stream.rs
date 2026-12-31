@@ -4187,12 +4187,11 @@ fn failed_one_line_summary(call: &ToolCallBlock, t: &UiText) -> Option<String> {
     if crate::tool_cell::is_goal_scope_refusal(call) {
         return Some(t.goal_refused_acceptance.to_string());
     }
-    // Unknown `task` tool: show the actionable spawn_agent hint, not raw JSON.
-    if call.name == "task" {
-        let preview = call.preview.as_deref().unwrap_or("");
-        if preview.contains("unknown tool") || preview.contains("spawn_agent") {
-            return Some(t.unsupported_task_hint.to_string());
-        }
+    // `task` is a retired tool name: a failed call under it is an unknown-tool
+    // failure. The hint comes from the structured tool name + failed status,
+    // never from the preview prose.
+    if call.name == "task" && call.status == ToolStatus::Failed {
+        return Some(t.unsupported_task_hint.to_string());
     }
     if needs_network_permission(call) {
         return Some(t.command_needs_network_note.to_string());

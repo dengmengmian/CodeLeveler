@@ -643,6 +643,13 @@ struct WireError {
     /// plain runtime error.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rejected: bool,
+    /// [`ClientError::CredentialNotAdmitted`]. Absent from older daemons.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    credential_not_admitted: bool,
+    /// [`ClientError::Coded`]: a stable machine code for the refusal. Absent
+    /// from older daemons, which decode it as a plain runtime error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steer_conflict: Option<leveler_client_protocol::SteerConflict>,
 }
@@ -659,6 +666,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
             ClientError::Runtime(message) => Self {
@@ -669,6 +678,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
             ClientError::Rejected(message) => Self {
@@ -679,6 +690,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: true,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
             ClientError::RecoveryRequired(message) => Self {
@@ -689,6 +702,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: true,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
             ClientError::OutcomeUnknown(message) => Self {
@@ -699,6 +714,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
             ClientError::Unresolvable(message) => Self {
@@ -709,6 +726,32 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
+                steer_conflict: None,
+            },
+            ClientError::CredentialNotAdmitted(message) => Self {
+                message,
+                session_id: None,
+                outcome_unknown: false,
+                unresolvable: false,
+                ownership_conflict: false,
+                recovery_required: false,
+                rejected: false,
+                credential_not_admitted: true,
+                code: None,
+                steer_conflict: None,
+            },
+            ClientError::Coded { code, message } => Self {
+                message,
+                session_id: None,
+                outcome_unknown: false,
+                unresolvable: false,
+                ownership_conflict: false,
+                recovery_required: false,
+                rejected: false,
+                credential_not_admitted: false,
+                code: Some(code),
                 steer_conflict: None,
             },
             ClientError::SteerConflict(conflict) => Self {
@@ -719,6 +762,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: false,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: Some(conflict),
             },
             ClientError::OwnershipConflict(message) => Self {
@@ -729,6 +774,8 @@ impl From<ClientError> for WireError {
                 ownership_conflict: true,
                 recovery_required: false,
                 rejected: false,
+                credential_not_admitted: false,
+                code: None,
                 steer_conflict: None,
             },
         }
@@ -747,11 +794,19 @@ impl WireError {
             ownership_conflict: false,
             recovery_required: false,
             rejected: false,
+            credential_not_admitted: false,
+            code: None,
             steer_conflict: None,
         }
     }
 
     fn into_client_error(self) -> ClientError {
+        if let Some(code) = self.code {
+            return ClientError::Coded {
+                code,
+                message: self.message,
+            };
+        }
         if let Some(conflict) = self.steer_conflict {
             return ClientError::SteerConflict(conflict);
         }
@@ -762,6 +817,9 @@ impl WireError {
             None if self.ownership_conflict => ClientError::OwnershipConflict(self.message),
             None if self.recovery_required => ClientError::RecoveryRequired(self.message),
             None if self.rejected => ClientError::Rejected(self.message),
+            None if self.credential_not_admitted => {
+                ClientError::CredentialNotAdmitted(self.message)
+            }
             None => ClientError::Runtime(self.message),
         }
     }
@@ -4107,6 +4165,8 @@ mod transport {
                     ownership_conflict: false,
                     recovery_required: false,
                     rejected: false,
+                    credential_not_admitted: false,
+                    code: None,
                     steer_conflict: None,
                 }),
             )
@@ -7555,6 +7615,17 @@ mod tests {
         assert!(matches!(
             back.into_client_error(),
             ClientError::Rejected(message) if message == "already has an active turn"
+        ));
+
+        let wire = WireError::from(ClientError::Coded {
+            code: "version_conflict".to_string(),
+            message: "version conflict: resync required".to_string(),
+        });
+        let back: WireError = serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert!(matches!(
+            back.into_client_error(),
+            ClientError::Coded { code, message }
+                if code == "version_conflict" && message == "version conflict: resync required"
         ));
 
         let legacy: WireError =

@@ -440,7 +440,7 @@ async function deliver(command, envelope = commandEnvelope(deps.current.session.
   let result = await deps.api.deliver(envelope);
   let confirmedAfterTimeout = false;
   if (!result.ok) {
-    if (result.error.message.includes('version conflict')) await refreshMetadata();
+    if (result.error.code === 'version_conflict') await refreshMetadata();
     // A read-only query that loses its answer has no effect to be uncertain
     // about. Freezing every command behind it would disable the composer after
     // a mere history refresh, so only mutating commands hold the gate.

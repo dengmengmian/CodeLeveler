@@ -4321,13 +4321,6 @@ impl Drive<'_> {
                         ));
                     }
                 }
-                append_single_command_hints(
-                    &mut receipt,
-                    projection
-                        .events
-                        .iter()
-                        .map(|event| (event.kind, event.target.as_deref())),
-                );
                 for note in &content_notes {
                     receipt.push_str("\nNote: ");
                     receipt.push_str(note);
@@ -13493,43 +13486,6 @@ fn scope_receipt_text(projection: &leveler_coding_workflow::ScopeProjection) -> 
          to report one `not_done` or `unverifiable`.",
     );
     text
-}
-
-/// Non-blocking declaration-time advisory for command targets that read as
-/// prose ("cargo test and pnpm test"). The declaration is still recorded: the
-/// runtime never rewrites the model's target. The note tells the model now,
-/// not at settlement, that the gate will look for that exact line.
-fn append_single_command_hints<'a>(
-    receipt: &mut String,
-    entries: impl IntoIterator<
-        Item = (
-            Option<leveler_coding_workflow::RequirementKind>,
-            Option<&'a str>,
-        ),
-    >,
-) {
-    let mut seen = std::collections::HashSet::new();
-    for (kind, target) in entries {
-        if !matches!(
-            kind,
-            Some(
-                leveler_coding_workflow::RequirementKind::Tests
-                    | leveler_coding_workflow::RequirementKind::Command
-            )
-        ) {
-            continue;
-        }
-        let Some(target) = target else {
-            continue;
-        };
-        let Some(hint) = crate::injected_tools::descriptive_multi_command_hint(target) else {
-            continue;
-        };
-        if seen.insert(hint.clone()) {
-            receipt.push_str("\nNote: ");
-            receipt.push_str(&hint);
-        }
-    }
 }
 
 /// The recorded scope shown to the model: identity, kind, state, source span

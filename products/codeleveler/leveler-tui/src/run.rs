@@ -2022,7 +2022,9 @@ fn expire_notification(
     now: Instant,
 ) -> bool {
     match (&state.notification, shown.as_ref()) {
-        (Some(current), _) if current.message == "再按一次 Ctrl+C 退出" => {
+        // The quit-confirmation prompt is sticky while its structured flag is
+        // armed; no prose comparison decides notification lifetime.
+        (Some(current), _) if state.quit_confirm_notice => {
             *shown = Some((current.clone(), now));
             false
         }
@@ -2040,6 +2042,7 @@ fn expire_notification(
             // saturating: never panic if a caller passes a `now` before `at`.
             if now.saturating_duration_since(*at) >= ttl {
                 state.notification = None;
+                state.quit_confirm_notice = false;
                 // The Ctrl+C escalation window closes with its prompt.
                 state.disarm_ctrlc();
                 *shown = None;

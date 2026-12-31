@@ -153,10 +153,11 @@ fn events_are_state_consistent(binding: &ResolvedBinding, paths: &BTreeSet<Strin
     true
 }
 
-fn run_reconcile_once(binding: &ResolvedBinding) -> Result<ReconcileReport, String> {
-    let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
-        .map_err(|error| error.to_string())?;
-    service.reconcile().map_err(|error| error.to_string())
+fn run_reconcile_once(
+    binding: &ResolvedBinding,
+) -> Result<ReconcileReport, leveler_mindspace::MindSpaceError> {
+    let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))?;
+    service.reconcile()
 }
 
 fn record_status<F: FnOnce(&mut WatcherStatus)>(status: &Arc<Mutex<WatcherStatus>>, update: F) {
@@ -180,12 +181,8 @@ async fn reconcile_with_busy_retry(
         let binding_clone = binding.clone();
         let started = std::time::Instant::now();
         let result = tokio::task::spawn_blocking(move || run_reconcile_once(&binding_clone)).await;
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => Err(format!("watcher reconcile task failed: {error}")),
-        };
         match result {
-            Ok(report) => {
+            Ok(Ok(report)) => {
                 // Busy retry is not a completed reconcile; success is recorded once.
                 let elapsed = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                 let now = leveler_core::now().timestamp();
@@ -194,15 +191,21 @@ async fn reconcile_with_busy_retry(
                 });
                 return;
             }
-            Err(error) if error.contains("leased") || error.contains("busy") => {
+            Ok(Err(leveler_mindspace::MindSpaceError::Busy(message))) => {
                 if attempt == 0 {
-                    tracing::debug!(%error, "MindSpace watcher reconcile deferred: scope busy");
+                    tracing::debug!(%message, "MindSpace watcher reconcile deferred: scope busy");
                 }
                 tokio::time::sleep(BUSY_RETRY).await;
             }
+            Ok(Err(error)) => {
+                record_status(&status, |status| {
+                    status.last_error = Some(error.to_string());
+                });
+                return;
+            }
             Err(error) => {
                 record_status(&status, |status| {
-                    status.last_error = Some(error);
+                    status.last_error = Some(format!("watcher reconcile task failed: {error}"));
                 });
                 return;
             }

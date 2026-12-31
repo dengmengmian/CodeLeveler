@@ -382,7 +382,7 @@ fn create_proposal_inner(
         if let Change::WriteNode { path, .. } = change {
             validate_markdown_path(path)?;
             if state.is_fingerprint_suppressed(space_id, "path", path)? {
-                return Err(MindSpaceError::Forbidden(format!(
+                return Err(MindSpaceError::Suppressed(format!(
                     "proposed path {path} is suppressed by a forget record"
                 )));
             }
@@ -401,7 +401,7 @@ fn create_proposal_inner(
             };
             for text in texts {
                 if crate::forget::is_text_suppressed(state, space_id, text)? {
-                    return Err(MindSpaceError::Forbidden(
+                    return Err(MindSpaceError::Suppressed(
                         "proposed content matches a forgotten knowledge fingerprint".to_owned(),
                     ));
                 }
@@ -447,7 +447,7 @@ fn create_proposal_inner(
     }
     let overridden = user_override || state.has_suppression_override(space_id, &suppression_key)?;
     if state.is_suppressed(space_id, &suppression_key, &evidence_fingerprint)? && !overridden {
-        return Err(MindSpaceError::Proposal(format!(
+        return Err(MindSpaceError::Suppressed(format!(
             "proposal suppressed by rejected change {suppression_key} for this evidence"
         )));
     }
@@ -738,14 +738,14 @@ pub fn create_user_proposal(
             Change::WriteNode { path, content, .. } => {
                 validate_markdown_path(path)?;
                 if state.is_fingerprint_suppressed(space_id, "path", path)? {
-                    return Err(MindSpaceError::Forbidden(format!(
+                    return Err(MindSpaceError::Suppressed(format!(
                         "path {path} is suppressed by a forget record"
                     )));
                 }
                 ensure_no_secret(content)
                     .map_err(|detection| MindSpaceError::SecretDetected(detection.to_string()))?;
                 if crate::forget::is_text_suppressed(state, space_id, content)? {
-                    return Err(MindSpaceError::Forbidden(
+                    return Err(MindSpaceError::Suppressed(
                         "note content matches a forgotten knowledge fingerprint".to_owned(),
                     ));
                 }
@@ -756,7 +756,7 @@ pub fn create_user_proposal(
                 ensure_no_secret(content)
                     .map_err(|detection| MindSpaceError::SecretDetected(detection.to_string()))?;
                 if crate::forget::is_text_suppressed(state, space_id, content)? {
-                    return Err(MindSpaceError::Forbidden(
+                    return Err(MindSpaceError::Suppressed(
                         "note content matches a forgotten knowledge fingerprint".to_owned(),
                     ));
                 }

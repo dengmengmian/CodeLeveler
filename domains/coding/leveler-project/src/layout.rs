@@ -8,6 +8,11 @@ use sha2::{Digest, Sha256};
 /// Ownership marker inside a `<home>/projects/<slug>/` state dir: holds the
 /// absolute path of the repository the dir belongs to.
 pub const REPOSITORY_OWNER_FILE: &str = ".repository-root";
+/// Written only by the automation seam (`Layout::ephemeral*`) inside a
+/// project state directory. Hygiene treats a gone repository's state as
+/// throwaway (`HistoricalAutomation` + `Safe`) only when this explicit host
+/// marker exists; a directory name or path shape is never evidence.
+pub const AUTOMATION_STATE_MARKER_FILE: &str = ".automation-workspace";
 
 /// Resolved paths for a CodeLeveler run rooted at a repository.
 #[derive(Debug, Clone)]
@@ -128,6 +133,12 @@ impl Layout {
         let home = LevelerHome::from_root(home_root.to_path_buf());
         let state_dir = home.project_state_dir(&encode_repo_path(&repo_root));
         write_owner_marker_if_directory_exists(&state_dir, &repo_root);
+        if state_dir.is_dir() {
+            let marker = state_dir.join(AUTOMATION_STATE_MARKER_FILE);
+            if !marker.exists() {
+                let _ = std::fs::write(marker, b"automation");
+            }
+        }
         Self {
             repo_root: Some(repo_root),
             config_dir,

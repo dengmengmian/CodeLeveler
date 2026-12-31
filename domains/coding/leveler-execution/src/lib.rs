@@ -69,7 +69,7 @@ pub use background::{
     AdoptError, AdoptedTaskSpec, BackgroundCleanupTicket, BackgroundSettlement,
     BackgroundTaskEvent, BackgroundTaskLifetime, BackgroundTaskObservation, BackgroundTaskOrigin,
     BackgroundTaskOutcome, BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus,
-    MutationBaseline, TaskReadiness, WriteReservation,
+    MutationBaseline, TaskReadiness, TerminalError, WriteReservation,
 };
 pub use checkpoint::Checkpoint;
 pub use clarify::{

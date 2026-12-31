@@ -4,7 +4,7 @@
 
 use crate::{
     BackgroundTaskLifetime, BackgroundTaskObservation, BackgroundTaskRegistry,
-    BackgroundTaskSnapshot, BackgroundTaskStatus, ProcessRequest, WriteScope,
+    BackgroundTaskSnapshot, BackgroundTaskStatus, ProcessRequest, TerminalError, WriteScope,
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -393,6 +393,8 @@ enum Reply {
     TerminalObservation(crate::background::TerminalObservation),
     SpawnRejected(String),
     SpawnUnknown(String),
+    /// A terminal request named a hosted task the host does not own.
+    TerminalTaskMissing(String),
     Error(String),
 }
 
@@ -589,11 +591,14 @@ async fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T) -> Result<
 pub enum SpawnError {
     Rejected(String),
     OutcomeUnknown(String),
+    TerminalUnsupported(String),
 }
 impl std::fmt::Display for SpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rejected(e) | Self::OutcomeUnknown(e) => f.write_str(e),
+            Self::Rejected(e) | Self::OutcomeUnknown(e) | Self::TerminalUnsupported(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -703,12 +708,14 @@ enum ConnectFailure {
     Metadata(String),
     /// Nothing accepted the connection the ready file points at.
     Refused(String),
+    /// The host answered that the named terminal task does not exist.
+    TerminalMissing(String),
 }
 
 impl ConnectFailure {
     fn message(self) -> String {
         match self {
-            Self::Metadata(error) | Self::Refused(error) => error,
+            Self::Metadata(error) | Self::Refused(error) | Self::TerminalMissing(error) => error,
         }
     }
 }
@@ -1042,6 +1049,7 @@ impl ExecutionHostClient {
                         });
                     }
                     Err(ConnectFailure::Metadata(error)) => return Err(error),
+                    Err(ConnectFailure::TerminalMissing(error)) => return Err(error),
                     Err(ConnectFailure::Refused(error)) => {
                         match recover_dead_host(config)? {
                             Some(recovery) => {
@@ -1241,6 +1249,15 @@ impl ExecutionHostClient {
             .await
             .map_err(ConnectFailure::message)
     }
+    async fn call_terminal(&self, request: Request) -> Result<Reply, TerminalError> {
+        match self.call_classified(request).await {
+            Ok(reply) => Ok(reply),
+            Err(ConnectFailure::TerminalMissing(message)) => {
+                Err(TerminalError::coded("terminal_not_found", message))
+            }
+            Err(error) => Err(error.message().into()),
+        }
+    }
     async fn call_classified(&self, request: Request) -> Result<Reply, ConnectFailure> {
         tokio::time::timeout(Duration::from_secs(35), async {
             let mut s = TcpStream::connect(self.ready.address).await.map_err(|e| {
@@ -1265,6 +1282,7 @@ impl ExecutionHostClient {
             )
             .map_err(|e| ConnectFailure::Metadata(e.to_string()))?;
             match reply {
+                Reply::TerminalTaskMissing(e) => Err(ConnectFailure::TerminalMissing(e)),
                 Reply::Error(e) => Err(ConnectFailure::Metadata(e)),
                 v => Ok(v),
             }
@@ -1280,7 +1298,7 @@ impl ExecutionHostClient {
             _ => Err("invalid Execution Host list reply".into()),
         }
     }
-    pub fn require_terminal(&self) -> Result<(), String> {
+    pub fn require_terminal(&self) -> Result<(), TerminalError> {
         for capability in [
             "terminal.pty",
             "terminal.input",
@@ -1288,17 +1306,25 @@ impl ExecutionHostClient {
             "terminal.raw-observe",
         ] {
             if !self.ready.capabilities.iter().any(|c| c == capability) {
-                return Err(format!(
-                    "Unsupported: Execution Host missing {capability}; existing services preserved"
+                return Err(TerminalError::coded(
+                    "terminal_unsupported",
+                    format!(
+                        "Unsupported: Execution Host missing {capability}; existing services preserved"
+                    ),
                 ));
             }
         }
         Ok(())
     }
-    pub async fn terminal_write(&self, id: &str, owner: &str, data: Vec<u8>) -> Result<(), String> {
+    pub async fn terminal_write(
+        &self,
+        id: &str,
+        owner: &str,
+        data: Vec<u8>,
+    ) -> Result<(), TerminalError> {
         self.require_terminal()?;
         match self
-            .call(Request::TerminalWrite {
+            .call_terminal(Request::TerminalWrite {
                 id: id.into(),
                 owner: owner.into(),
                 data,
@@ -1314,10 +1340,10 @@ impl ExecutionHostClient {
         id: &str,
         owner: &str,
         size: crate::command::PtySize,
-    ) -> Result<(), String> {
+    ) -> Result<(), TerminalError> {
         self.require_terminal()?;
         match self
-            .call(Request::TerminalResize {
+            .call_terminal(Request::TerminalResize {
                 id: id.into(),
                 owner: owner.into(),
                 size,
@@ -1334,10 +1360,10 @@ impl ExecutionHostClient {
         owner: &str,
         cursor: u64,
         max_bytes: usize,
-    ) -> Result<crate::background::TerminalObservation, String> {
+    ) -> Result<crate::background::TerminalObservation, TerminalError> {
         self.require_terminal()?;
         match self
-            .call(Request::TerminalObserve {
+            .call_terminal(Request::TerminalObserve {
                 id: id.into(),
                 owner: owner.into(),
                 cursor,
@@ -1366,7 +1392,8 @@ impl ExecutionHostClient {
         // fall back to a runtime-local process) just because the persistent
         // owner has not been upgraded yet.
         if request.pty.is_some() {
-            self.require_terminal().map_err(SpawnError::Rejected)?;
+            self.require_terminal()
+                .map_err(|error| SpawnError::TerminalUnsupported(error.to_string()))?;
         }
         let lifetime = hosted_wire_lifetime(self.peer_major, lifetime);
         let reply = match self
@@ -1453,6 +1480,9 @@ impl ExecutionHostClient {
                 .await
             {
                 Ok(task) => return Ok((Some(client), task)),
+                Err(SpawnError::TerminalUnsupported(error)) => {
+                    return Err(SpawnError::TerminalUnsupported(error));
+                }
                 Err(SpawnError::Rejected(error)) => {
                     // A host may have admitted this id before answering (a
                     // replay of a durable fact). The inventory settles that
@@ -1915,15 +1945,25 @@ impl Host {
         self.persisted_tasks().await.map(|_| ())
     }
 
-    async fn local(&self, id: &str, owner: &str, unrestricted: bool) -> Result<String, String> {
+    async fn lookup_local(
+        &self,
+        id: &str,
+        owner: &str,
+        unrestricted: bool,
+    ) -> Result<Option<String>, String> {
         let entries = self.entries.lock().await;
-        let e = entries
-            .get(id)
-            .ok_or_else(|| format!("unknown hosted task `{id}`"))?;
+        let Some(e) = entries.get(id) else {
+            return Ok(None);
+        };
         if !unrestricted && e.owner != owner {
             return Err("hosted task belongs to another session".into());
         }
-        Ok(e.local_id.clone())
+        Ok(Some(e.local_id.clone()))
+    }
+    async fn local(&self, id: &str, owner: &str, unrestricted: bool) -> Result<String, String> {
+        self.lookup_local(id, owner, unrestricted)
+            .await?
+            .ok_or_else(|| format!("unknown hosted task `{id}`"))
     }
     async fn handle(&self, request: Request) -> Result<Reply, String> {
         match request {
@@ -2234,12 +2274,20 @@ impl Host {
                 Ok(Reply::Task(t))
             }
             Request::TerminalWrite { id, owner, data } => {
-                let local = self.local(&id, &owner, false).await?;
+                let Some(local) = self.lookup_local(&id, &owner, false).await? else {
+                    return Ok(Reply::TerminalTaskMissing(format!(
+                        "unknown hosted task `{id}`"
+                    )));
+                };
                 self.registry.terminal_write(&local, &owner, data).await?;
                 Ok(Reply::Acknowledged)
             }
             Request::TerminalResize { id, owner, size } => {
-                let local = self.local(&id, &owner, false).await?;
+                let Some(local) = self.lookup_local(&id, &owner, false).await? else {
+                    return Ok(Reply::TerminalTaskMissing(format!(
+                        "unknown hosted task `{id}`"
+                    )));
+                };
                 self.registry.terminal_resize(&local, &owner, size).await?;
                 Ok(Reply::Acknowledged)
             }
@@ -2249,7 +2297,11 @@ impl Host {
                 cursor,
                 max_bytes,
             } => {
-                let local = self.local(&id, &owner, false).await?;
+                let Some(local) = self.lookup_local(&id, &owner, false).await? else {
+                    return Ok(Reply::TerminalTaskMissing(format!(
+                        "unknown hosted task `{id}`"
+                    )));
+                };
                 let mut value = self
                     .registry
                     .terminal_observe(&local, &owner, cursor, max_bytes)

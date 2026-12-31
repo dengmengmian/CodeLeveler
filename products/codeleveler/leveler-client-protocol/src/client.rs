@@ -20,6 +20,16 @@ pub enum ClientError {
     /// The runtime rejected or failed to accept the command.
     #[error("runtime error: {0}")]
     Runtime(String),
+    /// A runtime refusal with a stable machine code (for example
+    /// `version_conflict`). Clients branch on `code`, never on diagnostic
+    /// prose.
+    #[error("runtime error: {message}")]
+    Coded { code: String, message: String },
+    /// A message was refused because it still carries an unadmitted credential
+    /// candidate or credential placeholder. Structured so clients classify
+    /// it without matching diagnostic prose.
+    #[error("runtime error: {0}")]
+    CredentialNotAdmitted(String),
     /// The runtime definitively refused the command before admitting it: no
     /// turn, journal row, or external effect was started. The caller saw a
     /// definite answer, so the idempotency receipt is released and a retry

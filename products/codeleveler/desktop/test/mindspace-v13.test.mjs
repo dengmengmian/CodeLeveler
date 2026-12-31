@@ -106,7 +106,7 @@ test('unclosed and invalid frontmatter still identifies managed lines for protec
 
 test('victory-level feedback mapping never leaks raw diagnostics or codes', () => {
   const raw = 'CAS_MISMATCH at /Users/private/vault note.md: Permission denied (os error 13)';
-  const permission = describeActionResult('保存笔记', { ok: false, status: 'failed', error_code: 'PERMISSION_DENIED', message: raw });
+  const permission = describeActionResult('保存笔记', { ok: false, status: 'failed', action: 'update_note', error_code: 'PERMISSION_DENIED', message: raw });
   assert.match(permission.message, /访问权限/);
   assert.match(permission.message, /当前修改仍保留/);
   assert.ok(!permission.message.includes('PERMISSION'));

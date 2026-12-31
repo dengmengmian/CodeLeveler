@@ -11,11 +11,12 @@ test('Bot creation sends only the responsibility, editable name and explicitly s
   assert.deepEqual(createBotInput({}, '/selected', 'zh'), { default_workspace: '/selected', name: '通用助手', description: '' });
   assert.deepEqual(createBotInput({}, '', 'zh'), { default_workspace: null, name: '通用助手', description: '' });
   const description = '帮我审查代码，重点关注测试遗漏和可能的回归。';
-  assert.deepEqual(createBotInput({ newDescription: description }, '/project', 'zh'), { default_workspace: '/project', name: '审查代码', description });
+  assert.deepEqual(createBotInput({ newDescription: description }, '/project', 'zh'), { default_workspace: '/project', name: '帮我审查代码', description });
   const manual = createBotInput({ newName: 'My Bot', newDescription: 'Review' }, '/work', 'en');
   assert.equal(manual.name, 'My Bot');
   assert.equal(suggestedBotName('\t\n', 'en'), 'General assistant');
-  assert.equal(suggestedBotName('Please review code.\nThen check the tests.'), 'review code');
+  assert.equal(suggestedBotName('Please review code.\nThen check the tests.'), 'Please review code');
+  assert.equal(suggestedBotName('中文名称不需要语言特定截断'.repeat(8)), [...('中文名称不需要语言特定截断'.repeat(8))].slice(0, 32).join(''));
   assert.equal(suggestedBotName('Review documentation and track deliverables'), 'Review documentation and track');
   assert.equal(suggestedBotName('Review code changes for missing tests and regressions.', 'en'), 'Review code changes for missing');
   assert.equal(suggestedBotName('a'.repeat(60), 'en'), 'a'.repeat(32));

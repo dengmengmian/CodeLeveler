@@ -70,6 +70,9 @@ fn capture_one_with_visibility(workspace: &Path, session: &str, is_exposed: bool
                 body: None,
                 relation: ObservationRelation::New,
                 existing_path: None,
+                existing_ref: None,
+                existing_node_hash: None,
+                existing_fact_hash: None,
             }]),
             10,
         )

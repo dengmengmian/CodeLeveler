@@ -91,11 +91,12 @@ test('startup recovery failures and lost host tasks are surfaced, not silent',()
   assert.match(lost.text,/2 个启动意图未决/);
 });
 
-test('only a bounded snapshot liveness timeout is retryable',()=>{
-  assert.equal(snapshotFailureRetryable('outcome unknown: local runtime did not answer snapshot within 30000ms'),true);
-  assert.equal(snapshotFailureRetryable('request timed out'),true);
-  assert.equal(snapshotFailureRetryable('snapshot store unavailable'),false);
-  assert.equal(snapshotFailureRetryable('runtime error: protocol mismatch'),false);
+test('only a bounded snapshot liveness timeout is retryable, by structured kind',()=>{
+  assert.equal(snapshotFailureRetryable({kind:'outcome_unknown',message:'local runtime did not answer snapshot within 30000ms'}),true);
+  assert.equal(snapshotFailureRetryable({kind:'outcome_unknown',message:'request timed out'}),true);
+  assert.equal(snapshotFailureRetryable({kind:'rejected',message:'snapshot store unavailable'}),false);
+  assert.equal(snapshotFailureRetryable({kind:'rejected',message:'outcome unknown: misleading prose'}),false);
+  assert.equal(snapshotFailureRetryable('outcome unknown: local runtime did not answer snapshot within 30000ms'),false);
 });
 
 test('only an unknown outcome is confirmed by a same-command receipt probe',()=>{
@@ -173,18 +174,26 @@ test('a definite refusal ends probing; transient kinds stay unknown within the b
   assert.equal(remaining.error.kind, 'outcome_unknown');
 });
 
-test('a rejected IPC probe with a timeout message stays unknown; a definite one throws', async () => {
+test('a rejected IPC probe with an uncertain kind stays unknown; a definite one throws', async () => {
   const envelope = { command_id: 'cmd-4', session_id: 's1', command: { type: 'run_review', session_id: 's1' } };
   let calls = 0;
   const unknown = await confirmUncertainDelivery(envelope, {
     wait: async () => {},
     isUncertain: () => true,
     attempts: 2,
-    deliver: async () => { calls += 1; throw new Error('local runtime did not answer deliver within 30000ms'); },
+    deliver: async () => { calls += 1; throw Object.assign(new Error('local runtime did not answer deliver within 30000ms'), { kind: 'outcome_unknown' }); },
   });
   assert.equal(calls, 2);
   assert.equal(unknown.ok, false);
   assert.equal(unknown.error.kind, 'outcome_unknown');
+  await assert.rejects(
+    confirmUncertainDelivery(envelope, {
+      wait: async () => {},
+      isUncertain: () => true,
+      deliver: async () => { throw Object.assign(new Error('local runtime did not answer deliver within 30000ms'), { kind: 'rejected' }); },
+    }),
+    /did not answer deliver/,
+  );
   await assert.rejects(
     confirmUncertainDelivery(envelope, {
       wait: async () => {},

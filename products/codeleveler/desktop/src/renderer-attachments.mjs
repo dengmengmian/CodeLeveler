@@ -22,7 +22,7 @@ function renderAttachments() {
     }[item.status];
     // An unknown outcome may still have uploaded successfully. Showing the
     // definite failure wording here would claim a result nobody observed.
-    const problem = item.status === 'unknown' ? null : item.error?.message ? attachmentErrorPresentation(item.error.message) : null;
+    const problem = item.status === 'unknown' ? null : item.error?.message ? attachmentErrorPresentation(item.error) : null;
     const name = item.attachment?.name ?? '附件';
     const icon = el('span', 'attachment-icon');
     icon.append(fileIcon(name));
@@ -90,7 +90,7 @@ async function uploadAttachment(previous = null, pasted = null) {
       deps.attachmentDrafts.set(ownerKey, next);
       renderAttachments();
     } catch (error) {
-      deps.attachmentDrafts.set(ownerKey, uploadDraft(deps.attachmentDrafts.get(ownerKey) ?? [], { status: 'failed', key, error: { message: error.message } }));
+      deps.attachmentDrafts.set(ownerKey, uploadDraft(deps.attachmentDrafts.get(ownerKey) ?? [], { status: 'failed', key, error: { message: error.message, ...(error?.code ? { code: error.code } : {}) } }));
       renderAttachments();
     } finally {
       if (deps.attachmentEarly === receiving) deps.attachmentEarly = null;

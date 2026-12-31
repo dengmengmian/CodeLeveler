@@ -109,31 +109,34 @@ impl BotForm {
         if self.manual && !self.name.text().trim().is_empty() {
             return self.name.text().trim().to_owned();
         }
+        // The role description is user prose: derive a generic display name
+        // from its first line by character count only. No prefix word list,
+        // script-specific branch, or semantic interpretation of the text.
         let first = self
             .role
             .text()
             .trim()
-            .split(['\n', '\r', '，', '。', '！', '？', '；', ',', '!', '?', ';'])
+            .split(['\n', '\r'])
             .next()
             .unwrap_or_default()
-            .trim();
-        let first = first
-            .strip_prefix("帮我")
-            .or_else(|| first.strip_prefix("Please "))
-            .unwrap_or(first)
             .trim();
         if first.is_empty() {
             return tr(state, "General assistant", "通用助手").into();
         }
-        let limit = if first.is_ascii() { 32 } else { 12 };
+        const GENERIC_NAME_CHARS: usize = 32;
         let mut words = first.chars().map(|c| if c.is_control() { ' ' } else { c });
-        let mut name: String = words.by_ref().take(limit).collect();
+        let mut name: String = words.by_ref().take(GENERIC_NAME_CHARS).collect();
         if words.next().is_some_and(|c| !c.is_whitespace())
             && let Some(end) = name.rfind(char::is_whitespace)
         {
             name.truncate(end);
         }
-        name.trim().to_owned()
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            tr(state, "General assistant", "通用助手").into()
+        } else {
+            name
+        }
     }
 
     fn submit(mut self, state: &mut AppState) -> Vec<Effect> {

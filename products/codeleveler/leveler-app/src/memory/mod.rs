@@ -600,6 +600,29 @@ impl MemoryRuntime {
         content: &str,
         supersedes: Option<&str>,
     ) -> Result<Option<PathBuf>, String> {
+        Ok(self
+            .remember_outcome_in_scope_for_session(
+                session_scope,
+                scope,
+                category,
+                content,
+                supersedes,
+            )
+            .await?
+            .and_then(|outcome| outcome.node_id.map(|_| PathBuf::from(outcome.path))))
+    }
+
+    /// Session-aware explicit remember returning the Host's structured
+    /// outcome (`applied`, `unchanged`, `existing`) so callers report the real
+    /// persistence result instead of inferring success from tool prose.
+    pub async fn remember_outcome_in_scope_for_session(
+        &self,
+        session_scope: Option<&str>,
+        scope: &str,
+        category: Option<&str>,
+        content: &str,
+        supersedes: Option<&str>,
+    ) -> Result<Option<leveler_mindspace::memory::MemoryNoteOutcome>, String> {
         let trimmed = content.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -610,18 +633,23 @@ impl MemoryRuntime {
                     .to_owned(),
             );
         }
+        // Structured secret check before the Host write authority: never
+        // classify a save failure by matching diagnostic text.
+        if let Err(detection) = leveler_mindspace::secret::ensure_no_secret(trimmed) {
+            let _ = detection;
+            return Err(
+                "Refused: the note contains a credential-shaped secret, so nothing was saved. \
+                 Use the secret custody flow for credentials, or remove the value from the note."
+                    .to_owned(),
+            );
+        }
         let mindspace = self.mindspace_runtime();
         let context = mindspace.memory_context(session_scope).await;
         match mindspace
             .remember_memory(&context, scope, category, trimmed, supersedes, true)
             .await
         {
-            Ok(outcome) => Ok(outcome.node_id.map(|_| PathBuf::from(outcome.path))),
-            Err(error) if error.contains("secret-shaped") || error.contains("secret") => Err(
-                "Refused: the note contains a credential-shaped secret, so nothing was saved. \
-                 Use the secret custody flow for credentials, or remove the value from the note."
-                    .to_owned(),
-            ),
+            Ok(outcome) => Ok(Some(outcome).filter(|outcome| outcome.node_id.is_some())),
             Err(error) => Err(error),
         }
     }
@@ -835,6 +863,21 @@ impl MemoryRuntime {
         reference: &str,
         fact: Option<&str>,
     ) -> Result<String, String> {
+        Ok(self
+            .forget_outcome_for_session(session_scope, reference, fact)
+            .await?
+            .message)
+    }
+
+    /// Session-aware forget returning the Host's structured result: whether
+    /// the note had already been forgotten and whether a single fact line was
+    /// removed instead of the whole note.
+    pub async fn forget_outcome_for_session(
+        &self,
+        session_scope: Option<&str>,
+        reference: &str,
+        fact: Option<&str>,
+    ) -> Result<MemoryForgetReport, String> {
         if self.config_for(session_scope).rollout == MemoryRollout::Off {
             return Err(
                 "Memory is off in this configuration; there is nothing to forget.".to_owned(),
@@ -843,17 +886,37 @@ impl MemoryRuntime {
         let mindspace = self.mindspace_runtime();
         let context = mindspace.memory_context(session_scope).await;
         if let Some(fact) = fact {
-            return mindspace
+            let message = mindspace
                 .forget_memory_fact(&context, reference, fact)
-                .await;
+                .await?;
+            return Ok(MemoryForgetReport {
+                message,
+                already_forgotten: false,
+                reference: reference.to_owned(),
+                fact_level: true,
+            });
         }
         let (_node, outcome) = mindspace.forget_memory(&context, reference, None).await?;
-        Ok(if outcome.already_forgotten {
+        let message = if outcome.already_forgotten {
             "it had already been forgotten.".to_owned()
         } else {
             "the note was removed and suppressed from future recall.".to_owned()
+        };
+        Ok(MemoryForgetReport {
+            message,
+            already_forgotten: outcome.already_forgotten,
+            reference: reference.to_owned(),
+            fact_level: false,
         })
     }
+}
+
+/// Structured outcome of one forget operation.
+pub struct MemoryForgetReport {
+    pub message: String,
+    pub already_forgotten: bool,
+    pub reference: String,
+    pub fact_level: bool,
 }
 
 /// The prompt memory context for one turn: the stable core memory block that

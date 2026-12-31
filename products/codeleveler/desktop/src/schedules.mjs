@@ -171,19 +171,19 @@ export function wakeupLine(status, items = null) {
  *  separate facts; neither is inferred from wakeup registration or prose. */
 export function scheduleBadges(view) {
   const badges = [];
-  if (view.running) badges.push({ label: '正在执行', tone: TONE.run });
-  else if (!view.enabled) badges.push({ label: '已暂停', tone: TONE.muted });
+  if (view.running) badges.push({ label: '正在执行', tone: TONE.run, code: 'running' });
+  else if (!view.enabled) badges.push({ label: '已暂停', tone: TONE.muted, code: 'paused' });
   else if (isNotify(view)) badges.push(scheduleState(view));
-  else if (emailNeedsAccount(view)) badges.push({ label: '需要选择账号', tone: TONE.warn });
-  else if ((grantRequired(view) && view.grant?.requires_regrant) || view.run_state === 'waiting_approval') badges.push({ label: '需要授权', tone: TONE.warn });
-  else if (view.run_state === 'failed') badges.push({ label: '失败', tone: TONE.danger });
-  else if (view.run_state === 'unknown') badges.push({ label: '结果未确认', tone: TONE.warn });
-  else if (view.run_state === 'blocked') badges.push({ label: '已阻塞', tone: TONE.warn });
-  else badges.push({ label: '已启用', tone: TONE.muted });
+  else if (emailNeedsAccount(view)) badges.push({ label: '需要选择账号', tone: TONE.warn, code: 'needs_account' });
+  else if ((grantRequired(view) && view.grant?.requires_regrant) || view.run_state === 'waiting_approval') badges.push({ label: '需要授权', tone: TONE.warn, code: 'needs_grant' });
+  else if (view.run_state === 'failed') badges.push({ label: '失败', tone: TONE.danger, code: 'failed' });
+  else if (view.run_state === 'unknown') badges.push({ label: '结果未确认', tone: TONE.warn, code: 'unknown' });
+  else if (view.run_state === 'blocked') badges.push({ label: '已阻塞', tone: TONE.warn, code: 'blocked' });
+  else badges.push({ label: '已启用', tone: TONE.muted, code: 'enabled' });
 
-  if (view.enabled && !isNotify(view) && badges[0].label !== '已启用') badges.push({ label: '已启用', tone: TONE.muted });
+  if (view.enabled && !isNotify(view) && badges[0].code !== 'enabled') badges.push({ label: '已启用', tone: TONE.muted, code: 'enabled' });
   if (!view.enabled && !isNotify(view) && ((grantRequired(view) && view.grant?.requires_regrant) || view.run_state === 'waiting_approval')) {
-    badges.push({ label: '需要授权', tone: TONE.warn });
+    badges.push({ label: '需要授权', tone: TONE.warn, code: 'needs_grant' });
   }
   return badges;
 }

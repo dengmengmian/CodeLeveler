@@ -234,8 +234,8 @@ async fn switch(
         };
         match client.deliver(envelope).await {
             Ok(()) => return,
-            Err(leveler_client_protocol::ClientError::Runtime(message))
-                if message.starts_with("version conflict:") =>
+            Err(leveler_client_protocol::ClientError::Coded { code, message })
+                if code == "version_conflict" && message.starts_with("version conflict:") =>
             {
                 let current = client.snapshot(session_id).await.unwrap();
                 assert_eq!(

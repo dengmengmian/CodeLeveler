@@ -263,18 +263,6 @@ fn continuation_root_is_valid(
     })
 }
 
-/// Whether a persisted V1 turn carried one of the two bare continuation
-/// words that version accepted. This reads old turn payloads to recover their
-/// lineage; it never classifies a live user message. Current turns record an
-/// explicit objective, and a live message's meaning is the model's declared
-/// intent.
-fn is_bare_legacy_continuation(message: &Message) -> bool {
-    let text = message.text_content();
-    let trimmed = text.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    trimmed == "继续" || lower == "continue" || lower == "resume"
-}
-
 /// The domain-neutral half of a task: what to do and how long the runtime
 /// may spend on it. Nothing here names Git, a repository, or a verification
 /// plan — the engine's generic lifecycle machinery reads only this half.
@@ -1244,7 +1232,6 @@ impl CodingRuntime {
             turns.retain(|turn| !discarded.contains(&turn.id));
         }
         let mut resolved = None;
-        let mut legacy_continuation_ids = Vec::new();
         for turn in turns.iter().rev() {
             if turn.kind != "user" && turn.kind != "chat" {
                 continue;
@@ -1346,10 +1333,10 @@ impl CodingRuntime {
             // that fresh turn even though it did not yet persist an explicit
             // objective/root. Never fall back to the transcript's first user.
             if let Ok(message) = leveler_engine::decode_turn_initiating_message(payload) {
-                if is_bare_legacy_continuation(&message) {
-                    legacy_continuation_ids.push(TurnId::new(turn.id.clone()));
-                    continue;
-                }
+                // A legacy V1 payload has no structured lineage marker for a
+                // bare continuation; without one it is treated as an ordinary
+                // objective-bearing turn (natural-language intent is never
+                // guessed from the message text).
                 let text = message.text_content();
                 let kind = if turn.kind == "chat" {
                     ResumeTurnKind::Chat
@@ -1392,12 +1379,6 @@ impl CodingRuntime {
                         .then(|| TurnId::new(turn.id.clone()))
                 })
                 .collect();
-            legacy_continuation_ids.reverse();
-            for turn_id in legacy_continuation_ids {
-                if !lineage.turn_ids.contains(&turn_id) {
-                    lineage.turn_ids.push(turn_id);
-                }
-            }
             if matches!(lineage.kind, ResumeTurnKind::Goal) && lineage.goal_id.is_none() {
                 lineage.goal_id = self.unique_legacy_running_goal(session_id).await?;
             }
@@ -6743,26 +6724,6 @@ mod continuation_lineage_tests {
             &TurnId::new("root"),
             Some(&other)
         ));
-    }
-
-    #[test]
-    fn only_bare_legacy_continue_commands_backtrack() {
-        assert!(is_bare_legacy_continuation(&Message::text(
-            Role::User,
-            "继续"
-        )));
-        assert!(is_bare_legacy_continuation(&Message::text(
-            Role::User,
-            "continue"
-        )));
-        assert!(!is_bare_legacy_continuation(&Message::text(
-            Role::User,
-            "继续开发新功能"
-        )));
-        assert!(!is_bare_legacy_continuation(&Message::text(
-            Role::User,
-            "Continue implementing feature X"
-        )));
     }
 }
 

@@ -270,8 +270,8 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     let source;
     try { source = await switchProject(targetWorkspace); }
     catch (e) {
-      // Electron forwards the Host's OS error as a message without an errno.
-      if (e?.message !== 'Permission denied (os error 13)') throw e;
+      // Main preserves the Host's structured errno as a machine code.
+      if (e?.code !== 'EACCES') throw e;
       throw new Error(ui('连接被拒绝，请检查本地目录的访问权限后重试。',
         'Access denied. Check local folder permissions and try again.'), { cause: e });
     }

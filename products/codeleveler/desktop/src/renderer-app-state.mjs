@@ -64,7 +64,7 @@ function setStateSyncing(on) {
   deps.scheduleConversation();
 }
 function isSnapshotRetryableError(error) {
-  return snapshotFailureRetryable(error?.message ?? error);
+  return snapshotFailureRetryable(error);
 }
 function scheduleSnapshotRetry(sessionId) {
   setStateSyncing(true);

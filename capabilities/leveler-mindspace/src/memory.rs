@@ -814,6 +814,25 @@ fn persist_supersedes_relation(
 /// automatic forget suppression that blocks capture/Dream from resurrecting
 /// forgotten text. Automatic callers always pass `false`.
 #[allow(clippy::too_many_arguments)]
+/// Locate the fact line(s) a fact-level selector addresses. Exact trimmed
+/// line equality wins; a unique substring match applies only when no exact
+/// line exists (for example a list item or table row written by the user).
+fn locate_fact_lines(lines: &[&str], fact: &str) -> Vec<usize> {
+    let exact: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| (line.trim() == fact).then_some(index))
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| line.trim().contains(fact).then_some(index))
+        .collect()
+}
+
 pub fn create_memory_note(
     service: &MindSpaceService,
     mut draft: MemoryNoteDraft,
@@ -1247,11 +1266,22 @@ pub fn forget_memory_fact(
         .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
     let document = crate::markdown::parse_document(&text)?;
     let mut lines: Vec<&str> = document.body.lines().collect();
-    let Some(index) = lines.iter().position(|line| line.trim().contains(fact)) else {
-        return Err(MindSpaceError::NotFound(format!(
-            "no fact matching `{fact}` was found in {}",
-            node.path
-        )));
+    let matches = locate_fact_lines(&lines, fact);
+    let index = match matches.len() {
+        0 => {
+            return Err(MindSpaceError::NotFound(format!(
+                "no fact matching `{fact}` was found in {}",
+                node.path
+            )));
+        }
+        1 => matches[0],
+        _ => {
+            return Err(MindSpaceError::Conflict(format!(
+                "fact `{fact}` matches {} lines in {}; narrow the selector",
+                matches.len(),
+                node.path
+            )));
+        }
     };
     let removed_line = lines[index].trim().to_owned();
     lines.remove(index);
@@ -1438,11 +1468,7 @@ pub fn update_memory_fact(
         .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
     let document = crate::markdown::parse_document(&text)?;
     let lines: Vec<&str> = document.body.lines().collect();
-    let matches: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| line.trim().contains(old_fact).then_some(index))
-        .collect();
+    let matches = locate_fact_lines(&lines, old_fact);
     match matches.len() {
         0 => {
             return Err(MindSpaceError::NotFound(format!(
@@ -1472,23 +1498,35 @@ pub fn update_memory_fact(
             "the fact text did not change".to_owned(),
         ));
     }
-    let new_lines: Vec<String> = lines
-        .iter()
-        .enumerate()
-        .map(|(line_index, line)| {
-            if line_index == index {
-                format!("{leading}{next_body}")
-            } else {
-                (*line).to_owned()
-            }
-        })
-        .collect();
+    // A note titled after the replaced fact keeps a matching heading and
+    // mkp_title; a user-authored title unrelated to the fact is preserved.
+    let title_derived_from_fact = node.title == old_line;
+    let heading_old = format!("# {old_line}");
+    let mut title_replaced = false;
+    let mut new_lines: Vec<String> = Vec::with_capacity(lines.len());
+    for (line_index, line) in lines.iter().enumerate() {
+        if line_index == index {
+            new_lines.push(format!("{leading}{next_body}"));
+        } else if title_derived_from_fact && line.trim() == heading_old {
+            new_lines.push(format!("# {new_fact}"));
+            title_replaced = true;
+        } else {
+            new_lines.push((*line).to_owned());
+        }
+    }
 
     let new_body = new_lines.join("\n").trim_end().to_owned();
-    let updated = document.with_fields(&[(
+    let mut fields = vec![(
         "mkp_updated".to_owned(),
         serde_yaml::Value::String(now.to_owned()),
-    )])?;
+    )];
+    if title_replaced {
+        fields.push((
+            "mkp_title".to_owned(),
+            serde_yaml::Value::String(new_fact.to_owned()),
+        ));
+    }
+    let updated = document.with_fields(&fields)?;
     let prefix = updated
         .strip_suffix(document.body.as_str())
         .ok_or_else(|| MindSpaceError::InvalidModel("memory note rewrite failed".to_owned()))?;

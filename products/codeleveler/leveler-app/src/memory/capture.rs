@@ -50,13 +50,17 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
      invalidated through a successful `memory_remember`, `memory_correct` or `memory_forget` \
      tool call are handled: do not record those facts again, and do not record \
      memory-management requests, deletions, file paths, index checks or other bookkeeping \
-     about the memory store. When `existing_memory_candidates` lists active notes, compare \
+     about the memory store. When `existing_memory_candidates` lists active notes (each note shown as \
+     `[cand-N]`, each fact line inside it as `[cand-N.M]`), compare \
      every observation with them and set `relation`: \"duplicate\" when a candidate states \
      the same fact (regardless of wording or language), \"supersedes\" when this observation \
      replaces or corrects an older candidate, \"conflict\" when it contradicts a candidate \
      that is still valid, otherwise \"new\". For duplicate, supersedes or conflict set \
-     `existing_path` to the exact candidate path; if no candidate applies or you are unsure, \
-     use \"new\" with null `existing_path`. Meaning (negation, numbers, time, units, subject \
+     `existing_ref` to the candidate reference exactly as listed: a fact reference such as \
+     `cand-2.1` when the observation concerns one fact inside a note that holds several \
+     facts, or the note reference `cand-2` only when the whole note is replaced. Never \
+     invent a path or reference. If no candidate applies or you are unsure, \
+     use \"new\" with null `existing_ref`. Meaning (negation, numbers, time, units, subject \
      and scope), never surface similarity, decides the relation. The assistant's \
      own reasoning, plans and \
      inferences are not evidence: never record a mechanism, environment or clock fact, \
@@ -375,15 +379,11 @@ impl MemoryRuntime {
         {
             return Ok(());
         }
-        // A turn whose assistant already succeeded a typed memory write
-        // (`memory_remember` / `memory_forget`) is handled: automatic
-        // extraction must not spend another model request on the same fact.
-        let explicit_memory_write = capture_allowed
-            && self
-                .latest_eligible_turn_items(db, session_id, latest)
-                .await
-                .is_some_and(|items| items_have_explicit_memory_write(&items));
-        let disposition = if capture_allowed && !explicit_memory_write {
+        // A successful explicit memory write marks only the fact it stored as
+        // handled; the extraction prompt excludes that fact while the same
+        // turn's other facts remain eligible. Skipping the whole turn here
+        // silently dropped every fact the main Agent did not save itself.
+        let disposition = if capture_allowed {
             MemoryCaptureDisposition::Eligible
         } else {
             MemoryCaptureDisposition::Ineligible
@@ -391,21 +391,6 @@ impl MemoryRuntime {
         repo.admit_memory_capture(session_id, &latest.id, disposition, leveler_core::now())
             .await
             .map_err(|error| error.to_string())
-    }
-
-    /// Parse one settled turn's persisted transcript for structural signals
-    /// (tool activity, successful typed memory writes).
-    async fn latest_eligible_turn_items(
-        &self,
-        db: &Database,
-        session_id: &SessionId,
-        turn: &TurnRecord,
-    ) -> Option<Vec<TranscriptItem>> {
-        let payloads = MessageRepository::new(db)
-            .load_for_turn(session_id, &TurnId::new(turn.id.clone()))
-            .await
-            .ok()?;
-        super::transcript::transcript_items(&payloads).ok()
     }
 
     /// Enqueue capture jobs for turns that were eligible when they settled.
@@ -780,23 +765,6 @@ pub(crate) fn items_have_tool_activity(items: &[TranscriptItem]) -> bool {
     items.iter().any(|item| match item {
         TranscriptItem::Assistant { tool_calls, .. } => !tool_calls.is_empty(),
         TranscriptItem::ToolResult { .. } => true,
-        _ => false,
-    })
-}
-
-/// Structural signal: the turn already succeeded a typed memory write.
-pub(crate) fn items_have_explicit_memory_write(items: &[TranscriptItem]) -> bool {
-    // A typed memory tool that completed without a tool error already committed
-    // its effect through the host authority; the result prose is not parsed.
-    items.iter().any(|item| match item {
-        TranscriptItem::ToolResult {
-            tool,
-            is_error: false,
-            ..
-        } => matches!(
-            tool.as_str(),
-            "memory_remember" | "memory_correct" | "memory_forget"
-        ),
         _ => false,
     })
 }
@@ -1227,17 +1195,14 @@ async fn run_capture_worker(
         );
         batch_wait_since = None;
         let range = lease.job.range;
-        let candidates = mindspace
-            .capture_memory_candidates(Some(session_id.as_str()), 1_600)
-            .await;
         let outcome = extract_range(
             runtime,
             &runtime.config,
+            mindspace,
             db,
             session_id,
             model,
             &lease.job,
-            candidates.as_deref(),
             &cancel,
         )
         .await;
@@ -1445,11 +1410,11 @@ impl From<ExtractionFailure> for ExtractionError {
 pub(crate) async fn extract_range(
     runtime: &MemoryRuntime,
     config: &Arc<ConfigManager>,
+    mindspace: &MindSpaceRuntime,
     db: &Database,
     session_id: &SessionId,
     model: &ModelRef,
     job: &leveler_memory::CaptureJob,
-    existing_candidates: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<CaptureOutcomeDraft, ExtractionError> {
     let registry = config.snapshot().registry.clone();
@@ -1512,11 +1477,22 @@ pub(crate) async fn extract_range(
             detail,
             terminal: true,
         })?;
+    // Generic lexical retrieval context: the user's words in this range (plus
+    // assistant text when no user text exists). Ranking never decides meaning;
+    // it only chooses which active notes the model compares against.
+    let query = capture_candidate_query(&items);
     let condensed = condense_turn_transcript(items, TranscriptBudget::for_attempt(job.attempt))
         .map_err(|detail| ExtractionFailure {
             detail: format!("could not render the transcript: {detail}"),
             terminal: false,
         })?;
+    let candidates = mindspace
+        .capture_memory_candidates(
+            Some(session_id.as_str()),
+            &query,
+            crate::mindspace::memory::CAPTURE_CANDIDATE_MAX_BYTES,
+        )
+        .await;
     let mut system = String::from(CAPTURE_SYSTEM_PROMPT);
     if let Some(note) = condensed.stats.prompt_note() {
         system.push(' ');
@@ -1524,8 +1500,8 @@ pub(crate) async fn extract_range(
     }
     let mut user_message = extraction_user_message(session_id.as_str(), job.range, &condensed.json);
     user_message.push_str("\n\nexisting_memory_candidates:\n");
-    match existing_candidates {
-        Some(candidates) => user_message.push_str(candidates),
+    match candidates.as_ref() {
+        Some(set) => user_message.push_str(&set.rendered),
         None => user_message.push_str("(none)"),
     }
     let mut request = ModelRequest::new(
@@ -1636,14 +1612,45 @@ pub(crate) async fn extract_range(
             detail: "extraction model did not call the required tool".to_owned(),
             terminal: false,
         })?;
-    parse_model_outcome(&arguments, &route.model, leveler_core::now().timestamp()).map_err(
-        |detail| {
+    let parsed = parse_model_outcome(&arguments, &route.model, leveler_core::now().timestamp())
+        .map_err(|detail| {
             ExtractionError::Failure(ExtractionFailure {
                 detail,
                 terminal: job.attempt >= MAX_CAPTURE_ATTEMPTS,
             })
-        },
-    )
+        })?;
+    Ok(crate::mindspace::memory::resolve_capture_candidates(
+        parsed,
+        candidates.as_ref(),
+    ))
+}
+
+/// Build the lexical retrieval query from the range transcript: user words
+/// first, assistant delivered text only when the range has no user text.
+fn capture_candidate_query(items: &[TranscriptItem]) -> String {
+    fn push(query: &mut String, text: &str) {
+        if query.len() >= 1_200 {
+            return;
+        }
+        let remaining = 1_200 - query.len();
+        let piece: String = text.chars().take(remaining).collect();
+        query.push_str(piece.trim());
+        query.push(' ');
+    }
+    let mut query = String::new();
+    for item in items {
+        if let TranscriptItem::User { text } = item {
+            push(&mut query, text);
+        }
+    }
+    if query.trim().is_empty() {
+        for item in items {
+            if let TranscriptItem::Assistant { text, .. } = item {
+                push(&mut query, text);
+            }
+        }
+    }
+    query.trim().to_owned()
 }
 
 /// Release a claim. The attempt bound is enforced here so no job can retry
@@ -1730,6 +1737,14 @@ pub(crate) fn sanitize_capture_outcome(
                         .iter()
                         .map(|value| project(session, value))
                         .collect();
+                    observation.existing_path = observation
+                        .existing_path
+                        .as_deref()
+                        .map(|value| project(session, value));
+                    observation.existing_ref = observation
+                        .existing_ref
+                        .as_deref()
+                        .map(|value| project(session, value));
                     observation
                 })
                 .collect(),
@@ -2157,6 +2172,9 @@ mod tests {
             body: Some(format!("key:{canary}")),
             relation: ObservationRelation::New,
             existing_path: None,
+            existing_ref: None,
+            existing_node_hash: None,
+            existing_fact_hash: None,
         }]);
         let projected = sanitize_capture_outcome(session, outcome);
         let text = format!("{projected:?}");

@@ -123,3 +123,14 @@ test('asset parse status labels and notices hide raw runtime parse strings', () 
   assert.equal(denied.message, '无法访问该资料（权限不足）');
   assert.match(denied.detail, /raw permission denied/);
 });
+test('missing or unknown structured action uses the generic failure copy without guessing', () => {
+  const missing = describeActionResult('保存笔记', { ok: false, status: 'failed', error_code: 'PERMISSION_DENIED', message: 'Permission denied' });
+  assert.match(missing.message, /没有访问权限/);
+  assert.match(missing.message, /未改动任何文件/);
+  assert.ok(!missing.message.includes('当前修改仍保留'));
+  const unknown = describeActionResult('删除文件夹', { ok: false, status: 'failed', action: 'future_action', message: 'raw failure' });
+  assert.equal(unknown.message, '删除文件夹未完成。');
+  const conflict = describeActionResult('保存笔记', { ok: false, status: 'conflicted', action: 'future_action', message: 'changed' });
+  assert.match(conflict.message, /未覆盖任何一方/);
+  assert.ok(!conflict.message.includes('草稿'));
+});

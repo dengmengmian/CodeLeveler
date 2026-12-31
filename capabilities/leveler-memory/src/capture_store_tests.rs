@@ -43,6 +43,9 @@ fn observation(statement: &str) -> ObservationDraft {
         body: Some("Bounded supporting detail.".to_owned()),
         relation: ObservationRelation::New,
         existing_path: None,
+        existing_ref: None,
+        existing_node_hash: None,
+        existing_fact_hash: None,
     }
 }
 

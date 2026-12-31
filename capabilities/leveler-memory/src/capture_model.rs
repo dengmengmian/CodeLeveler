@@ -23,7 +23,7 @@ use crate::capture_store::{
 /// forbids recording inference-only mechanisms, environment/clock assumptions
 /// and unscoped sandbox facts. Bump so a later audit can tell which contract
 /// produced an observation.
-pub const CAPTURE_PROMPT_VERSION: &str = "memory-v4-capture-1";
+pub const CAPTURE_PROMPT_VERSION: &str = "memory-v4-capture-2";
 
 /// Name of the forced tool call the model must answer with.
 pub const CAPTURE_TOOL_NAME: &str = "record_memory_observations";
@@ -88,6 +88,8 @@ struct ModelObservation {
     relation: Option<String>,
     #[serde(default)]
     existing_path: Option<String>,
+    #[serde(default)]
+    existing_ref: Option<String>,
 }
 
 /// Parse and normalize the forced tool call's arguments.
@@ -168,6 +170,12 @@ pub fn parse_model_outcome(
                         .existing_path
                         .as_deref()
                         .and_then(|path| normalize_term(path, 1024)),
+                    existing_ref: observation
+                        .existing_ref
+                        .as_deref()
+                        .and_then(|reference| normalize_term(reference, 256)),
+                    existing_node_hash: None,
+                    existing_fact_hash: None,
                 })
             })
             .collect::<Result<Vec<_>, String>>()
@@ -202,7 +210,8 @@ pub fn extraction_schema() -> serde_json::Value {
                             "type": ["string", "null"],
                             "enum": [null, "new", "duplicate", "supersedes", "conflict"]
                         },
-                        "existing_path": { "type": ["string", "null"] }
+                        "existing_path": { "type": ["string", "null"] },
+                        "existing_ref": { "type": ["string", "null"] }
                     }
                 }
             }

@@ -84,7 +84,7 @@ export class DesktopTerminals {
         if (!entry.closed && !entry.closing) void this.observe(entry);
       }).catch(error => {
         entry.createFailed = true;
-        entry.createRejected = /^runtime error:/.test(String(error?.message ?? error));
+        entry.createRejected = error?.kind === 'rejected' || error?.code === 'terminal_unsupported' || error?.code === 'terminal_not_found';
         this.unknown(entry, error);
       });
     });
@@ -101,7 +101,7 @@ export class DesktopTerminals {
   unknown(entry, error) {
     clearTimeout(entry.timer);
     const raw = String(error?.message ?? error ?? '未知错误');
-    this.setStatus(entry, 'unknown', friendlyTerminalError(raw));
+    this.setStatus(entry, 'unknown', friendlyTerminalError(error));
     entry.errorPre.textContent = raw;
     entry.errorBox.hidden = false;
     entry.retry.hidden = false;
@@ -127,11 +127,10 @@ export class DesktopTerminals {
       if (['running', 'killing'].includes(entry.status)) entry.timer = setTimeout(() => this.observe(entry), 75);
     } catch (error) {
       if (entry.closed || entry.closing) return;
-      const message = String(error?.message ?? error);
       // A transport outage is not a terminal fact: the PTY lives in the
       // Execution Host, not in the bridge. Keep polling through the reconnect
       // instead of marking the terminal dead.
-      if (entry.created && retryableTerminalError(message)) {
+      if (entry.created && retryableTerminalError(error)) {
         clearTimeout(entry.timer);
         entry.retryDelay = Math.min(5000, (entry.retryDelay ?? 500) * 2);
         this.setStatus(entry, entry.status === 'starting' ? 'starting' : 'running', '连接中断，正在重试…');
@@ -387,7 +386,7 @@ export class DesktopTerminals {
       } catch (error) {
         // The host authoritatively has no such process: there is nothing left
         // to stop, so the tab closes instead of keeping a dead id.
-        if (/unknown hosted task/.test(String(error?.message ?? error))) {
+        if (error?.code === 'terminal_not_found') {
           this.dispose(entry, sessionId, tab.terminalId);
           return;
         }
@@ -407,12 +406,12 @@ export class DesktopTerminals {
 }
 
 /** Operator-facing summary; the raw runtime text stays under 技术详情. */
-function retryableTerminalError(message) {
-  return /Runtime bridge disconnected|Runtime bridge is reconnecting|Desktop closed|Desktop is closing|not connected|ECONNREFUSED|EPIPE/i.test(message);
+export function retryableTerminalError(error) {
+  return ['outcome_unknown', 'not_sent', 'transport', 'closed'].includes(error?.kind);
 }
 
-function friendlyTerminalError(message) {
-  if (/Execution Host missing terminal\.pty/.test(message)) return '当前执行宿主不支持终端（可能仍有旧版本进程在运行），请结束后端旧进程后重试';
-  if (/unknown hosted task/.test(message)) return '终端进程已不存在';
+export function friendlyTerminalError(error) {
+  if (error?.code === 'terminal_unsupported') return '当前执行宿主不支持终端（可能仍有旧版本进程在运行），请结束后端旧进程后重试';
+  if (error?.code === 'terminal_not_found') return '终端进程已不存在';
   return '终端操作失败，输入未自动重发';
 }

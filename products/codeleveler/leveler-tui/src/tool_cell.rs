@@ -1468,9 +1468,7 @@ pub(crate) fn tool_lines_with_paths(
         // (skip-complete, closeout, loop-guard). Users just need to know the
         // action was turned down, not the raw guard text.
         guard_denial_note(&block.name, t)
-    } else if block.name == "task"
-        && (raw_preview.contains("unknown tool") || raw_preview.contains("spawn_agent"))
-    {
+    } else if block.name == "task" && block.status == ToolStatus::Failed {
         actionable_preview = t.unsupported_task_hint.to_string();
         actionable_preview.as_str()
     } else if goal_scope_refusal {

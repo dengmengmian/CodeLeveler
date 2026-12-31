@@ -84,6 +84,9 @@ impl Fixture {
                     body: None,
                     relation: ObservationRelation::New,
                     existing_path: None,
+                    existing_ref: None,
+                    existing_node_hash: None,
+                    existing_fact_hash: None,
                 }]),
                 now + 1,
             )
@@ -1794,6 +1797,9 @@ fn external_proposal_plan_reuses_claim_lease_and_archives_observations() {
                 body: None,
                 relation: ObservationRelation::New,
                 existing_path: None,
+                existing_ref: None,
+                existing_node_hash: None,
+                existing_fact_hash: None,
             }]),
             1_001,
         )

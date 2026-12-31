@@ -61,14 +61,14 @@ pub(crate) fn prepare_secret_input(
     // renders a captured value. Admitting it would deliver a fake credential
     // to the model, so it is refused before either choice is considered.
     if leveler_core::contains_display_mask(content) {
-        return Err(ClientError::Runtime(
+        return Err(ClientError::CredentialNotAdmitted(
             "消息包含脱敏占位符（••••••），它是显示用的掩码而不是真实凭据；请重新输入，或用安全粘贴提供凭据"
                 .to_string(),
         ));
     }
     if plaintext_ack {
         if !captures.is_empty() {
-            return Err(ClientError::Runtime(
+            return Err(ClientError::CredentialNotAdmitted(
                 "不能同时选择安全接管和明文发送".to_string(),
             ));
         }
@@ -79,7 +79,7 @@ pub(crate) fn prepare_secret_input(
         });
     }
     if captures.len() > MAX_CAPTURES_PER_MESSAGE {
-        return Err(ClientError::Runtime(format!(
+        return Err(ClientError::CredentialNotAdmitted(format!(
             "一条消息最多接管 {MAX_CAPTURES_PER_MESSAGE} 个凭据"
         )));
     }
@@ -92,7 +92,7 @@ pub(crate) fn prepare_secret_input(
                     created: Vec::new(),
                 })
             }
-            Some(summary) => Err(ClientError::Runtime(format!(
+            Some(summary) => Err(ClientError::CredentialNotAdmitted(format!(
                 "消息中检测到疑似凭据（{summary}），但尚未安全接管。请确认后重试：                 在 TUI 中选择“安全接管”，或先用 /secret 粘贴凭据；                 如确需以明文发送，请在 TUI 中明确选择。"
             ))),
         };
@@ -105,17 +105,21 @@ pub(crate) fn prepare_secret_input(
             || capture.placeholder.len() > MAX_PLACEHOLDER_BYTES
             || capture.value.is_empty()
         {
-            return Err(ClientError::Runtime("凭据接管的占位符或值为空".to_string()));
+            return Err(ClientError::CredentialNotAdmitted(
+                "凭据接管的占位符或值为空".to_string(),
+            ));
         }
         if captures[..index]
             .iter()
             .any(|earlier| earlier.placeholder == capture.placeholder)
         {
-            return Err(ClientError::Runtime("凭据接管的占位符重复".to_string()));
+            return Err(ClientError::CredentialNotAdmitted(
+                "凭据接管的占位符重复".to_string(),
+            ));
         }
         let occurrences = content.matches(capture.placeholder.as_str()).count();
         if occurrences != 1 {
-            return Err(ClientError::Runtime(format!(
+            return Err(ClientError::CredentialNotAdmitted(format!(
                 "凭据占位符必须在消息中恰好出现一次（实际 {occurrences} 次）"
             )));
         }
@@ -153,7 +157,7 @@ pub(crate) fn prepare_secret_input(
                         for created in &created {
                             vault.revoke(session, created);
                         }
-                        return Err(ClientError::Runtime(vault_message(error)));
+                        return Err(ClientError::CredentialNotAdmitted(vault_message(error)));
                     }
                 }
             };
@@ -175,7 +179,7 @@ pub(crate) fn prepare_secret_input(
         for created in &created {
             vault.revoke(session, created);
         }
-        return Err(ClientError::Runtime(format!(
+        return Err(ClientError::CredentialNotAdmitted(format!(
             "消息中仍有未安全接管的疑似凭据（{summary}）；本次未发送任何内容"
         )));
     }
@@ -405,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_that_names_a_target_and_field_bounds_the_capture() {
+    fn prose_mentions_leave_a_capture_unbound_for_consent() {
         let vault = SecretVault::new();
         let prepared = prepare_text(
             &vault,
@@ -418,31 +422,41 @@ mod tests {
         let references = references(&prepared);
         assert_eq!(references.len(), 1);
         let scope = vault.use_scope("s", &references[0]).unwrap();
-        assert_eq!(scope.targets, vec![".env".to_string()]);
-        assert_eq!(scope.fields, vec!["DEMO_API_KEY".to_string()]);
+        // Natural-language polarity is not inferred by program code: a prose
+        // mention never grants or denies an exact secret use by itself.
+        assert!(scope.targets.is_empty(), "{scope:?}");
+        assert!(scope.fields.is_empty(), "{scope:?}");
+        assert!(scope.denied_targets.is_empty(), "{scope:?}");
+        assert!(scope.denied_fields.is_empty(), "{scope:?}");
+        assert!(!scope.ambiguous, "{scope:?}");
     }
 
     #[test]
-    fn a_later_message_with_the_reference_extends_the_authorized_use() {
+    fn a_later_message_with_the_reference_does_not_grant_use_by_prose() {
         let vault = SecretVault::new();
         let reference = vault.capture("s", KEY.to_string(), None).expect("capture");
         let content = format!("请把它写到 .env.local\n[secret:{}]", reference.as_str());
         let prepared = prepare_text(&vault, &session(), &content, &[], false).unwrap();
         assert_eq!(prepared, content, "ordinary text is not rewritten");
         let scope = vault.use_scope("s", &reference).unwrap();
+        assert!(scope.targets.is_empty(), "{scope:?}");
+        assert!(scope.fields.is_empty(), "{scope:?}");
+        // An explicit structured authorization is still recorded.
+        assert!(vault.authorize_use("s", &reference, &[".env.local".into()], &[]));
+        let scope = vault.use_scope("s", &reference).unwrap();
         assert_eq!(scope.targets, vec![".env.local".to_string()]);
-        assert!(scope.fields.is_empty());
     }
 
     #[test]
-    fn a_reference_in_an_acknowledged_message_still_bounds_the_capture() {
+    fn a_reference_in_an_acknowledged_message_does_not_grant_use_by_prose() {
         let vault = SecretVault::new();
         let reference = vault.capture("s", KEY.to_string(), None).expect("capture");
         let content = format!("写到 .env.production：[secret:{}]", reference.as_str());
         let prepared = prepare_text(&vault, &session(), &content, &[], true).unwrap();
         assert_eq!(prepared, content);
         let scope = vault.use_scope("s", &reference).unwrap();
-        assert_eq!(scope.targets, vec![".env.production".to_string()]);
+        assert!(scope.targets.is_empty(), "{scope:?}");
+        assert!(scope.fields.is_empty(), "{scope:?}");
     }
 
     #[test]
@@ -594,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn two_captures_get_only_the_target_each_clause_binds() {
+    fn two_captures_stay_unbound_until_structured_authorization() {
         let vault = SecretVault::new();
         let other = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
         let prepared = prepare_text(
@@ -610,20 +624,27 @@ mod tests {
         .unwrap();
         let references = references(&prepared);
         assert_eq!(references.len(), 2);
-        let first = vault.use_scope("s", &references[0]).unwrap();
-        let second = vault.use_scope("s", &references[1]).unwrap();
-        assert_eq!(first.targets, vec![".env".to_string()]);
-        assert_eq!(first.fields, vec!["A_KEY".to_string()]);
-        assert_eq!(second.targets, vec![".env.production".to_string()]);
-        assert_eq!(second.fields, vec!["B_KEY".to_string()]);
-        for scope in [&first, &second] {
-            assert_eq!(scope.denied_targets, vec![".env.local".to_string()]);
+        for reference in &references {
+            let scope = vault.use_scope("s", reference).unwrap();
+            assert!(scope.targets.is_empty(), "{scope:?}");
+            assert!(scope.fields.is_empty(), "{scope:?}");
+            assert!(scope.denied_targets.is_empty(), "{scope:?}");
             assert!(!scope.ambiguous, "{scope:?}");
         }
+        let first = &references[0];
+        let second = &references[1];
+        assert!(vault.authorize_use("s", first, &[".env".into()], &["A_KEY".into()]));
+        assert!(vault.authorize_use("s", second, &[".env.production".into()], &["B_KEY".into()]));
+        let first_scope = vault.use_scope("s", first).unwrap();
+        let second_scope = vault.use_scope("s", second).unwrap();
+        assert_eq!(first_scope.targets, vec![".env".to_string()]);
+        assert_eq!(first_scope.fields, vec!["A_KEY".to_string()]);
+        assert_eq!(second_scope.targets, vec![".env.production".to_string()]);
+        assert_eq!(second_scope.fields, vec!["B_KEY".to_string()]);
     }
 
     #[test]
-    fn an_unattributed_target_never_becomes_a_cartesian_grant() {
+    fn prose_targets_never_become_a_cartesian_grant() {
         let vault = SecretVault::new();
         let other = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
         let prepared = prepare_text(
@@ -643,13 +664,9 @@ mod tests {
         for reference in &references {
             let scope = vault.use_scope("s", reference).unwrap();
             assert!(scope.targets.is_empty(), "{scope:?}");
-            assert!(scope.ambiguous, "{scope:?}");
-            assert!(
-                scope
-                    .denied_targets
-                    .contains(&".env.production".to_string()),
-                "{scope:?}"
-            );
+            assert!(scope.fields.is_empty(), "{scope:?}");
+            assert!(scope.denied_targets.is_empty(), "{scope:?}");
+            assert!(!scope.ambiguous, "{scope:?}");
         }
     }
 

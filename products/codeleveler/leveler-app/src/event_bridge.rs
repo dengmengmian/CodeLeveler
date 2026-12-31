@@ -603,7 +603,7 @@ fn task_finished_event(
             .as_ref()
             .and_then(model_limit_terminal)
             .unwrap_or_else(|| RuntimeEvent::TurnFailed {
-                error: reason.unwrap_or_else(|| "任务执行失败".to_string()),
+                error: reason.unwrap_or_default(),
                 failure: failure.as_ref().map(ui_failure_from_model),
                 recovery: None,
             }),
@@ -653,20 +653,6 @@ pub struct EventBridge {
     /// not persisted), so the flag stays false and the durable event is the
     /// only carrier of the reasoning. Reset at every stream attempt.
     reasoning_streamed: bool,
-    /// Recently completed assistant texts this turn, for the near-duplicate
-    /// fold (a nudged model repeating its "task complete" summary). Display
-    /// layer only — the persisted transcript keeps every message.
-    recent_assistant_texts: std::collections::VecDeque<String>,
-    /// True while the current model round was opened by a harness closeout
-    /// nudge. The fold below applies to THAT round only: the model is
-    /// re-answering the message the nudge answered, so a restatement carries
-    /// no new narration. In any other round the text is the model's own
-    /// commentary, however similar it reads to an earlier message.
-    ///
-    /// The scope ends at the first of: an assistant message (the round's
-    /// answer, consumed below), the round's own tool call (the round answered
-    /// with calls, so it has no message left to give), or the next turn.
-    round_after_closeout_nudge: bool,
     /// Role per in-flight child, so the terminal event can carry the role the
     /// spawn announced instead of an empty string.
     child_roles: HashMap<String, String>,
@@ -773,63 +759,7 @@ pub(crate) fn project_contribution(
     }
 }
 
-/// How many completed texts the fold compares against. Nudge rounds can carry
-/// a short tool-status text between two copies of the summary, so comparing
-/// only the immediately previous message would miss the repeat.
-const FOLD_LOOKBACK: usize = 4;
-
-/// Minimum normalized length before the fold may apply: short acknowledgements
-/// repeat legitimately and must stay visible.
-const FOLD_MIN_CHARS: usize = 24;
-
-/// Fraction of the new text's trigrams that must already exist in an earlier
-/// text for the new one to count as "nothing new". A re-stated summary with a
-/// trivial suffix lands ≈0.87; an answer with a genuinely new paragraph drops
-/// below ≈0.7 — 0.85 separates the two with margin on the keep side.
-const FOLD_CONTAINMENT: f64 = 0.85;
-
-/// The harness key of a closeout continuation nudge, as spelled by
-/// `leveler_agent::RuntimeInjectionKind::as_key`'s `CloseoutNudge` arm
-/// (`closeout_goal_unresolved` / `closeout_empty_answer`). This is the owner's
-/// real scope: a round the harness opened by re-driving a quiet turn. It is a
-/// lifecycle key chosen by the harness, never anything read out of the model's
-/// prose.
-fn opens_from_closeout_nudge(kind: &str) -> bool {
-    kind.starts_with("closeout_")
-}
-
-/// True when `new` adds (nearly) nothing over `prev`: compare character
-/// trigrams of the normalized texts and require [`FOLD_CONTAINMENT`] of the
-/// new text's trigrams to be already present. Containment (not symmetric
-/// similarity) so a shorter re-statement of a long summary still folds.
-fn is_near_duplicate(prev: &str, new: &str) -> bool {
-    fn normalized(text: &str) -> Vec<char> {
-        text.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    }
-    fn trigrams(chars: &[char]) -> std::collections::HashSet<[char; 3]> {
-        chars.windows(3).map(|w| [w[0], w[1], w[2]]).collect()
-    }
-    let p = normalized(prev);
-    let n = normalized(new);
-    if p.len() < FOLD_MIN_CHARS || n.len() < FOLD_MIN_CHARS {
-        return false;
-    }
-    let new_grams = trigrams(&n);
-    if new_grams.is_empty() {
-        return false;
-    }
-    let prev_grams = trigrams(&p);
-    let overlap = new_grams.iter().filter(|g| prev_grams.contains(*g)).count();
-    overlap as f64 / new_grams.len() as f64 >= FOLD_CONTAINMENT
-}
-
-/// The harness's closeout continuation, spelled exactly as
-/// `AgentEvent::runtime_injection` spells it (`RuntimeInjectionKind::as_key`).
-/// That injection is what opens the one round the near-duplicate fold is
-/// allowed to touch.
+/// Test-only closeout continuation injection shape (harness lifecycle event).
 #[cfg(test)]
 fn closeout_nudge() -> EngineEvent {
     EngineEvent::RuntimeInjection {
@@ -866,8 +796,6 @@ impl EventBridge {
             assistant_input_generation: 0,
             continuing_assistant: None,
             reasoning_streamed: false,
-            recent_assistant_texts: std::collections::VecDeque::new(),
-            round_after_closeout_nudge: false,
             child_roles: HashMap::new(),
             registration_refused: false,
             clarification_calls: HashMap::new(),
@@ -1034,17 +962,10 @@ impl EventBridge {
                         kind: Some(leveler_client_protocol::UiActivityKind::Recovery),
                     });
                 }
-                // The ONE lifecycle opening that scopes the fold below: the
-                // harness re-drove a quiet round, so the next assistant text
-                // re-states what the nudge answered.
-                self.round_after_closeout_nudge = opens_from_closeout_nudge(&kind);
             }
             EngineEvent::TurnStarted { .. } => {
                 self.last_assistant = None;
                 self.continuing_assistant = None;
-                // A nudge whose round never produced a message must not follow
-                // the reader into the next turn.
-                self.round_after_closeout_nudge = false;
                 // Registration is per turn: a refusal in an earlier turn says
                 // nothing about this one.
                 self.registration_refused = false;
@@ -1071,40 +992,6 @@ impl EventBridge {
                         let _ = self.events.send(RuntimeEvent::ReasoningCompleted {
                             elapsed_ms: segment.duration_ms,
                         });
-                    }
-                }
-                // Near-duplicate fold: a nudged model that re-states the
-                // summary the nudge answered is collapsed into one notice
-                // instead of rendering the repeat. Display only — the
-                // transcript sink keeps the message.
-                //
-                // Scoped to the nudge-opened round: eaten unconditionally, so
-                // it can cover exactly one message. Ordinary narration — the
-                // model's own progress text — is never folded for resembling
-                // an earlier message.
-                let duplicate = std::mem::take(&mut self.round_after_closeout_nudge)
-                    && self
-                        .recent_assistant_texts
-                        .iter()
-                        .any(|prev| is_near_duplicate(prev, &text));
-                if duplicate {
-                    if let Some(id) = self.open_assistant.take() {
-                        // Streamed path: the deltas are already on screen —
-                        // retract the unfinished block by id.
-                        let _ = self.events.send(RuntimeEvent::AssistantAttemptReset {
-                            message_id: Some(id),
-                        });
-                    }
-                    let _ = self.events.send(RuntimeEvent::Notification {
-                        level: NotificationLevel::Info,
-                        message: "重复的总结已折叠(内容与先前一致)".to_string(),
-                    });
-                    return;
-                }
-                if !text.trim().is_empty() {
-                    self.recent_assistant_texts.push_back(text.clone());
-                    if self.recent_assistant_texts.len() > FOLD_LOOKBACK {
-                        self.recent_assistant_texts.pop_front();
                     }
                 }
                 // Streamed path: close the open message. Non-streamed fallback:
@@ -1180,11 +1067,6 @@ impl EventBridge {
                         .events
                         .send(RuntimeEvent::AssistantMessageCompleted { message_id: open });
                 }
-                // The nudge-opened round answered with calls, not text: any
-                // message the round had was emitted above, before its tools
-                // run. End the fold scope here so the NEXT round's progress is
-                // never mistaken for the nudge response.
-                self.round_after_closeout_nudge = false;
                 self.tool_starts.insert(id.clone(), Instant::now());
                 let answer_effect = Self::answer_effect(&name, &arguments);
                 let _ = self.events.send(RuntimeEvent::ToolCallStarted {
@@ -1231,9 +1113,6 @@ impl EventBridge {
                 // Pair with the ToolCall by id, whatever order results arrive in.
                 // A denial/guard result has no prior ToolCall — synthesize a
                 // started block first so it still renders and isn't dropped.
-                // Such a result is still this round's own call, so it also ends
-                // the nudge fold scope (see the ToolCallStarted arm).
-                self.round_after_closeout_nudge = false;
                 if name == leveler_agent::COMMIT_TASK_TOOL && !is_error {
                     // A successful declaration binds the goal: whatever an
                     // earlier attempt refused, the task IS registered now.
@@ -2764,18 +2643,17 @@ mod bridge_tests {
         );
     }
 
-    /// Display-layer fold: a later assistant message that near-duplicates an
-    /// earlier one this turn (the repeated "task complete" summary after a
-    /// closeout nudge) is retracted and replaced by ONE folded notice. The
-    /// persisted transcript is untouched — this only stops the live UI spam.
+    /// A closeout-nudged round that repeats an earlier summary is NOT folded
+    /// or retracted by text similarity: semantic duplication is not decided
+    /// by program-side heuristics. Both messages render and complete; the
+    /// persisted transcript is untouched as before.
     #[test]
-    fn near_duplicate_final_summary_is_folded() {
+    fn repeated_final_summary_after_closeout_is_not_folded_by_similarity() {
         let (tx, mut rx) = broadcast::channel(64);
         let mut bridge = EventBridge::new(tx);
         let summary = "任务已完成:统一 closeout 决策点,合并三个 nudge 机制,四种催办原因都有 \
                        UI 事件与 transcript 持久化,工作区测试全部通过。";
 
-        // Streamed round one passes through untouched.
         forward_agent(
             &mut bridge,
             leveler_agent::AgentEvent::AssistantDelta(summary.into()),
@@ -2787,9 +2665,7 @@ mod bridge_tests {
                 reasoning: Vec::new(),
             },
         );
-        // The harness re-drives the quiet round; THAT is what opens the fold.
         bridge.forward(closeout_nudge());
-        // Nudged round two repeats the same summary with a trivial suffix.
         let repeat = format!("{summary}(以上为最终结论)");
         forward_agent(
             &mut bridge,
@@ -2809,30 +2685,23 @@ mod bridge_tests {
             .filter(|e| matches!(e, RuntimeEvent::AssistantMessageCompleted { .. }))
             .count();
         assert_eq!(
-            completed, 1,
-            "the duplicate must not complete as a second message: {events:?}"
-        );
-        let started: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                RuntimeEvent::AssistantMessageStarted { message_id } => Some(message_id.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(started.len(), 2, "both rounds stream a block: {events:?}");
-        assert!(
-            events.iter().any(|e| matches!(
-                e,
-                RuntimeEvent::AssistantAttemptReset { message_id: Some(id) } if id == &started[1]
-            )),
-            "the duplicate's streamed block must be retracted by id: {events:?}"
+            completed, 2,
+            "both messages must render; similarity never decides duplication: {events:?}"
         );
         assert!(
-            events.iter().any(|e| matches!(
+            !events.iter().any(|e| matches!(
                 e,
-                RuntimeEvent::Notification { message, .. } if message.contains("折叠")
+                RuntimeEvent::AssistantAttemptReset {
+                    message_id: Some(_)
+                }
             )),
-            "the fold must leave one visible notice: {events:?}"
+            "no streamed block may be retracted by similarity: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, RuntimeEvent::Notification { .. })),
+            "no fold notice is produced: {events:?}"
         );
     }
 
@@ -2997,10 +2866,7 @@ mod bridge_tests {
         assert_eq!(completed, 2, "the next turn's text renders: {events:?}");
     }
 
-    /// The summary and its restatement the two fold-scope tests below share.
-    /// They are the exact pair `near_duplicate_final_summary_is_folded` proves
-    /// foldable, so "it rendered" below cannot be an accident of the prose
-    /// scoring low.
+    /// A summary and a near-identical restatement used by the tests below.
     const FOLD_SCOPE_SUMMARY: &str = "任务已完成:统一 closeout 决策点,合并三个 nudge 机制,四种催办原因都有 \
                                        UI 事件与 transcript 持久化,工作区测试全部通过。";
 
@@ -3093,11 +2959,9 @@ mod bridge_tests {
         );
     }
 
-    /// The positive side of the same pair: when the nudge-opened round answers
-    /// with the restatement itself, the fold still applies. Fixing the scope
-    /// above must not disable the fold.
+    /// A nudged round that restates the summary is not folded by similarity.
     #[test]
-    fn direct_closeout_nudge_response_can_still_fold() {
+    fn direct_closeout_nudge_response_is_not_folded_by_similarity() {
         let (tx, mut rx) = broadcast::channel(64);
         let mut bridge = EventBridge::new(tx);
         let repeat = drive_closeout_fold_scope(&mut bridge, /*tool_only_round*/ false);
@@ -3115,22 +2979,21 @@ mod bridge_tests {
             .filter(|e| matches!(e, RuntimeEvent::AssistantMessageCompleted { .. }))
             .count();
         assert_eq!(
-            completed, 1,
-            "the nudge's own restatement still folds: {events:?}"
+            completed, 2,
+            "the restatement must render; similarity never decides duplication: {events:?}"
         );
         assert!(
-            events.iter().any(|e| matches!(
+            !events.iter().any(|e| matches!(
                 e,
                 RuntimeEvent::Notification { message, .. } if message.contains("折叠")
             )),
-            "the fold must leave its one visible notice: {events:?}"
+            "no fold notice for a restatement: {events:?}"
         );
     }
 
-    /// The non-streamed fallback (no deltas) must fold BEFORE synthesizing the
-    /// message, so the duplicate never reaches the client at all.
+    /// Non-streamed repeat after a closeout nudge also renders both messages.
     #[test]
-    fn non_streamed_duplicate_is_folded_without_synthesis() {
+    fn non_streamed_repeat_after_closeout_is_not_folded() {
         let (tx, mut rx) = broadcast::channel(64);
         let mut bridge = EventBridge::new(tx);
         let summary = "验证完成:所有工作区测试通过,改动范围与方案一致,没有引入新的配置开关,\
@@ -3142,8 +3005,6 @@ mod bridge_tests {
                 reasoning: Vec::new(),
             },
         );
-        // The fold needs the closeout nudge that re-drove the round; without it
-        // the second text is ordinary narration and stays.
         bridge.forward(closeout_nudge());
         forward_agent(
             &mut bridge,
@@ -3157,16 +3018,13 @@ mod bridge_tests {
             .iter()
             .filter(|e| matches!(e, RuntimeEvent::AssistantMessageStarted { .. }))
             .count();
-        assert_eq!(
-            started, 1,
-            "the duplicate must not even start a second message: {events:?}"
-        );
+        assert_eq!(started, 2, "both messages start: {events:?}");
         assert!(
-            events.iter().any(|e| matches!(
+            !events.iter().any(|e| matches!(
                 e,
                 RuntimeEvent::Notification { message, .. } if message.contains("折叠")
             )),
-            "the fold must leave one visible notice: {events:?}"
+            "no fold notice: {events:?}"
         );
     }
 
@@ -3803,7 +3661,7 @@ mod projection_equivalence {
     }
 
     #[test]
-    fn replayed_completed_thought_survives_a_folded_closeout_summary() {
+    fn replayed_completed_thought_survives_a_repeated_closeout_summary() {
         let summary = "Implemented the requested change, verified the complete runtime lifecycle, and preserved the original session history and execution evidence.";
         let shapes = project(vec![
             EngineEvent::AssistantMessage {
@@ -3822,7 +3680,7 @@ mod projection_equivalence {
         assert_eq!(
             shapes.iter().filter(|s| *s == "reasoning_done:123").count(),
             1,
-            "folding narration must preserve the completed Thought: {shapes:?}"
+            "repeated narration must preserve the completed Thought: {shapes:?}"
         );
         assert!(
             shapes.iter().any(|s| s
@@ -3830,8 +3688,8 @@ mod projection_equivalence {
         );
         assert_eq!(
             shapes.iter().filter(|s| *s == "msg_done").count(),
-            1,
-            "the repeated summary still folds"
+            2,
+            "the repeated summary renders as its own completed message"
         );
     }
 
@@ -4096,7 +3954,7 @@ mod projection_equivalence {
     }
 
     #[test]
-    fn near_duplicate_summary_folds_to_a_notification() {
+    fn near_duplicate_summary_renders_without_similarity_folding() {
         let text = "这是一个足够长的总结内容，用来触发近重复折叠的判定逻辑。".to_string();
         let shapes = project(vec![
             EngineEvent::AssistantMessage {
@@ -4105,20 +3963,21 @@ mod projection_equivalence {
             },
             closeout_nudge(),
             EngineEvent::AssistantMessage {
-                text,
+                text: text.clone(),
                 reasoning: Vec::new(),
             },
         ]);
         assert_eq!(
-            shapes[..3],
-            [
+            shapes,
+            vec![
                 "msg_start".to_string(),
-                "delta:这是一个足够长的总结内容，用来触发近重复折叠的判定逻辑。".to_string(),
-                "msg_done".to_string()
+                format!("delta:{text}"),
+                "msg_done".to_string(),
+                "msg_start".to_string(),
+                format!("delta:{text}"),
+                "msg_done".to_string(),
             ]
         );
-        assert!(shapes[3].starts_with("note[Info]"), "{shapes:?}");
-        assert_eq!(shapes.len(), 4);
     }
 
     #[test]
