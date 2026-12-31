@@ -38,6 +38,9 @@ const POLL_MS = 5000;
 // Bounded fallback when a change event was missed (watcher down, dropped
 // frame): the memory page still re-reads from the authority at this cadence.
 const MEMORY_FALLBACK_POLL_MS = 60000;
+// Dream controls are Space-state writes (no Vault file event in another client
+// process); a small bounded status query keeps the bar in sync across clients.
+const MEMORY_DREAM_FALLBACK_POLL_MS = 5000;
 // Coalesce bursts of vault writes (multi-file saves, Dream batches).
 const MEMORY_EVENT_DEBOUNCE_MS = 80;
 const QUERY_TIMEOUT_MS = 15000;
@@ -110,7 +113,7 @@ function emptyMemoryState() {
     filters: { scope: 'all', status: 'all', category: 'all', query: '' },
     searchQuery: null, searchText: '', searchLoading: false, searchError: null, searchHits: null, searchTruncated: false,
     dream: null, dreamError: null,
-    loadedAt: 0, lastEventAt: 0, eventTimer: null, stale: false, refreshAfter: false,
+    loadedAt: 0, lastEventAt: 0, eventTimer: null, stale: false, refreshAfter: false, dreamCheckedAt: 0,
   };
 }
 
@@ -2949,6 +2952,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function refreshMemoryDreamStatus() {
     if (!statusActive()) return;
+    state.memory.dreamCheckedAt = Date.now();
     memoryDreamControl('status');
   }
 
@@ -6305,6 +6309,10 @@ export function createMindspaceWorkspace(ctx) {
       // Normal path is the Runtime's structured `mind_space_changed` event; this
       // is only the bounded fallback for a missed event (watcher unavailable).
       refreshMemoryList();
+      refreshMemoryDreamStatus();
+    }
+    if (active?.type === 'memory'
+      && Date.now() - (state.memory.dreamCheckedAt ?? 0) >= MEMORY_DREAM_FALLBACK_POLL_MS) {
       refreshMemoryDreamStatus();
     }
   }

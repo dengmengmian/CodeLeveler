@@ -553,6 +553,17 @@ recall_max_bytes = 4096
   await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 30000 });
   const resumedCli = JSON.parse(requireCli(['memory', 'dream', '--status', '--json']));
   check('resume clears the paused flag', resumedCli.paused === false, resumedCli.paused);
+
+  // J19: Dream control from another process (state-only write, no Vault file)
+  // converges through the bounded Dream-status query while the page is open.
+  requireCli(['memory', 'dream', '--pause']);
+  const cliPauseStarted = Date.now();
+  await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('已暂停'), null, { timeout: 12000 });
+  check('J19 CLI Dream pause reaches the open Desktop memory page', Date.now() - cliPauseStarted < 9000, { elapsedMs: Date.now() - cliPauseStarted });
+  requireCli(['memory', 'dream', '--resume']);
+  const cliResumeStarted = Date.now();
+  await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 12000 });
+  check('J19 CLI Dream resume reaches the open Desktop memory page', Date.now() - cliResumeStarted < 9000, { elapsedMs: Date.now() - cliResumeStarted });
   await page.locator('.ms-memory-dreambar [data-dream-action="run"]').click();
   await page.waitForFunction(() => /Memory Dream/.test(document.querySelector('.ms-banner')?.textContent ?? ''), null, { timeout: 30000 });
   const dreamCopy = await page.locator('.ms-banner').first().innerText();

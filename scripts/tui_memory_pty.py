@@ -331,6 +331,28 @@ def main() -> int:
             status = json.loads(run_cli(env, ["memory", "dream", "--status", "--json"], workspace))
             check("Dream resume clears the paused flag", status.get("paused") is False, json.dumps(status))
 
+            # CLI Dream control from another process converges on the open tab
+            # through the bounded Dream-status fallback (state-only change): the
+            # pause/resume key action must match the refreshed paused flag.
+            run_cli(env, ["memory", "dream", "--pause"], workspace)
+            time.sleep(7.0)
+            pty.key("u")
+            if not pty.wait_for("Memory Dream resumed", timeout=25):
+                raise RuntimeError(f"CLI Dream pause did not reach the TUI:\n{pty.screen.text()}")
+            status = json.loads(run_cli(env, ["memory", "dream", "--status", "--json"], workspace))
+            check("CLI Dream pause converges on the open TUI tab", status.get("paused") is False, json.dumps(status))
+            run_cli(env, ["memory", "dream", "--pause"], workspace)
+            time.sleep(7.0)
+            run_cli(env, ["memory", "dream", "--resume"], workspace)
+            time.sleep(7.0)
+            pty.key("u")
+            if not pty.wait_for("Memory Dream paused", timeout=25):
+                raise RuntimeError(f"CLI Dream resume did not reach the TUI:\n{pty.screen.text()}")
+            status = json.loads(run_cli(env, ["memory", "dream", "--status", "--json"], workspace))
+            check("CLI Dream resume converges on the open TUI tab", status.get("paused") is True, json.dumps(status))
+            run_cli(env, ["memory", "dream", "--resume"], workspace)
+            time.sleep(0.3)
+
             # Index rebuild through the Host.
             pty.key("i")
             if not pty.wait_for("Rebuilt MindSpace index", timeout=30):

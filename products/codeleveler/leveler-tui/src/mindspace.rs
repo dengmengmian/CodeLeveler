@@ -1528,6 +1528,14 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
                 state.mindspace.asset_search_for = None;
             }
         }
+        if state.mindspace.tab == MindSpaceTab::Memory
+            && state.mindspace.memory_dream_query.is_none()
+        {
+            // Dream controls change Space state only, not Vault files; a
+            // bounded status re-read lets another client's pause/resume/cancel
+            // converge without an event for that state field.
+            state.mindspace.memory_dream = None;
+        }
     }
     if !state.mindspace.nodes_loaded
         && let Some(effect) = send_nodes_query(state, now)
