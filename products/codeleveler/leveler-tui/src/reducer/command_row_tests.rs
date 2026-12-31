@@ -83,6 +83,7 @@ fn thinking_commands_do_not_claim_success_before_runtime_confirmation() {
                 command: command.clone(),
                 message: "runtime config persistence failed".into(),
                 snapshot: None,
+                code: None,
             }),
         );
         assert_eq!(s.thinking.as_ref().unwrap().current, ThinkingLevel::Auto);
@@ -937,6 +938,7 @@ fn a_refused_stop_returns_the_row_to_running() {
             command,
             message: "该命令已结束或尚未开始执行,无需停止".into(),
             snapshot: None,
+            code: None,
         }),
     );
     assert_eq!(call(&s, "c1").stop, StopRequest::None);

@@ -30,6 +30,9 @@ pub enum EffectCompletion {
         /// The command that was refused, so a control waiting on it (a stop
         /// request) can settle.
         command: ClientCommand,
+        /// Stable machine code from a structured runtime refusal (for example
+        /// `version_conflict`), if the runtime supplied one.
+        code: Option<String>,
         /// The envelope id this delivery used. A pending operation the
         /// reducer bound to that id (a model switch) settles only from this
         /// command's own answer.

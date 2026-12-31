@@ -955,6 +955,8 @@ enum DeliveryAnswer {
     Rejected {
         message: String,
         recovery: bool,
+        /// Stable machine code when the runtime supplied one.
+        code: Option<String>,
     },
     /// Admitted, with an outcome the runtime proves it cannot recover.
     Unresolvable,
@@ -988,10 +990,11 @@ async fn deliver_command(
             EffectCompletion::SteerCommandDelivered(command)
         }
         DeliveryAnswer::Delivered => EffectCompletion::CommandDelivered,
-        DeliveryAnswer::Rejected { message, .. } => EffectCompletion::CommandRejected {
+        DeliveryAnswer::Rejected { message, code, .. } => EffectCompletion::CommandRejected {
             command,
             command_id,
             message,
+            code,
             snapshot: snapshot_within(delivery_client, &session_id).await,
         },
         // A fresh id per issue never meets an unsettled receipt;
@@ -1011,19 +1014,27 @@ fn delivery_answer(
         Ok(Ok(())) => DeliveryAnswer::Delivered,
         Ok(Err(ClientError::OutcomeUnknown(_))) | Err(_) => DeliveryAnswer::None,
         Ok(Err(ClientError::Unresolvable(_))) => DeliveryAnswer::Unresolvable,
+        Ok(Err(ClientError::Coded { code, message })) => DeliveryAnswer::Rejected {
+            message,
+            recovery: false,
+            code: Some(code),
+        },
         Ok(Err(ClientError::Runtime(message))) | Ok(Err(ClientError::Rejected(message))) => {
             DeliveryAnswer::Rejected {
                 message,
                 recovery: false,
+                code: None,
             }
         }
         Ok(Err(ClientError::RecoveryRequired(message))) => DeliveryAnswer::Rejected {
             message,
             recovery: true,
+            code: Some("recovery_required".into()),
         },
         Ok(Err(error)) => DeliveryAnswer::Rejected {
             message: error.to_string(),
             recovery: false,
+            code: None,
         },
     }
 }
@@ -1056,14 +1067,14 @@ async fn first_submission_attempt(
             command_id: envelope.command_id.clone(),
             snapshot: snapshot_within(client, &envelope.session_id).await,
         }),
-        DeliveryAnswer::Rejected { message, recovery } => {
-            Ok(EffectCompletion::SubmissionRejected {
-                command_id: envelope.command_id.clone(),
-                message,
-                recovery,
-                snapshot: snapshot_within(client, &envelope.session_id).await,
-            })
-        }
+        DeliveryAnswer::Rejected {
+            message, recovery, ..
+        } => Ok(EffectCompletion::SubmissionRejected {
+            command_id: envelope.command_id.clone(),
+            message,
+            recovery,
+            snapshot: snapshot_within(client, &envelope.session_id).await,
+        }),
         DeliveryAnswer::Unresolvable => Ok(EffectCompletion::SubmissionUnresolvable {
             command_id: envelope.command_id.clone(),
             snapshot: snapshot_within(client, &envelope.session_id).await,
@@ -1105,14 +1116,14 @@ async fn settle_submission(
                 command_id,
                 snapshot,
             },
-            DeliveryAnswer::Rejected { message, recovery } => {
-                EffectCompletion::SubmissionRejected {
-                    command_id,
-                    message,
-                    recovery,
-                    snapshot,
-                }
-            }
+            DeliveryAnswer::Rejected {
+                message, recovery, ..
+            } => EffectCompletion::SubmissionRejected {
+                command_id,
+                message,
+                recovery,
+                snapshot,
+            },
             // Final: the loop ends here and the old id is never sent again.
             DeliveryAnswer::Unresolvable | DeliveryAnswer::None => {
                 EffectCompletion::SubmissionUnresolvable {

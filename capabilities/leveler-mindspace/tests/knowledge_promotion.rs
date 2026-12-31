@@ -448,7 +448,7 @@ fn rejected_promotion_suggestion_is_suppressed_until_content_changes() {
     assert!(
         matches!(
             rejected,
-            Err(leveler_mindspace::MindSpaceError::Proposal(_))
+            Err(leveler_mindspace::MindSpaceError::Suppressed(_))
         ),
         "{rejected:?}"
     );

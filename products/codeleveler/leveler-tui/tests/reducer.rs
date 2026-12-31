@@ -3243,6 +3243,7 @@ fn a_rejected_model_switch_rolls_back_the_pending_choice() {
             command_id,
             message: "version conflict: resync required".into(),
             snapshot: Some(Box::new(snapshot())),
+            code: None,
         }),
     );
 
@@ -3275,6 +3276,7 @@ fn another_commands_rejection_does_not_clear_a_pending_model_switch() {
             },
             message: "session is busy".into(),
             snapshot: Some(Box::new(snapshot())),
+            code: None,
         }),
     );
 
@@ -10402,6 +10404,7 @@ fn a_rejected_command_notice_retires_on_the_next_submit() {
             },
             message: "无法确定当前任务的修改边界；请选择".into(),
             snapshot: None,
+            code: None,
         }),
     );
     assert!(
@@ -10445,6 +10448,7 @@ fn retiring_a_command_notice_leaves_a_newer_notice_alone() {
             },
             message: "第一条错误".into(),
             snapshot: None,
+            code: None,
         }),
     );
     reduce(
@@ -10476,6 +10480,7 @@ fn a_runtime_rejection_is_not_reported_as_a_lost_connection() {
             },
             message: "当前有进行中的回合，请先等待完成或取消后再压缩".into(),
             snapshot: Some(Box::new(snapshot())),
+            code: None,
         }),
     );
     assert!(s.runtime_connected);
@@ -17554,6 +17559,7 @@ fn a_started_review_clears_the_stale_scope_error() {
             },
             message: "无法确定当前任务的修改边界；请选择".into(),
             snapshot: None,
+            code: None,
         }),
     );
     assert!(s.command_notice.is_some());

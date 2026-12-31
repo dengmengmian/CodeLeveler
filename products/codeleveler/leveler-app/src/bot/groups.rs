@@ -774,8 +774,8 @@ impl BotStore {
             ],
         )
         .map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(_, Some(message))
-                if message.contains("UNIQUE") =>
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
             {
                 BotError::conflict("session already belongs to another conversation", None)
             }

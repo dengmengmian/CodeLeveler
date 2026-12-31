@@ -856,6 +856,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             command,
             command_id,
             message,
+            code,
             snapshot,
         } => {
             // `/recover`'s freshness read is not a user-visible command: a
@@ -912,7 +913,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             if settings_page_error {
                 // A full-viewport page does not paint the conversation's notice
                 // row; the rejection belongs in the page's own status line.
-                crate::settings::observe_rejection(state, &message);
+                crate::settings::observe_rejection(state, &message, code.as_deref());
             } else if mcp_page_error {
                 crate::mcp::observe_command_failure(state, Some(&message));
             } else if schedules_page_error {

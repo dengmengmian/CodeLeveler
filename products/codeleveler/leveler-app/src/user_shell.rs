@@ -78,7 +78,11 @@ pub(crate) fn output_directory(
 pub(crate) fn complete_output_directory(directory: &Path) -> Option<String> {
     for stream in ["stdout", "stderr", "combined"] {
         let meta = std::fs::read_to_string(directory.join(format!("{stream}.meta.json"))).ok()?;
-        if !meta.contains("\"complete\":true") {
+        let complete = serde_json::from_str::<serde_json::Value>(&meta)
+            .ok()
+            .and_then(|value| value.get("complete").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
+        if !complete {
             return None;
         }
     }

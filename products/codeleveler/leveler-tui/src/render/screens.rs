@@ -446,15 +446,13 @@ pub(super) fn render_diff_screen(frame: &mut Frame, area: Rect, state: &mut AppS
 }
 
 fn session_status_dot(status: &str) -> (&'static str, crate::render::RowTone) {
-    let s = status.to_ascii_lowercase();
-    if s.contains("fail") || s.contains("error") {
-        ("●", crate::render::RowTone::Error)
-    } else if s.contains("interrupt") || s.contains("cancel") {
-        ("●", crate::render::RowTone::Warning)
-    } else if s.contains("run") || s.contains("active") || s.contains("busy") {
-        ("●", crate::render::RowTone::Info)
-    } else {
-        ("○", crate::render::RowTone::Muted)
+    // Match the persisted status vocabulary exactly; substring matching
+    // misclassifies values such as `waiting_user` and future statuses.
+    match status.to_ascii_lowercase().as_str() {
+        "failed" | "error" => ("●", crate::render::RowTone::Error),
+        "interrupted" | "cancelled" | "canceled" => ("●", crate::render::RowTone::Warning),
+        "running" | "active" | "busy" | "in_progress" => ("●", crate::render::RowTone::Info),
+        _ => ("○", crate::render::RowTone::Muted),
     }
 }
 

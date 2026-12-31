@@ -234,10 +234,10 @@ pub fn is_edit_command(command: &ClientCommand) -> bool {
 /// The runtime refused this edit. The page is a full-viewport surface, so the
 /// conversation's notice row is not painted: the failure must land in the
 /// page's own status line or the row would look silently unchanged.
-pub fn observe_rejection(state: &mut AppState, message: &str) {
+pub fn observe_rejection(state: &mut AppState, message: &str, code: Option<&str>) {
     let t = state.t();
     state.settings.notice = None;
-    state.settings.error = Some(if message.contains("version conflict") {
+    state.settings.error = Some(if code == Some("version_conflict") {
         t.settings_page.error_conflict.to_string()
     } else {
         message.to_string()
@@ -1071,7 +1071,8 @@ mod tests {
                         mode: PermissionProfile::Assisted,
                         contract: None,
                     },
-                    message: "version conflict: resync required".into(),
+                    message: "runtime refused the edit".into(),
+                    code: Some("version_conflict".into()),
                     snapshot: None,
                 },
             ),

@@ -147,7 +147,11 @@ impl Capture {
                 return Err(unavailable());
             }
             let text = std::fs::read_to_string(&sidecar).map_err(|_| unavailable())?;
-            if !text.contains("\"complete\":true") {
+            let complete = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|value| value.get("complete").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
+            if !complete {
                 return Err("完整输出不可用（捕获尚未完成）".to_string());
             }
         }
