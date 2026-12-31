@@ -629,3 +629,120 @@ async fn projectless_bot_uses_its_private_memory_without_a_project_scope() {
         "same Bot in a project must keep its private memory: {listing_project:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_turn_request_sequence_blocks_unauthorized_scopes_beyond_the_first_request() {
+    let fixture = fixture().await;
+    let workspace_a = fixture.root.path().join("repo-a");
+    let workspace_b = fixture.root.path().join("repo-b");
+    init_git_project(&workspace_a, "repo-a");
+    init_git_project(&workspace_b, "repo-b");
+    fixture.bind_workspace(&workspace_a);
+    fixture.bind_workspace(&workspace_b);
+    let app_a = fixture.app(&workspace_a);
+    let app_b = fixture.app(&workspace_b);
+    let model = ModelRef::new("mock", "m");
+    let session_a = app_a.create_session(&model, "a").await.unwrap();
+    let session_b = app_b.create_session(&model, "b").await.unwrap();
+    let session_bot = app_a.create_session(&model, "bot").await.unwrap();
+    attach_bot(&app_a, &session_bot, "bot-alpha").await;
+
+    // Each statement starts with a long generic prefix so the derived file
+    // name (first 48 stem characters) never contains the canary; any canary
+    // in a request body is therefore leaked note content, not an echoed path.
+    let fact_a = "Project A note keeps its own isolated fact canary FULLTURN_PROJECT_A_ONLY_CANARY for this session.";
+    let fact_b = "Project B has a long descriptive note prefix that exceeds the filename stem limit and keeps its secret canary FULLTURN_PROJECT_B_SECRET_CANARY inside.";
+    let fact_bot = "Bot private note also has a long descriptive prefix exceeding the filename stem limit and keeps its secret canary FULLTURN_BOT_PRIVATE_SECRET_CANARY inside.";
+    let path_a = remember(&app_a, &session_a, "project", fact_a)
+        .await
+        .unwrap();
+    let path_b = remember(&app_b, &session_b, "project", fact_b)
+        .await
+        .unwrap();
+    let path_bot = remember(&app_a, &session_bot, "bot", fact_bot)
+        .await
+        .unwrap();
+
+    // One turn with three tool rounds: read own project note (allowed), then
+    // attempt the other project's note and the Bot's private note (denied).
+    let abs_a = fixture.ms_config.vault_path.join(&path_a);
+    let abs_b = fixture.ms_config.vault_path.join(&path_b);
+    let abs_bot = fixture.ms_config.vault_path.join(&path_bot);
+    fixture.server.clear().await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_own",
+            "read",
+            serde_json::json!({ "path": abs_a.to_string_lossy() }),
+        ))
+        .await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_other",
+            "read",
+            serde_json::json!({ "path": abs_b.to_string_lossy() }),
+        ))
+        .await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_bot",
+            "read",
+            serde_json::json!({ "path": abs_bot.to_string_lossy() }),
+        ))
+        .await;
+    fixture.server.push(text_response("done")).await;
+
+    app_a
+        .run_in_session(
+            &session_a,
+            &model,
+            PermissionProfile::Assisted,
+            "Check my project memory and nothing else.",
+            Arc::new(leveler_execution::AutoApprove),
+            false,
+            &mut |_| {},
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let bodies = fixture.server.request_bodies().await;
+    assert!(
+        bodies.len() >= 4,
+        "expected the initial request plus tool-result follow-ups: {}",
+        bodies.len()
+    );
+    // Automatic recall: even the first request only carries the session's own
+    // scopes, never project B or another identity's Bot scope.
+    assert!(
+        !bodies[0].contains(fact_b) && !bodies[0].contains(fact_bot),
+        "first request leaked cross-scope canary: {}",
+        bodies[0]
+    );
+    // Full turn: every request in the sequence stays isolated. A leaked fact
+    // would appear either in the denial tool result or in a later replay.
+    for (index, body) in bodies.iter().enumerate() {
+        assert!(
+            !body.contains(fact_b),
+            "request {index} leaked project B canary"
+        );
+        assert!(
+            !body.contains(fact_bot),
+            "request {index} leaked Bot private canary"
+        );
+    }
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("Memory read denied")),
+        "cross-scope read was not denied in the tool loop"
+    );
+    // The authorized own-scope fact is present in the isolated context.
+    assert!(
+        bodies.iter().all(|body| body.contains(fact_a)),
+        "the session's own project fact must stay visible across the turn"
+    );
+}

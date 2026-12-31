@@ -92,6 +92,17 @@ pub(crate) fn capture_coalesce_window() -> Duration {
 /// reason to call the extraction model: turns accumulate until the quiet or
 /// maximum-delay boundary.
 pub(crate) const CAPTURE_MAX_DELAY: Duration = Duration::from_secs(60);
+/// Consecutive empty automatic captures stretch the quiet/max boundaries by
+/// 4x per empty step (1, 4, 16, 64, 128), so low-value conversation does not
+/// spend one extraction per turn even at multi-minute message cadence. The
+/// quiet window is capped at 30 minutes and the maximum delay at 60 minutes;
+/// the main Agent saves explicit facts immediately, so background extraction
+/// is a bounded backfill rather than the only capture path.
+pub(crate) const CAPTURE_BACKOFF_MAX_STEPS: u32 = 4;
+pub(crate) const CAPTURE_BACKOFF_MAX_FACTOR: u32 = 128;
+pub(crate) const CAPTURE_QUIET_WINDOW_CAP: Duration = Duration::from_secs(30 * 60);
+/// Hard bound for the stretched maximum delay.
+pub(crate) const CAPTURE_MAX_DELAY_CAP: Duration = Duration::from_secs(60 * 60);
 
 /// What started a capture worker pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -820,26 +831,28 @@ pub(crate) fn capture_batch_due(
     quiet_elapsed: Duration,
     waited: Duration,
 ) -> bool {
-    capture_batch_due_with_window(
+    capture_batch_due_with_max_delay(
         pending_jobs,
         retryable,
         quiet_elapsed,
         waited,
         CAPTURE_COALESCE_WINDOW,
+        CAPTURE_MAX_DELAY,
     )
 }
 
-fn capture_batch_due_with_window(
+fn capture_batch_due_with_max_delay(
     pending_jobs: u32,
     retryable: u32,
     quiet_elapsed: Duration,
     waited: Duration,
     quiet_window: Duration,
+    max_delay: Duration,
 ) -> bool {
     if pending_jobs == 0 {
         return retryable > 0;
     }
-    retryable > 0 || quiet_elapsed >= quiet_window || waited >= CAPTURE_MAX_DELAY
+    retryable > 0 || quiet_elapsed >= quiet_window || waited >= max_delay
 }
 
 /// Boundary decision for a pending batch.
@@ -854,6 +867,7 @@ pub(crate) enum BoundaryDecision {
 /// structural signals only (batch size, quiet/max timing, whether the lone
 /// pending turn used tools). A lone tool-less turn (greeting or plain chat) is
 /// deferred instead of spending a timer-driven model request.
+#[cfg(test)]
 pub(crate) fn capture_boundary_decision(
     pending_jobs: u32,
     pending_turns: u32,
@@ -862,6 +876,29 @@ pub(crate) fn capture_boundary_decision(
     waited: Duration,
     lone_turn_has_tools: bool,
     quiet_window: Duration,
+) -> BoundaryDecision {
+    capture_boundary_decision_with_max_delay(
+        pending_jobs,
+        pending_turns,
+        retryable,
+        quiet_elapsed,
+        waited,
+        lone_turn_has_tools,
+        quiet_window,
+        CAPTURE_MAX_DELAY,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn capture_boundary_decision_with_max_delay(
+    pending_jobs: u32,
+    pending_turns: u32,
+    retryable: u32,
+    quiet_elapsed: Duration,
+    waited: Duration,
+    lone_turn_has_tools: bool,
+    quiet_window: Duration,
+    max_delay: Duration,
 ) -> BoundaryDecision {
     if pending_jobs == 0 {
         return if retryable > 0 {
@@ -877,7 +914,14 @@ pub(crate) fn capture_boundary_decision(
             BoundaryDecision::Wait
         };
     }
-    if capture_batch_due_with_window(pending_jobs, retryable, quiet_elapsed, waited, quiet_window) {
+    if capture_batch_due_with_max_delay(
+        pending_jobs,
+        retryable,
+        quiet_elapsed,
+        waited,
+        quiet_window,
+        max_delay,
+    ) {
         BoundaryDecision::Ready
     } else {
         BoundaryDecision::Wait
@@ -937,7 +981,13 @@ pub(crate) async fn wait_for_capture_boundary(
         }
         let now = tokio::time::Instant::now();
         let started = *batch_wait_since.get_or_insert(now);
-        let quiet_window = capture_coalesce_window();
+        let backoff_factor = runtime.capture_backoff_factor(scope);
+        let quiet_window = capture_coalesce_window()
+            .saturating_mul(backoff_factor)
+            .min(CAPTURE_QUIET_WINDOW_CAP);
+        let max_delay = CAPTURE_MAX_DELAY
+            .saturating_mul(backoff_factor)
+            .min(CAPTURE_MAX_DELAY_CAP);
         let quiet_elapsed =
             now.saturating_duration_since(runtime.capture_trigger_state(scope).last_activity);
         let waited = now.saturating_duration_since(started);
@@ -950,7 +1000,7 @@ pub(crate) async fn wait_for_capture_boundary(
         } else {
             true
         };
-        match capture_boundary_decision(
+        match capture_boundary_decision_with_max_delay(
             stats.pending_jobs,
             stats.pending_turns,
             stats.retryable,
@@ -958,6 +1008,7 @@ pub(crate) async fn wait_for_capture_boundary(
             waited,
             lone_turn_has_tools,
             quiet_window,
+            max_delay,
         ) {
             BoundaryDecision::Ready => return BoundaryWait::Ready,
             BoundaryDecision::Defer => {
@@ -967,7 +1018,7 @@ pub(crate) async fn wait_for_capture_boundary(
             BoundaryDecision::Wait => {}
         }
         let quiet_left = quiet_window.saturating_sub(quiet_elapsed);
-        let max_left = CAPTURE_MAX_DELAY.saturating_sub(waited);
+        let max_left = max_delay.saturating_sub(waited);
         let sleep_for = quiet_left
             .min(max_left)
             .min(Duration::from_millis(500))
@@ -1203,6 +1254,9 @@ async fn run_capture_worker(
                 match committed {
                     Ok(Ok(commit_result)) => {
                         produced |= is_observations;
+                        if trigger == CaptureTrigger::Automatic {
+                            runtime.note_capture_learning_outcome(&scope, is_observations);
+                        }
                         // Materialize the committed observations into Vault
                         // memory notes (`06-Memory/`). Idempotent deterministic
                         // node ids: a crash before this step is repaired by the
@@ -1673,6 +1727,246 @@ mod tests {
         CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY, capture_batch_due, sanitize_capture_outcome,
         turn_finished_during_process,
     };
+
+    /// Deterministic scheduling simulation across real chat cadences: turns
+    /// arrive every `interval`, a worker coalesces pending turns until the
+    /// quiet/max boundary, a no-op capture stretches the next boundary (max
+    /// 8x) and a productive capture resets it. Returns the capture request
+    /// count for `turns` messages of `kind` ("chat" = tool-less).
+    fn simulate_cadence(turns: u32, interval_ms: u64, kind: &str) -> (usize, usize) {
+        simulate_cadence_with_productivity(turns, interval_ms, kind, None)
+    }
+
+    fn simulate_cadence_with_productivity(
+        turns: u32,
+        interval_ms: u64,
+        kind: &str,
+        productive_every: Option<usize>,
+    ) -> (usize, usize) {
+        use super::{
+            BoundaryDecision, CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY_CAP,
+            capture_boundary_decision_with_max_delay,
+        };
+        use std::time::Duration;
+        let interval = interval_ms;
+        let quiet_base = CAPTURE_COALESCE_WINDOW.as_millis() as u64;
+        let max_base = super::CAPTURE_MAX_DELAY.as_millis() as u64;
+        let quiet_cap = super::CAPTURE_QUIET_WINDOW_CAP.as_millis() as u64;
+        let cap = CAPTURE_MAX_DELAY_CAP.as_millis() as u64;
+        let factor_for = |step: u32| -> u64 {
+            (1u64 << (2 * step.min(super::CAPTURE_BACKOFF_MAX_STEPS)))
+                .min(super::CAPTURE_BACKOFF_MAX_FACTOR as u64)
+        };
+        let mut backoff_step = 0u32;
+        let mut next_turn = 0u64;
+        let mut pending: u32 = 0;
+        let mut batch_start: Option<u64> = None;
+        let mut last_activity = 0u64;
+        let mut now = 0u64;
+        let mut captures = 0usize;
+        let mut observations = 0usize;
+        let mut simulated_turn: u32 = 1;
+        while simulated_turn <= turns || pending > 0 {
+            // Next event: turn arrival or boundary check tick.
+            let factor = factor_for(backoff_step);
+            let quiet = (quiet_base * factor).min(quiet_cap);
+            let max_delay = (max_base * factor).min(cap);
+            let mut wake = now + 50;
+            if simulated_turn <= turns {
+                wake = wake.min(next_turn);
+            }
+            if pending > 0 {
+                let q = last_activity + quiet;
+                let m = batch_start.unwrap_or(now) + max_delay;
+                wake = wake.min(q).min(m);
+            }
+            now = now.max(wake);
+            while simulated_turn <= turns && next_turn <= now {
+                pending += 1;
+                if batch_start.is_none() {
+                    batch_start = Some(next_turn);
+                }
+                last_activity = next_turn;
+                next_turn += interval;
+                simulated_turn += 1;
+            }
+            if pending == 0 {
+                continue;
+            }
+            let quiet_elapsed = Duration::from_millis(now.saturating_sub(last_activity));
+            let waited = Duration::from_millis(now.saturating_sub(batch_start.unwrap_or(now)));
+            let decision = capture_boundary_decision_with_max_delay(
+                pending,
+                pending,
+                0,
+                quiet_elapsed,
+                waited,
+                kind == "tools",
+                Duration::from_millis(quiet),
+                Duration::from_millis(max_delay),
+            );
+            match decision {
+                BoundaryDecision::Ready => {
+                    captures += 1;
+                    if productive_every.is_some_and(|every| captures.is_multiple_of(every)) {
+                        observations += pending as usize;
+                        backoff_step = 0;
+                    } else {
+                        backoff_step = (backoff_step + 1).min(super::CAPTURE_BACKOFF_MAX_STEPS);
+                    }
+                    pending = 0;
+                    batch_start = None;
+                }
+                BoundaryDecision::Defer => {
+                    // A lone tool-less turn waits for the next turn rather than
+                    // spending an idle request; the durable job stays queued.
+                    if simulated_turn > turns {
+                        break;
+                    }
+                    now = next_turn;
+                }
+                BoundaryDecision::Wait => {}
+            }
+        }
+        (captures, observations)
+    }
+
+    #[test]
+    fn real_chat_cadences_do_not_degrade_to_one_capture_per_turn() {
+        // Intervals (seconds): fast typing 2, continuous 8, normal 20,
+        // intermittent 60, coding 180, assistant 600.
+        for interval_ms in [2_000u64, 8_000, 20_000, 60_000, 180_000, 600_000] {
+            let (one, _) = simulate_cadence(1, interval_ms, "tools");
+            assert!(
+                one <= 1,
+                "single turn at {interval_ms}ms made {one} captures"
+            );
+            for turns in [4u32, 10, 20, 100] {
+                let (captures, _) = simulate_cadence(turns, interval_ms, "tools");
+                // Never a fixed per-turn or every-N-turns request: the request
+                // rate stays far below turns and bounded by the backoff cap.
+                if turns <= 4 {
+                    assert!(
+                        captures <= turns as usize,
+                        "{turns} turns at {interval_ms}ms produced {captures} captures"
+                    );
+                    continue;
+                }
+                let strict = if interval_ms <= 180_000 {
+                    turns as usize / 5 + 2
+                } else {
+                    turns as usize / 2 + 2
+                };
+                assert!(
+                    captures <= strict,
+                    "{turns} turns at {interval_ms}ms produced {captures} captures (limit {strict})"
+                );
+            }
+        }
+        // Tool-less low-value chat: single turns are deferred; a long fast
+        // conversation costs at most a small number of coalesced no-op checks.
+        let (fast_20, _) = simulate_cadence(20, 2_000, "chat");
+        assert!(fast_20 <= 2, "fast 20-turn chat cost {fast_20} captures");
+        let (fast_100, _) = simulate_cadence(100, 8_000, "chat");
+        assert!(fast_100 <= 4, "100-turn chat cost {fast_100} captures");
+        // Productive batches reset the backoff so important facts still reach
+        // background learning within the bounded cap.
+        let (slow, observations) =
+            simulate_cadence_with_productivity(100, 180_000, "tools", Some(5));
+        assert!(slow <= 30, "100 slow turns cost {slow} captures");
+        assert!(
+            observations > 0,
+            "productive batches never reset the backoff"
+        );
+    }
+    #[test]
+    fn empty_capture_backoff_stretches_boundaries_with_a_hard_cap() {
+        use super::{
+            BoundaryDecision, CAPTURE_BACKOFF_MAX_STEPS, CAPTURE_COALESCE_WINDOW,
+            CAPTURE_MAX_DELAY_CAP, CAPTURE_QUIET_WINDOW_CAP,
+            capture_boundary_decision_with_max_delay,
+        };
+        use std::time::Duration;
+        let factor = 1u32 << (2 * CAPTURE_BACKOFF_MAX_STEPS);
+        assert_eq!(factor, 256);
+        let quiet = CAPTURE_COALESCE_WINDOW
+            .saturating_mul(factor)
+            .min(CAPTURE_QUIET_WINDOW_CAP);
+        let max_delay = (super::CAPTURE_MAX_DELAY * factor).min(CAPTURE_MAX_DELAY_CAP);
+        assert_eq!(quiet, Duration::from_secs(1800));
+        assert_eq!(max_delay, Duration::from_secs(3600));
+        // Inside the stretched quiet window the batch accumulates.
+        assert_eq!(
+            capture_boundary_decision_with_max_delay(
+                3,
+                3,
+                0,
+                Duration::from_secs(1799),
+                Duration::from_secs(1799),
+                true,
+                quiet,
+                max_delay,
+            ),
+            BoundaryDecision::Wait
+        );
+        // Quiet boundary still extracts two or more turns.
+        assert_eq!(
+            capture_boundary_decision_with_max_delay(
+                3,
+                3,
+                0,
+                Duration::from_secs(1800),
+                Duration::from_secs(1800),
+                true,
+                quiet,
+                max_delay,
+            ),
+            BoundaryDecision::Ready
+        );
+        // The stretched maximum delay bounds an important turn's wait.
+        assert_eq!(
+            capture_boundary_decision_with_max_delay(
+                2,
+                2,
+                0,
+                Duration::from_secs(1),
+                Duration::from_secs(3600),
+                true,
+                quiet,
+                max_delay,
+            ),
+            BoundaryDecision::Ready
+        );
+        // A single tool-less turn stays deferred even past the stretched cap.
+        assert_eq!(
+            capture_boundary_decision_with_max_delay(
+                1,
+                1,
+                0,
+                Duration::from_secs(99_999),
+                Duration::from_secs(99_999),
+                false,
+                quiet,
+                max_delay,
+            ),
+            BoundaryDecision::Defer
+        );
+        // Retryable work bypasses the adaptive wait entirely.
+        assert_eq!(
+            capture_boundary_decision_with_max_delay(
+                1,
+                1,
+                1,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                quiet,
+                max_delay,
+            ),
+            BoundaryDecision::Ready
+        );
+    }
+
     use leveler_memory::{
         CaptureOutcomeDraft, ObservationBasis, ObservationCategory, ObservationDraft,
         ObservationType,

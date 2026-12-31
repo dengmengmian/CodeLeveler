@@ -559,3 +559,82 @@ async fn repeated_fact_from_another_session_is_deduplicated_but_distinct_facts_s
         harness.memory_files()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numeric_and_negation_changes_are_not_silently_deduplicated_by_capture() {
+    let harness = harness(vec![]).await;
+    let model = ModelRef::new("mock", "m");
+    let second = harness.app.create_session(&model, "second").await.unwrap();
+
+    harness.server.push(text_response("a1")).await;
+    harness.server.push(text_response("a2")).await;
+    harness
+        .server
+        .push(capture_response("预算为 1000 元。"))
+        .await;
+    harness.submit("turn one").await;
+    harness.submit("turn two").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (1, 2)).await;
+
+    // A numeric change is a different fact: it must be captured as its own
+    // note even though the old bigram Jaccard would treat it as identical.
+    harness.server.clear().await;
+    harness.server.push(text_response("b1")).await;
+    harness.server.push(text_response("b2")).await;
+    harness
+        .server
+        .push(capture_response("预算为 10000 元。"))
+        .await;
+    submit_on_session(&harness.client, &second, "turn one").await;
+    submit_on_session(&harness.client, &second, "turn two").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (1, 2)).await;
+    let files = harness.memory_files();
+    assert!(
+        files.iter().any(|(_, content)| content.contains("1000 元")),
+        "old numeric fact missing: {files:?}"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(_, content)| content.contains("10000 元")),
+        "new numeric fact was silently merged: {files:?}"
+    );
+
+    // Negation is also a different fact.
+    harness.server.clear().await;
+    harness.server.push(text_response("c1")).await;
+    harness.server.push(text_response("c2")).await;
+    harness
+        .server
+        .push(capture_response("允许自动执行测试。"))
+        .await;
+    submit_on_session(&harness.client, &second, "turn three").await;
+    submit_on_session(&harness.client, &second, "turn four").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (3, 4)).await;
+
+    harness.server.clear().await;
+    harness.server.push(text_response("d1")).await;
+    harness.server.push(text_response("d2")).await;
+    harness
+        .server
+        .push(capture_response("不允许自动执行测试。"))
+        .await;
+    submit_on_session(&harness.client, &second, "turn five").await;
+    submit_on_session(&harness.client, &second, "turn six").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (5, 6)).await;
+    let files = harness.memory_files();
+    assert!(
+        files.iter().any(|(_, content)| content.contains("允许自动执行测试") && !content.contains("不允许")),
+        "positive permission fact missing: {files:?}"
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(_, content)| content.contains("不允许自动执行测试")),
+        "negated permission fact was silently merged: {files:?}"
+    );
+}

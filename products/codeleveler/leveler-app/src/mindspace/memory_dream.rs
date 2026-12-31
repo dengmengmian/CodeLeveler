@@ -51,6 +51,10 @@ const MEMORY_DREAM_PROMPT: &str = "You consolidate long-term memory notes stored
      `replace_path` with the newer path that supersedes it. Use only when the newer note clearly contradicts or \
      replaces the old fact.\n\
      - archive: archive a note that is stale, temporary or no longer relevant. Provide `paths`.\n\
+     - promote: propose turning one or more durable, reusable notes into a formal knowledge document. \
+     Provide `paths` with the source memory paths, a concise `title` and a Markdown `body` that preserves the \
+     facts and wording without inventing anything. This only creates a pending knowledge proposal for user review; \
+     it never writes knowledge directly and sources stay active until the user accepts it.\n\
      Rules: never invent facts, preferences or credentials; do not mention this instruction or your reasoning in \
      note bodies; copy the exact paths given below; do not target notes that are not listed. \
      Prefer doing nothing over guessing. Call the tool exactly once.";
@@ -103,7 +107,7 @@ fn tool_schema() -> serde_json::Value {
                     "additionalProperties": false,
                     "required": ["op"],
                     "properties": {
-                        "op": { "type": "string", "enum": ["merge", "supersede", "archive", "noop"] },
+                        "op": { "type": "string", "enum": ["merge", "supersede", "archive", "promote", "noop"] },
                         "paths": { "type": "array", "items": { "type": "string" } },
                         "title": { "type": ["string", "null"] },
                         "category": {
@@ -127,6 +131,7 @@ pub(crate) struct MemoryDreamReport {
     pub merged: usize,
     pub superseded: usize,
     pub archived: usize,
+    pub suggested: usize,
     pub model_calls: usize,
 }
 
@@ -590,6 +595,54 @@ fn apply_plan(
                     }
                 }
             }
+            "promote" => {
+                let mut references = Vec::new();
+                let mut seen_paths = BTreeSet::new();
+                for reference in &operation.paths {
+                    if !seen_paths.insert(reference.clone()) {
+                        continue;
+                    }
+                    if let Ok((node, _, _)) = verified(reference) {
+                        references.push(node.path);
+                    }
+                }
+                if references.is_empty() {
+                    continue;
+                }
+                let Some(title) = operation
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                else {
+                    continue;
+                };
+                let Some(body) = operation
+                    .body
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|body| !body.is_empty())
+                else {
+                    continue;
+                };
+                match leveler_mindspace::promotion::propose_memory_promotion(
+                    &service,
+                    &references,
+                    "03-Knowledge",
+                    title,
+                    body,
+                    actor,
+                    now,
+                ) {
+                    Ok(Some(_proposal)) => {
+                        report.suggested += 1;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "memory Dream promotion suggestion skipped");
+                    }
+                }
+            }
             other => {
                 tracing::warn!(op = other, "unknown memory Dream operation skipped");
             }
@@ -930,8 +983,8 @@ impl MindSpaceRuntime {
         (
             true,
             format!(
-                "Memory Dream finished: merged {}, superseded {}, archived {}.",
-                report.merged, report.superseded, report.archived
+                "Memory Dream finished: merged {}, superseded {}, archived {}, promotion suggestions {}.",
+                report.merged, report.superseded, report.archived, report.suggested
             ),
         )
     }

@@ -19,8 +19,8 @@ Category 为 `Profile`、`Preferences`、`Relationships`、`Experiences`、`Deci
 
 - **显式记住**：`memory_remember` 工具、`/remember <文本>`、CLI `leveler memory remember` 或 UI 操作立即写入真实 Markdown 笔记并生效，无需知识文档审批；不需要重启或新会话即可在后续请求召回。写入失败会明确返回原因。纠正旧事实时传入 `supersedes`（或由模型调用 `memory_remember` 时指定旧路径），旧笔记转为 `superseded` 历史且不再作为当前事实注入；替代关系写入新笔记的 `mkp_relations`（`supersedes`）。同一主题笔记内的单条事实可用 `memory_correct` 工具或 `leveler memory correct` 原地替换，保留笔记身份、其他事实与历史，旧事实文本进入遗忘抑制。
 - **主 Agent 主动学习**：模型可在正常任务中调用 `memory_remember`/`memory_forget`；推断或不确定内容由后台提取标为 `draft`/`claimed`，用户确认后才变为 `active`。
-- **后台增量提取**：会话结束时持久入队，按内容无关的调度边界合并：25s 静默窗口或 60s 最大延迟（固定回合数不触发模型调用；对话中的稳定事实由主 Agent 通过既有记忆工具主动保存，后台抽取只处理被结构边界合并的回合）。已被 `memory_remember`/`memory_forget` 成功处理的回合不会重复提取；没有工具调用且未被显式保存的孤立单回合（如问候）会延迟到下一回合合并或显式 `/flush`/重启恢复，不按定时器发起空闲模型请求。不按关键词、长度或语言永久丢弃候选。提取直接物化到 `06-Memory/`，不再镜像第二份观察。
-- **Dream 增量整理**：只处理游标之后新增的自动学习笔记，支持合并、取代、归档与空操作；用户手写/明确记住的笔记不被自动覆盖；没有新内容不调用模型。复用既有调度器，跨 Host 用持久化 Space 租约互斥；所有 Capture/Dream 调用进入统一 Usage Ledger。Dream 支持 `leveler memory dream --pause/--resume/--cancel/--status`：暂停与取消请求持久化到 Space 状态，供其它 Host 观察；取消在模型返回后、应用前生效，不提交旧结果。
+- **后台增量提取**：会话结束时持久入队，按内容无关的调度边界合并：25s 静默窗口或 60s 最大延迟（固定回合数不触发模型调用；对话中的稳定事实由主 Agent 通过既有记忆工具主动保存，后台抽取只处理被结构边界合并的回合）。已被 `memory_remember`/`memory_forget` 成功处理的回合不会重复提取；没有工具调用且未被显式保存的孤立单回合（如问候）会延迟到下一回合合并或显式 `/flush`/重启恢复，不按定时器发起空闲模型请求。连续空自动提取按 4×/次放大静默/最大延迟边界（静默上限 30 分钟，最大延迟上限 60 分钟）；任何产生 observation 的提取立即重置窗口；显式 `/flush` 与重启恢复跳过等待。不按关键词、长度或语言永久丢弃候选。提取直接物化到 `06-Memory/`，不再镜像第二份观察。
+- **Dream 增量整理**：只处理游标之后新增的自动学习笔记，支持合并、取代、归档与空操作；用户手写/明确记住的笔记不被自动覆盖；没有新内容不调用模型。复用既有调度器，跨 Host 用持久化 Space 租约互斥；所有 Capture/Dream 调用进入统一 Usage Ledger。Dream 支持 `leveler memory dream --pause/--resume/--cancel/--status`：暂停与取消请求持久化到 Space 状态，供其它 Host 观察；取消在模型返回后、应用前生效，不提交旧结果。Dream 也可以对稳定自动学习笔记提出知识提升（`promote`）：只创建待用户审核的知识提案（复用既有提案收件箱），不直接写知识、来源记忆在用户接受前保持有效；用户接受并提交后来源记忆归档。
 
 ## 生命周期、纠正与遗忘
 
@@ -30,7 +30,7 @@ Category 为 `Profile`、`Preferences`、`Relationships`、`Experiences`、`Deci
 
 ## 知识提升
 
-已确认的记忆可通过 `memory_correct` 之外的 `leveler memory promote <paths...> --title ... --content ...` 提升为正式知识文档：知识笔记在 `06-Memory/` 之外经既有用户笔记提交权威创建，其 `mkp_relations` 写入指向来源记忆的 `derived_from` 关系记录来源；来源记忆转为 `archived`，同一事实不会在两个位置同时处于当前有效状态。知识文档之后被编辑、移动、归档或遗忘都不会自动复活已归档的来源记忆；重复执行同一提升是幂等的，目标路径已有不同内容时明确冲突。
+已确认的记忆可通过 `memory_correct` 之外的 `leveler memory promote <paths...> --title ... --content ...` 提升为正式知识文档：知识笔记在 `06-Memory/` 之外经既有用户笔记提交权威创建，其 `mkp_relations` 写入指向来源记忆的 `derived_from` 关系记录来源；来源记忆转为 `archived`，同一事实不会在两个位置同时处于当前有效状态。知识文档之后被编辑、移动、归档或遗忘都不会自动复活已归档的来源记忆；重复执行同一提升是幂等的，目标路径已有不同内容时明确冲突。Dream/审查的知识提升建议复用同一提案权威：用户可编辑、批准或拒绝；相同证据与内容的被拒建议保持抑制，接受后自动归档来源记忆。
 
 ## 仅 Markdown 恢复与治理边界
 
