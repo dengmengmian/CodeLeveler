@@ -3,7 +3,7 @@
 // Factory with explicit live-binding accessors passed through `deps`.
 import { telemetryProjection } from './telemetry.mjs';
 import {
-  recentWorkspaces, slashMenuCandidates, orderCommandGroups, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
+  recentWorkspaces, slashMenuCandidates, orderCommandGroups, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed, btwEntryInput,
 } from './presentation.mjs';
 import { workspaceDraftText, permissionCommand, permissionConfirmed, sessionModelState, sameModel } from './state.mjs';
 import { el, iconNode, toast, openMenu, closeMenu, copyText } from './ui.mjs';
@@ -358,7 +358,7 @@ function commandCatalog() {
     : deps.loading ? '请等待当前操作完成' : null;
   const usage = {
     goal: '/goal <任务> · /goal status · /goal clear',
-    btw: '/btw <问题>',
+    btw: '/btw 或 /btw <问题>',
     remember: '/remember <笔记>',
     dream: '/dream [batch]',
     jump: '/jump <轮次>',
@@ -379,6 +379,7 @@ function commandCatalog() {
     ['add', 'reference', '引用工作区文件', !!deps.sessionFileRoot(), 'file', null, '请先打开有工作目录的会话'],
     ['add', 'secret', '安全粘贴凭据', session, 'shield', null, '请先选择或新建会话'],
     ['agent', 'model', '模型', true, 'layers', null, null],
+    ['agent', 'btw', '侧边聊天', session, 'chat', null, sessionReason, [], true],
     ['agent', 'permission', '权限', session, 'shield', null, '请先选择会话，或在设置中调整新会话的默认权限', ['mode']],
     ['agent', 'thinking', 'Thinking', !thinkingReason, 'sparkle', null, thinkingReason],
     ['agent', 'plan', '协作模式', true, 'compass', null, null, ['collab']],
@@ -405,7 +406,6 @@ function commandCatalog() {
     ['system', 'reload', '重新加载配置', true, 'refresh', null, null],
     ['system', 'help', '命令与快捷键', true, 'question', null, null],
     ['system', 'feedback', '意见反馈', true, 'feedback', null, null],
-    ['system', 'btw', '侧边提问', session, 'chat', null, sessionReason, [], true],
     ['system', 'recap', '目标回顾', session, 'history', null, sessionReason],
     ['system', 'restore', '恢复检查点', !running && !!deps.current?.session.checkpoints?.length, 'history', null,
       !session ? sessionReason : running ? idleReason : '当前会话没有可恢复的检查点', ['checkpoint', 'rewind']],
@@ -479,6 +479,20 @@ function completeCommandToken(command, withArgument) {
   deps.syncComposerDraft();
 }
 
+function openSideChatEntry({ preserveDraft = false } = {}) {
+  if (deps.sideMode || !deps.current) return false;
+  closeComposerPopovers();
+  if (!preserveDraft) {
+    deps.$('message').value = '';
+    deps.clearDraft();
+    deps.resizeComposer();
+  }
+  deps.composerError('');
+  deps.controls();
+  deps.openSideChat();
+  return true;
+}
+
 function desktopCommandCandidates() {
   return commandCatalog().filter(command => !command.terminalOnly && command.kind !== 'skill');
 }
@@ -535,8 +549,13 @@ function openCommandMenu(candidates = desktopCommandCandidates(), { query = null
   let section;
   let group;
   const requiresArgument = command => command.kind === 'skill' || (command.takesArgument && !command.optionalArgument);
+  const directOpen = command => command.id === 'btw' && !deps.sideMode;
   const apply = (command, keyboard) => {
     if (!command.enabled) return;
+    if (directOpen(command)) {
+      openSideChatEntry({ preserveDraft: query === null });
+      return;
+    }
     const matchedName = command.id === exact?.id;
     if (requiresArgument(command) || (command.takesArgument && !(keyboard && matchedName))) {
       completeCommandToken(command, true);
@@ -605,7 +624,8 @@ function openCommandMenu(candidates = desktopCommandCandidates(), { query = null
       ? command.description || command.usage || (requiresArgument(command) ? `补全 /${command.id} 后输入内容` : `已选中 ${command.label}`)
       : command ? `/${command.id} 当前不可用` : '输入命令名称以搜索全部指令';
     accept.textContent = command?.enabled
-      ? requiresArgument(command) ? 'Tab / Enter 补全' : 'Tab 补全 · Enter 执行'
+      ? directOpen(command) ? 'Tab / Enter 打开侧边聊天'
+        : requiresArgument(command) ? 'Tab / Enter 补全' : 'Tab 补全 · Enter 执行'
       : '';
     navigate.hidden = candidates.length < 2;
     positionCommandMenu(node);
@@ -640,7 +660,7 @@ function openCommandMenu(candidates = desktopCommandCandidates(), { query = null
     if (!selected || !['Tab', 'Enter'].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === 'Tab') completeCommandToken(selected, requiresArgument(selected));
+    if (event.key === 'Tab' && !directOpen(selected)) completeCommandToken(selected, requiresArgument(selected));
     else if (selected.enabled) apply(selected, true);
     else {
       deps.composerError(selected.reason ?? '当前不可用');
@@ -657,7 +677,13 @@ function openCommandMenu(candidates = desktopCommandCandidates(), { query = null
 }
 
 function openSlashMenu() {
-  const query = deps.$('message').value.trimStart();
+  const input = deps.$('message');
+  const raw = input.value;
+  if (!deps.sideMode && deps.current && btwEntryInput(raw)) {
+    openSideChatEntry();
+    return;
+  }
+  const query = raw.trimStart();
   if (!/^\/[A-Za-z0-9._:-]*$/.test(query)) { closeComposerPopovers(); return; }
   const palette = deps.$('command-popover');
   const previousId = palette?.dataset.query === query ? palette.dataset.selected : null;
@@ -787,7 +813,11 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   if (id === 'btw') {
     if (!deps.current) { deps.composerError('请先选择或新建会话'); return; }
     const question = String(argument ?? '').trim();
-    if (!question) { deps.composerError('用法：/btw <问题>'); return; }
+    if (!question) {
+      if (deps.sideMode) { deps.composerError('用法：/btw <问题>'); return; }
+      openSideChatEntry({ preserveDraft });
+      return;
+    }
     deps.action(async () => {
       await deps.deliver({ type: 'btw', session_id: deps.current.session.id, question });
       toast('侧边提问已发送（只读，不影响主任务）', { tone: 'info', holdMs: 2200 });

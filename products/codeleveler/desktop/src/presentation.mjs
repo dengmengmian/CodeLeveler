@@ -601,8 +601,8 @@ export function slashIntent(text, commands) {
 /** @param {string} text @param {PaletteCommand[]} commands */
 export function commandCandidates(text,commands){const match=/^\/([A-Za-z0-9._:-]*)$/.exec(text.trim());return match?commands.filter(item=>item.id.startsWith(match[1])||(item.aliases??[]).some(alias=>alias.startsWith(match[1]))):[];}
 
-const HOME_SLASH_IDS = ['file', 'model', 'plan', 'skills', 'new', 'settings', 'help'];
-const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'review', 'diff', 'find', 'context', 'usage', 'help'];
+const HOME_SLASH_IDS = ['file', 'model', 'plan', 'btw', 'skills', 'new', 'settings', 'help'];
+const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'btw', 'review', 'diff', 'find', 'context', 'usage', 'help'];
 
 /** Bare `/` keeps the short list of product commands and appends skills the
  *  registry says can be invoked. A longer prefix searches the whole catalog,
@@ -611,7 +611,7 @@ const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'review', 'diff', 'find'
 export function slashMenuCandidates(query, commands, { hasSession = false } = {}) {
   if (query === '/') {
     const shortlist = new Set(hasSession ? SESSION_SLASH_IDS : HOME_SLASH_IDS);
-    const quick = commands.filter(command => command.enabled && command.kind !== 'skill' && shortlist.has(command.id));
+    const quick = commands.filter(command => (command.enabled || command.id === 'btw') && command.kind !== 'skill' && shortlist.has(command.id));
     const skills = commands.filter(command => command.kind === 'skill' && command.enabled);
     return [...quick, ...skills];
   }
@@ -682,6 +682,13 @@ export function orderCommandGroups(commands) {
   const known = COMMAND_GROUP_ORDER.filter(key => grouped[key]);
   const rest = Object.keys(grouped).filter(key => !COMMAND_GROUP_ORDER.includes(key));
   return [...known, ...rest].flatMap(key => grouped[key]);
+}
+
+/** Only the exact `/btw` token in the main composer opens the side chat.
+ *  A pasted or typed `/btw <question>` stays the inline command. */
+/** @param {string|undefined|null} text @returns {boolean} */
+export function btwEntryInput(text) {
+  return String(text ?? '').trim() === '/btw';
 }
 
 /** @param {{composing:boolean,modalOpen:boolean,settingsOpen:boolean}} state @param {()=>void} open */
@@ -1954,6 +1961,12 @@ export function sideQuestionChatTab(tab, quote) {
     : typeof tab.quote === 'string' ? tab.quote : tab.quote?.text ?? '';
   if (typeof quoteText === 'string' && quoteText) record.quote = quoteText;
   return record;
+}
+
+export function sideQuestionExistingTab(tabs, owner, preferredId = null) {
+  const list = Array.isArray(tabs) ? tabs : Object.values(tabs ?? {});
+  const matches = list.filter(tab => tab && tab.kind === 'side-question' && sideQuestionMatches(tab, owner));
+  return matches.find(tab => tab.id === preferredId) ?? matches[0] ?? null;
 }
 
 /** Find an already open side-question tab for a history item, scoped to the

@@ -8,7 +8,7 @@ import { createSideChats } from './side-chat.mjs';
 import {
   safeToolPatch, browserChrome, browserSurfaceBounds, confirmedDiffOf, childConversationState, confirmedChangeFiles, sideQuestionOwner,
   sideQuestionQuote, sideQuestionHistory, sideQuestionHistoryEntry, sideQuestionParentAction, sideQuestionMatches, sideQuestionChatTab,
-  sideQuestionFindTab, sideQuestionPersistableTab, turnDelivery,
+  sideQuestionFindTab, sideQuestionExistingTab, sideQuestionPersistableTab, turnDelivery,
 } from './presentation.mjs';
 import { commandEnvelope, beginDiffQuery, expireDiffQuery, sessionModelState } from './state.mjs';
 import { fileIcon } from './icons.mjs';
@@ -137,6 +137,56 @@ async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
   if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
   const quote = message ? sideQuestionQuote(message) : null;
   return sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
+}
+function focusSideChat(tab) {
+  if (!tab || !sideChats) return;
+  const run = () => {
+    if (!tab || !sideChats) return;
+    sideChats.focus(sideQuestionChatTabFor(tab));
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => { run(); requestAnimationFrame(run); });
+  } else run();
+}
+function openSideChat() {
+  if (deps.sideMode) return null;
+  const owner = sideQuestionOwnerNow();
+  if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
+  const ordered = [];
+  const add = id => {
+    const candidate = rightbarTabs[id];
+    if (candidate && !ordered.includes(candidate)) ordered.push(candidate);
+  };
+  const active = activePane();
+  if (active?.activeId) add(active.activeId);
+  for (const id of rightbarVisitOrder) add(id);
+  for (const tab of Object.values(rightbarTabs)) if (!ordered.includes(tab)) ordered.push(tab);
+  const existing = sideQuestionExistingTab(ordered, owner, active?.activeId ?? null);
+  if (existing) {
+    const pane = rightbarPanes.find(candidate => candidate.tabs.includes(existing.id));
+    const floating = rightbarFloats.find(item => item.tabId === existing.id);
+    if (pane) {
+      pane.activeId = existing.id;
+      rightbarActivePane = pane.id;
+    } else if (floating) {
+      floating.z = Math.max(1, ...rightbarFloats.map(item => item.z ?? 1)) + 1;
+    } else {
+      const target = ensureDockPane();
+      target.tabs.push(existing.id);
+      target.activeId = existing.id;
+      rightbarActivePane = target.id;
+    }
+    noteTabVisit(existing.id);
+    rightbarOpen = true;
+    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+    persistRightbar();
+    renderRightbar();
+    focusSideChat(existing);
+    return existing;
+  }
+  const tab = sideQuestionCreateTab(owner, {});
+  if (tab) focusSideChat(tab);
+  return tab;
 }
 function sideQuestionOpenHistory(entry, pane = null) {
   if (deps.sideMode) return null;
@@ -1582,32 +1632,41 @@ function startView(tab = null) {
   const mark = el('span', 'start-guide-mark');
   mark.append(iconNode('compass', { size: 56, stroke: 1.1 }));
   const cards = el('div', 'start-cards');
-  const card = (icon, tone, title, description, shortcut, onClick) => {
+  const card = (icon, tone, title, description, shortcut, onClick, unavailable = null) => {
     const button = el('button', 'start-card');
     button.type = 'button';
+    if (unavailable) {
+      button.disabled = true;
+      button.title = unavailable;
+      button.setAttribute('aria-disabled', 'true');
+    }
     if (shortcut) {
       button.setAttribute('aria-keyshortcuts', shortcut === '⌘ P' ? 'Meta+P' : shortcut === '⌃ `' ? 'Control+`' : 'Meta+T');
     }
     const iconWrap = el('span', `start-card-icon ${tone}`);
     iconWrap.append(iconNode(icon, { size: 26 }));
     const text = el('span', 'start-card-text');
-    text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', description));
+    text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', unavailable ?? description));
     button.append(iconWrap, text);
     if (shortcut) button.append(el('span', 'start-card-shortcut', shortcut));
-    button.addEventListener('click', onClick);
+    button.addEventListener('click', event => {
+      if (unavailable) { event?.preventDefault?.(); return; }
+      onClick(event);
+    });
     return button;
   };
   const openSideChat = () => {
     if (isBlankTab(tab)) { void openSideQuestionTab(null, { replaceTab: tab }); return; }
     else { void openSideQuestionTab(); }
   };
-  cards.append(card('chat', 'chat', '侧边聊天', '开启独立旁问', null, openSideChat));
+  cards.append(card('chat', 'chat', '侧边聊天', '输入 /btw 快速打开', null, openSideChat));
   const launch = kind => openRightbarTab(kind);
   const workspace = typeof deps.sessionFileRoot(deps.current?.session) === 'string' && deps.sessionFileRoot(deps.current?.session) !== '';
   if (workspace) {
     cards.append(card('folder', 'folder', '工作区文件', '浏览会话工作区的文件', '⌘ P', () => launch('files')));
-    cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal')));
   }
+  const terminalUnavailable = workspace ? null : (deps.current ? '当前会话没有工作区' : '请先打开有工作区的会话');
+  cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal'), terminalUnavailable));
   cards.append(card('globe', 'globe', '浏览器', '浏览网页', '⌘ T', () => launch('browser')));
   if (!cards.children.length) {
     guide.append(el('p', 'start-empty-note', '当前没有可用的工作区工具；可从会话中输入命令或附件。'));
@@ -2526,6 +2585,7 @@ function previewUnavailable(label, path) {
     set rightbarActivePane(nextValue) { rightbarActivePane = nextValue; },
     releaseSideChatOnOwnerChange,
     openSideQuestionTab,
+    openSideChat,
     get sideChats() { return sideChats; },
     get browserData() { return browserData; },
     set browserData(nextValue) { browserData = nextValue; },

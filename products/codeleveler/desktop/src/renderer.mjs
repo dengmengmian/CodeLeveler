@@ -545,7 +545,7 @@ const composerModule = createComposerModule(moduleDeps([
   'current', 'currentExecutionKind', 'currentSource', 'deliver', 'draftKey', 'drafts', 'forkTask', 'hasWorkspace', 'history', 'homeSkills', 'isHome',
   'leaveActiveSession', 'loading', 'memoryView', 'newSession', 'openCheckpointDialog', 'openDiagnosticsDialog', 'openFeedbackDialog', 'openFind',
   'openMemoryDialog', 'openProviderEditor', 'openRecoveryDialog', 'openReviewDialog', 'openRightbarTab', 'openSchedulesPage', 'openSecretPaste',
-  'openSettings', 'openSideParentPreview', 'openSidebarSearch', 'openTokenStats', 'openToolOutput', 'paintComposerCommand', 'pendingCollaboration',
+  'openSettings', 'openSideChat', 'openSideParentPreview', 'openSidebarSearch', 'openTokenStats', 'openToolOutput', 'paintComposerCommand', 'pendingCollaboration',
   'pendingModel', 'pendingSubmit', 'presetPane', 'providerState', 'queueDraftScan', 'refreshMetadata', 'refreshProviders', 'render',
   'renderAttachments', 'renderComposerMeta', 'requestDiagnostics', 'requestDiff', 'requestHomeSkills', 'requestSkills', 'resetTranscriptSurface',
   'resizeComposer', 'reviewEntry', 'rightbarOpen', 'selectedTask', 'selection', 'sendMemoryAction', 'sessionFileRoot', 'settings', 'sideMode',
@@ -610,7 +610,7 @@ for (const name of [
   'childFollowupRunning', 'childHistoryBuffers', 'childPendingSubmissions', 'clearAcceptedChildDraft', 'clearAgentDrilldown', 'closeAgentDrilldown',
   'closeRightbar', 'closeTab', 'closeTemporarySummary', 'drilldownChild', 'drilldownDraftKey', 'dropChildPendingSubmission', 'ensureBrowserTab',
   'ensureRightbarSession', 'floatTab', 'loadPreview', 'loadRightbar', 'markChildFollowupRunning', 'mergeChildHistoryEntries', 'nextSummaryMode',
-  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideQuestionTab',
+  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab',
   'persistRightbar', 'previewCodeBody', 'previewCsvBody', 'previewDiffFile', 'previewIsImage', 'previewIsText', 'previewRenderers',
   'previewUnavailable', 'refreshWorkspaceViews', 'releaseSideChatOnOwnerChange', 'renderRightbar', 'renderSummary', 'renderedRightWidth',
   'requestDiff', 'rightbarActivePane', 'rightbarExpanded', 'rightbarFloats', 'rightbarOpen', 'rightbarPanes', 'rightbarSessionKey', 'rightbarTabs',
@@ -1871,6 +1871,7 @@ async function startSideChat() {
     sideReady = true;
     runtimeApi.controls();
     saveDrafts();
+    $('message')?.focus({ preventScroll: true });
   } catch (error) {
     sideReady = false;
     runtimeApi.controls();

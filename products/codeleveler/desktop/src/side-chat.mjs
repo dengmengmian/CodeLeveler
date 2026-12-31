@@ -928,5 +928,18 @@ export function createSideChats(ctx) {
     unsubscribe = null;
   }
 
-  return { view, list, close, dispose };
+  function focus(tab) {
+    if (disposed || !tab) return false;
+    const record = records.get(String(tab.id));
+    if (!record || record.closed) return false;
+    const frame = record.frame;
+    if (!frame || frame.isConnected !== true || frame.hidden || record.frameHidden) return false;
+    const frameDoc = frame.contentDocument;
+    const input = frameDoc?.getElementById('message');
+    if (!input || typeof input.focus !== 'function') return false;
+    input.focus({ preventScroll: true });
+    return frameDoc.activeElement === input;
+  }
+
+  return { view, list, close, dispose, focus };
 }
