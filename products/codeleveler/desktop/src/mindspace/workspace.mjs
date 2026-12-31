@@ -504,15 +504,14 @@ export function createMindspaceWorkspace(ctx) {
     const mem = state.memory;
     mem.stale = true;
     if (activeTab()?.type !== 'memory') return;
-    if (mem.query || mem.searchLoading) { mem.refreshAfter = true; return; }
+    if (mem.query) { mem.refreshAfter = true; return; }
     if (mem.eventTimer) return;
     mem.eventTimer = setTimeout(() => {
       mem.eventTimer = null;
       if (!state.open || document.hidden || activeTab()?.type !== 'memory') return;
-      if (state.memory.query || state.memory.searchLoading) { state.memory.refreshAfter = true; return; }
+      if (state.memory.query) { state.memory.refreshAfter = true; return; }
       state.memory.stale = false;
       refreshMemoryList();
-      if (state.memory.searchText) memorySearch(state.memory.searchText);
       refreshMemoryDreamStatus();
       const active = activeTab();
       if (active?.type === 'note') {
@@ -2661,9 +2660,9 @@ export function createMindspaceWorkspace(ctx) {
     }, error => done(error || tr('未收到记忆列表（结果未知）', 'No memory list response (result unknown)'), null), 30000);
   }
 
-  function refreshMemoryList({ append = false } = {}) {
+  function refreshMemoryList({ append = false, afterWrite = false } = {}) {
     const mem = state.memory;
-    if (mem.query) return;
+    if (mem.query && !afterWrite) return;
     if (state.status && !statusReadable()) {
       mem.loading = false;
       mem.loaded = true;
@@ -2675,10 +2674,13 @@ export function createMindspaceWorkspace(ctx) {
     let pages = 0;
     let total = append ? mem.total : 0;
     let truncated = false;
-    mem.query = 'listing';
+    // A pre-write page or same-text search can arrive after the new read.
+    const request = Symbol();
+    mem.query = request;
     mem.loading = !append && collected.length === 0;
     mem.error = null;
-    repaintMemoryView();
+    if (!append && mem.searchText) memorySearch(mem.searchText);
+    else repaintMemoryView();
     const finish = error => {
       mem.query = null;
       mem.loading = false;
@@ -2703,6 +2705,7 @@ export function createMindspaceWorkspace(ctx) {
     };
     const step = offsetValue => {
       fetchMemoryPage(offsetValue, (error, page) => {
+        if (mem.query !== request) return;
         if (error) {
           finish(error);
           return;
@@ -2726,7 +2729,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function loadMoreMemory() {
     if (state.memory.query) return;
-    refreshMemoryList({ append: true });
+    refreshMemoryList({ append: !state.memory.error });
   }
 
   function memorySearch(raw) {
@@ -2744,9 +2747,11 @@ export function createMindspaceWorkspace(ctx) {
     }
     mem.searchLoading = true;
     mem.searchError = null;
+    const request = Symbol();
+    mem.searchQuery = request;
     repaintMemoryView();
     sendQuery({ type: 'search_mind_space', query, limit: 100, offset: 0 }, data => {
-      if (mem.searchText !== query) return;
+      if (mem.searchQuery !== request || mem.searchText !== query) return;
       mem.searchLoading = false;
       if (data.error || !data.page) {
         mem.searchError = data.error || '搜索不可用（结果未知）';
@@ -2758,7 +2763,7 @@ export function createMindspaceWorkspace(ctx) {
       }
       repaintMemoryView();
     }, error => {
-      if (mem.searchText !== query) return;
+      if (mem.searchQuery !== request || mem.searchText !== query) return;
       mem.searchLoading = false;
       mem.searchError = error || '未收到搜索结果（结果未知）';
       mem.searchHits = null;
@@ -2796,7 +2801,7 @@ export function createMindspaceWorkspace(ctx) {
         return;
       }
       setBanner('warning', tr(`操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新记忆列表，不会自动重放。`, `Outcome of “${label}” is unknown: the runtime did not answer in time. The memory list was refreshed and the action is not replayed automatically.`));
-      refreshMemoryList();
+      refreshMemoryList({ afterWrite: true });
       paintAll();
     }, timeoutMs);
     state.queries.set(queryId, {
@@ -2809,8 +2814,8 @@ export function createMindspaceWorkspace(ctx) {
         } else {
           setBanner(result.ok ? 'success' : 'error', result.message || (result.ok ? tr(`${label}完成`, `${label} finished`) : tr(`${label}未完成`, `${label} did not finish`)), null);
         }
+        if (refreshList && result.ok) refreshMemoryList({ afterWrite: true });
         try { onResult?.(result); } catch (error) { console.error('memory action callback failed', error); }
-        if (refreshList && result.ok) refreshMemoryList();
         repaintMemoryView();
         paintAll();
       },
