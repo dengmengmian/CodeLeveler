@@ -378,8 +378,16 @@ fn spawn_auxiliary_assist(
     if active.is_running(&session_id) {
         return;
     }
+    // Track before admission. A newer suggestion can supersede this slot
+    // while its cancelled provider call is still being accounted for.
+    let driver = assists.drivers.token();
     let (generation, cancellation) = assists.begin(&session_id, kind);
+    if assists.drivers.is_closed() {
+        assists.finish(&session_id, kind, generation);
+        return;
+    }
     tokio::spawn(async move {
+        let _driver = driver;
         // The user's `[assist]` setting is the authority for the affordance.
         // It also gates the durable-text shortcut below: a switched-off review
         // must not appear just because its text already exists in the store.
@@ -1005,6 +1013,7 @@ pub(crate) type LiveReviews =
 /// still preempts both before they can compete for provider capacity.
 #[derive(Default)]
 struct AuxiliaryAssists {
+    drivers: tokio_util::task::TaskTracker,
     next_generation: std::sync::atomic::AtomicU64,
     active: Mutex<HashMap<(SessionId, AssistKind), (u64, CancellationToken)>>,
     /// Last generated prompt suggestion per session, keyed by the
@@ -1020,6 +1029,20 @@ struct CachedSuggestion {
 }
 
 impl AuxiliaryAssists {
+    async fn shutdown(&self) {
+        self.drivers.close();
+        {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (_, (_, token)) in active.drain() {
+                token.cancel();
+            }
+        }
+        self.drivers.wait().await;
+    }
+
     fn cached_suggestion(&self, session_id: &SessionId, state_key: u64) -> Option<String> {
         self.suggestions
             .lock()
@@ -2368,14 +2391,16 @@ impl InProcessRuntimeClient {
         }
         // A released admission is not a join. Give blocking turn drivers a
         // bounded chance to finish their database work while Tokio is live.
-        if tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            self.active.drain_drivers(),
-        )
+        if tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                self.active.drain_drivers(),
+                self.auxiliary_assists.shutdown()
+            );
+        })
         .await
         .is_err()
         {
-            tracing::warn!("turn drivers did not finish cleanup before shutdown");
+            tracing::warn!("turn or assist drivers did not finish cleanup before shutdown");
         }
         // Only reconcile this boot. Other owners may still use the repository.
         let reap = self

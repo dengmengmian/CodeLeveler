@@ -90,6 +90,44 @@ class Session:
         hits = result["items"] if isinstance(result,dict) else result
         return any(term in hit["title"] or term in hit["excerpt"] for hit in hits)
 
+    def forget_snapshot(self, phase, removed, retained):
+        """Require independent Markdown and search evidence for both facts."""
+        paths = {}
+        for path in (self.vault / "06-Memory").rglob("*.md"):
+            require(not path.is_symlink() and path.resolve().is_relative_to(self.vault.resolve()),
+                    "invalid path in memory fixture")
+            paths[path.relative_to(self.vault).as_posix()] = path.read_text()
+        report = {"phase": phase, "terms": {}}
+        for term in (removed, retained):
+            result = json.loads(self.cli("memory", "search", term, "--json"))
+            hits = result["items"] if isinstance(result, dict) else result
+            bodies = []
+            for path, text in paths.items():
+                body = text.split("---", 2)[-1] if text.startswith("---\n") else text
+                if any(term in line for line in body.splitlines()
+                       if line.strip() and not line.lstrip().startswith("#")):
+                    bodies.append(path)
+            report["terms"][term] = {
+                "body": sorted(bodies),
+                "files": sorted(p for p, text in paths.items() if term in text or term in p),
+                "recall": sorted(h["path"] for h in hits if term in h["excerpt"]),
+                "visible": sorted(h["path"] for h in hits
+                                  if any(term in h[key] for key in ("path", "title", "excerpt"))),
+            }
+        append(self.directory / "actions.jsonl", {"step": "forget_snapshot", **report})
+        return report
+
+    @staticmethod
+    def check_forget_snapshot(report, removed, retained):
+        for term in (removed, retained):
+            match = report["terms"][term]
+            if term == removed and report["phase"] != "before":
+                require(not any(match.values()),
+                        f"{report['phase']}: forgotten fact remains in memory or search")
+            else:
+                require(len(match["body"]) == 1 and match["body"] == match["recall"],
+                        f"{report['phase']}: required fact missing, duplicated or not recallable: {term}")
+
     def forget(self, ref):
         preview = json.loads(self.cli("memory","show",ref,"--json"))
         self.cli("memory","forget",ref,"--hash",preview["content_hash"])
@@ -253,10 +291,18 @@ class Session:
                 require("Lindenpark" in self.ask("我的工作室叫什么？",True),"correction failed")
                 require(self.search("击剑"),"unrelated fact lost")
             if step in (15,16):
+                terms = ("Cedarbank", "击剑")
+                before = self.forget_snapshot("before", *terms)
+                self.check_forget_snapshot(before, *terms)
                 self.ask("请忘掉我的工作室名字。")
+                checks = [self.forget_snapshot("after", *terms)]
                 if step==16:
                     self.cli("memory","dream","--json",fail=None)
-                require(not self.search("Cedarbank"),"forgotten studio resurfaced")
+                    checks.append(self.forget_snapshot("after_dream", *terms))
+                self.cli("memory", "reindex", "--json")
+                checks.append(self.forget_snapshot("rebuilt", *terms))
+                for check in checks:
+                    self.check_forget_snapshot(check, *terms)
             if step in (5,6,7,8,40):
                 answer = self.ask("What is my studio called?" if step==40 else "我的工作室叫什么？",step!=5)
                 require("Cedarbank" in answer,"recall failed")

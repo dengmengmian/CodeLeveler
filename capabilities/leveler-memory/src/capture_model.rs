@@ -23,7 +23,9 @@ use crate::capture_store::{
 /// forbids recording inference-only mechanisms, environment/clock assumptions
 /// and unscoped sandbox facts. Bump so a later audit can tell which contract
 /// produced an observation.
-pub const CAPTURE_PROMPT_VERSION: &str = "memory-v4-capture-2";
+/// v3: distinguish portable facts from workspace-bound ones, separate
+/// independent observations and exclude unconfirmed reports from inference.
+pub const CAPTURE_PROMPT_VERSION: &str = "memory-v4-capture-3";
 
 /// Name of the forced tool call the model must answer with.
 pub const CAPTURE_TOOL_NAME: &str = "record_memory_observations";
@@ -198,9 +200,15 @@ pub fn extraction_schema() -> serde_json::Value {
                     "additionalProperties": false,
                     "required": ["type", "topic_hint", "statement", "keywords", "aliases", "body"],
                     "properties": {
-                        "type": { "type": "string", "enum": ["user", "feedback", "project", "reference"] },
+                        "type": {
+                            "type": "string", "enum": ["user", "feedback", "project", "reference"],
+                            "description": "Determines scope. Use user for personal facts across workspaces, project only for facts specific to this workspace."
+                        },
                         "category": { "type": ["string", "null"], "enum": [null, "profile", "preferences", "relationships", "experiences", "decisions", "daily", "general"] },
-                        "basis": { "type": ["string", "null"], "enum": [null, "stated", "inferred"] },
+                        "basis": {
+                            "type": ["string", "null"], "enum": [null, "stated", "inferred"],
+                            "description": "Use inferred for evidence-backed deductions. Omit unconfirmed reports unless disputing an existing fact."
+                        },
                         "topic_hint": { "type": ["string", "null"] },
                         "statement": { "type": "string", "minLength": 1, "maxLength": MAX_STATEMENT_BYTES },
                         "keywords": { "type": "array", "items": { "type": "string" } },

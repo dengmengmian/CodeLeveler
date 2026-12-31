@@ -117,3 +117,26 @@ class CaptureGuard(unittest.TestCase):
                     session_id="s", from_turn=1, through_turn=1, job_id="job", observation_id="obs")),))
         db.commit()
         self.assertEqual(capture_sources(self.root), self.sources)
+
+
+class ForgetGuard(unittest.TestCase):
+    def test_forget_preserves_unrelated_recall_and_checks_paths(self):
+        from journeys import Failure, Session
+
+        check = Session.check_forget_snapshot
+        empty = dict(body=[], files=[], recall=[], visible=[])
+        saved = dict(body=["n"], files=["n"], recall=["n"], visible=["n"])
+        report = dict(phase="before", terms=dict(name=saved, hobby=saved))
+        check(report, "name", "hobby")
+        for phase in ("after", "after_dream", "rebuilt"):
+            report.update(phase=phase, terms=dict(name=empty, hobby=saved))
+            check(report, "name", "hobby")
+            for removed, retained in (
+                (empty, empty),
+                (empty, dict(saved, recall=[])),
+                (dict(empty, files=["old-name.md"]), saved),
+                (dict(empty, visible=["stale"]), saved),
+            ):
+                report.update(terms=dict(name=removed, hobby=retained))
+                with self.subTest(phase=phase, terms=report["terms"]), self.assertRaises(Failure):
+                    check(report, "name", "hobby")
