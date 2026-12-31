@@ -2,7 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from engine import atomic
+from engine import atomic, digest
 from run_validation import Journal, valid
 from check_closure import collect, verify_files
 
@@ -28,6 +28,20 @@ class Closure(unittest.TestCase):
         (self.root/old["path"]).write_text("tampered")
         with self.assertRaisesRegex(ValueError,"previous"):
             collect([self.root],self.source)
+
+    def test_reviewed_inheritance_is_bound_to_a_specific_journal_and_suite(self):
+        self.j.record("SEM-001", True, "ok")
+        current=dict(self.source,commit="next")
+        permit={self.root.resolve():dict(source=self.source, suites=["semantic"],
+            sha256=digest(self.j.state))}
+        records,_=collect([self.root],current,permit)
+        self.assertEqual(records["SEM-001"]["candidate"],self.source)
+        self.j.record("REAL-01", True, "ok")
+        with self.assertRaises(ValueError):
+            collect([self.root],current,permit)
+        permit[self.root.resolve()]["sha256"]=digest(self.j.state)
+        with self.assertRaises(ValueError):
+            collect([self.root],current,permit)
 
     def test_runner_checks_raw_data_before_reusing_a_result(self):
         raw = self.j.directory/"REAL-05"

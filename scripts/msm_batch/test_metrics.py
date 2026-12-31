@@ -59,3 +59,20 @@ class ProtocolFailures(unittest.TestCase):
         self.assertIsNone(result["predicted"])
         self.assertEqual(relations([result])["matrix"]["duplicate"]["unknown"],1)
         self.assertIsNone(malformed_relation(case,[dict(event,http_status=500)]))
+
+    def test_pending_clarification_is_graded_from_wire_and_markdown_not_the_answer(self):
+        from results import clarification
+        case={"case":"REL-003","prior":["first"],"relation":"conflict"}
+        events=[dict(local_id="A",relations=[dict(relation="conflict",reference="cand-1.1")],
+                     capture_input=["[cand-1.1] first"],status="SETTLED"),
+                dict(local_id="B",status="SETTLED",sha256="wire")]
+        state=dict(case="REL-003",events=[["clarification_requested"]],product=[["A"],["B"]],
+                   question_sha256="wire")
+        outcome=dict(prior=["old"],notes=[dict(id="n-1",path="old",state="active",body="first"),
+                   dict(id="n-2",path="new",state="draft",body="second")],core="n-1",recalled=[])
+        self.assertTrue(clarification(case,events,state,outcome)["passed"])
+        self.assertFalse(clarification(case,events,state,dict(outcome,core=""))["passed"])
+        with self.assertRaises(ValueError):
+            clarification(case,events,dict(state,question_sha256="different"),outcome)
+        with self.assertRaises(ValueError):
+            clarification(case,events,dict(state,events=[]),outcome)

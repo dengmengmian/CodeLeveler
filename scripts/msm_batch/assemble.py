@@ -8,14 +8,14 @@ from pathlib import Path
 import tempfile
 
 from accounting import summarize
-from check_closure import collect, read
+from check_closure import collect, read, reviewed_sources
 from engine import atomic, digest, OUT
 from run_validation import INDEX, Journal
 
 
 def snapshot(out, folders, candidate):
     out = out.resolve(strict=True)
-    records, files = collect(folders, candidate)
+    records, files = collect(folders, candidate, reviewed_sources(out,candidate))
     state = {}
     for case, suite in INDEX.items():
         row = records.get(case, dict(case=case, suite=suite, state="REGISTERED")).copy()
@@ -90,7 +90,7 @@ def main():
         atomic(out/"execution-state.json",state)
         atomic(out/"assembled-checkpoints.json",[str(path.relative_to(out)) for path in roots])
         for name in ["execution-state.json","candidate-registry.json","suite-manifest.json",
-                     "task-registry.json","assembled-checkpoints.json","provider-ledger.jsonl"]:
+                     "task-registry.json","assembled-checkpoints.json","provider-ledger.jsonl","inheritance.json"]:
             if (out/name).is_file():
                 manifest[name]=digest(out/name)
         atomic(out/"evidence-manifest.json",manifest)

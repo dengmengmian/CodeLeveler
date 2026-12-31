@@ -189,6 +189,17 @@ class Session:
                          "--content","studio",fail=True)
                 require(path.exists() and self.search("Hawthorn"),"rejected promotion changed source")
                 require(not (self.vault.parent/"outside").exists(),"escaped vault")
+                first = self.remember("My weekday studio is Birchfield.", "Birchfield")
+                self.cli("memory","promote",first,"--title","Studio","--content","Weekdays: Birchfield","--json")
+                destination = self.vault/"03-Knowledge/Studio.md"
+                before = destination.read_bytes()
+                original = path.read_bytes()
+                require(b"Birchfield" in before,"missing promotion destination")
+                self.cli("memory","promote",ref,"--title","Studio","--content","Weekends: Hawthorn",
+                         "--json",fail=True)
+                require(destination.read_bytes()==before and path.read_bytes()==original,
+                        "conflict changed the source or destination")
+                require(self.search("Hawthorn") and not self.relay.events,"ineligible conflict result")
             else:
                 if step==35:
                     path.write_text(path.read_text().replace("Hawthorn","Mooncrest"))

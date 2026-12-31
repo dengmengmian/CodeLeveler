@@ -137,3 +137,23 @@ identity. Previous variants, including model mistakes, remain in the score.
 It rejects unknown delivery and cancellation. The checker verifies both sets
 of evidence. New release runs share one interprocess lock each for provider
 and comparison work so those shards queue before starting timed trials.
+
+## Source impact and evidence scope
+
+Use a new release for the live provider, accounting, paired trials, final matrix,
+recovery and engineering checks after any product fix. If a scored independent
+suite remains valid, the optional inheritance.json in the report root records
+the target identity and a shards list. Each item needs the exact prior source
+identity, relative path, execution-state.json sha256, ordered changed_files from
+git diff --name-only, permitted suites and a written reason. Only a clean
+ancestor is eligible. The checker retains the actual original identity on every
+row. Review the impact manually before supplying this file. A source match
+alone does not show equivalent behavior.
+
+When a recall turn has already transmitted the answer-bearing context and then
+asks for clarification, preserve the failed or incomplete turn as such. A
+separate relationship observation in supplement/CASE may be scored only from
+the matching request, original Markdown and clarification events. The checker
+recomputes the prompt hash, original note hashes and visible IDs. Missing,
+cancelled or incomplete captures do not become successes. A malformed model
+reply on a settled request is an incorrect prediction, not a retry candidate.

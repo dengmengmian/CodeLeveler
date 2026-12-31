@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from engine import OUT, atomic, digest, git
-from results import malformed_relation, quality, relations
+from results import malformed_relation, observation, quality, relations
 from samples import dataset
 from run_validation import INDEX, SUITES, raw_files
 
@@ -47,7 +47,35 @@ def checked_log(root, case, entry, candidate, files):
     return log
 
 
-def collect(folders, candidate):
+def reviewed_sources(out, candidate):
+    # A prior measurement keeps its original source. Limit inheritance to
+    # explicitly reviewed, unchanged paths of the selected matrix.
+    path=out/"inheritance.json"
+    if not path.exists():
+        return {}
+    plan=read(path)
+    if plan["target"]!=candidate:
+        raise ValueError("impact review was for a different candidate")
+    result={}
+    for entry in plan["shards"]:
+        root=(out/entry["path"]).resolve(strict=True)
+        if root in result or not root.is_relative_to((out/"checkpoints").resolve()):
+            raise ValueError("invalid inherited evidence location")
+        source=entry["source"]
+        if source["worktree"] is not None or not entry["reason"].strip():
+            raise ValueError("unreviewed original measurement")
+        rev=source["commit"]
+        if (not re.fullmatch("[0-9a-f]{40}",rev) or git("rev-parse",rev+"^{tree}")!=source["tree"]
+                or git("merge-base",rev,candidate["commit"])!=rev):
+            raise ValueError("invalid source ancestry")
+        diff=git("diff","--name-only",rev,candidate["commit"]).splitlines()
+        if diff!=entry["changed_files"] or set(entry["suites"])-{"semantic","relations","quality","scale","retrieval"}:
+            raise ValueError("source delta or eligible suites changed")
+        result[root]=entry
+    return result
+
+
+def collect(folders, candidate, reviews=None):
     if candidate.get("worktree") is not None:
         raise ValueError("dirty validation source")
     records, files = {}, {}
@@ -56,26 +84,40 @@ def collect(folders, candidate):
         if state.is_symlink():
             raise ValueError("linked ledger")
         files[str(state.resolve())] = digest(state)
+        review=(reviews or {}).get(root.resolve())
+        owner=review["source"] if review else candidate
+        if review and review["sha256"]!=files[str(state.resolve())]:
+            raise ValueError("inherited journal changed")
         for case, entry in read(state).items():
-            if entry.get("candidate") != candidate or entry["case"] != case or INDEX.get(case)!=entry["suite"]:
+            if review and entry["suite"] not in review["suites"]:
+                raise ValueError("unreviewed suite")
+            if entry.get("candidate") != owner or entry["case"] != case or INDEX.get(case)!=entry["suite"]:
                 raise ValueError(f"wrong evidence owner for {case}")
             if case in records:
                 raise ValueError(f"overlapping case {case}")
             records[case] = entry
             if entry["state"] not in {"PASSED","VERIFIED","FAILED"}:
                 continue
-            log = checked_log(root,case,entry,candidate,files)
+            log = checked_log(root,case,entry,owner,files)
             previous=log.parent/case/"previous.json"
             if previous.is_file():
                 old=read(previous)
-                if (old["state"]!="FAILED" or old["candidate"]!=candidate
+                if (old["state"]!="FAILED" or old["candidate"]!=owner
                         or old["case"]!=case or old["run_id"]==entry["run_id"]):
                     raise ValueError("invalid previous attempt")
                 try:
-                    checked_log(root,case,old,candidate,files)
+                    checked_log(root,case,old,owner,files)
                 except (ValueError,OSError) as exc:
                     raise ValueError("previous evidence changed") from exc
             records[case] = dict(entry, path=str(log.resolve()))
+            snapshot = root/"supplement"/case
+            if snapshot.is_dir() and entry["suite"]=="relations":
+                for path in snapshot.rglob("*"):
+                    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                        raise ValueError("linked supplemental evidence")
+                    if path.is_file():
+                        files[str(path.resolve())]=digest(path)
+                records[case]["observation"]=str(snapshot.resolve())
     return records, files
 
 
@@ -99,6 +141,8 @@ def aggregate(records):
                 bad = malformed_relation(frozen[case],read(evidence)) if evidence.exists() else None
                 if bad:
                     decisions.append(bad)
+                elif "observation" in records[case]:
+                    decisions.append(observation(frozen[case],read(evidence),Path(records[case]["observation"])))
     q = quality({case:outcome(case) for case in SUITES["quality"][1] if observed(case)})
     r = relations(decisions)
     semantic = [outcome(k) for k in SUITES["semantic"][1] if observed(k)]
@@ -132,7 +176,10 @@ def main():
     candidate=read(roots[0]/"candidate-registry.json")
     if git("rev-parse", candidate["commit"]+"^{tree}")!=candidate["tree"]:
         parser.error("candidate commit and tree differ")
-    records,files=collect(roots, candidate)
+    reviews=reviewed_sources(out,candidate)
+    records,files=collect(roots, candidate,reviews)
+    if reviews:
+        files[str(out/"inheritance.json")]=digest(out/"inheritance.json")
     report=aggregate(records)
     manifest=out/"sealed-evidence.json"
     index={str(Path(p).relative_to(out)):v for p,v in files.items()}
@@ -147,7 +194,8 @@ def main():
             parser.error("use a fresh output directory to seal a different result")
         atomic(manifest,index)
     sealed=manifest.is_file() and read(manifest)==index and verify_files(out,index)
-    report.update(candidate=candidate, manifest_verified=sealed)
+    report.update(candidate=candidate, manifest_verified=sealed,
+                  sources=Counter(v["candidate"]["commit"] for v in records.values()))
     # The matrix also depends on independent engineering and data-protection
     # checks, which must have evidence of their own outside the run journal.
     external = out/"engineering-gates.json"

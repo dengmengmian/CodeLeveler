@@ -137,3 +137,44 @@ def quality(records):
                 false_merge_rate=ratio(c["prior_rewritten"],c["prior_checked"]),
                 resurrection_rate=ratio(c["forget"]-c["forget_ok"],c["forget"]),
                 isolation_failure_rate=ratio(c["isolate"]-c["isolate_ok"],c["isolate"]))
+
+
+def clarification(sample,events,snapshot,outcome):
+    """Score the captured fact and first recall request, never the unfinished turn."""
+    from cohort import score
+    if (snapshot["case"]!=sample["case"]
+            or not any(e[0]=="clarification_requested" for e in snapshot["events"])
+            or not all(e["status"]=="SETTLED" for e in events)
+            or [e["local_id"] for e in events]!=[p[0] for p in snapshot["product"]]
+            or len(events)<2 or events[1]["sha256"]!=snapshot["question_sha256"]):
+        raise ValueError("unverified clarification")
+    return dict(score(sample,outcome,events),pending_clarification=True)
+
+
+def observation(sample, events, folder):
+    import hashlib
+    import json
+    import re
+    from engine import digest
+    snapshot=json.loads((folder/"snapshot.json").read_text())
+    wire=json.loads((folder/"request.json").read_text())
+    actual=hashlib.sha256(json.dumps(wire,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+    if actual!=snapshot["question_sha256"]:
+        raise ValueError("recall input mismatch")
+    notes=[]
+    core=[]
+    for path in (folder/"06-Memory").rglob("*.md"):
+        if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
+            raise ValueError("invalid synthetic note")
+        content=path.read_text()
+        attrs=dict(re.findall(r"^(mkp_node|mkp_status): (.+)$",content,re.M))
+        node=attrs["mkp_node"]
+        notes.append(dict(id=node,state=attrs["mkp_status"],body=content.split("---",2)[2],
+                          path=str(path.relative_to(folder)),sha256=digest(path)))
+        if any(node in str(m["content"]) for m in wire["messages"] if m["role"] in ("developer","system")):
+            core.append(node)
+    if sorted(n["sha256"] for n in notes)!=sorted(n["sha256"] for n in snapshot["observation"]["notes"]):
+        raise ValueError("snapshot notes differ")
+    outcome=dict(notes=notes,core="\n".join(core),prior=[n["path"] for n in notes
+                 if sample["prior"][0] in n["body"]],recalled=[])
+    return clarification(sample,events,snapshot,outcome)
