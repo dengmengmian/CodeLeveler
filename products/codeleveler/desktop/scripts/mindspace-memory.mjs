@@ -66,6 +66,22 @@ const server = createServer(async (request, response) => {
     }));
     return;
   }
+  const dreamTool = tools.find(name => /record_memory_consolidations/.test(name))
+    ?? (forced && /consolidat/i.test(forced) ? forced : null);
+  if (dreamTool) {
+    requests.dreams = (requests.dreams ?? 0) + 1;
+    // Keep the pass running long enough for another client to cancel it.
+    await sleep(2500);
+    if (!response.writableEnded) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        id: 'mspace-dream', object: 'chat.completion', created: 1, model: 'm',
+        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_dream', type: 'function', function: { name: dreamTool, arguments: JSON.stringify({ operations: [] }) } }] }, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 8, completion_tokens: 4 },
+      }));
+    }
+    return;
+  }
   const messages = body.messages ?? [];
   const messageText = message => (typeof message.content === 'string'
     ? message.content
@@ -607,10 +623,36 @@ ${j14Token} 第二条事实：保持不变。`);
   const cliResumeStarted = Date.now();
   await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 12000 });
   check('J19 CLI Dream resume reaches the open Desktop memory page', Date.now() - cliResumeStarted < 9000, { elapsedMs: Date.now() - cliResumeStarted });
+  // Seed one Dream-eligible (non user-authored) global note so the manual
+  // pass has real pending content and reaches the provider.
+  const dreamSeedToken = `MSPACE_DREAM_${stamp}`;
+  await synth('06-Memory/Preferences', 'dream-seed.md', dreamSeedToken, `Dream 候选 ${dreamSeedToken}`, { trust: 'evidence_backed' });
+  requireCli(['mindspace', 'reconcile', '--vault', vault, '--state', state, '--json']);
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), dreamSeedToken, { timeout: 15000 });
+
+  // J19: a Dream pass started from Desktop is running; another client cancels
+  // it while the model request is in flight. The persisted cancel request is
+  // observed after the request settles, the pass reports cancelled, and the
+  // Space returns to not-running with no cancel flag left behind.
   await page.locator('.ms-memory-dreambar [data-dream-action="run"]').click();
-  await page.waitForFunction(() => /Memory Dream/.test(document.querySelector('.ms-banner')?.textContent ?? ''), null, { timeout: 30000 });
+  await sleep(700);
+  const cancelOut = requireCli(['memory', 'dream', '--cancel']);
+  await page.waitForFunction(() => /cancelled|取消/i.test(document.querySelector('.ms-banner')?.textContent ?? ''), null, { timeout: 20000 });
+  const cancelCopy = await page.locator('.ms-banner').first().innerText();
+  const cancelStatus = JSON.parse(requireCli(['memory', 'dream', '--status', '--json']));
+  check('J19 CLI cancel stops a running Desktop Dream pass and reports cancelled',
+    /cancelled|取消/i.test(cancelCopy) && /cancel/i.test(cancelOut) && cancelStatus.running === false
+    && cancelStatus.cancel_requested === false && (requests.dreams ?? 0) >= 1,
+    { banner: cancelCopy.slice(0, 200), cli: cancelOut.trim().slice(0, 120), status: cancelStatus, dreams: requests.dreams ?? 0 });
+
+  await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 15000 });
+  await page.locator('.ms-memory-dreambar [data-dream-action="run"]').click();
+  await page.waitForFunction(() => {
+    const text = document.querySelector('.ms-banner')?.textContent ?? '';
+    return /Memory Dream/.test(text) && !/cancelled|取消/i.test(text);
+  }, null, { timeout: 30000 });
   const dreamCopy = await page.locator('.ms-banner').first().innerText();
-  check('manual Dream returns a settled runtime outcome', /Memory Dream/.test(dreamCopy), dreamCopy.slice(0, 200));
+  check('manual Dream returns a settled runtime outcome', /Memory Dream/.test(dreamCopy) && (requests.dreams ?? 0) >= 2, { banner: dreamCopy.slice(0, 200), dreams: requests.dreams ?? 0 });
   await page.locator('.ms-memory-dreambar [data-dream-action="reindex"]').click();
   await page.waitForFunction(() => (document.querySelector('.ms-banner.ms-banner-success')?.textContent ?? '').includes('Rebuilt MindSpace index'), null, { timeout: 30000 });
   check('reindex rebuilds the derived index through the Host', true);
@@ -683,11 +725,11 @@ ${j14Token} 第二条事实：保持不变。`);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);
   check('no renderer page or console errors', evidence.errors.length === 0, evidence.errors);
   await page.screenshot({ path: outFile.replace(/\.json$/u, '.png') }).catch(() => {});
-  evidence.requests = { total: requests.total, turns: requests.turns, captures: requests.captures, turn_markers: requests.turnMarkers };
+  evidence.requests = { total: requests.total, turns: requests.turns, captures: requests.captures, dreams: requests.dreams ?? 0, turn_markers: requests.turnMarkers };
   evidence.passed = true;
 } catch (error) {
   evidence.error = error?.stack ?? String(error);
-  evidence.requests = { total: requests.total, turns: requests.turns, captures: requests.captures, turn_markers: requests.turnMarkers, prompt_bytes: requests.lastPrompt.length };
+  evidence.requests = { total: requests.total, turns: requests.turns, captures: requests.captures, dreams: requests.dreams ?? 0, turn_markers: requests.turnMarkers, prompt_bytes: requests.lastPrompt.length };
 } finally {
   if (app) await stopOwnApp().catch(() => {});
   await settleOwnRuntime().catch(() => {});
