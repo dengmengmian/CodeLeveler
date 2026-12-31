@@ -134,6 +134,7 @@ const ENTRIES = Object.freeze([
   entry(MINDSPACE, 'chooseDirectory', 'desktop:mindspace-directory', RENDERER_TO_MAIN, INVOKE),
   entry(MINDSPACE, 'getOpenSettings', 'desktop:mindspace-get-settings', RENDERER_TO_MAIN, INVOKE),
   entry(MINDSPACE, 'getConnection', 'desktop:mindspace-connection', RENDERER_TO_MAIN, INVOKE),
+  entry(MINDSPACE, 'getUiLanguage', 'desktop:mindspace-language', RENDERER_TO_MAIN, INVOKE),
   entry(MINDSPACE, 'reconnect', 'desktop:mindspace-reconnect', RENDERER_TO_MAIN, INVOKE),
   entry(MINDSPACE, 'chooseAsset', 'desktop:mindspace-window-asset', RENDERER_TO_MAIN, INVOKE),
   entry(MINDSPACE, 'openExternal', 'desktop:mindspace-open-external', RENDERER_TO_MAIN, INVOKE),

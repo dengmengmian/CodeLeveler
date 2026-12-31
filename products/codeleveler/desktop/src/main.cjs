@@ -875,6 +875,7 @@ app.whenReady().then(async()=>{
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
   handleMindspace('desktop:mindspace-connection',()=>bridge.mindspaceStatus());
+  handleMindspace('desktop:mindspace-language',async()=>{try{const data=await bridge.request('browser_settings',{});return {language:data?.language==='en'?'en':'zh'};}catch{return {language:'zh'};}});
   handleMindspace('desktop:mindspace-reconnect',()=>bridge.reconnect('mindspace_reconnect'));
   handleMindspace('desktop:mindspace-window-asset',async()=>{const result=await dialog.showOpenDialog(mindspaceWindow,{title:'导入 MindSpace 资料',properties:['openFile'],filters:[{name:'资料',extensions:['pdf','png','jpg','jpeg','webp','txt','docx']}]});if(result.canceled||!result.filePaths[0])return null;const selected=text(result.filePaths[0],'path');return {path:selected,name:path.basename(selected)};});
   handleMindspace('desktop:mindspace-open-external',async value=>{const url=new URL(text(value,'url'));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Invalid external URL');await shell.openExternal(url.href);return {ok:true};});

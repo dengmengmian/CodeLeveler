@@ -26,6 +26,7 @@ let preferences = normalizeSettings(readStoredPatch(storage) ?? {});
 let persisted = normalizeSettings(readStoredPatch(storage) ?? {});
 const pendingFields = new Set();
 let workspace = null;
+let uiLanguage = 'zh';
 
 const prefersDark = () => {
   try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; }
@@ -61,6 +62,14 @@ async function deliver(command) {
     throw error;
   }
   return result;
+}
+
+async function refreshUiLanguage() {
+  try {
+    const value = await api.getUiLanguage?.();
+    uiLanguage = value?.language === 'en' ? 'en' : 'zh';
+  } catch { /* keep the previous locale; the memory page defaults to zh */ }
+  workspace?.relocalize?.();
 }
 
 const knowledge = createKnowledgeSpace({
@@ -99,6 +108,7 @@ workspace = createMindspaceWorkspace({
   chooseAsset: () => api.chooseAsset?.(),
   chooseDirectory: () => api.chooseDirectory(),
   knowledge,
+  locale: () => uiLanguage,
   storage: window.localStorage,
 });
 api.onEvent(frame => {
@@ -113,6 +123,7 @@ api.onEvent(frame => {
   knowledge.consumeEvent(frame);
   workspace.consumeEvent(frame);
   knowledge.onRuntimeEvent(frame);
+  if (frame?.event === 'runtime' && frame.data?.type === 'config_reloaded') void refreshUiLanguage();
 });
 api.onOpenSettings(() => workspace.openStorageSettings());
 api.onQuitInspect?.(() => {
@@ -162,6 +173,7 @@ async function initialize() {
     if (status && typeof status.state === 'string') connectionState = { ...connectionState, ...status };
   } catch { /* connection updates still arrive through the event stream */ }
   applyPreferences();
+  await refreshUiLanguage();
   workspace.open();
   workspace.render(host);
   workspace.onConnection(connectionState);

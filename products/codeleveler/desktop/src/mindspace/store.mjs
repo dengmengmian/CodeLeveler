@@ -136,14 +136,15 @@ export function visualPageLabel(pageIdentity, pageNumber) {
   return pageIdentity ? String(pageIdentity) : '原件';
 }
 
-export function assetLocationLabel(chunk) {
+export function assetLocationLabel(chunk, locale = 'zh') {
   if (!chunk) return '';
-  if (chunk.page_number != null) return `第 ${chunk.page_number} 页`;
-  if (chunk.paragraph_index != null) return `段落 ${chunk.paragraph_index}`;
+  const en = locale === 'en';
+  if (chunk.page_number != null) return en ? `Page ${chunk.page_number}` : `第 ${chunk.page_number} 页`;
+  if (chunk.paragraph_index != null) return en ? `Paragraph ${chunk.paragraph_index}` : `段落 ${chunk.paragraph_index}`;
   const locator = chunk.locator ?? {};
-  if (locator.page != null) return `第 ${locator.page} 页`;
-  if (locator.line != null) return `第 ${locator.line} 行`;
-  if (locator.paragraph != null) return `段落 ${locator.paragraph}`;
+  if (locator.page != null) return en ? `Page ${locator.page}` : `第 ${locator.page} 页`;
+  if (locator.line != null) return en ? `Line ${locator.line}` : `第 ${locator.line} 行`;
+  if (locator.paragraph != null) return en ? `Paragraph ${locator.paragraph}` : `段落 ${locator.paragraph}`;
   return '';
 }
 
@@ -181,6 +182,36 @@ export const MEMORY_STATUS_LABELS = {
 export const MEMORY_TRUST_LABELS = {
   user_authored: '用户提供', evidence_backed: '有据自动学习', claimed: '模型判断（待确认）',
 };
+export const MEMORY_CATEGORY_LABELS_EN = {
+  Profile: 'About', Preferences: 'Preferences', Relationships: 'Relationships', Experiences: 'Experience',
+  Decisions: 'Decisions', Daily: 'Daily', Archive: 'Archive', General: 'General',
+};
+export const MEMORY_SCOPE_LABELS_EN = {
+  global: 'Global', project: 'Project', bot: 'Bot', bot_project: 'Bot × Project',
+};
+export const MEMORY_STATUS_LABELS_EN = {
+  active: 'Active', draft: 'Pending', superseded: 'Superseded', expired: 'Expired',
+  archived: 'Archived', rejected: 'Rejected', deleted: 'Deleted',
+};
+export const MEMORY_TRUST_LABELS_EN = {
+  user_authored: 'User-provided', evidence_backed: 'Learned with evidence', claimed: 'Model-claimed (pending)',
+};
+export function memoryCategoryLabel(category, locale = 'zh') {
+  const labels = locale === 'en' ? MEMORY_CATEGORY_LABELS_EN : MEMORY_CATEGORY_LABELS;
+  return labels[category] ?? category;
+}
+export function memoryStatusLabel(status, locale = 'zh') {
+  const labels = locale === 'en' ? MEMORY_STATUS_LABELS_EN : MEMORY_STATUS_LABELS;
+  return labels[status] ?? status;
+}
+export function memoryTrustLabel(trust, locale = 'zh') {
+  const labels = locale === 'en' ? MEMORY_TRUST_LABELS_EN : MEMORY_TRUST_LABELS;
+  return labels[trust] ?? trust;
+}
+export function memoryScopeLabel(scope, locale = 'zh') {
+  const labels = locale === 'en' ? MEMORY_SCOPE_LABELS_EN : MEMORY_SCOPE_LABELS;
+  return labels[scope] ?? labels.global;
+}
 
 export function parseMemoryPath(pathValue) {
   const path = String(pathValue ?? '');
@@ -209,12 +240,14 @@ export function parseMemoryPath(pathValue) {
   return { scope: 'global', category: categoryOf(segments) };
 }
 
-export function memoryScopeText(info) {
+export function memoryScopeText(info, locale = 'zh') {
   if (!info) return '';
-  if (info.scope === 'project') return `项目 ${info.projectKey}`;
-  if (info.scope === 'bot') return `Bot ${info.botId}`;
-  if (info.scope === 'bot_project') return `Bot ${info.botId} × 项目 ${info.projectKey}`;
-  return MEMORY_SCOPE_LABELS.global;
+  const project = locale === 'en' ? 'Project' : '项目';
+  const bot = 'Bot';
+  if (info.scope === 'project') return `${project} ${info.projectKey}`;
+  if (info.scope === 'bot') return `${bot} ${info.botId}`;
+  if (info.scope === 'bot_project') return `${bot} ${info.botId} × ${project} ${info.projectKey}`;
+  return memoryScopeLabel('global', locale);
 }
 
 export function filterMemoryItems(items, filters = {}) {

@@ -144,6 +144,8 @@ export function createMindspaceWorkspace(ctx) {
     dialogs: new Set(),
   };
 
+  const locale = () => (ctx.locale?.() === 'en' ? 'en' : 'zh');
+  const tr = (zh, en) => (locale() === 'en' ? en : zh);
   function currentTheme() { return ctx.currentTheme?.() ?? state.theme; }
   function spaceIdValue() { return state.spaceId || null; }
   function withSpace(command) {
@@ -2626,7 +2628,7 @@ export function createMindspaceWorkspace(ctx) {
 
   function memoryTab() {
     return findTab('memory') ?? (() => {
-      const created = createTab('memory');
+      const created = createTab('memory', null, tr('记忆', 'Memory'));
       state.tabs.push(created);
       return created;
     })();
@@ -2649,11 +2651,11 @@ export function createMindspaceWorkspace(ctx) {
       type: 'list_mind_space_nodes', directory: MEMORY_DIR, limit: MEMORY_PAGE_LIMIT, offset,
     }, data => {
       if (data.error || !data.page) {
-        done(data.error || '记忆列表不可用（结果未知）', null);
+        done(data.error || tr('记忆列表不可用（结果未知）', 'Memory list unavailable (result unknown)'), null);
         return;
       }
       done(null, data.page);
-    }, error => done(error || '未收到记忆列表（结果未知）', null), 30000);
+    }, error => done(error || tr('未收到记忆列表（结果未知）', 'No memory list response (result unknown)'), null), 30000);
   }
 
   function refreshMemoryList({ append = false } = {}) {
@@ -2786,23 +2788,23 @@ export function createMindspaceWorkspace(ctx) {
     const timer = setTimeout(() => {
       if (!state.queries.delete(queryId)) return;
       if (silent) {
-        state.memory.dreamError = '未在限定时间内收到 Dream 状态';
+        state.memory.dreamError = tr('未在限定时间内收到 Dream 状态', 'Dream status was not received in time');
         repaintMemoryView();
         return;
       }
-      setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新记忆列表，不会自动重放。`);
+      setBanner('warning', tr(`操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新记忆列表，不会自动重放。`, `Outcome of “${label}” is unknown: the runtime did not answer in time. The memory list was refreshed and the action is not replayed automatically.`));
       refreshMemoryList();
       paintAll();
     }, timeoutMs);
     state.queries.set(queryId, {
       timer,
       onResult: data => {
-        const result = data.result ?? { action: String(command.type), ok: false, message: '缺少结果' };
+        const result = data.result ?? { action: String(command.type), ok: false, message: tr('缺少结果', 'Missing result') };
         if (result.dream) state.memory.dream = result.dream;
         if (silent) {
-          if (!result.ok) state.memory.dreamError = result.message || 'Dream 状态不可用';
+          if (!result.ok) state.memory.dreamError = result.message || tr('Dream 状态不可用', 'Dream status unavailable');
         } else {
-          setBanner(result.ok ? 'success' : 'error', result.message || (result.ok ? `${label}完成` : `${label}未完成`), null);
+          setBanner(result.ok ? 'success' : 'error', result.message || (result.ok ? tr(`${label}完成`, `${label} finished`) : tr(`${label}未完成`, `${label} did not finish`)), null);
         }
         try { onResult?.(result); } catch (error) { console.error('memory action callback failed', error); }
         if (refreshList && result.ok) refreshMemoryList();
@@ -2816,11 +2818,11 @@ export function createMindspaceWorkspace(ctx) {
       clearTimeout(entry.timer);
       state.queries.delete(queryId);
       if (silent) {
-        state.memory.dreamError = error?.message || 'Dream 状态不可用';
+        state.memory.dreamError = error?.message || tr('Dream 状态不可用', 'Dream status unavailable');
         repaintMemoryView();
         return;
       }
-      setBanner('error', `${label}未能发送：${error?.message || '连接失败'}`, null);
+      setBanner('error', tr(`${label}未能发送：${error?.message || '连接失败'}`, `${label} could not be sent: ${error?.message || 'connection failed'}`), null);
       paintAll();
     });
   }
@@ -2832,37 +2834,37 @@ export function createMindspaceWorkspace(ctx) {
 
   function rememberMemoryDialog() {
     if (!statusActive()) {
-      toast('知识空间尚未启用，无法保存记忆。', { tone: 'warning' });
+      toast(tr('知识空间尚未启用，无法保存记忆。', 'No knowledge space is enabled; memory cannot be saved.'), { tone: 'warning' });
       return;
     }
     const dialog = el('dialog', 'modal ms-note-dialog ms-memory-dialog');
-    dialog.setAttribute('aria-label', '新增记忆');
+    dialog.setAttribute('aria-label', tr('新增记忆', 'New memory'));
     const card = el('div', 'ms-modal-card');
     const head = el('div', 'ms-modal-head');
-    head.append(el('h2', undefined, '新增记忆'));
+    head.append(el('h2', undefined, tr('新增记忆', 'New memory')));
     const close = el('button', 'icon-button');
     close.type = 'button';
-    close.setAttribute('aria-label', '关闭');
+    close.setAttribute('aria-label', tr('关闭', 'Close'));
     close.append(iconNode('close', { size: 16 }));
     head.append(close);
     card.append(head);
     const form = el('form', 'ms-modal-form');
     const area = el('textarea', 'ms-input ms-memory-text');
     area.rows = 6;
-    area.placeholder = '例如：回答保持简洁，先给结论。';
+    area.placeholder = tr('例如：回答保持简洁，先给结论。', 'e.g. Keep answers concise and lead with the conclusion.');
     const field = el('label', 'ms-field');
-    field.append(el('span', 'ms-field-label', '记忆内容（Markdown，全局记忆）'), area);
+    field.append(el('span', 'ms-field-label', tr('记忆内容（Markdown，全局记忆）', 'Memory content (Markdown, global memory)')), area);
     const errorLine = el('div', 'ms-error-line');
     errorLine.hidden = true;
     form.append(
-      el('p', 'ms-muted ms-small', '立即写入 MindSpace Vault 的 06-Memory/Preferences，无需审批；下一次请求即可召回。'),
+      el('p', 'ms-muted ms-small', tr('立即写入 MindSpace Vault 的 06-Memory/Preferences，无需审批；下一次请求即可召回。', 'Writes immediately to 06-Memory/Preferences in the MindSpace Vault without approval; recallable on the next request.')),
       field,
       errorLine,
     );
     const actions = el('div', 'ms-modal-actions');
-    const cancel = el('button', 'button secondary small', '取消');
+    const cancel = el('button', 'button secondary small', tr('取消', 'Cancel'));
     cancel.type = 'button';
-    const submit = el('button', 'button primary small', '保存记忆');
+    const submit = el('button', 'button primary small', tr('保存记忆', 'Save memory'));
     submit.type = 'submit';
     actions.append(cancel, submit);
     form.append(actions);
@@ -2876,21 +2878,21 @@ export function createMindspaceWorkspace(ctx) {
       event.preventDefault();
       const content = area.value.trim();
       if (!content) {
-        errorLine.textContent = '请填写要记住的内容。';
+        errorLine.textContent = tr('请填写要记住的内容。', 'Enter the memory content to save.');
         errorLine.hidden = false;
         return;
       }
       submit.disabled = true;
-      submit.textContent = '保存中…';
+      submit.textContent = tr('保存中…', 'Saving…');
       errorLine.hidden = true;
-      sendMemoryCommand({ type: 'remember_memory', content }, '保存记忆', result => {
+      sendMemoryCommand({ type: 'remember_memory', content }, tr('保存记忆', 'Save memory'), result => {
         if (result.ok) {
           cleanup();
         } else {
-          errorLine.textContent = result.message || '保存未完成';
+          errorLine.textContent = result.message || tr('保存未完成', 'Save did not finish');
           errorLine.hidden = false;
           submit.disabled = false;
-          submit.textContent = '保存记忆';
+          submit.textContent = tr('保存记忆', 'Save memory');
         }
       });
     });
@@ -2904,26 +2906,26 @@ export function createMindspaceWorkspace(ctx) {
 
   function forgetMemoryItem(item) {
     if (!item?.path || !item.content_hash) {
-      toast('该记忆缺少内容哈希，请刷新后重试。', { tone: 'warning' });
+      toast(tr('该记忆缺少内容哈希，请刷新后重试。', 'This memory has no content hash; refresh and try again.'), { tone: 'warning' });
       return;
     }
     const info = parseMemoryPath(item.path);
     const scope = info?.scope === 'global' ? 'global' : 'workspace';
     const title = item.title || item.path;
     confirmDialog({
-      title: '遗忘这条记忆？',
-      body: `将遗忘“${title}”。它会被永久抑制并从召回中移除，后续 Capture/Dream 不会自动恢复它；其他记忆不受影响。`,
-      confirm: '遗忘',
-      cancel: '取消',
+      title: tr('遗忘这条记忆？', 'Forget this memory?'),
+      body: tr(`将遗忘“${title}”。它会被永久抑制并从召回中移除，后续 Capture/Dream 不会自动恢复它；其他记忆不受影响。`, `Forget “${title}”. It will be permanently suppressed and removed from recall; later Capture/Dream will not restore it, and other memories are unaffected.`),
+      confirm: tr('遗忘', 'Forget'),
+      cancel: tr('取消', 'Cancel'),
       danger: true,
     }).then(confirmed => {
       if (!confirmed) return;
       sendMemoryCommand(
         { type: 'forget_memory', scope, path: item.path, content_hash: item.content_hash },
-        '遗忘记忆',
+        tr('遗忘记忆', 'Forget memory'),
         result => {
-          if (result.ok) toast(`已遗忘：${title}`, { tone: 'success' });
-          else toast(result.message || '遗忘未完成', { tone: 'error', holdMs: 4600 });
+          if (result.ok) toast(tr(`已遗忘：${title}`, `Forgotten: ${title}`), { tone: 'success' });
+          else toast(result.message || tr('遗忘未完成', 'Forget did not finish'), { tone: 'error', holdMs: 4600 });
         },
       );
     });
@@ -2931,15 +2933,15 @@ export function createMindspaceWorkspace(ctx) {
 
   function runMemoryDreamNow(batch = false) {
     if (!statusActive()) {
-      toast('知识空间尚未启用，无法运行记忆整理。', { tone: 'warning' });
+      toast(tr('知识空间尚未启用，无法运行记忆整理。', 'No knowledge space is enabled; Memory Dream cannot run.'), { tone: 'warning' });
       return;
     }
     sendMemoryCommand(
       { type: 'run_memory_dream', batch: Boolean(batch) },
-      batch ? '批量记忆整理' : '记忆整理',
+      batch ? tr('批量记忆整理', 'Batch Memory Dream') : tr('记忆整理', 'Memory Dream'),
       result => {
-        if (result.ok) toast(result.message || '记忆整理完成', { tone: 'success' });
-        else toast(result.message || '记忆整理未完成', { tone: 'warning', holdMs: 4600 });
+        if (result.ok) toast(result.message || tr('记忆整理完成', 'Memory Dream finished'), { tone: 'success' });
+        else toast(result.message || tr('记忆整理未完成', 'Memory Dream did not finish'), { tone: 'warning', holdMs: 4600 });
       },
       MEMORY_DREAM_TIMEOUT_MS,
     );
@@ -2951,16 +2953,16 @@ export function createMindspaceWorkspace(ctx) {
   }
 
   function memoryDreamControl(action) {
-    const labels = { status: 'Dream 状态', pause: '暂停记忆整理', resume: '继续记忆整理', cancel: '取消记忆整理' };
+    const labels = { status: tr('Dream 状态', 'Dream status'), pause: tr('暂停记忆整理', 'Pause Memory Dream'), resume: tr('继续记忆整理', 'Resume Memory Dream'), cancel: tr('取消记忆整理', 'Cancel Memory Dream') };
     const silent = action === 'status';
     sendMemoryCommand(
       { type: 'control_memory_dream', action },
-      labels[action] ?? '记忆整理控制',
+      labels[action] ?? tr('记忆整理控制', 'Memory Dream control'),
       result => {
         if (silent) {
-          state.memory.dreamError = result.ok ? null : (result.message || 'Dream 状态不可用');
+          state.memory.dreamError = result.ok ? null : (result.message || tr('Dream 状态不可用', 'Dream status unavailable'));
         } else if (!result.ok) {
-          toast(result.message || '记忆整理控制未完成', { tone: 'warning', holdMs: 4400 });
+          toast(result.message || tr('记忆整理控制未完成', 'Memory Dream control did not finish'), { tone: 'warning', holdMs: 4400 });
         }
         if (result.dream) state.memory.dream = result.dream;
         repaintMemoryView();
@@ -2972,15 +2974,15 @@ export function createMindspaceWorkspace(ctx) {
 
   function reindexMemory() {
     if (!statusActive()) {
-      toast('知识空间尚未启用，无法重建索引。', { tone: 'warning' });
+      toast(tr('知识空间尚未启用，无法重建索引。', 'No knowledge space is enabled; the index cannot be rebuilt.'), { tone: 'warning' });
       return;
     }
     sendMemoryCommand(
       { type: 'reindex_memory' },
-      '重建索引',
+      tr('重建索引', 'Rebuild index'),
       result => {
-        if (result.ok) toast(result.message || '索引已重建', { tone: 'success' });
-        else toast(result.message || '重建索引未完成', { tone: 'warning', holdMs: 4600 });
+        if (result.ok) toast(result.message || tr('索引已重建', 'Index rebuilt'), { tone: 'success' });
+        else toast(result.message || tr('重建索引未完成', 'Index rebuild did not finish'), { tone: 'warning', holdMs: 4600 });
       },
       MEMORY_DREAM_TIMEOUT_MS,
     );
@@ -2988,17 +2990,17 @@ export function createMindspaceWorkspace(ctx) {
 
   function archiveMemoryItem(item) {
     if (!item?.path) return;
-    sendMemoryCommand({ type: 'archive_memory', path: item.path }, '归档记忆', result => {
-      if (result.ok) toast(`已归档：${item.title || item.path}`, { tone: 'success' });
-      else toast(result.message || '归档未完成', { tone: 'error', holdMs: 4600 });
+    sendMemoryCommand({ type: 'archive_memory', path: item.path }, tr('归档记忆', 'Archive memory'), result => {
+      if (result.ok) toast(tr(`已归档：${item.title || item.path}`, `Archived: ${item.title || item.path}`), { tone: 'success' });
+      else toast(result.message || tr('归档未完成', 'Archive did not finish'), { tone: 'error', holdMs: 4600 });
     });
   }
 
   function restoreMemoryItem(item) {
     if (!item?.path) return;
-    sendMemoryCommand({ type: 'restore_memory', path: item.path }, '恢复记忆', result => {
-      if (result.ok) toast(`已恢复：${item.title || item.path}`, { tone: 'success' });
-      else toast(result.message || '恢复未完成', { tone: 'error', holdMs: 4600 });
+    sendMemoryCommand({ type: 'restore_memory', path: item.path }, tr('恢复记忆', 'Restore memory'), result => {
+      if (result.ok) toast(tr(`已恢复：${item.title || item.path}`, `Restored: ${item.title || item.path}`), { tone: 'success' });
+      else toast(result.message || tr('恢复未完成', 'Restore did not finish'), { tone: 'error', holdMs: 4600 });
     });
   }
 
@@ -3010,7 +3012,7 @@ export function createMindspaceWorkspace(ctx) {
     head.append(el('h2', undefined, title));
     const close = el('button', 'icon-button');
     close.type = 'button';
-    close.setAttribute('aria-label', '关闭');
+    close.setAttribute('aria-label', tr('关闭', 'Close'));
     close.append(iconNode('close', { size: 16 }));
     head.append(close);
     card.append(head);
@@ -3034,7 +3036,7 @@ export function createMindspaceWorkspace(ctx) {
     errorLine.hidden = true;
     form.append(errorLine);
     const actions = el('div', 'ms-modal-actions');
-    const cancel = el('button', 'button secondary small', '取消');
+    const cancel = el('button', 'button secondary small', tr('取消', 'Cancel'));
     cancel.type = 'button';
     const submit = el('button', 'button primary small', confirmLabel);
     submit.type = 'submit';
@@ -3057,10 +3059,10 @@ export function createMindspaceWorkspace(ctx) {
         return;
       }
       submit.disabled = true;
-      submit.textContent = '处理中…';
+      submit.textContent = tr('处理中…', 'Working…');
       errorLine.hidden = true;
       const fail = message => {
-        errorLine.textContent = message || '操作未完成';
+        errorLine.textContent = message || tr('操作未完成', 'Operation did not finish');
         errorLine.hidden = false;
         submit.disabled = false;
         submit.textContent = confirmLabel;
@@ -3078,25 +3080,25 @@ export function createMindspaceWorkspace(ctx) {
   function correctMemoryFactDialog(item) {
     if (!item?.path) return;
     memoryActionDialog({
-      title: '事实级纠正',
-      description: `只替换“${item.title || item.path}”中与旧事实完全一致的一行；同笔记的其他事实、笔记身份与历史保持不变。旧事实必须唯一匹配一行。`,
+      title: tr('事实级纠正', 'Correct fact'),
+      description: tr(`只替换“${item.title || item.path}”中与旧事实完全一致的一行；同笔记的其他事实、笔记身份与历史保持不变。旧事实必须唯一匹配一行。`, `Replace only the line in “${item.title || item.path}” that exactly matches the old fact; other facts, note identity and history stay intact. The old fact must match exactly one line.`),
       fields: [
-        { key: 'fact', label: '要替换的旧事实（原样一行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在北京。' },
-        { key: 'new_fact', label: '新事实（单行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在上海。' },
+        { key: 'fact', label: tr('要替换的旧事实（原样一行）', 'Old fact to replace (one exact line)'), multiline: true, rows: 2, placeholder: tr('例如：用户目前居住在北京。', 'e.g. The user currently lives in Beijing.') },
+        { key: 'new_fact', label: tr('新事实（单行）', 'New fact (single line)'), multiline: true, rows: 2, placeholder: tr('例如：用户目前居住在上海。', 'e.g. The user currently lives in Shanghai.') },
       ],
-      confirmLabel: '纠正事实',
+      confirmLabel: tr('纠正事实', 'Correct fact'),
       onSubmit: {
         validate: values => {
-          if (!values.fact.trim() || !values.new_fact.trim()) return '请填写旧事实与新事实。';
-          if (/[\n\r]/.test(values.fact.trim()) || /[\n\r]/.test(values.new_fact.trim())) return '事实必须各占一行。';
+          if (!values.fact.trim() || !values.new_fact.trim()) return tr('请填写旧事实与新事实。', 'Enter both the old and the new fact.');
+          if (/[\n\r]/.test(values.fact.trim()) || /[\n\r]/.test(values.new_fact.trim())) return tr('事实必须各占一行。', 'Each fact must be on a single line.');
           return null;
         },
         send: (values, api) => {
           sendMemoryCommand(
             { type: 'correct_memory_fact', path: item.path, fact: values.fact.trim(), new_fact: values.new_fact.trim() },
-            '事实级纠正',
+            tr('事实级纠正', 'Correct fact'),
             result => {
-              if (result.ok) { api.close(); toast('已纠正该事实', { tone: 'success' }); }
+              if (result.ok) { api.close(); toast(tr('已纠正该事实', 'Fact corrected'), { tone: 'success' }); }
               else api.fail(result.message);
             },
           );
@@ -3107,30 +3109,30 @@ export function createMindspaceWorkspace(ctx) {
 
   function forgetMemoryFactDialog(item) {
     if (!item?.path || !item.content_hash) {
-      toast('该记忆缺少内容哈希，请刷新后重试。', { tone: 'warning' });
+      toast(tr('该记忆缺少内容哈希，请刷新后重试。', 'This memory has no content hash; refresh and try again.'), { tone: 'warning' });
       return;
     }
     const info = parseMemoryPath(item.path);
     const scope = info?.scope === 'global' ? 'global' : 'workspace';
     memoryActionDialog({
-      title: '事实级遗忘',
-      description: `只遗忘“${item.title || item.path}”中与所填内容完全一致的一行；其他事实保持有效。被遗忘的事实会被抑制，不会在后续召回中出现。`,
+      title: tr('事实级遗忘', 'Forget fact'),
+      description: tr(`只遗忘“${item.title || item.path}”中与所填内容完全一致的一行；其他事实保持有效。被遗忘的事实会被抑制，不会在后续召回中出现。`, `Forget only the line in “${item.title || item.path}” that exactly matches the text below; other facts remain active. The forgotten fact is suppressed and will not appear in later recall.`),
       fields: [
-        { key: 'fact', label: '要遗忘的事实（原样一行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在上海。' },
+        { key: 'fact', label: tr('要遗忘的事实（原样一行）', 'Fact to forget (one exact line)'), multiline: true, rows: 2, placeholder: tr('例如：用户目前居住在上海。', 'e.g. The user currently lives in Shanghai.') },
       ],
-      confirmLabel: '遗忘该事实',
+      confirmLabel: tr('遗忘该事实', 'Forget fact'),
       onSubmit: {
         validate: values => {
-          if (!values.fact.trim()) return '请填写要遗忘的事实。';
-          if (/[\n\r]/.test(values.fact.trim())) return '事实必须占一行。';
+          if (!values.fact.trim()) return tr('请填写要遗忘的事实。', 'Enter the fact to forget.');
+          if (/[\n\r]/.test(values.fact.trim())) return tr('事实必须占一行。', 'The fact must be on a single line.');
           return null;
         },
         send: (values, api) => {
           sendMemoryCommand(
             { type: 'forget_memory_fact', scope, path: item.path, content_hash: item.content_hash, fact: values.fact.trim() },
-            '事实级遗忘',
+            tr('事实级遗忘', 'Forget fact'),
             result => {
-              if (result.ok) { api.close(); toast(result.message || '已遗忘该事实', { tone: 'success' }); }
+              if (result.ok) { api.close(); toast(result.message || tr('已遗忘该事实', 'Fact forgotten'), { tone: 'success' }); }
               else api.fail(result.message);
             },
           );
@@ -3142,25 +3144,25 @@ export function createMindspaceWorkspace(ctx) {
   function promoteMemoryDialog(item) {
     if (!item?.path) return;
     memoryActionDialog({
-      title: '提升为知识',
-      description: `把“${item.title || item.path}”提升为 MindSpace 正式知识笔记（默认写入 03-Knowledge），来源记忆将归档并保留 derived_from 溯源。`,
+      title: tr('提升为知识', 'Promote to knowledge'),
+      description: tr(`把“${item.title || item.path}”提升为 MindSpace 正式知识笔记（默认写入 03-Knowledge），来源记忆将归档并保留 derived_from 溯源。`, `Promote “${item.title || item.path}” into a formal MindSpace knowledge note (03-Knowledge by default); the source memory is archived with derived_from provenance.`),
       fields: [
-        { key: 'title', label: '知识笔记标题', value: item.title || '', maxLength: 200, placeholder: '知识笔记标题' },
-        { key: 'content', label: '知识正文（Markdown）', multiline: true, rows: 6, placeholder: '写下要沉淀为正式知识的内容…' },
+        { key: 'title', label: tr('知识笔记标题', 'Knowledge note title'), value: item.title || '', maxLength: 200, placeholder: tr('知识笔记标题', 'Knowledge note title') },
+        { key: 'content', label: tr('知识正文（Markdown）', 'Knowledge body (Markdown)'), multiline: true, rows: 6, placeholder: tr('写下要沉淀为正式知识的内容…', 'Write the content to keep as formal knowledge…') },
       ],
-      confirmLabel: '提升为知识',
+      confirmLabel: tr('提升为知识', 'Promote to knowledge'),
       onSubmit: {
         validate: values => {
-          if (!values.title.trim()) return '请填写知识笔记标题。';
-          if (!values.content.trim()) return '请填写知识正文。';
+          if (!values.title.trim()) return tr('请填写知识笔记标题。', 'Enter the knowledge note title.');
+          if (!values.content.trim()) return tr('请填写知识正文。', 'Enter the knowledge body.');
           return null;
         },
         send: (values, api) => {
           sendMemoryCommand(
             { type: 'promote_memory', paths: [item.path], title: values.title.trim(), content: values.content.trim() },
-            '提升为知识',
+            tr('提升为知识', 'Promote to knowledge'),
             result => {
-              if (result.ok) { api.close(); toast(result.message || '已提升为知识', { tone: 'success' }); }
+              if (result.ok) { api.close(); toast(result.message || tr('已提升为知识', 'Promoted to knowledge'), { tone: 'success' }); }
               else api.fail(result.message);
             },
             MEMORY_ACTION_TIMEOUT_MS,
@@ -3175,17 +3177,17 @@ export function createMindspaceWorkspace(ctx) {
     event?.stopPropagation?.();
     const rect = event?.currentTarget?.getBoundingClientRect?.() ?? { left: 0, bottom: 0, right: 0 };
     const items = [
-      { label: '事实级纠正…', onSelect: () => correctMemoryFactDialog(item) },
+      { label: tr('事实级纠正…', 'Correct fact…'), onSelect: () => correctMemoryFactDialog(item) },
     ];
     if (item.status === 'archived') {
-      items.push({ label: '恢复为有效', onSelect: () => restoreMemoryItem(item) });
+      items.push({ label: tr('恢复为有效', 'Restore to active'), onSelect: () => restoreMemoryItem(item) });
     } else {
-      items.push({ label: '归档', onSelect: () => archiveMemoryItem(item) });
+      items.push({ label: tr('归档', 'Archive'), onSelect: () => archiveMemoryItem(item) });
     }
     items.push(
-      { label: '提升为知识…', onSelect: () => promoteMemoryDialog(item) },
+      { label: tr('提升为知识…', 'Promote to knowledge…'), onSelect: () => promoteMemoryDialog(item) },
       { separator: true },
-      { label: '事实级遗忘…', onSelect: () => forgetMemoryFactDialog(item), danger: true },
+      { label: tr('事实级遗忘…', 'Forget fact…'), onSelect: () => forgetMemoryFactDialog(item), danger: true },
     );
     openContextMenuAt(rect.left, rect.bottom + 4, items, { restoreFocus: null });
   }
@@ -4814,7 +4816,7 @@ export function createMindspaceWorkspace(ctx) {
       active: workspaceActive, onClick: () => goWorkspace(),
     }));
     if (statusReadable()) items.append(railButton({
-      iconName: 'layers', label: '记忆 · 统一记忆管理', shortLabel: '记忆',
+      iconName: 'layers', label: tr('记忆 · 统一记忆管理', 'Memory · Unified memory management'), shortLabel: tr('记忆', 'Memory'),
       active: activeType === 'memory', onClick: () => openMemory(),
     }));
     if (statusReadable()) items.append(railButton({
@@ -5601,8 +5603,8 @@ export function createMindspaceWorkspace(ctx) {
     host.append(top);
     const tabs = el('div', 'ms-inspector-tabs');
     tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', '关联上下文分类');
-    for (const [id, label] of [['related', '关联'], ['sources', '来源'], ['history', '历史']]) {
+    tabs.setAttribute('aria-label', tr('关联上下文分类', 'Related context tabs'));
+    for (const [id, label] of [['related', tr('关联', 'Related')], ['sources', tr('来源', 'Sources')], ['history', tr('历史', 'History')]]) {
       const button = el('button', `ms-inspector-tab${state.inspectorTab === id ? ' active' : ''}`, label);
       button.type = 'button';
       button.setAttribute('role', 'tab');
@@ -5624,7 +5626,7 @@ export function createMindspaceWorkspace(ctx) {
     if (!active) return;
     if (active.type === 'note') {
       if (!detail) {
-        scroll.append(el('div', 'ms-muted ms-small', body?.loading ? '正在读取笔记关联信息…' : '打开笔记后显示关联知识、来源与历史版本。'));
+        scroll.append(el('div', 'ms-muted ms-small', body?.loading ? tr('正在读取笔记关联信息…', 'Loading note context…') : tr('打开笔记后显示关联知识、来源与历史版本。', 'Open a note to see related knowledge, sources and version history.')));
       } else if (state.inspectorTab === 'sources') paintNoteSources(scroll, detail);
       else if (state.inspectorTab === 'history') paintNoteHistory(scroll, active.id, detail);
       else paintNoteRelated(scroll, active.id, detail);
@@ -5837,11 +5839,11 @@ export function createMindspaceWorkspace(ctx) {
 
   function paintNoteSources(scroll, detail) {
     const sources = detail.sources ?? [];
-    scroll.append(panelLabel(`来源${sources.length ? `（${sources.length}）` : ''}`));
-    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', '暂无来源'));
+    scroll.append(panelLabel(tr(`来源${sources.length ? `（${sources.length}）` : ''}`, `Sources${sources.length ? ` (${sources.length})` : ''}`)));
+    if (!sources.length) scroll.append(el('div', 'ms-muted ms-small', tr('暂无来源', 'No sources yet')));
     for (const source of sources) {
       const locator = source.locator ?? {};
-      const locLabel = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }) || '原件';
+      const locLabel = assetLocationLabel({ page_number: locator.page, paragraph_index: locator.paragraph, locator }, locale()) || tr('原件', 'Original');
       const focused = state.inspectorSourceFocus === source.source_id;
       const box = el('div', `ms-inspector-source${focused ? ' active' : ''}`);
       box.dataset.sourceId = source.source_id;
@@ -5853,20 +5855,20 @@ export function createMindspaceWorkspace(ctx) {
         el('span', 'ms-mono', shortId(source.source_id)),
       );
       box.append(head);
-      box.append(el('div', 'ms-item-desc', `${locLabel} · ${source.status || '-'} · 捕获 ${formatTime(source.captured_at)}`));
+      box.append(el('div', 'ms-item-desc', `${locLabel} · ${source.status || '-'} · ${tr('捕获', 'captured')} ${formatTime(source.captured_at)}`));
       if (source.verification_note) box.append(el('div', 'ms-muted ms-small', source.verification_note));
       if (typeof locator.asset_id === 'string' && locator.asset_id) {
         const info = assetInfoById(locator.asset_id);
-        const open = el('button', 'button secondary small', '打开原件并对照');
+        const open = el('button', 'button secondary small', tr('打开原件并对照', 'Open source and compare'));
         open.type = 'button';
         open.addEventListener('click', () => openAsset(locator.asset_id, {
           page_number: locator.page, paragraph_index: locator.paragraph, chunk_id: locator.chunk_id,
         }));
         const openRow = el('div', 'ms-meta-row');
-        openRow.append(el('span', 'ms-muted ms-small', info?.original_filename || '来源资料'), open);
+        openRow.append(el('span', 'ms-muted ms-small', info?.original_filename || tr('来源资料', 'Source asset')), open);
         box.append(openRow);
       } else {
-        box.append(el('div', 'ms-muted ms-small', '此来源没有可打开的资料原件。'));
+        box.append(el('div', 'ms-muted ms-small', tr('此来源没有可打开的资料原件。', 'This source has no openable original asset.')));
       }
       scroll.append(box);
     }
@@ -5874,15 +5876,15 @@ export function createMindspaceWorkspace(ctx) {
     const relationSourceIds = [...new Set((detail.relations ?? []).flatMap(relation => relation.sources ?? []))]
       .filter(sourceId => !knownSourceIds.has(sourceId));
     if (relationSourceIds.length) {
-      scroll.append(panelLabel('关系引用的来源'));
+      scroll.append(panelLabel(tr('关系引用的来源', 'Sources referenced by relations')));
       for (const sourceId of relationSourceIds) {
         const focused = state.inspectorSourceFocus === sourceId;
         const box = el('div', `ms-inspector-source${focused ? ' active' : ''}`);
         box.dataset.sourceId = sourceId;
         if (focused) box.setAttribute('aria-current', 'true');
         const head = el('div', 'ms-meta-row');
-        head.append(badge('关系来源', 'muted'), el('span', 'ms-mono', shortId(sourceId)));
-        box.append(head, el('div', 'ms-item-desc', '由关联关系引用；当前笔记的来源详情未包含此条记录。'));
+        head.append(badge(tr('关系来源', 'Relation source'), 'muted'), el('span', 'ms-mono', shortId(sourceId)));
+        box.append(head, el('div', 'ms-item-desc', tr('由关联关系引用；当前笔记的来源详情未包含此条记录。', 'Referenced by a relation; this note’s source detail does not include this record.')));
         scroll.append(box);
       }
     }
@@ -5899,11 +5901,18 @@ export function createMindspaceWorkspace(ctx) {
   const REVISION_ACTOR_CN = {
     user: '你', external: '外部文件', agent: 'AI 助手', assistant: 'AI 助手', system: '系统', watcher: '文件监听',
   };
+  const REVISION_REASON_EN = {
+    edit: 'Manual edit', create: 'Note created', adopt: 'External sync', restore: 'Version restored',
+    proposal_commit: 'AI proposal applied', rename: 'Renamed', move: 'Moved', migrate: 'Layout migrated',
+  };
+  const REVISION_ACTOR_EN = {
+    user: 'You', external: 'External file', agent: 'AI assistant', assistant: 'AI assistant', system: 'System', watcher: 'Watcher',
+  };
   function paintNoteHistory(scroll, nodeId, detail) {
     const note = ensureNoteState(nodeId);
     const revisions = [...(detail.revisions ?? [])].reverse();
-    scroll.append(panelLabel(`版本历史${revisions.length ? `（${revisions.length}）` : ''}`));
-    if (!revisions.length) scroll.append(el('div', 'ms-muted ms-small', '这篇笔记还没有历史版本。'));
+    scroll.append(panelLabel(tr(`版本历史${revisions.length ? `（${revisions.length}）` : ''}`, `Version history${revisions.length ? ` (${revisions.length})` : ''}`)));
+    if (!revisions.length) scroll.append(el('div', 'ms-muted ms-small', tr('这篇笔记还没有历史版本。', 'This note has no history yet.')));
     const summary = detail.node;
     for (const revision of revisions.slice(0, 60)) {
       const current = revision.revision_id === summary.current_revision_id;
@@ -5911,33 +5920,33 @@ export function createMindspaceWorkspace(ctx) {
       const row = el('button', `ms-revision-row${selected ? ' active' : ''}`);
       row.type = 'button';
       row.dataset.revisionId = revision.revision_id;
-      row.title = `版本标识：${revision.revision_id}`;
-      const reasonText = REVISION_REASON_CN[revision.reason] || revision.reason || '更新';
-      const actorText = REVISION_ACTOR_CN[revision.author?.actor] || revision.author?.actor || '本地';
+      row.title = tr(`版本标识：${revision.revision_id}`, `Revision id: ${revision.revision_id}`);
+      const reasonText = (locale() === 'en' ? REVISION_REASON_EN : REVISION_REASON_CN)[revision.reason] || revision.reason || tr('更新', 'Updated');
+      const actorText = (locale() === 'en' ? REVISION_ACTOR_EN : REVISION_ACTOR_CN)[revision.author?.actor] || revision.author?.actor || tr('本地', 'Local');
       row.append(
         el('span', 'ms-revision-reason', reasonText),
         el('span', 'ms-muted ms-small', `${actorText} · ${formatTime(revision.created_at)}`),
       );
-      if (current) row.append(detail.content_out_of_sync ? badge('上次同步') : badge('当前', 'ok'));
+      if (current) row.append(detail.content_out_of_sync ? badge(tr('上次同步', 'Last synced')) : badge(tr('当前', 'Current'), 'ok'));
       row.addEventListener('click', () => selectRevision(nodeId, revision.revision_id));
       scroll.append(row);
     }
-    if (note.revision.loading) scroll.append(el('div', 'ms-muted ms-small', '正在读取历史版本…'));
+    if (note.revision.loading) scroll.append(el('div', 'ms-muted ms-small', tr('正在读取历史版本…', 'Loading version history…')));
     if (note.revision.error) scroll.append(el('div', 'ms-error-line', localizeRuntimeError(note.revision.error, { context: 'history' }).message));
     if (note.revision.detail) {
       const rev = note.revision.detail;
       const box = el('div', 'ms-revision-detail');
-      box.append(el('div', 'ms-panel-label', `版本 ${shortId(rev.revision.revision_id)} · ${rev.revision.reason || '-'}`));
+      box.append(el('div', 'ms-panel-label', tr(`版本 ${shortId(rev.revision.revision_id)} · ${rev.revision.reason || '-'}`, `Revision ${shortId(rev.revision.revision_id)} · ${rev.revision.reason || '-'}`)));
       const pre = el('pre', 'ms-raw small');
       pre.textContent = withoutManagedMetadataLines(rev.content);
       box.append(pre);
-      if (rev.content_truncated) box.append(el('div', 'ms-muted ms-small', '历史版本内容显示已截断。'));
+      if (rev.content_truncated) box.append(el('div', 'ms-muted ms-small', tr('历史版本内容显示已截断。', 'The historical revision content is truncated.')));
       if (rev.revision.revision_id !== summary.current_revision_id) {
-        const restore = el('button', 'button secondary small', '恢复此版本');
+        const restore = el('button', 'button secondary small', tr('恢复此版本', 'Restore this version'));
         restore.type = 'button';
         restore.disabled = !statusActive() || Boolean(state.action) || hasPendingDraft(note) || Boolean(detail.content_out_of_sync);
-        restore.title = detail.content_out_of_sync ? '请先同步文件，再恢复历史版本'
-          : hasPendingDraft(note) ? '请先处理当前草稿，再恢复历史版本' : '将此版本恢复为新的修订';
+        restore.title = detail.content_out_of_sync ? tr('请先同步文件，再恢复历史版本', 'Sync the file before restoring a version')
+          : hasPendingDraft(note) ? tr('请先处理当前草稿，再恢复历史版本', 'Resolve the current draft before restoring a version') : tr('将此版本恢复为新的修订', 'Restore this version as a new revision');
         restore.addEventListener('click', () => restoreRevision(nodeId, rev.revision.revision_id));
         box.append(restore);
       }
@@ -6205,7 +6214,7 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (active.type === 'graph') return '知识图谱';
     if (active.type === 'reviews') return '审核';
-    if (active.type === 'memory') return '记忆';
+    if (active.type === 'memory') return tr('记忆', 'Memory');
     if (active.type === 'maintenance') return '设置与维护';
     return '知识首页';
   }
@@ -6461,6 +6470,8 @@ export function createMindspaceWorkspace(ctx) {
 
   const api = {
     state,
+    locale,
+    tr,
     spaceActions,
     spaceField: () => (state.spaceId ? { space_id: state.spaceId } : {}),
     statusActive,
@@ -6597,6 +6608,7 @@ export function createMindspaceWorkspace(ctx) {
 
   return {
     render, open, close, consumeEvent, onConnection, openStorageSettings, onThemeChange, handleKeydown,
+    locale, tr, relocalize: () => { if (!state.open) return; for (const tab of state.tabs) { if (tab.type === 'memory') tab.title = tr('记忆', 'Memory'); } const active = activeTab(); if (active?.type === 'memory') bumpView(active.key); paintAll(); repaintMemoryView(); },
     focused: () => state.open,
     unsavedDraftCount: () => Object.values(state.notes).filter(hasPendingDraft).length,
     flushPersisted: () => persist(),

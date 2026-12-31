@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { desktopLaunchOptions } from './desktop-launch.mjs';
@@ -18,9 +19,9 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoRoot = path.resolve(root, '../../..');
 const leveler = process.env.LEVELER_BINARY ?? path.join(repoRoot, `target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`);
 const outDir = process.env.LEVELER_MEMORY_VISUAL_OUTPUT
-  ?? path.join(repoRoot, 'docs/dev/msm-gsa-final-execution-v3/v3.1/evidence/memory-page-visual');
+  ?? path.join(repoRoot, 'docs/dev/msm-gsa-final-execution-v3/v3.2/evidence/memory-page-visual');
 const evidenceFile = process.env.LEVELER_MEMORY_VISUAL_EVIDENCE
-  ?? path.join(repoRoot, 'docs/dev/msm-gsa-final-execution-v3/v3.1/evidence/memory-page-visual.json');
+  ?? path.join(repoRoot, 'docs/dev/msm-gsa-final-execution-v3/v3.2/evidence/memory-page-visual.json');
 await mkdir(outDir, { recursive: true });
 await mkdir(path.dirname(evidenceFile), { recursive: true });
 
@@ -56,7 +57,8 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
-const temporary = await mkdtemp(path.join(os.homedir(), '.leveler-memory-visual-'));
+const sandboxBase = process.platform === 'darwin' && existsSync('/Users/Shared') ? '/Users/Shared' : os.tmpdir();
+const temporary = await mkdtemp(path.join(sandboxBase, 'leveler-v32-memory-visual-'));
 const userHome = path.join(temporary, 'user-home');
 const levelerHome = path.join(temporary, 'leveler-home');
 const workspace = path.join(temporary, 'workspace');
@@ -210,13 +212,41 @@ function overflowSafe(sample) {
     && (!sample.content || sample.content.scrollWidth <= sample.content.clientWidth + 1);
 }
 
+const COPY = {
+  zh: {
+    title: '记忆', rail: '记忆 · 统一记忆管理', searchHit: '搜索命中', empty: '没有符合筛选条件的记忆',
+    clear: '清除筛选', newMemory: '新增记忆', cancel: '取消', paused: '已暂停', idle: '空闲',
+    correctMenu: '事实级纠正…', correctTitle: '纠正事实', factLabelOld: '要替换的旧事实（原样一行）', factLabelNew: '新事实（单行）',
+  },
+  en: {
+    title: 'Memory', rail: 'Memory · Unified memory management', searchHit: 'Search hits', empty: 'No memory matches these filters',
+    clear: 'Clear filters', newMemory: 'New memory', cancel: 'Cancel', paused: 'Paused', idle: 'Idle',
+    correctMenu: 'Correct fact…', correctTitle: 'Correct fact', factLabelOld: 'Old fact to replace (one exact line)', factLabelNew: 'New fact (single line)',
+  },
+};
+
+async function setLanguage(lang) {
+  const copy = COPY[lang];
+  let text = await readFile(configPath, 'utf8');
+  text = /^lang = ".*"$/m.test(text)
+    ? text.replace(/^lang = ".*"$/m, `lang = "${lang}"`)
+    : `lang = "${lang}"\n${text}`;
+  await writeFile(configPath, text, { mode: 0o600 });
+  await page.waitForFunction(([title, rail]) => {
+    const button = [...document.querySelectorAll('.ms-rail-items .ms-rail-btn')].find(node => node.getAttribute('aria-label') === rail);
+    return document.querySelector('.ms-memory-title')?.textContent === title && Boolean(button);
+  }, [copy.title, copy.rail], { timeout: 30000 });
+  await sleep(180);
+}
+
 try {
   await mkdir(userHome, { recursive: true });
   await mkdir(levelerHome, { recursive: true });
   await mkdir(workspace, { recursive: true });
   const init = JSON.parse(requireCli(['mindspace', 'init', '--vault', vault, '--state', state, '--name', '记忆视觉空间', '--json']));
   const spaceId = init.space_id;
-  await writeFile(configPath, `default_model = "fixture/m"
+  await writeFile(configPath, `lang = "zh"
+default_model = "fixture/m"
 
 [providers.fixture]
 protocol = "openai_chat"
@@ -320,73 +350,104 @@ idle_secs = 3600
   await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 30000 });
   await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 15000 });
 
-  for (const cell of GRID) {
+  for (const lang of ['zh', 'en']) {
+    const copy = COPY[lang];
+    if (lang === 'en') await setLanguage('en');
+    for (const cell of GRID) {
+      for (const theme of ['light', 'dark']) {
+        await setTheme(theme);
+        await setWindowSize(cell.width, cell.height);
+        await page.evaluate(() => { const content = document.querySelector('.ms-content'); if (content) content.scrollTop = 0; });
+        const name = `memory-${lang}-${theme}-${cell.width}x${cell.height}`;
+        await shot(name);
+        const sample = await measure(name);
+        check(`memory page layout at ${lang} ${theme} ${cell.width}x${cell.height}`, overflowSafe(sample)
+          && sample.rows === 139 && sample.view && sample.view.width <= sample.viewport.width
+          && sample.activeTab === copy.title, sample);
+      }
+    }
+
     for (const theme of ['light', 'dark']) {
       await setTheme(theme);
-      await setWindowSize(cell.width, cell.height);
-      await page.evaluate(() => { const content = document.querySelector('.ms-content'); if (content) content.scrollTop = 0; });
-      const name = `memory-${theme}-${cell.width}x${cell.height}`;
-      await shot(name);
-      const sample = await measure(name);
-      check(`memory page layout at ${theme} ${cell.width}x${cell.height}`, overflowSafe(sample)
-        && sample.rows === 139 && sample.view && sample.view.width <= sample.viewport.width, sample);
+      await setWindowSize(1280, 800);
+      await page.locator('.ms-memory-search-input').fill('项目决策 3');
+      await page.waitForFunction((hit) => document.querySelector('.ms-memory-summary')?.textContent.includes(hit)
+        && document.querySelectorAll('.ms-memory-row').length >= 1, copy.searchHit, { timeout: 15000 });
+      await shot(`memory-${lang}-${theme}-search`);
+      const searchSample = await measure(`memory-${lang}-${theme}-search`);
+      check(`search state fits at ${lang} ${theme} 1280x800`, overflowSafe(searchSample) && searchSample.summary.includes(copy.searchHit), searchSample);
+      await page.locator('.ms-memory-search-input').fill('');
+      await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 15000 });
+
+      await page.locator('[data-memory-filter="scope"]').selectOption('bot');
+      await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 6, null, { timeout: 15000 });
+      await shot(`memory-${lang}-${theme}-filter-bot`);
+      await page.locator('[data-memory-filter="scope"]').selectOption('all');
+      await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 15000 });
+
+      await page.locator('.ms-memory-actions').getByRole('button', { name: copy.newMemory }).click();
+      const dialog = page.locator('dialog.ms-memory-dialog[open]');
+      await dialog.waitFor({ timeout: 15000 });
+      await dialog.locator('textarea').fill('visual acceptance: multiline memory content.\nSecond fact line.');
+      await shot(`memory-${lang}-${theme}-remember-dialog`);
+      const dialogBox = await dialog.boundingBox();
+      check(`remember dialog fits at ${lang} ${theme} 1280x800`, dialogBox && dialogBox.x >= 0 && dialogBox.y >= 0
+        && dialogBox.x + dialogBox.width <= 1280 && dialogBox.y + dialogBox.height <= 800, dialogBox);
+      await dialog.getByRole('button', { name: copy.cancel }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog.ms-memory-dialog[open]'), null, { timeout: 10000 });
+
+      await page.locator('.ms-memory-row').first().locator('.ms-memory-more-btn').click();
+      await page.waitForSelector('.ms-context-menu [role="menuitem"]', { timeout: 10000 });
+      await shot(`memory-${lang}-${theme}-row-menu`);
+      await page.getByRole('menuitem', { name: copy.correctMenu }).click();
+      const correctDialog = page.locator('dialog.ms-memory-dialog[open]');
+      await correctDialog.waitFor({ timeout: 15000 });
+      const textareas = correctDialog.locator('textarea');
+      await textareas.nth(0).fill('视觉验收不存在的旧事实 ZZZ');
+      await textareas.nth(1).fill('视觉验收纠正后的新事实。');
+      await correctDialog.getByRole('button', { name: copy.correctTitle }).click();
+      await page.waitForFunction(() => {
+        const line = document.querySelector('dialog.ms-memory-dialog[open] .ms-error-line');
+        return line && !line.hidden && (line.textContent ?? '').trim().length > 0;
+      }, null, { timeout: 15000 });
+      await shot(`memory-${lang}-${theme}-correct-error`);
+      const errorSample = await measure(`memory-${lang}-${theme}-correct-error`);
+      const errorBox = await correctDialog.boundingBox();
+      check(`correction conflict error state fits at ${lang} ${theme} 1280x800`, overflowSafe(errorSample)
+        && errorBox && errorBox.x >= 0 && errorBox.y >= 0 && errorBox.x + errorBox.width <= 1280 && errorBox.y + errorBox.height <= 800, errorBox);
+      await correctDialog.getByRole('button', { name: copy.cancel }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog.ms-memory-dialog[open]'), null, { timeout: 10000 });
+
+      await page.locator('.ms-memory-dreambar [data-dream-action="pause"]').click();
+      await page.waitForFunction((paused) => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes(paused), copy.paused, { timeout: 30000 });
+      await shot(`memory-${lang}-${theme}-dream-paused`);
+      await page.locator('.ms-memory-dreambar [data-dream-action="resume"]').click();
+      await page.waitForFunction((idle) => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes(idle), copy.idle, { timeout: 30000 });
     }
-  }
 
-  // Interaction states at 1280x800 in both themes.
-  for (const theme of ['light', 'dark']) {
-    await setTheme(theme);
+    await setTheme('light');
     await setWindowSize(1280, 800);
-    await page.locator('.ms-memory-search-input').fill('项目决策 3');
-    await page.waitForFunction(() => document.querySelector('.ms-memory-summary')?.textContent.includes('搜索命中')
-      && document.querySelectorAll('.ms-memory-row').length >= 1, null, { timeout: 15000 });
-    await shot(`memory-${theme}-search`);
-    const searchSample = await measure(`memory-${theme}-search`);
-    check(`search state fits at ${theme} 1280x800`, overflowSafe(searchSample) && searchSample.summary.includes('搜索命中'), searchSample);
-    await page.locator('.ms-memory-search-input').fill('');
+    await page.locator('.ms-memory-search-input').fill('不存在的记忆关键词ZZZ');
+    await page.waitForFunction((empty) => document.querySelector('.ms-memory-empty')?.textContent.includes(empty), copy.empty, { timeout: 15000 });
+    await shot(`memory-${lang}-light-empty-search`);
+    const emptySample = await measure(`memory-${lang}-light-empty-search`);
+    check(`empty search state at ${lang} renders a reset action without overflow`, overflowSafe(emptySample)
+      && (await page.locator('.ms-memory-empty button').innerText()).includes(copy.clear), emptySample);
+    await page.locator('.ms-memory-empty button').click();
     await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 15000 });
 
-    await page.locator('[data-memory-filter="scope"]').selectOption('bot');
-    await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 6, null, { timeout: 15000 });
-    await shot(`memory-${theme}-filter-bot`);
-    await page.locator('[data-memory-filter="scope"]').selectOption('all');
-    await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 15000 });
-
-    await page.locator('.ms-memory-actions').getByRole('button', { name: '新增记忆' }).click();
-    const dialog = page.locator('dialog.ms-memory-dialog[open]');
-    await dialog.waitFor({ timeout: 15000 });
-    await dialog.locator('textarea').fill('视觉验收：新增记忆对话框中的多行内容。\n第二行事实。');
-    await shot(`memory-${theme}-remember-dialog`);
-    const dialogBox = await dialog.boundingBox();
-    check(`remember dialog fits at ${theme} 1280x800`, dialogBox && dialogBox.x >= 0 && dialogBox.y >= 0
-      && dialogBox.x + dialogBox.width <= 1280 && dialogBox.y + dialogBox.height <= 800, dialogBox);
-    await dialog.getByRole('button', { name: '取消' }).click();
-    await page.waitForFunction(() => !document.querySelector('dialog.ms-memory-dialog[open]'), null, { timeout: 10000 });
-
-    await page.locator('.ms-memory-row').first().locator('.ms-memory-more-btn').click();
-    await page.waitForSelector('.ms-context-menu [role="menuitem"]', { timeout: 10000 });
-    await shot(`memory-${theme}-row-menu`);
-    await page.keyboard.press('Escape');
-    await page.waitForFunction(() => !document.querySelector('.ms-context-menu'), null, { timeout: 10000 });
-
-    await page.locator('.ms-memory-dreambar [data-dream-action="pause"]').click();
-    await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('已暂停'), null, { timeout: 30000 });
-    await shot(`memory-${theme}-dream-paused`);
-    await page.locator('.ms-memory-dreambar [data-dream-action="resume"]').click();
-    await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 30000 });
+    // Source inspector opened from a memory row keeps its localized tab label.
+    await page.locator('.ms-memory-row .ms-memory-row-main').first().click();
+    await page.waitForSelector('.ms-inspector-tab[data-tab="sources"]', { timeout: 20000 });
+    await page.locator('.ms-inspector-tab[data-tab="sources"]').click();
+    await sleep(250);
+    await shot(`memory-${lang}-light-source-inspector`);
+    const sourceTab = (await page.locator('.ms-inspector-tab[data-tab="sources"]').innerText()).trim();
+    check(`source inspector tab localized for ${lang}`, sourceTab === (lang === 'en' ? 'Sources' : '来源'), sourceTab);
+    await page.locator(`.ms-rail-items .ms-rail-btn[aria-label="${copy.rail}"]`).click();
+    await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
+    await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 30000 });
   }
-
-  // Empty-filter state at 1280x800 light.
-  await setTheme('light');
-  await setWindowSize(1280, 800);
-  await page.locator('.ms-memory-search-input').fill('不存在的记忆关键词ZZZ');
-  await page.waitForFunction(() => document.querySelector('.ms-memory-empty')?.textContent.includes('没有符合筛选条件的记忆'), null, { timeout: 15000 });
-  await shot('memory-light-empty-search');
-  const emptySample = await measure('memory-light-empty-search');
-  check('empty search state renders a reset action without overflow', overflowSafe(emptySample)
-    && (await page.locator('.ms-memory-empty button').innerText()).includes('清除筛选'), emptySample);
-  await page.locator('.ms-memory-empty button').click();
-  await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 139, null, { timeout: 15000 });
 
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);

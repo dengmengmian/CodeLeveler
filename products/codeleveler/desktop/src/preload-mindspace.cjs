@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   chooseDirectory: () => invoke('desktop:mindspace-directory'),
   getOpenSettings: () => invoke('desktop:mindspace-get-settings'),
   getConnection: () => invoke('desktop:mindspace-connection'),
+  getUiLanguage: () => invoke('desktop:mindspace-language'),
   reconnect: () => invoke('desktop:mindspace-reconnect'),
   chooseAsset: () => invoke('desktop:mindspace-window-asset'),
   openExternal: url => invoke('desktop:mindspace-open-external', String(url ?? '')),
