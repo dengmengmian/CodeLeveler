@@ -1316,6 +1316,55 @@ body.rightbar-open #floating-right-toggle { display: none; }
 }
 :root[data-side-chat="true"] body { background: var(--bg-base); }
 :root[data-side-chat="true"] #main { width: 100%; }
+.side-parent-line[hidden] { display: none !important; }
+:root[data-side-chat="true"] .side-parent-line {
+  order: 11;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--space-8);
+  margin: 0;
+  padding: 0 var(--space-16);
+  color: var(--text-tertiary);
+  font-size: var(--text-micro);
+  line-height: 16px;
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-state {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-status { color: var(--text-tertiary); }
+:root[data-side-chat="true"] .side-parent-line .side-parent-status.is-destination {
+  color: var(--accent);
+  font-weight: 600;
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-guide {
+  color: var(--text-tertiary);
+  font-family: var(--font-code);
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-guide[hidden] { display: none; }
+:root[data-side-chat="true"] .side-parent-line .side-parent-receipt {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4);
+  color: var(--text-secondary);
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-receipt[hidden] { display: none; }
+:root[data-side-chat="true"] .side-parent-line .side-parent-receipt-text {
+  color: var(--success);
+  font-weight: 500;
+}
+:root[data-side-chat="true"] .side-parent-line .side-parent-receipt-preview {
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-side-chat="true"] #composer-card[data-side-destination="main"] {
+  box-shadow: var(--composer-shadow-focus), inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
 
 /* start */
 .start-guide { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 0 var(--space-24); }

@@ -35,7 +35,7 @@ const composerBody = 'let composingCommand = false;\n' + [
   pick(cSrc, 'function commandToken', 'function openCommandMenu'), pick(cSrc, 'function openCommandMenu', 'function openSlashMenu'),
   pick(cSrc, 'function openSlashMenu', 'function refreshCommandMenu'),
 ].join('\n');
-const btwCandidate = () => [{ id: 'btw', group: 'agent', label: '旁问', icon: 'chat', kind: 'command', enabled: true, takesArgument: true, aliases: [] }];
+const btwCandidate = () => [{ id: 'btw', group: 'agent', label: '侧边聊天', icon: 'chat', kind: 'command', enabled: true, takesArgument: true, aliases: [] }];
 function composer(options = {}) {
   document.listeners = {}; created.length = 0;
   const input = makeNode('textarea'), calls = { openSideChat: 0, clearDraft: 0, execute: 0 };
@@ -57,7 +57,7 @@ test('Tab on the btw completion opens the side chat like Enter and syncs the hin
   const c = composer();
   c.api.openCommandMenu([
     { id: 'model', group: 'agent', label: '模型', icon: 'layers', kind: 'command', enabled: true, aliases: [] },
-    { id: 'btw', group: 'agent', label: '旁问', icon: 'chat', kind: 'command', enabled: true, takesArgument: true, aliases: [] },
+    { id: 'btw', group: 'agent', label: '侧边聊天', icon: 'chat', kind: 'command', enabled: true, takesArgument: true, aliases: [] },
   ], { query: '/btw' });
   for (const fn of document.listeners.keydown ?? []) fn({ key: 'Tab', target: c.input, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, isComposing: false, keyCode: 0, preventDefault: noop, stopPropagation: noop });
   assert.equal(c.calls.openSideChat, 1, 'Tab opens the side chat');
@@ -77,13 +77,19 @@ test('exact /btw opens the side chat; pasted question, side mode and home stay s
   assert.equal(c.calls.openSideChat, 0, 'home without a session does not open a side chat');
 });
 test('restored naming, start card, command grouping, terminal card and focus behavior', () => {
-  assert.equal(presentation.sideQuestionParentText({ title: '排查' }, '内容'), '来自旁问 · 排查\n\n内容');
+  assert.equal(presentation.sideQuestionParentText({ title: '排查' }, '内容'), '来自侧边聊天 · 排查\n\n内容');
+  assert.equal(presentation.sideQuestionParentText({ title: '' }, '内容'), '来自侧边聊天 · 侧边聊天\n\n内容');
   const rightbar = src('renderer-rightbar.mjs');
-  assert.match(rightbar, /旁问历史/);
+  assert.match(rightbar, /'side-question': '侧边聊天'/);
+  assert.match(rightbar, /const nextTitle = typeof title === 'string' && title \? title : '侧边聊天';/);
+  assert.match(rightbar, /heading: '侧边聊天历史'/);
+  assert.match(rightbar, /label: '新建侧边聊天'/);
+  assert.match(rightbar, /title: entry\.title \|\| '侧边聊天'/);
+  assert.doesNotMatch(rightbar, /sideQuestionTitle/);
   assert.match(rightbar, /'侧边聊天', '输入 \/btw 快速打开'/);
   assert.match(rightbar, /'新建终端'[\s\S]*?terminalUnavailable/);
-  assert.equal((rightbar.match(/侧边聊天/g) ?? []).length, 1);
-  for (const file of ['renderer.mjs', 'presentation.mjs']) assert.doesNotMatch(src(file), /侧边聊天/);
+  assert.match(pSrc, /export function sideQuestionRecord\([\s\S]*?title = '侧边聊天'/);
+  assert.match(pSrc, /export function sideQuestionParentText[\s\S]*?来自侧边聊天 · \$\{title\}/);
   assert.doesNotMatch(src('renderer.mjs'), /window\.addEventListener\('focus'/);
   const catalog = composer({ skills: [{ id: 'demo', kind: 'skill', group: 'skills', label: '演示', enabled: true, aliases: [] }] }).api.commandCatalog();
   assert.equal(catalog.find(command => command.id === 'btw').label, '侧边聊天');
@@ -93,7 +99,7 @@ test('restored naming, start card, command grouping, terminal card and focus beh
     { id: 'btw', group: 'agent', enabled: true }, { id: 'diff', group: 'view', enabled: true },
   ]);
   assert.deepEqual(ordered.map(command => command.id), ['model', 'skills', 'btw', 'diff']);
-  const menu = presentation.slashMenuCandidates('/', [{ id: 'btw', group: 'agent', label: '旁问', enabled: true, aliases: [] }], { hasSession: true });
+  const menu = presentation.slashMenuCandidates('/', [{ id: 'btw', group: 'agent', label: '侧边聊天', enabled: true, aliases: [] }], { hasSession: true });
   assert.ok(menu.some(command => command.id === 'btw'));
-  const disabled = presentation.slashMenuCandidates('/', [{ id: 'btw', group: 'agent', label: '旁问', enabled: false, reason: '请先选择或新建会话', aliases: [] }], { hasSession: false });
+  const disabled = presentation.slashMenuCandidates('/', [{ id: 'btw', group: 'agent', label: '侧边聊天', enabled: false, reason: '请先选择或新建会话', aliases: [] }], { hasSession: false });
   assert.equal(disabled[0]?.reason, '请先选择或新建会话'); });

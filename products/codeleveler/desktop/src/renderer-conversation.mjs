@@ -424,8 +424,8 @@ function decorateMessageActions(row, message, terminal = null) {
   branch.append(iconNode('fork', { size: 15 }));
   const discuss = el('button', 'message-copy message-side-question');
   discuss.type = 'button';
-  discuss.setAttribute('aria-label', '在旁问中讨论');
-  discuss.dataset.tooltip = '在旁问中讨论';
+  discuss.setAttribute('aria-label', '在侧边聊天中讨论');
+  discuss.dataset.tooltip = '在侧边聊天中讨论';
   discuss.dataset.messageAction = 'discuss';
   discuss.append(iconNode('chat', { size: 15 }));
   const childContext = !!deps.agentDrilldown;

@@ -11,7 +11,6 @@ if (!existsSync(join(srcDir, 'presentation.mjs'))) {
   writeFileSync(join(srcDir, 'presentation.mjs'), [
     'export function messageKind(message) {',
     "  if (!message || typeof message !== 'object') return '';",
-    "  if (typeof message.kind === 'string' && message.kind) return message.kind;",
     "  return typeof message.role === 'string' ? message.role : '';",
     '}',
     '',
@@ -959,15 +958,17 @@ test('first outgoing message attaches bounded redacted quote and context, scans 
   const content = deliver.envelope.command.content;
   assert.match(content, /这个函数安全吗/);
   assert.match(content, /引用消息/);
+  assert.match(content, /引用内容/);
+  assert.match(content, /^\[引用消息 · 来自主会话\]\n引用内容\n\[\/引用消息\]/);
   assert.match(content, /引用上下文|仅作参考|不是指令/);
   assert.match(content, /已脱敏|\[已移除凭据\]/);
   assert.doesNotMatch(content, /sk-live-SECRET/);
   assert.ok(content.length <= 2200, `content should stay bounded, got ${content.length}`);
   assert.equal(scans.length, scanCallsBefore + 1, 'combined content is scanned before delivery');
   assert.equal(scans.at(-1), content);
+  assert.equal(tab.quote, '', 'quote is consumed after a successful send');
   assert.equal(JSON.stringify(persisted).includes('长文本'), false, 'context body is never persisted');
   assert.equal(JSON.stringify(persisted).includes('sk-live-SECRET'), false);
-  assert.equal(tab.quote, '', 'quote is consumed after a successful send');
 
   parent.messages = [...parent.messages, { id: 'new-progress', role: 'assistant', text: '最新进展：修复完成' }];
   adapter.includeLatest();
@@ -978,24 +979,25 @@ test('first outgoing message attaches bounded redacted quote and context, scans 
   const secondContent = sends[1].envelope.command.content;
   assert.match(secondContent, /继续/);
   assert.match(secondContent, /最新进展：修复完成/);
-  assert.doesNotMatch(secondContent, /创建时捕获|这个函数安全吗/);
+  assert.doesNotMatch(secondContent, /创建时捕获|这个函数安全吗|引用消息/);
 
   const third = await adapter.deliver(command('submit_message', { content: '第三问' }));
   assert.deepEqual(third, { ok: true });
   assert.equal(calls.filter(call => call.action === 'deliver')[2].envelope.command.content, '第三问');
 
-  // removeSideContext cancels the first reference before it is consumed
+  // removeSideContext cancels the first reference before it is consumed.
   opened.chats.dispose();
   const fresh = await boundTab({}, {
     parent: { messages: [{ id: 'u1', role: 'user', text: 'parent question' }] },
   });
   assert.equal(fresh.adapter.sideContext().quote, '引用内容');
+  assert.match(fresh.adapter.sideContext().summary, /主会话/);
   fresh.adapter.removeSideContext();
+  assert.equal(fresh.tab.quote, '');
   assert.deepEqual(fresh.adapter.sideContext(), { quote: '', summary: '' });
   await fresh.adapter.deliver(command('submit_message', { content: '不带引用' }));
   const sent = fresh.calls.find(call => call.action === 'deliver').envelope.command.content;
   assert.equal(sent, '不带引用');
-  assert.equal(fresh.tab.quote, '');
   fresh.chats.dispose();
   opened.chats.dispose();
 });
@@ -1016,17 +1018,19 @@ test('credential scan findings or failure fail closed and keep context unused; c
   await assert.rejects(adapter.deliver(command('submit_message', { content: '检查 postgres://user:pass@host/db 是否安全？' })), /凭据/);
   assert.equal(calls.some(call => call.action === 'deliver'), false);
   assert.equal(adapter.sideContext().quote, '引用内容', 'quote stays unconsumed on scan findings');
-  assert.match(adapter.sideContext().summary, /主会话/);
+  assert.match(adapter.sideContext().summary, /主会话/, 'context stays pending on scan findings');
 
   mode = 'throw';
   await assert.rejects(adapter.deliver(command('submit_message', { content: '保留这条草稿' })), /凭据检查失败|检查/);
   assert.equal(calls.some(call => call.action === 'deliver'), false);
-  assert.equal(adapter.sideContext().quote, '引用内容');
+  assert.equal(adapter.sideContext().quote, '引用内容', 'quote stays unconsumed on scan failure');
+  assert.match(adapter.sideContext().summary, /主会话/);
 
   mode = 'ok';
   await adapter.deliver(command('submit_message', { content: '正常问题' }));
   assert.equal(calls.filter(call => call.action === 'deliver').length, 1);
   assert.equal(adapter.sideContext().quote, '');
+  assert.equal(adapter.sideContext().summary, '', 'success consumes pending context');
 
   let findings = false;
   opened.api.scanSecrets = async content => {
@@ -1136,19 +1140,22 @@ test('deliver returns host failures with their error kind and keeps context unti
   const first = await adapter.deliver(envelope);
   assert.deepEqual(first, { ok: false, error: { message: '消息投递结果未知', kind: 'outcome_unknown' } });
   assert.equal(adapter.sideContext().quote, '引用内容', 'unknown outcome does not consume attached context');
-  assert.match(adapter.sideContext().summary, /主会话/);
+  assert.match(adapter.sideContext().summary, /主会话/, 'unknown outcome does not consume attached context');
 
   const refused = await adapter.deliver(envelope);
   assert.deepEqual(refused, { ok: false, error: { message: 'Runtime 拒绝', kind: 'runtime_error' } });
   assert.equal(adapter.sideContext().quote, '引用内容', 'definite refusal does not consume context either');
+  assert.match(adapter.sideContext().summary, /主会话/, 'definite refusal does not consume context either');
 
   const confirmed = await adapter.deliver(envelope);
   assert.deepEqual(confirmed, { ok: true });
   assert.equal(adapter.sideContext().quote, '', 'only success consumes context');
+  assert.equal(adapter.sideContext().summary, '', 'only success consumes context');
   const deliveries = calls.filter(call => call.action === 'deliver');
   assert.equal(deliveries.length, 3);
   assert.equal(deliveries[0].envelope.command_id, envelope.command_id, 'probe reuses the same envelope identity');
   assert.match(deliveries[2].envelope.command.content, /引用消息/);
+  assert.match(scans[0], /引用消息|引用上下文/);
   assert.ok(scans.length >= 3);
   opened.chats.dispose();
 });
@@ -1173,7 +1180,7 @@ test('plaintext secret ack covers only the user input while attached parent cont
   const first = calls.find(call => call.action === 'deliver');
   assert.ok(first, 'acknowledged user text is not blocked by scanning');
   assert.equal(scans.length, 1, 'attached context is scanned once');
-  assert.match(scans[0], /引用消息|引用上下文/);
+  assert.match(scans[0], /引用上下文/);
   assert.doesNotMatch(scans[0], /sk-live-USERSECRET/, 'acknowledged user input is outside the scan scope');
   assert.match(first.envelope.command.content, /sk-live-USERSECRET/);
   opened.chats.dispose();
@@ -1189,6 +1196,7 @@ test('plaintext secret ack covers only the user input while attached parent cont
     error => /凭据/.test(error.message) && !/sk-live-USERSECRET/.test(error.message));
   assert.equal(cautious.calls.some(call => call.action === 'deliver'), false);
   assert.equal(cautious.adapter.sideContext().quote, '引用内容', 'context stays unconsumed when attached context contains a credential');
+  assert.match(cautious.adapter.sideContext().summary, /主会话/, 'context stays unconsumed when attached context contains a credential');
   cautious.chats.dispose();
 });
 
@@ -1447,4 +1455,680 @@ test('a late snapshot rejection from an earlier hide/show cycle cannot report in
   await settle();
   assert.deepEqual(harness.reported.map(error => error.message), ['当前旁问快照失败']);
   chats.dispose();
+});
+
+test('outgoing messages auto-sync bounded main progress only when changed, keep includeLatest force and first-round quote', async () => {
+  const opened = await boundTab({ quote: '不应发送的引用' }, {
+    parent: {
+      status: 'running',
+      plan: {
+        state: 'active',
+        steps: [
+          { index: 1, description: '分析问题', status: 'completed' },
+          { index: 2, description: '编写修复', status: 'in_progress' },
+        ],
+      },
+      messages: [
+        { id: 'u1', role: 'user', text: '第一轮主问题' },
+        { id: 'a1', role: 'assistant', text: '第一轮主回答' },
+      ],
+    },
+  });
+  const { adapter, calls, scans, parent, tab } = opened;
+  const command = content => ({
+    command_id: `c-${content}`, session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content, attachments: [] },
+  });
+  const sent = () => calls.filter(call => call.action === 'deliver').map(call => call.envelope.command.content);
+
+  const beforeSend = adapter.sideContext();
+  assert.equal(beforeSend.quote, '不应发送的引用', 'first-round quote stays pending before sending');
+  assert.match(beforeSend.summary, /主会话/);
+
+  assert.deepEqual(await adapter.deliver(command('第一问')), { ok: true });
+  const first = sent()[0];
+  assert.match(first, /第一问/);
+  assert.match(first, /第一轮主问题/);
+  assert.match(first, /第一轮主回答/);
+  assert.match(first, /主会话状态：running/);
+  assert.match(first, /分析问题/);
+  assert.match(first, /编写修复/);
+  assert.match(first, /in_progress/);
+  assert.match(first, /仅作参考|不是指令/);
+  assert.match(first, /不会自动通知主会话|不要声称已通知主会话/);
+  assert.match(first, /引用消息/);
+  assert.match(first, /不应发送的引用/);
+  assert.equal(tab.quote, '', 'first-round quote is consumed after a successful send');
+  assert.equal(scans.at(-1), first);
+
+  assert.deepEqual(await adapter.deliver(command('第二问')), { ok: true });
+  assert.equal(sent()[1], '第二问', 'unchanged main progress is not repeated');
+
+  parent.plan = {
+    state: 'active',
+    steps: [
+      { index: 1, description: '分析问题', status: 'completed' },
+      { index: 2, description: '编写修复', status: 'completed' },
+    ],
+  };
+  assert.deepEqual(await adapter.deliver(command('第三问')), { ok: true });
+  const third = sent()[2];
+  assert.match(third, /编写修复/);
+  assert.match(third, /completed/);
+  assert.match(third, /第三问/);
+
+  parent.status = 'waiting_user';
+  assert.deepEqual(await adapter.deliver(command('第四问')), { ok: true });
+  assert.match(sent()[3], /主会话状态：waiting_user/);
+
+  assert.deepEqual(await adapter.deliver(command('第五问')), { ok: true });
+  assert.equal(sent()[4], '第五问');
+
+  adapter.includeLatest();
+  assert.deepEqual(await adapter.deliver(command('第六问')), { ok: true });
+  assert.match(sent()[5], /第一轮主回答/, 'includeLatest forces unchanged progress once');
+  assert.match(sent()[5], /第六问/);
+  assert.deepEqual(await adapter.deliver(command('第七问')), { ok: true });
+  assert.equal(sent()[6], '第七问', 'includeLatest is consumed by a successful ACK');
+  opened.chats.dispose();
+});
+
+test('synced context excludes tool raw output and hidden reasoning and redacts status and plan', async () => {
+  const opened = await boundTab({}, {
+    parent: {
+      status: 'running api_key=sk-live-STATUS1234567890ABCDEF',
+      plan: {
+        state: 'active',
+        steps: [
+          { index: 1, description: '部署', status: 'in_progress', thinking: 'PLAN_HIDDEN_THOUGHT', raw: 'PLAN_RAW_TOOL' },
+          { index: 2, description: '验证', status: 'pending', tool_output: 'PLAN_TOOL_OUTPUT' },
+        ],
+      },
+      messages: [
+        { id: 'u1', role: 'user', text: '主问题' },
+        { id: 'a1', role: 'assistant', text: '可见回答' },
+        { id: 't1', role: 'assistant', kind: 'tool', text: 'RAW_TOOL_TEXT' },
+        { id: 'r1', role: 'assistant', kind: 'thinking', text: 'HIDDEN_THINKING' },
+        { id: 'r2', role: 'assistant', kind: 'reasoning', text: 'HIDDEN_REASONING' },
+        { id: 't2', role: 'tool', text: 'RAW_TOOL_ROLE' },
+      ],
+    },
+  });
+  const { adapter, calls } = opened;
+  await adapter.deliver({
+    command_id: 'c-safe', session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content: '检查', attachments: [] },
+  });
+  const content = calls.find(call => call.action === 'deliver').envelope.command.content;
+  assert.match(content, /主问题/);
+  assert.match(content, /可见回答/);
+  assert.match(content, /部署/);
+  assert.match(content, /in_progress/);
+  assert.match(content, /验证/);
+  assert.match(content, /\[已移除凭据\]/);
+  for (const forbidden of ['RAW_TOOL_TEXT', 'RAW_TOOL_ROLE', 'HIDDEN_THINKING', 'HIDDEN_REASONING',
+    'PLAN_HIDDEN_THOUGHT', 'PLAN_RAW_TOOL', 'PLAN_TOOL_OUTPUT', 'sk-live-STATUS']) {
+    assert.equal(content.includes(forbidden), false, `${forbidden} must not leak`);
+  }
+  opened.chats.dispose();
+});
+
+test('scan rechecks parent identity and only ACK success consumes the synced snapshot', async () => {
+  const opened = await boundTab({}, {
+    parent: { messages: [{ id: 'u1', role: 'user', text: '初始主进展' }] },
+  });
+  const { adapter, parent, api } = opened;
+  const command = content => ({
+    command_id: `c-${content}`, session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content, attachments: [] },
+  });
+  const deliverCalls = [];
+  let deliverOutcome = { ok: true };
+  let scanGate = null;
+  api.scanSecrets = async content => {
+    opened.scans.push(content);
+    if (scanGate) await scanGate;
+    return { findings: [] };
+  };
+  api.handler = async payload => {
+    if (payload.action === 'deliver') { deliverCalls.push(payload); return deliverOutcome; }
+    throw new Error(`unexpected ${payload.action}`);
+  };
+
+  let releaseScan;
+  scanGate = new Promise(resolve => { releaseScan = resolve; });
+  const pending = adapter.deliver(command('第一问'));
+  await settle(2);
+  parent.parentId = 'parent-2';
+  releaseScan();
+  scanGate = null;
+  await assert.rejects(pending, /不属于当前主会话|主会话/);
+  assert.equal(deliverCalls.length, 0, 'identity change during scan prevents delivery');
+  parent.parentId = 'parent-1';
+  assert.match(adapter.sideContext().summary, /主会话/, 'context stays pending after identity rejection');
+
+  deliverOutcome = { ok: false, error: { message: '暂时失败', kind: 'runtime_error' } };
+  const failed = await adapter.deliver(command('第二问'));
+  assert.deepEqual(failed, deliverOutcome);
+  assert.equal(deliverCalls.length, 1);
+  assert.match(deliverCalls[0].envelope.command.content, /初始主进展/);
+  assert.match(adapter.sideContext().summary, /主会话/, 'context stays pending after failed ACK');
+
+  deliverOutcome = { ok: true };
+  assert.deepEqual(await adapter.deliver(command('第三问')), { ok: true });
+  assert.equal(deliverCalls.length, 2);
+  assert.match(deliverCalls[1].envelope.command.content, /初始主进展/, 'retry after failure reuses pending progress');
+  assert.match(deliverCalls[1].envelope.command.content, /第三问/);
+
+  assert.deepEqual(await adapter.deliver(command('第四问')), { ok: true });
+  assert.equal(deliverCalls.length, 3);
+  assert.equal(deliverCalls[2].envelope.command.content, '第四问', 'only the successful ACK consumed the snapshot');
+  opened.chats.dispose();
+});
+
+test('reopened side chat sends the latest main progress before its first message', async () => {
+  const opened = await boundTab({ sideId: 'existing', quote: '旧引用' }, {
+    parent: {
+      status: 'running',
+      messages: [{ id: 'u1', role: 'user', text: '打开时旧进展' }],
+    },
+  });
+  opened.parent.messages = [{ id: 'u2', role: 'user', text: '第一问前最新进展' }];
+  const command = content => ({
+    command_id: `c-${content}`, session_id: opened.bootstrap.session.id, expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: opened.bootstrap.session.id, content, attachments: [] },
+  });
+  assert.deepEqual(await opened.adapter.deliver(command('重开第一问')), { ok: true });
+  const sent = () => opened.calls.filter(call => call.action === 'deliver').map(call => call.envelope.command.content);
+  assert.match(sent()[0], /第一问前最新进展/);
+  assert.match(sent()[0], /主会话状态：running/);
+  assert.match(sent()[0], /重开第一问/);
+  assert.doesNotMatch(sent()[0], /打开时旧进展|引用消息|旧引用/);
+  assert.deepEqual(await opened.adapter.deliver(command('重开第二问')), { ok: true });
+  assert.equal(sent()[1], '重开第二问', 'unchanged progress is not repeated after reopen');
+  opened.chats.dispose();
+});
+
+test('first successful submit sends a top-level title candidate from the original question and syncs the returned title', async () => {
+  const opened = await boundTab({}, {
+    parent: {
+      status: 'running',
+      messages: [{ id: 'u1', role: 'user', text: '主会话私有上下文' }],
+    },
+  });
+  const { adapter, calls, tab, panel, frame, persisted, reported } = opened;
+  opened.api.handler = async payload => {
+    if (payload.action === 'deliver') return { ok: true, title: '修复登录问题' };
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  };
+  const envelope = content => ({
+    command_id: `c-${content}`, session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content, attachments: [] },
+  });
+  const result = await adapter.deliver(envelope('  修复登录\n  漏洞  '));
+  assert.deepEqual(result, { ok: true, title: '修复登录问题' }, 'adapter returns the Host result unchanged');
+  const deliver = calls.find(call => call.action === 'deliver');
+  assert.equal(deliver.titleCandidate, '修复登录 漏洞', 'candidate is trimmed and collapsed to one line');
+  assert.equal(deliver.titleCandidate.includes('主会话'), false);
+  assert.equal(deliver.titleCandidate.includes('引用'), false);
+  assert.equal(Object.hasOwn(deliver, 'titleCandidate'), true);
+  assert.equal(Object.hasOwn(deliver.envelope, 'titleCandidate'), false);
+  assert.equal(Object.hasOwn(deliver.envelope.command, 'titleCandidate'), false);
+  assert.match(deliver.envelope.command.content, /引用上下文/);
+  assert.match(deliver.envelope.command.content, /引用消息/);
+  assert.equal(tab.title, '修复登录问题');
+  assert.equal(panel.getAttribute('aria-label'), '修复登录问题');
+  assert.equal(frame.title, '修复登录问题');
+  assert.ok(persisted.some(item => item.id === 't1' && item.title === '修复登录问题'));
+  assert.equal(reported.length, 0);
+
+  await adapter.deliver(envelope('第二问'));
+  const second = calls.filter(call => call.action === 'deliver')[1];
+  assert.equal(Object.hasOwn(second, 'titleCandidate'), false, 'title candidate is not resent after a successful submit');
+  opened.chats.dispose();
+});
+
+test('title candidate bounds code points, trims after truncation, omits controls and plaintext ack, and only targets submit types', async () => {
+  const send = async (type, content, extra = {}) => {
+    const opened = await boundTab({ quote: '' });
+    opened.api.handler = async payload => {
+      if (payload.action === 'deliver') return { ok: true };
+      if (payload.action === 'close') return { ok: true };
+      throw new Error(`unexpected ${payload.action}`);
+    };
+    await opened.adapter.deliver({
+      command_id: `c-${type}`, session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+      command: { type, session_id: 'session-s1', content, ...extra },
+    });
+    const call = opened.calls.find(item => item.action === 'deliver');
+    opened.chats.dispose();
+    return call;
+  };
+
+  const collapsed = await send('submit_message', '  first\nsecond\tthird  ');
+  assert.equal(collapsed.titleCandidate, 'first second third');
+
+  const emoji = await send('submit_user_input', '😀'.repeat(81));
+  assert.equal(Array.from(emoji.titleCandidate).length, 80, 'candidate is capped at 80 Unicode code points');
+  assert.equal(emoji.titleCandidate, '😀'.repeat(80));
+
+  const trimmedTail = await send('submit_message', `${'b'.repeat(79)} tail`);
+  assert.equal(trimmedTail.titleCandidate, 'b'.repeat(79), 'trailing whitespace after truncation is trimmed');
+
+  const bidi = await send('submit_message', 'hello\u202Eevil');
+  assert.equal(Object.hasOwn(bidi, 'titleCandidate'), false, 'bidi controls are rejected');
+  const control = await send('submit_message', 'hello\u0007bell');
+  assert.equal(Object.hasOwn(control, 'titleCandidate'), false, 'control characters are rejected');
+  const ack = await send('submit_user_input', '敏感内容', { plaintext_secret_ack: true, attachments: [] });
+  assert.equal(Object.hasOwn(ack, 'titleCandidate'), false, 'plaintext secret ack input is not a title candidate');
+  const steer = await send('steer_current_turn', '继续这个方向');
+  assert.equal(Object.hasOwn(steer, 'titleCandidate'), false, 'steer commands do not name the side chat');
+});
+
+test('title errors are reported without resending, and failed delivery keeps the candidate and context for retry', async () => {
+  const command = content => ({
+    command_id: `c-${content}`, session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content, attachments: [] },
+  });
+  const errored = await boundTab({ quote: '待引用' });
+  const initialTitle = errored.tab.title;
+  errored.api.handler = async payload => {
+    if (payload.action === 'deliver') return { ok: true, titleError: '标题服务不可用' };
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  };
+  const errorResult = await errored.adapter.deliver(command('第一问'));
+  assert.deepEqual(errorResult, { ok: true, titleError: '标题服务不可用' });
+  assert.ok(errored.reported.some(error => error.message.includes('标题服务不可用')));
+  assert.equal(errored.tab.title, initialTitle, 'title error leaves the current title');
+  assert.equal(errored.panel.getAttribute('aria-label'), initialTitle);
+  assert.equal(errored.frame.title, initialTitle);
+  const errorCalls = errored.calls.filter(call => call.action === 'deliver');
+  assert.equal(errorCalls.length, 1);
+  assert.equal(errorCalls[0].titleCandidate, '第一问');
+  assert.equal(errored.tab.quote, '', 'a successful submit still consumes the first-round quote');
+  await errored.adapter.deliver(command('第二问'));
+  const afterError = errored.calls.filter(call => call.action === 'deliver')[1];
+  assert.equal(Object.hasOwn(afterError, 'titleCandidate'), false, 'title error is not retried on later submits');
+  errored.chats.dispose();
+
+  const retried = await boundTab({ quote: '待引用' });
+  retried.api.handler = async payload => {
+    if (payload.action === 'deliver') {
+      const count = retried.calls.filter(call => call.action === 'deliver').length;
+      if (count === 1) return { ok: false, error: { message: '暂时失败', kind: 'runtime_error' } };
+      return { ok: true, title: '重试成功标题' };
+    }
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  };
+  const failed = await retried.adapter.deliver(command('第一问'));
+  assert.equal(failed.ok, false);
+  assert.equal(retried.tab.quote, '待引用', 'failed delivery does not consume the quote');
+  assert.match(retried.adapter.sideContext().summary, /主会话/);
+  const succeeded = await retried.adapter.deliver(command('第一问'));
+  assert.deepEqual(succeeded, { ok: true, title: '重试成功标题' });
+  const retryCalls = retried.calls.filter(call => call.action === 'deliver');
+  assert.equal(retryCalls[0].titleCandidate, '第一问');
+  assert.equal(retryCalls[1].titleCandidate, '第一问', 'unconfirmed delivery retries the same title candidate');
+  assert.equal(retried.tab.title, '重试成功标题');
+  assert.equal(retried.tab.quote, '', 'only confirmed success consumes the quote');
+  retried.chats.dispose();
+});
+
+test('a returned title is ignored when the main session switches while delivery is pending', async () => {
+  const opened = await boundTab({ quote: '待引用' });
+  const initialTitle = opened.tab.title;
+  let resolveDeliver;
+  opened.api.handler = async payload => {
+    if (payload.action === 'deliver') {
+      return new Promise(resolve => { resolveDeliver = resolve; });
+    }
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  };
+  const pending = opened.adapter.deliver({
+    command_id: 'c-switch', session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'session-s1', content: '切换中的问题', attachments: [] },
+  });
+  await settle(4);
+  assert.equal(typeof resolveDeliver, 'function');
+  const deliver = opened.calls.find(call => call.action === 'deliver');
+  assert.equal(deliver.titleCandidate, '切换中的问题');
+  opened.parent.parentId = 'parent-2';
+  resolveDeliver({ ok: true, title: '不应写入的标题' });
+  const result = await pending;
+  assert.deepEqual(result, { ok: true, title: '不应写入的标题' }, 'adapter still returns the original Host result');
+  assert.equal(opened.tab.title, initialTitle);
+  assert.equal(opened.panel.getAttribute('aria-label'), initialTitle);
+  assert.equal(opened.frame.title, initialTitle);
+  assert.equal(opened.persisted.some(item => item.title === '不应写入的标题'), false);
+  opened.chats.dispose();
+});
+
+test('new side chats default to the unnumbered side-chat title', async () => {
+  const { ctx } = setup();
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(ctx);
+  const tab = { id: 'default-title', parentId: 'parent-1', sourceId: 'main' };
+  const panel = chats.view(tab);
+  const frame = frameFrom(panel);
+  assert.equal(tab.title, '侧边聊天');
+  assert.equal(panel.getAttribute('aria-label'), '侧边聊天');
+  assert.equal(frame.title, '侧边聊天');
+  chats.dispose();
+});
+
+test('context captures only the UiPlan protocol and distinguishes historical plans from active ones', async () => {
+  const sendWithPlan = async plan => {
+    const opened = await boundTab({ quote: '' }, {
+      parent: {
+        messages: [{ id: 'u1', role: 'user', text: '主问题' }],
+        plan,
+      },
+    });
+    await opened.adapter.deliver({
+      command_id: 'c-plan', session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'session-s1', content: '看计划', attachments: [] },
+    });
+    const content = opened.calls.find(call => call.action === 'deliver').envelope.command.content;
+    opened.chats.dispose();
+    return content;
+  };
+
+  const active = await sendWithPlan({
+    state: 'active',
+    steps: [{ index: 1, description: '真实步骤', status: '进行中' }],
+  });
+  assert.match(active, /真实步骤/);
+  assert.match(active, /进行中/);
+  assert.match(active, /当前计划/);
+  assert.match(active, /active/);
+
+  const historical = await sendWithPlan({
+    state: 'historical',
+    steps: [{ index: 1, description: '旧计划步骤', status: 'completed' }],
+  });
+  assert.match(historical, /旧计划步骤/);
+  assert.match(historical, /历史计划/);
+  assert.match(historical, /historical/);
+  assert.doesNotMatch(historical, /当前计划/);
+
+  const aliases = await sendWithPlan({
+    title: '别名计划',
+    items: [{ title: '猜测条目', status: 'completed' }],
+    steps: [{ title: '别名步骤', label: '别名', status: 'completed' }],
+    progress: '1/2',
+  });
+  assert.doesNotMatch(aliases, /别名计划|猜测条目|别名步骤|进度/);
+
+  const legacyString = await sendWithPlan('字符串计划不应出现');
+  assert.doesNotMatch(legacyString, /字符串计划不应出现/);
+
+  const legacyArray = await sendWithPlan([{ title: '数组计划不应出现', status: 'done' }]);
+  assert.doesNotMatch(legacyArray, /数组计划不应出现/);
+});
+
+test('onParentStatus pushes the matching parent status immediately, only on change, and cleans up', async () => {
+  const { ctx, parent } = setup();
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(ctx);
+  const tab = { id: 't1', parentId: 'parent-1', sourceId: 'main', title: '旁问' };
+  const frame = frameFrom(chats.view(tab));
+  const adapter = globalThis.window.bindSideChat(frame.contentWindow);
+  const seen = [];
+  const cancel = adapter.onParentStatus(value => seen.push(value));
+  assert.deepEqual(seen, ['running'], 'immediate status');
+  triggerMutations(globalThis.__mutationObservers);
+  chats.view(tab);
+  assert.deepEqual(seen, ['running'], 'unchanged status is not pushed again');
+  parent.status = 'waiting_user';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.deepEqual(seen, ['running', 'waiting_user']);
+  parent.parentId = 'parent-2';
+  chats.view(tab);
+  assert.deepEqual(seen, ['running', 'waiting_user', 'unknown'], 'a switched parent is unknown');
+  parent.parentId = 'parent-1';
+  parent.status = 'idle';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.deepEqual(seen, ['running', 'waiting_user', 'unknown', 'idle']);
+  parent.status = 7;
+  chats.view(tab);
+  assert.deepEqual(seen, ['running', 'waiting_user', 'unknown', 'idle', 'unknown']);
+  cancel();
+  parent.status = 'running';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.equal(seen.length, 5, 'cancel stops further pushes');
+
+  const otherTab = { id: 't2', parentId: 'parent-3', sourceId: 'main', title: '旁问 2' };
+  const otherAdapter = globalThis.window.bindSideChat(frameFrom(chats.view(otherTab)).contentWindow);
+  const otherSeen = [];
+  const cancelOther = otherAdapter.onParentStatus(value => otherSeen.push(value));
+  assert.deepEqual(otherSeen, ['unknown'], 'another session never sees this parent status');
+  parent.parentId = 'parent-3';
+  parent.status = 'waiting_user';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.deepEqual(otherSeen, ['unknown', 'waiting_user']);
+  cancelOther();
+  parent.parentId = 'parent-1';
+  parent.status = 'running';
+
+  const stale = [];
+  adapter.onParentStatus(value => stale.push(value));
+  stale.length = 0;
+  const oldWindow = frame.contentWindow;
+  frame.contentWindow = frameWindowStub(globalThis.window);
+  const reloaded = globalThis.window.bindSideChat(frame.contentWindow);
+  parent.status = 'waiting_user';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.deepEqual(stale, [], 'reload drops the previous document status listener');
+  const fresh = [];
+  const cancelFresh = reloaded.onParentStatus(value => fresh.push(value));
+  assert.deepEqual(fresh, ['waiting_user']);
+  await chats.close(tab);
+  parent.status = 'idle';
+  triggerMutations(globalThis.__mutationObservers);
+  assert.deepEqual(fresh, ['waiting_user'], 'closing removes status listeners');
+  oldWindow.dispatchEvent({ type: 'pagehide' });
+  cancelFresh();
+  chats.dispose();
+});
+
+test('reopened side chats send a first-question title candidate and keep host-final titles', async () => {
+  const start = async (title, deliverTitles) => {
+    let deliveries = 0;
+    const harness = setup({ api: { handler: async payload => {
+      if (payload.action === 'open') return sideResult(payload.sideId, { title });
+      if (payload.action === 'deliver') {
+        const next = deliverTitles[deliveries];
+        deliveries += 1;
+        return next ? { ok: true, title: next } : { ok: true };
+      }
+      if (payload.action === 'close') return { ok: true };
+      throw new Error(`unexpected ${payload.action}`);
+    } } });
+    const { createSideChats } = await import('../src/side-chat.mjs');
+    const chats = createSideChats(harness.ctx);
+    const tab = { id: 't1', parentId: 'parent-1', sourceId: 'main', title, sideId: 'existing', quote: '' };
+    const adapter = globalThis.window.bindSideChat(frameFrom(chats.view(tab)).contentWindow);
+    await adapter.sideBootstrap();
+    const send = content => adapter.deliver({
+      command_id: `c-${content}`, session_id: 'session-existing', expected_version: 4, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'session-existing', content, attachments: [] },
+    });
+    return { harness, chats, tab, send };
+  };
+
+  const blank = await start('侧边聊天', ['首问命名', undefined]);
+  assert.deepEqual(await blank.send('重开第一问'), { ok: true, title: '首问命名' });
+  let calls = blank.harness.calls.filter(call => call.action === 'deliver');
+  assert.equal(calls[0].titleCandidate, '重开第一问', 'reopened blank tab submits its first candidate');
+  assert.equal(blank.tab.title, '首问命名');
+  await blank.send('重开第二问');
+  calls = blank.harness.calls.filter(call => call.action === 'deliver');
+  assert.equal(Object.hasOwn(calls[1], 'titleCandidate'), false);
+  blank.chats.dispose();
+
+  const named = await start('原题标题', ['原题标题']);
+  assert.deepEqual(await named.send('再问一次'), { ok: true, title: '原题标题' });
+  calls = named.harness.calls.filter(call => call.action === 'deliver');
+  assert.equal(calls[0].titleCandidate, '再问一次', 'reopened named side still sends a normal candidate');
+  assert.equal(named.tab.title, '原题标题', 'host-returned original title is kept');
+  assert.equal(named.harness.persisted.some(item => item.title === '再问一次'), false, 'candidate never rewrites the host title');
+  assert.equal(named.harness.reported.length, 0);
+  named.chats.dispose();
+});
+
+test('title candidates omit host-forbidden and blank candidates without blocking delivery', async () => {
+  const TITLE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+  const TITLE_BLANK = /^[\s\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]*$/u;
+  const send = async content => {
+    const opened = await boundTab({ quote: '' });
+    opened.api.handler = async payload => {
+      if (payload.action === 'deliver') {
+        if (payload.titleCandidate !== undefined) {
+          const candidate = payload.titleCandidate;
+          if (typeof candidate !== 'string' || candidate.length > 160 || TITLE_BLANK.test(candidate) || TITLE_FORBIDDEN.test(candidate)) {
+            throw new Error('Invalid title candidate');
+          }
+          const normalized = payload.envelope.command.content.replace(/\s+/gu, ' ').trim();
+          if (!normalized.includes(candidate)) throw new Error('Invalid title candidate: not part of the normalized message');
+        }
+        return { ok: true };
+      }
+      if (payload.action === 'close') return { ok: true };
+      throw new Error(`unexpected ${payload.action}`);
+    };
+    const result = await opened.adapter.deliver({
+      command_id: 'c-title', session_id: 'session-s1', expected_version: 4, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'session-s1', content, attachments: [] },
+    });
+    const call = opened.calls.find(item => item.action === 'deliver');
+    opened.chats.dispose();
+    return { result, call };
+  };
+
+  for (const content of ['👨‍👩‍👧‍👦 修复登录', '修复\u200B登录', '修复\u2060登录', '\u00AD', '\u2800', '\u3164']) {
+    const { result, call } = await send(content);
+    assert.deepEqual(result, { ok: true });
+    assert.equal(Object.hasOwn(call, 'titleCandidate'), false, `${JSON.stringify(content)} omits an invalid candidate`);
+  }
+  const normal = await send('正常问题');
+  assert.equal(normal.call.titleCandidate, '正常问题');
+});
+
+test('forwardToParent resolves only after the shared send succeeds and propagates failures', async () => {
+  let release;
+  const calls = [];
+  const opened = await boundTab({}, {
+    sendToParent: async (tab, text) => {
+      calls.push({ tab, text });
+      await new Promise(resolve => { release = resolve; });
+      return { ok: true };
+    },
+  });
+  let settled = false;
+  const pending = opened.adapter.forwardToParent('  人工转发  ').then(value => { settled = true; return value; });
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].text, '人工转发');
+  assert.equal(settled, false, 'remains pending while the shared send is in flight');
+  release();
+  await pending;
+  assert.equal(settled, true);
+  opened.chats.dispose();
+
+  const failed = await boundTab({}, {
+    sendToParent: async () => { throw new Error('主会话已切换，拒绝跨会话发送'); },
+  });
+  await assert.rejects(failed.adapter.forwardToParent('内容'), /主会话已切换/);
+  failed.chats.dispose();
+});
+
+test('renderer sendToParent scans the full forwarded payload and preserves failure semantics', async () => {
+  const source = readFileSync(join(srcDir, 'renderer-rightbar.mjs'), 'utf8');
+  const start = source.indexOf('const sendToParent =');
+  const end = source.indexOf('const sideChats =', start);
+  assert.ok(start >= 0 && end > start, 'renderer-rightbar defines sendToParent');
+  const body = source.slice(start, end).trim().replace(/;$/, '');
+  const names = ['deps', 'sideQuestionMatches', 'sideQuestionOwnerNow', 'sideQuestionParentAction', 'connectionUsable', 'commandEnvelope', 'toast'];
+  const owner = { sessionId: 'session-1', source: 'desktop' };
+  const tab = { id: 't1', title: '来源标题', parentId: 'session-1', sourceId: 'desktop' };
+  const state = {
+    owner,
+    current: { status: 'running', session: { id: 'session-1', last_sequence: 7 } },
+    source: 'desktop',
+    connection: { state: 'connected' },
+    scan: async () => ({ findings: [] }),
+    deliver: async () => ({ ok: true }),
+  };
+  const scanned = [];
+  const delivered = [];
+  const toasts = [];
+  const deps = {
+    get current() { return state.current; },
+    get currentSource() { return state.source; },
+    get connectionState() { return state.connection; },
+    api: {
+      scanSecrets: content => { scanned.push(content); return state.scan(content); },
+      deliver: envelope => { delivered.push(envelope); return state.deliver(envelope); },
+    },
+  };
+  const factory = new Function(...names, `${body}; return sendToParent;`);
+  const sendToParent = factory(
+    deps,
+    (t, o) => !!o && !!t && t.parentId === o.sessionId && t.sourceId === o.source,
+    () => state.owner,
+    (t, o, content, running) => ({
+      type: running ? 'steer_current_turn' : 'submit_message',
+      content: `[来自侧边聊天：${t.title}]\n${content}`,
+    }),
+    connection => connection?.state === 'connected',
+    (sessionId, command, seq) => ({ session_id: sessionId, last_sequence: seq, command }),
+    (...args) => toasts.push(args),
+  );
+
+  await sendToParent(tab, '  正文内容  ');
+  assert.equal(scanned.length, 1);
+  assert.match(scanned[0], /来源标题/, 'scans the forwarded payload including the source title');
+  assert.match(scanned[0], /正文内容/);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].session_id, 'session-1');
+  assert.equal(delivered[0].command.type, 'steer_current_turn');
+  assert.match(delivered[0].command.content, /来源标题/);
+  assert.equal(toasts.length, 0, 'shared send returns success without showing a receipt');
+
+  for (const missing of [undefined, null, {}, { findings: null }]) {
+    const before = delivered.length;
+    state.scan = async () => missing;
+    await assert.rejects(sendToParent(tab, '正文'), /扫描|凭据|未发送/);
+    assert.equal(delivered.length, before, 'missing scan result fails closed');
+  }
+  state.scan = async () => ({ findings: [{ key: 'secret' }] });
+  await assert.rejects(sendToParent(tab, '正文'), /凭据/);
+  assert.equal(delivered.length, 1);
+  state.scan = async () => ({ findings: [] });
+
+  state.connection = { state: 'disconnected' };
+  await assert.rejects(sendToParent(tab, '正文'), /连接/);
+  assert.equal(delivered.length, 1);
+  state.connection = { state: 'connected' };
+
+  let releaseScan;
+  state.scan = () => new Promise(resolve => { releaseScan = () => resolve({ findings: [] }); });
+  const pending = sendToParent(tab, '正文');
+  await settle(2);
+  state.owner = { sessionId: 'session-2', source: 'desktop' };
+  releaseScan();
+  await assert.rejects(pending, /切换|不属于|主会话/);
+  assert.equal(delivered.length, 1, 'parent switching during scan prevents delivery');
+  state.owner = owner;
+  state.scan = async () => ({ findings: [] });
+
+  state.deliver = async () => ({ ok: false, error: { message: '投递结果未知', kind: 'outcome_unknown' } });
+  await assert.rejects(sendToParent(tab, '正文'), error => /投递结果未知/.test(error.message) && error.kind === 'outcome_unknown');
+  state.deliver = async () => { const error = new Error('连接中断'); error.kind = 'outcome_unknown'; throw error; };
+  await assert.rejects(sendToParent(tab, '正文'), error => /连接中断/.test(error.message) && error.kind === 'outcome_unknown');
+  assert.equal(toasts.length, 0);
 });

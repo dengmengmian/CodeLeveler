@@ -1916,14 +1916,14 @@ export function sideQuestionQuote(message) {
  *  @param {{sessionId: string, source: string} | null} owner
  *  @param {{title?: string, quote?: string, sideId?: string}} [options]
  *  @returns {{id: string, parentId: string, sourceId: string, title: string, quote: string, sideId?: string} | null} */
-export function sideQuestionRecord(id, owner, { title = '旁问', quote = '', sideId } = {}) {
+export function sideQuestionRecord(id, owner, { title = '侧边聊天', quote = '', sideId } = {}) {
   if (typeof id !== 'string' || !id || !owner?.sessionId) return null;
   /** @type {{id: string, parentId: string, sourceId: string, title: string, quote: string, sideId?: string}} */
   const record = {
     id,
     parentId: String(owner.sessionId),
     sourceId: owner.source == null ? '' : String(owner.source),
-    title: typeof title === 'string' && title ? title : '旁问',
+    title: typeof title === 'string' && title ? title : '侧边聊天',
     quote: typeof quote === 'string' ? quote : '',
   };
   if (typeof sideId === 'string' && sideId) record.sideId = sideId;
@@ -1953,7 +1953,7 @@ export function sideQuestionChatTab(tab, quote) {
     id: tab.id,
     parentId,
     sourceId: String(tab.ownerSource ?? tab.sourceId ?? ''),
-    title: typeof tab.title === 'string' && tab.title ? tab.title : '旁问',
+    title: typeof tab.title === 'string' && tab.title ? tab.title : '侧边聊天',
   };
   if (typeof tab.sideId === 'string' && tab.sideId) record.sideId = tab.sideId;
   const quoteText = typeof quote === 'string'
@@ -1963,6 +1963,11 @@ export function sideQuestionChatTab(tab, quote) {
   return record;
 }
 
+/** Reuse an already open side-question tab for the same owner, preferring the
+ *  requested id when it still matches.
+ *  @param {any[] | Record<string, any>} tabs
+ *  @param {{sessionId: string, source: string} | null} owner
+ *  @param {string | null} [preferredId] */
 export function sideQuestionExistingTab(tabs, owner, preferredId = null) {
   const list = Array.isArray(tabs) ? tabs : Object.values(tabs ?? {});
   const matches = list.filter(tab => tab && tab.kind === 'side-question' && sideQuestionMatches(tab, owner));
@@ -1991,7 +1996,7 @@ export function sideQuestionPersistableTab(tab) {
   const record = {
     id: tab.id,
     kind: 'side-question',
-    title: typeof tab.title === 'string' && tab.title ? tab.title : '旁问',
+    title: typeof tab.title === 'string' && tab.title ? tab.title : '侧边聊天',
     ownerSessionId: String(tab.ownerSessionId ?? tab.parentId ?? ''),
     ownerSource: String(tab.ownerSource ?? tab.sourceId ?? ''),
   };
@@ -2011,7 +2016,7 @@ export function sideQuestionHistoryEntry(item, owner) {
   if (owner && sourceId && sourceId !== owner.source) return null;
   return {
     sideId,
-    title: typeof item.title === 'string' && item.title ? item.title : '旁问',
+    title: typeof item.title === 'string' && item.title ? item.title : '侧边聊天',
     sessionId: typeof item.sessionId === 'string' ? item.sessionId : '',
     sourceId,
   };
@@ -2038,8 +2043,8 @@ export function sideQuestionHistory(items, owner) {
 /** Forwarded content carries its origin so the main transcript stays traceable.
  *  @param {any} tab @param {any} text @returns {string} */
 export function sideQuestionParentText(tab, text) {
-  const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : '旁问';
-  return `来自旁问 · ${title}\n\n${String(text ?? '')}`;
+  const title = typeof tab?.title === 'string' && tab.title.trim() ? tab.title.trim() : '侧边聊天';
+  return `来自侧边聊天 · ${title}\n\n${String(text ?? '')}`;
 }
 
 /** Build the main-session command for a forwarded side-chat message. Owner
