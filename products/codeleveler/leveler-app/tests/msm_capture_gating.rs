@@ -77,16 +77,34 @@ fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> Moc
 }
 
 fn capture_response(statement: &str) -> MockResponse {
+    capture_response_with_relation(statement, None, None)
+}
+
+/// Capture extraction output where the extraction model itself judged the
+/// semantic relation to an existing candidate note. The host applies only a
+/// validated path/scope/lifecycle; no program-side similarity rule exists.
+fn capture_response_with_relation(
+    statement: &str,
+    relation: Option<&str>,
+    existing_path: Option<&str>,
+) -> MockResponse {
+    let mut observation = serde_json::json!({
+        "type": "project",
+        "topic_hint": "Testing",
+        "statement": statement,
+        "keywords": ["rust"],
+        "aliases": [],
+        "body": null
+    });
+    if let Some(relation) = relation {
+        observation["relation"] = serde_json::json!(relation);
+    }
+    if let Some(path) = existing_path {
+        observation["existing_path"] = serde_json::json!(path);
+    }
     let arguments = serde_json::json!({
         "outcome": "observations",
-        "observations": [{
-            "type": "project",
-            "topic_hint": "Testing",
-            "statement": statement,
-            "keywords": ["rust"],
-            "aliases": [],
-            "body": null
-        }]
+        "observations": [observation]
     });
     MockResponse::SilentThenJson {
         silent_ms: 0,
@@ -512,14 +530,25 @@ async fn repeated_fact_from_another_session_is_deduplicated_but_distinct_facts_s
         1
     );
 
-    // A second session repeats the same fact with different punctuation: no
-    // second active note is created in the same scope.
+    // A second session repeats the same fact with different punctuation: the
+    // extraction model (which received the active note as a candidate) judges
+    // it a duplicate and the host validates the path before skipping it.
+    let dark_path = harness
+        .memory_files()
+        .into_iter()
+        .find(|(_, content)| content.contains("dark mode"))
+        .expect("first dark mode note")
+        .0;
     harness.server.clear().await;
     harness.server.push(text_response("b1")).await;
     harness.server.push(text_response("b2")).await;
     harness
         .server
-        .push(capture_response("The user prefers dark mode!"))
+        .push(capture_response_with_relation(
+            "The user prefers dark mode!",
+            Some("duplicate"),
+            Some(&dark_path),
+        ))
         .await;
     submit_on_session(&harness.client, &second, "turn one").await;
     submit_on_session(&harness.client, &second, "turn two").await;
@@ -532,7 +561,7 @@ async fn repeated_fact_from_another_session_is_deduplicated_but_distinct_facts_s
             .filter(|(_, content)| content.contains("dark mode"))
             .count(),
         1,
-        "a repeated fact from another session must be deduplicated: {:?}",
+        "a model-judged duplicate from another session must not create a second note: {:?}",
         harness.memory_files()
     );
 
@@ -577,8 +606,9 @@ async fn numeric_and_negation_changes_are_not_silently_deduplicated_by_capture()
     flush_session(&harness.client, &harness.session).await;
     wait_captured_range(&harness.app, &harness.session, (1, 2)).await;
 
-    // A numeric change is a different fact: it must be captured as its own
-    // note even though the old bigram Jaccard would treat it as identical.
+    // A numeric change is a different fact. The host has no similarity or
+    // keyword rule that could drop it; the extraction model owns the semantic
+    // judgment and returns `new` here.
     harness.server.clear().await;
     harness.server.push(text_response("b1")).await;
     harness.server.push(text_response("b2")).await;
@@ -636,5 +666,131 @@ async fn numeric_and_negation_changes_are_not_silently_deduplicated_by_capture()
             .iter()
             .any(|(_, content)| content.contains("不允许自动执行测试")),
         "negated permission fact was silently merged: {files:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_relation_is_applied_only_after_host_path_scope_and_lifecycle_validation() {
+    let harness = harness(vec![]).await;
+    let model = ModelRef::new("mock", "m");
+    let second = harness.app.create_session(&model, "second").await.unwrap();
+
+    // 1. Capture the initial fact.
+    harness.server.push(text_response("a1")).await;
+    harness.server.push(text_response("a2")).await;
+    harness
+        .server
+        .push(capture_response("The release budget is 1000 yuan."))
+        .await;
+    harness.submit("turn one").await;
+    harness.submit("turn two").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (1, 2)).await;
+    let first_path = harness
+        .memory_files()
+        .into_iter()
+        .find(|(_, content)| content.contains("1000 yuan"))
+        .expect("first note")
+        .0;
+
+    // 2. The extraction model judges the new fact replaces the old one: the
+    // host validates the in-scope target and lets create_memory_note persist
+    // the supersedes transition.
+    harness.server.clear().await;
+    harness.server.push(text_response("b1")).await;
+    harness.server.push(text_response("b2")).await;
+    harness
+        .server
+        .push(capture_response_with_relation(
+            "The release budget is 10000 yuan.",
+            Some("supersedes"),
+            Some(&first_path),
+        ))
+        .await;
+    submit_on_session(&harness.client, &second, "turn one").await;
+    submit_on_session(&harness.client, &second, "turn two").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (1, 2)).await;
+    let files = harness.memory_files();
+    let first_content = files
+        .iter()
+        .find(|(path, _)| path == &first_path)
+        .map(|(_, content)| content.clone())
+        .expect("old note kept as history");
+    assert!(
+        first_content.contains("mkp_status: superseded"),
+        "supersedes relation was not applied: {first_content}"
+    );
+    let second_path = files
+        .iter()
+        .find(|(_, content)| content.contains("10000 yuan"))
+        .expect("new note")
+        .0
+        .clone();
+    assert!(
+        files
+            .iter()
+            .any(|(path, content)| path == &second_path && content.contains("mkp_status: active")),
+        "new fact must be active: {files:?}"
+    );
+
+    // 3. The model reports a conflict: the claim is preserved as a pending
+    // draft beside the existing active fact, never silently dropped.
+    harness.server.clear().await;
+    harness.server.push(text_response("c1")).await;
+    harness.server.push(text_response("c2")).await;
+    harness
+        .server
+        .push(capture_response_with_relation(
+            "The release budget is 5000 yuan.",
+            Some("conflict"),
+            Some(&second_path),
+        ))
+        .await;
+    submit_on_session(&harness.client, &second, "turn three").await;
+    submit_on_session(&harness.client, &second, "turn four").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (3, 4)).await;
+    let files = harness.memory_files();
+    let conflict_note = files
+        .iter()
+        .find(|(_, content)| content.contains("5000 yuan"))
+        .expect("conflicting claim preserved");
+    assert!(
+        conflict_note.1.contains("mkp_status: draft"),
+        "conflict must stay a pending draft: {}",
+        conflict_note.1
+    );
+    assert!(
+        files
+            .iter()
+            .any(|(path, content)| path == &second_path && content.contains("mkp_status: active")),
+        "existing active fact must remain active"
+    );
+
+    // 4. A duplicate relation naming a path outside this scope is not trusted:
+    // the host falls back to creating the note rather than dropping content.
+    harness.server.clear().await;
+    harness.server.push(text_response("d1")).await;
+    harness.server.push(text_response("d2")).await;
+    harness
+        .server
+        .push(capture_response_with_relation(
+            "An unverifiable duplicate target must be kept.",
+            Some("duplicate"),
+            Some("06-Memory/Projects/not-this-scope/Preferences/missing.md"),
+        ))
+        .await;
+    submit_on_session(&harness.client, &second, "turn five").await;
+    submit_on_session(&harness.client, &second, "turn six").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (5, 6)).await;
+    assert!(
+        harness
+            .memory_files()
+            .iter()
+            .any(|(_, content)| content.contains("unverifiable duplicate target")),
+        "an unvalidated relation must never silently drop content: {:?}",
+        harness.memory_files()
     );
 }

@@ -1426,45 +1426,18 @@ fn turn_end_lines(
 }
 
 fn localized_turn_detail<'a>(detail: &'a str, t: &'a crate::i18n::UiText) -> &'a str {
+    // Presentation maps documented machine tokens emitted by the runtime to
+    // localized copy. Free-form detail/model prose is shown verbatim and is
+    // never classified by language-specific phrase matching.
     let d = detail.trim();
     match d {
-        // Executor machine tokens + long defaults → short product copy. The
-        // "observe thrash" and "continue suppressed" tokens are replay-only:
-        // the semantic watchdogs that wrote them are deleted, and a session
-        // recorded before that must still render as what it said.
         s if s.contains("observe thrash") && s.contains("plan complete") => t.turn_plan_thrash,
         s if s.contains("observe thrash") || s.contains("continue suppressed: no-progress cap") => {
             t.turn_observe_thrash
         }
-        // The mechanical stop is about refused calls (a tool denial, or a
-        // completion the gate refused). The old "observe thrash" wording told
-        // the user the model was merely repeating observations, which was not
-        // what the executor recorded.
         s if s.starts_with("no-progress streak") => t.turn_refused_calls,
-        s if s.contains("预算已耗尽")
-            || s.starts_with("轮次或资源预算")
-            // The executor emits the machine token `budget_exhausted
-            // dimension=… spent=… cap=…` (underscore) — the human-spaced
-            // spelling never matched and users saw the raw token.
-            || s.contains("budget_exhausted")
-            || s.contains("budget exhausted")
-            || s.contains("model token budget")
-            || s.contains("model cost budget")
-            // A step ceiling is a resource boundary too; its machine sentence
-            // must not reach the reader.
-            || s.contains("model_step_ceiling")
-            || s.contains("mechanical safety breaker") =>
-        {
-            t.turn_budget_exhausted
-        }
-        s if s.contains("update_goal")
-            || s.contains("goal 模式未调用")
-            || s.contains("goal 未确认") =>
-        {
-            t.turn_stalled_goal
-        }
-        // The label already says "验证未通过"; drop the redundant English prefix
-        // and keep just the failing gate name(s) as the detail.
+        s if s.contains("budget_exhausted") => t.turn_budget_exhausted,
+        s if s.starts_with("closeout_reason=goal_unresolved") => t.turn_stalled_goal,
         s if s.starts_with("failed gate(s): ") => s.strip_prefix("failed gate(s): ").unwrap_or(s),
         other => other,
     }
@@ -2462,11 +2435,13 @@ mod tests {
         // A model-step ceiling is a resource boundary, not a raw machine
         // sentence on screen.
         assert_eq!(
-            localized_turn_detail(
-                "model_step_ceiling=1; mechanical safety breaker, not a task budget",
-                t
-            ),
+            localized_turn_detail("budget_exhausted dimension=model_tokens spent=10 cap=10", t),
             t.turn_budget_exhausted
+        );
+        // Free-form prose is data, not a trigger for phrase-based rewriting.
+        assert_eq!(
+            localized_turn_detail("model_step_ceiling=1; mechanical safety breaker", t),
+            "model_step_ceiling=1; mechanical safety breaker"
         );
         // Legacy replay tokens still render as what they said.
         assert_eq!(
