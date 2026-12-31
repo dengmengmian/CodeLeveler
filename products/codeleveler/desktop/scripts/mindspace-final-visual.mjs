@@ -22,6 +22,16 @@ const outDir = process.env.LEVELER_FINAL_VISUAL_OUTPUT || path.join(repoRoot, 'd
 await mkdir(outDir, { recursive: true });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const exists = async file => { try { await stat(file); return true; } catch { return false; } };
+// The scanned page is a synthetic, rebuildable fixture (image-only PDF). It is
+// not assumed to survive docs/dev cleanup; regenerate deterministically when
+// missing so the visual/OCR acceptance never depends on an old gitignored file.
+const scannedFixture = path.join(fixtures, 'scanned.pdf');
+if (!(await exists(scannedFixture))) {
+  const generated = spawnSync('python3', [path.join(scriptDir, 'gen-mindspace-scanned-fixture.py')], {
+    encoding: 'utf8',
+  });
+  assert.equal(generated.status, 0, `scanned.pdf fixture generation failed: ${generated.stderr}`);
+}
 
 const evidence = {
   scope: 'real Electron + shared bridge + real Runtime + isolated HOME/Vault/workspace + test-only SSE provider; one controlled dataset for all groups',
@@ -345,7 +355,7 @@ async function launchFixture(fixture) {
 
 async function openAssetBySearch(fixture, term) {
   const page = fixture.page;
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="知识空间工作区"]').click();
   await page.waitForSelector('.ms-explorer-search');
   await page.locator('.ms-explorer-search').fill(term);
   await page.waitForFunction(text => [...document.querySelectorAll('.ms-search-row[data-asset-id]')].some(row => row.textContent.includes(text)), term, { timeout: 20000 });
@@ -361,7 +371,7 @@ async function openAssetBySearch(fixture, term) {
 
 async function openNoteBySearch(fixture, term) {
   const page = fixture.page;
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="知识空间工作区"]').click();
   await page.waitForSelector('.ms-explorer-search');
   await page.locator('.ms-explorer-search').fill(term);
   await page.waitForFunction(text => [...document.querySelectorAll('.ms-search-row[data-node-id]')].some(row => row.textContent.includes(text)), term, { timeout: 20000 });
@@ -486,7 +496,7 @@ try {
   await setWindowSize(fixture, 1280, 800);
   await page.locator('.ms-toolbar button').filter({ hasText: /^编辑$/ }).click();
   await page.waitForFunction(() => Boolean(document.querySelector('.ms-content .cm-content')) && document.querySelector('.ms-editor-host')?.dataset.nodeId, null, { timeout: 15000 });
-  await page.waitForFunction(() => document.querySelector('.cm-content')?.innerText.includes('产品架构'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.innerText.includes('CodeLeveler 是') && document.querySelector('.ms-doc-title')?.innerText.includes('产品架构'), null, { timeout: 10000 });
   await page.evaluate(() => {
     const lines = [...document.querySelectorAll('.cm-content .cm-line')];
     const target = lines.find(line => line.textContent.includes('CodeLeveler 是')) ?? lines.find(line => line.textContent.includes('# 产品架构'));
@@ -505,7 +515,9 @@ try {
   });
   await setTheme(fixture, 'light');
   await setWindowSize(fixture, 1280, 800);
-  await page.locator('.ms-toolbar button').filter({ hasText: /^完成$/ }).click();
+  // The note toolbar uses a mode switch (阅读 / 编辑 / 源码) instead of a
+  // legacy “完成” button; returning to read mode must show the rendered body.
+  await page.locator('.ms-mode-switch .ms-mode-btn').filter({ hasText: /^阅读$/ }).click();
   await page.waitForFunction(() => !document.querySelector('.cm-content') && document.querySelector('.ms-note-view .ms-doc-body'), null, { timeout: 15000 });
 
   // 2. PDF internal reader + OCR comparison.
@@ -564,7 +576,7 @@ try {
   const railOrder = await page.evaluate(() => {
     const items = [...document.querySelectorAll('.ms-rail-items .ms-rail-btn')];
     const labels = items.map(item => item.getAttribute('aria-label') ?? '');
-    return { labels, graphIndex: labels.findIndex(label => label.includes('知识图谱')), workspaceIndex: labels.findIndex(label => label === 'MindSpace 工作区') };
+    return { labels, graphIndex: labels.findIndex(label => label.includes('知识图谱')), workspaceIndex: labels.findIndex(label => label === '知识空间工作区') };
   });
   record('visual_graph_controls_do_not_cover_nodes',
     controlsOverlap && graphGroup.every(overflowSafe) && graph1280.graphNodes >= 4 && graph1280.graphNodes <= 240,
@@ -651,9 +663,18 @@ try {
 
   const contextGroups = ['markdown_read', 'markdown_edit', 'pdf_reader', 'pdf_ocr', 'graph'];
   const responsiveSamples = contextGroups.flatMap(group => evidence.groups[group]);
-  const responsiveOffenders = responsiveSamples.filter(sample => sample.width === 960
-    ? sample.inspector.width !== 0 || sample.workspace.width < 600
-    : sample.width >= 1280 && (sample.inspector.width <= 0 || sample.inspector.width > 330));
+  // Note/asset pages always reserve the bounded inspector column at >=1280
+  // and collapse it at 960. The graph page deliberately owns its full canvas
+  // (its inspector is not mounted), so only its width bound is enforced.
+  const responsiveOffenders = responsiveSamples.filter(sample => {
+    const graph = sample.name.startsWith('graph-');
+    if (sample.width === 960) {
+      return sample.inspector.width !== 0 || sample.workspace.width < 600;
+    }
+    if (sample.width < 1280) return false;
+    if (sample.inspector.width > 330) return true;
+    return graph ? sample.workspace.width < 900 : sample.inspector.width <= 0;
+  });
   record('visual_responsive_inspector_breakpoint', responsiveOffenders.length === 0, {
     samples: responsiveSamples.map(sample => ({ name: sample.name, inspector: sample.inspector?.width, workspace: sample.workspace?.width })),
     offenders: responsiveOffenders.map(sample => sample.name),
@@ -670,7 +691,11 @@ try {
       banner: await fixture.page.locator('.ms-banner').allInnerTexts().catch(() => []),
       detail: await fixture.page.locator('.ms-review-detail').innerText().catch(() => ''),
       activeTab: await fixture.page.locator('.ms-tab.active').innerText().catch(() => ''),
+      editorText: await fixture.page.locator('.cm-content').allInnerTexts().catch(() => []),
+      editorHost: await fixture.page.locator('.ms-editor-host').evaluateAll(els => els.map(el => ({ node: el.dataset.nodeId || '', text: el.innerText.slice(0, 200) }))).catch(() => []),
+      noteTitle: await fixture.page.locator('.ms-doc-title').allInnerTexts().catch(() => []),
     };
+    await fixture.page.screenshot({ path: path.join(outDir, 'failure.png') }).catch(() => {});
   }
   process.exitCode = 1;
 } finally {
