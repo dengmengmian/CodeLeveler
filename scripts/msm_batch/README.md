@@ -163,3 +163,18 @@ execution-state.json or use check_closure.py for that root. Assembly also
 covers shared benchmark, simulation and control files in each runner directory.
 An invalidated metered result is never replayed by resume or retry. Review
 the original attempts and use a fresh directory for any authorized new run.
+
+## Optional sentence vectors
+
+The offline sentence experiment replays the frozen Capture candidates. Turn
+results come from the input benchmark. To measure, use macOS with swiftc,
+sandbox-exec and locally available English and Simplified Chinese sentence
+models. The measurement denies network access and fails when models are
+unavailable. Use an empty destination. To check an existing archive, use
+--verify in place of --out. Replay only requires Python and the frozen
+benchmark with its original identity and log.
+
+```sh
+python3 -B scripts/msm_batch/retrieval_sentences.py --base "$BENCHMARK" --out "$ARCHIVE"
+python3 -B scripts/msm_batch/retrieval_sentences.py --base "$BENCHMARK" --verify "$ARCHIVE"
+```
