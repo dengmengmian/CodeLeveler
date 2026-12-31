@@ -504,6 +504,29 @@ fn apply_with_binding(
         else {
             continue;
         };
+        if entry.status == "already_migrated" {
+            skipped += 1;
+            let node_id = deterministic_node_id(&space_id, candidate)?;
+            // A SIGKILL between creating a note and writing its journal entry
+            // leaves an already-migrated note with no rollback record. Re-running
+            // apply repairs the journal from the deterministic note identity.
+            if let Some(memory) = service
+                .state()
+                .get_node(&space_id, &node_id)
+                .map_err(|error| error.to_string())?
+                && !journal.entries.iter().any(|entry| entry.node_id == node_id)
+            {
+                journal.entries.push(JournalEntry {
+                    node_id,
+                    path: memory.path,
+                    source_path: relative.clone(),
+                    source_hash: candidate.source_hash.clone(),
+                    content_hash: memory.content_hash,
+                });
+                write_journal(&jpath, &journal)?;
+            }
+            continue;
+        }
         if entry.status != "ready" {
             skipped += 1;
             continue;
@@ -581,6 +604,9 @@ fn apply_with_binding(
                         source_hash: candidate.source_hash.clone(),
                         content_hash,
                     });
+                    // Persist each applied note's rollback record immediately
+                    // so an interruption loses at most the in-flight entry.
+                    write_journal(&jpath, &journal)?;
                 }
             }
         } else {
