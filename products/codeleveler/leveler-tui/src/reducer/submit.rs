@@ -1032,7 +1032,7 @@ pub(super) fn handle_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         "bot-tasks" => crate::bot_work::open_tasks_slash(state, command),
         "bot-workers" => crate::bot_work::open_workers_slash(state, command),
         "bot-automations" => crate::bot_automation::open_slash(state, command),
-        "memory" => crate::memory::open(state),
+        "memory" => crate::mindspace::open_memory(state),
         "mindspace" => crate::mindspace::open(state),
         "remember" => remember_memory(state, command),
         "dream" => run_memory_dream(state, command),

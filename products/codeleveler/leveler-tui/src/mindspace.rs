@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use leveler_client_protocol::{
-    ClientCommand, CommandId, NotificationLevel, RuntimeEvent, UiMemoryActionResult,
-    UiMindSpaceAssetDetail, UiMindSpaceAssetSearchHit, UiMindSpaceAssetSummary, UiMindSpaceIssue,
-    UiMindSpaceIssueAction, UiMindSpaceIssueSummary, UiMindSpaceNodeDetail, UiMindSpaceNodeSummary,
-    UiMindSpaceProposalAction, UiMindSpaceProposalDetail, UiMindSpaceProposalSummary,
-    UiMindSpaceRevisionDetail, UiMindSpaceStatus,
+    ClientCommand, CommandId, MemoryDreamControl, NotificationLevel, RuntimeEvent,
+    UiMemoryActionResult, UiMemoryDreamState, UiMindSpaceAssetDetail, UiMindSpaceAssetSearchHit,
+    UiMindSpaceAssetSummary, UiMindSpaceIssue, UiMindSpaceIssueAction, UiMindSpaceIssueSummary,
+    UiMindSpaceNodeDetail, UiMindSpaceNodeSummary, UiMindSpaceProposalAction,
+    UiMindSpaceProposalDetail, UiMindSpaceProposalSummary, UiMindSpaceRevisionDetail,
+    UiMindSpaceStatus,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -42,6 +43,128 @@ pub enum MindSpaceTab {
     Proposals,
     Issues,
     Resources,
+    Memory,
+}
+
+/// One step of an inline memory text prompt (fact correction, fact forget,
+/// knowledge promotion). The prompt only collects user text; every validation
+/// and persistence decision stays with the Runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryPromptKind {
+    CorrectFact,
+    ForgetFact,
+    Promote,
+}
+
+#[derive(Debug, Clone)]
+struct MemoryPrompt {
+    kind: MemoryPromptKind,
+    step: u8,
+    node: UiMindSpaceNodeSummary,
+    first: String,
+    input: String,
+}
+
+/// Deterministic path layout of `06-Memory`, mirroring the Host's
+/// `classify_memory_path`. Only structured path segments decide scope and
+/// category; note text never participates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MemoryPathParts {
+    scope: &'static str,
+    project: Option<String>,
+    bot: Option<String>,
+    category: &'static str,
+}
+
+const MEMORY_CATEGORIES: [&str; 8] = [
+    "Profile",
+    "Preferences",
+    "Relationships",
+    "Experiences",
+    "Decisions",
+    "Daily",
+    "Archive",
+    "General",
+];
+const MEMORY_SCOPE_ORDER: [&str; 5] = ["all", "global", "project", "bot", "bot_project"];
+const MEMORY_STATUS_ORDER: [&str; 8] = [
+    "all",
+    "active",
+    "draft",
+    "archived",
+    "superseded",
+    "expired",
+    "rejected",
+    "deleted",
+];
+
+fn memory_category_of(parts: &[&str]) -> &'static str {
+    parts
+        .first()
+        .and_then(|first| MEMORY_CATEGORIES.iter().copied().find(|name| name == first))
+        .unwrap_or("General")
+}
+
+fn memory_path_parts(path: &str) -> Option<MemoryPathParts> {
+    let rest = path.strip_prefix("06-Memory/")?;
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.is_empty()
+        || segments.len() > 8
+        || segments
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    match segments[0] {
+        "Projects" => {
+            if segments.len() < 3 {
+                return None;
+            }
+            Some(MemoryPathParts {
+                scope: "project",
+                project: Some(segments[1].to_owned()),
+                bot: None,
+                category: memory_category_of(&segments[2..]),
+            })
+        }
+        "Bots" => {
+            if segments.len() < 3 {
+                return None;
+            }
+            let after_bot = &segments[2..];
+            if after_bot.first() == Some(&"Projects") {
+                if after_bot.len() >= 3 {
+                    Some(MemoryPathParts {
+                        scope: "bot_project",
+                        project: Some(after_bot[1].to_owned()),
+                        bot: Some(segments[1].to_owned()),
+                        category: memory_category_of(&after_bot[2..]),
+                    })
+                } else {
+                    Some(MemoryPathParts {
+                        scope: "bot",
+                        project: None,
+                        bot: Some(segments[1].to_owned()),
+                        category: "General",
+                    })
+                }
+            } else {
+                Some(MemoryPathParts {
+                    scope: "bot",
+                    project: None,
+                    bot: Some(segments[1].to_owned()),
+                    category: memory_category_of(after_bot),
+                })
+            }
+        }
+        _ => Some(MemoryPathParts {
+            scope: "global",
+            project: None,
+            bot: None,
+            category: memory_category_of(&segments),
+        }),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +228,15 @@ pub struct MindSpaceState {
     pub filter_editing: bool,
     pub expanded: bool,
     pub detail_kind: Option<String>,
+    /// Unified memory tab filters, all derived from structured node data.
+    pub memory_scope: Option<String>,
+    pub memory_status_filter: Option<String>,
+    pub memory_category: Option<String>,
+    pub memory_dream: Option<UiMemoryDreamState>,
+    pub memory_dream_query: Option<CommandId>,
+    memory_prompt: Option<MemoryPrompt>,
+    pub nodes_total: u64,
+    pub nodes_truncated: bool,
 }
 
 impl MindSpaceState {
@@ -183,6 +315,8 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
             state.mindspace.nodes_loaded = true;
             match (page, error) {
                 (Some(page), None) => {
+                    state.mindspace.nodes_total = page.total;
+                    state.mindspace.nodes_truncated = page.truncated;
                     state.mindspace.nodes = page.items;
                     state.mindspace.nodes_error = None;
                     if state.mindspace.selected_node >= state.mindspace.nodes.len() {
@@ -692,6 +826,16 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
     vec![send_status_query(state, Instant::now())]
 }
 
+/// `/memory`: the unified memory management tab over the active Space. It uses
+/// the same MindSpace overlay and projections; only the list projection is
+/// restricted to `06-Memory` and the memory facets are interactive.
+pub fn open_memory(state: &mut AppState) -> Vec<Effect> {
+    let mut effects = open(state);
+    switch_tab(state, MindSpaceTab::Memory);
+    effects.extend(tail_queries(state, Instant::now()));
+    effects
+}
+
 pub fn activate(state: &mut AppState) {
     let now = Instant::now();
     state.mindspace.active = true;
@@ -718,6 +862,40 @@ fn primary_ready(state: &AppState) -> bool {
 
 fn filtered_nodes(state: &AppState) -> Vec<&UiMindSpaceNodeSummary> {
     let filter = state.mindspace.filter.trim().to_lowercase();
+    if state.mindspace.tab == MindSpaceTab::Memory {
+        return state
+            .mindspace
+            .nodes
+            .iter()
+            .filter(|node| {
+                let Some(parts) = memory_path_parts(&node.path) else {
+                    return false;
+                };
+                if let Some(scope) = state.mindspace.memory_scope.as_deref()
+                    && parts.scope != scope
+                {
+                    return false;
+                }
+                if let Some(category) = state.mindspace.memory_category.as_deref()
+                    && parts.category != category
+                {
+                    return false;
+                }
+                if let Some(status) = state.mindspace.memory_status_filter.as_deref()
+                    && node.status != status
+                {
+                    return false;
+                }
+                if filter.is_empty() {
+                    return true;
+                }
+                node.path.to_lowercase().contains(&filter)
+                    || node.title.to_lowercase().contains(&filter)
+                    || node.status.to_lowercase().contains(&filter)
+                    || node.trust.to_lowercase().contains(&filter)
+            })
+            .collect();
+    }
     state
         .mindspace
         .nodes
@@ -786,10 +964,302 @@ fn send_nodes_query(state: &mut AppState, now: Instant) -> Option<Effect> {
         session_id: state.session_id.clone(),
         query_id: Some(query_id),
         space_id: None,
-        directory: None,
+        directory: if state.mindspace.tab == MindSpaceTab::Memory {
+            Some("06-Memory".to_owned())
+        } else {
+            None
+        },
         limit: Some(200),
         offset: Some(0),
     }))
+}
+
+fn send_memory_dream_query(state: &mut AppState) -> Option<Effect> {
+    if state.mindspace.memory_dream_query.is_some() || state.mindspace.action_query.is_some() {
+        return None;
+    }
+    let query_id = CommandId::generate();
+    state.mindspace.memory_dream_query = Some(query_id.clone());
+    Some(Effect::Send(ClientCommand::ControlMemoryDream {
+        session_id: state.session_id.clone(),
+        query_id: Some(query_id),
+        action: MemoryDreamControl::Status,
+    }))
+}
+
+/// Queue one typed memory governance command. Both the memory and MindSpace
+/// action slots point at the same query id so the settled MemoryActionFinished
+/// lands on the MindSpace notice/error surfaces and re-reads the projections.
+fn send_memory_governance(
+    state: &mut AppState,
+    query_id: CommandId,
+    label: &str,
+    command: ClientCommand,
+) -> Vec<Effect> {
+    if !begin_action(state, query_id.clone(), label) {
+        return Vec::new();
+    }
+    state.memory.action_query = Some(query_id);
+    vec![Effect::Send(command)]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryFilter {
+    Scope,
+    Status,
+    Category,
+}
+
+fn cycle_value(current: Option<&str>, order: &[&str]) -> Option<String> {
+    let current = current.unwrap_or("all");
+    let index = order
+        .iter()
+        .position(|value| *value == current)
+        .unwrap_or(0);
+    let next = order[(index + 1) % order.len()];
+    (next != "all").then(|| next.to_owned())
+}
+
+fn cycle_memory_filter(state: &mut AppState, filter: MemoryFilter) {
+    match filter {
+        MemoryFilter::Scope => {
+            state.mindspace.memory_scope =
+                cycle_value(state.mindspace.memory_scope.as_deref(), &MEMORY_SCOPE_ORDER);
+        }
+        MemoryFilter::Status => {
+            state.mindspace.memory_status_filter = cycle_value(
+                state.mindspace.memory_status_filter.as_deref(),
+                &MEMORY_STATUS_ORDER,
+            );
+        }
+        MemoryFilter::Category => {
+            let mut order: Vec<&str> = vec!["all"];
+            order.extend(MEMORY_CATEGORIES);
+            state.mindspace.memory_category =
+                cycle_value(state.mindspace.memory_category.as_deref(), &order);
+        }
+    }
+    state.mindspace.selected_node = 0;
+    state.mindspace.preview_scroll = 0;
+}
+
+fn memory_tab_list(state: &AppState) -> bool {
+    state.mindspace.tab == MindSpaceTab::Memory && state.mindspace.detail_kind.is_none()
+}
+
+fn memory_open_prompt(state: &mut AppState, kind: MemoryPromptKind) {
+    let Some(node) = selected_node(state).cloned() else {
+        return;
+    };
+    if kind == MemoryPromptKind::ForgetFact && node.content_hash.is_empty() {
+        state.mindspace.error = Some(state.t().mindspace.memory_prompt_invalid.to_string());
+        return;
+    }
+    let input = if kind == MemoryPromptKind::Promote {
+        node.title.clone()
+    } else {
+        String::new()
+    };
+    state.mindspace.memory_prompt = Some(MemoryPrompt {
+        kind,
+        step: 0,
+        node,
+        first: String::new(),
+        input,
+    });
+    state.mindspace.error = None;
+}
+
+fn handle_memory_prompt_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
+    let Some(mut prompt) = state.mindspace.memory_prompt.take() else {
+        return Vec::new();
+    };
+    match key.code {
+        KeyCode::Esc => return Vec::new(),
+        KeyCode::Enter => {
+            let value = prompt.input.trim().to_owned();
+            if value.is_empty() {
+                state.mindspace.error = Some(state.t().mindspace.memory_prompt_invalid.to_string());
+                state.mindspace.memory_prompt = Some(prompt);
+                return Vec::new();
+            }
+            match prompt.kind {
+                MemoryPromptKind::CorrectFact => {
+                    if prompt.step == 0 {
+                        prompt.first = value;
+                        prompt.step = 1;
+                        prompt.input.clear();
+                        state.mindspace.memory_prompt = Some(prompt);
+                        return Vec::new();
+                    }
+                    let query_id = CommandId::generate();
+                    return send_memory_governance(
+                        state,
+                        query_id.clone(),
+                        "correct_fact",
+                        ClientCommand::CorrectMemoryFact {
+                            session_id: state.session_id.clone(),
+                            query_id: Some(query_id),
+                            path: prompt.node.path.clone(),
+                            fact: prompt.first,
+                            new_fact: value,
+                        },
+                    );
+                }
+                MemoryPromptKind::ForgetFact => {
+                    let scope = memory_path_parts(&prompt.node.path)
+                        .map(|parts| {
+                            if parts.scope == "global" {
+                                "global"
+                            } else {
+                                "workspace"
+                            }
+                        })
+                        .unwrap_or("workspace")
+                        .to_owned();
+                    let query_id = CommandId::generate();
+                    return send_memory_governance(
+                        state,
+                        query_id.clone(),
+                        "forget_fact",
+                        ClientCommand::ForgetMemoryFact {
+                            session_id: state.session_id.clone(),
+                            query_id: Some(query_id),
+                            scope,
+                            path: prompt.node.path.clone(),
+                            content_hash: prompt.node.content_hash.clone(),
+                            fact: value,
+                        },
+                    );
+                }
+                MemoryPromptKind::Promote => {
+                    if prompt.step == 0 {
+                        prompt.first = value;
+                        prompt.step = 1;
+                        prompt.input.clear();
+                        state.mindspace.memory_prompt = Some(prompt);
+                        return Vec::new();
+                    }
+                    let query_id = CommandId::generate();
+                    return send_memory_governance(
+                        state,
+                        query_id.clone(),
+                        "promote",
+                        ClientCommand::PromoteMemory {
+                            session_id: state.session_id.clone(),
+                            query_id: Some(query_id),
+                            paths: vec![prompt.node.path.clone()],
+                            title: prompt.first,
+                            content: value,
+                            directory: None,
+                        },
+                    );
+                }
+            }
+        }
+        KeyCode::Backspace => {
+            prompt.input.pop();
+        }
+        KeyCode::Char(character) => prompt.input.push(character),
+        _ => {}
+    }
+    state.mindspace.memory_prompt = Some(prompt);
+    Vec::new()
+}
+
+fn memory_archive_toggle(state: &mut AppState) -> Vec<Effect> {
+    let Some(node) = selected_node(state).cloned() else {
+        return Vec::new();
+    };
+    let query_id = CommandId::generate();
+    if node.status == "archived" {
+        send_memory_governance(
+            state,
+            query_id.clone(),
+            "restore",
+            ClientCommand::RestoreMemory {
+                session_id: state.session_id.clone(),
+                query_id: Some(query_id),
+                path: node.path,
+            },
+        )
+    } else {
+        send_memory_governance(
+            state,
+            query_id.clone(),
+            "archive",
+            ClientCommand::ArchiveMemory {
+                session_id: state.session_id.clone(),
+                query_id: Some(query_id),
+                path: node.path,
+            },
+        )
+    }
+}
+
+fn memory_run_dream(state: &mut AppState) -> Vec<Effect> {
+    let query_id = CommandId::generate();
+    send_memory_governance(
+        state,
+        query_id.clone(),
+        "dream",
+        ClientCommand::RunMemoryDream {
+            session_id: state.session_id.clone(),
+            query_id: Some(query_id),
+            batch: false,
+        },
+    )
+}
+
+fn memory_toggle_pause(state: &mut AppState) -> Vec<Effect> {
+    let action = if state
+        .mindspace
+        .memory_dream
+        .as_ref()
+        .is_some_and(|dream| dream.paused)
+    {
+        MemoryDreamControl::Resume
+    } else {
+        MemoryDreamControl::Pause
+    };
+    let query_id = CommandId::generate();
+    send_memory_governance(
+        state,
+        query_id.clone(),
+        "dream_control",
+        ClientCommand::ControlMemoryDream {
+            session_id: state.session_id.clone(),
+            query_id: Some(query_id),
+            action,
+        },
+    )
+}
+
+fn memory_cancel_dream(state: &mut AppState) -> Vec<Effect> {
+    let query_id = CommandId::generate();
+    send_memory_governance(
+        state,
+        query_id.clone(),
+        "dream_cancel",
+        ClientCommand::ControlMemoryDream {
+            session_id: state.session_id.clone(),
+            query_id: Some(query_id),
+            action: MemoryDreamControl::Cancel,
+        },
+    )
+}
+
+fn memory_reindex(state: &mut AppState) -> Vec<Effect> {
+    let query_id = CommandId::generate();
+    send_memory_governance(
+        state,
+        query_id.clone(),
+        "reindex",
+        ClientCommand::ReindexMemory {
+            session_id: state.session_id.clone(),
+            query_id: Some(query_id),
+        },
+    )
 }
 
 fn send_proposals_query(state: &mut AppState, now: Instant) -> Option<Effect> {
@@ -1075,6 +1545,12 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
             effects.push(effect);
         }
     }
+    if state.mindspace.tab == MindSpaceTab::Memory
+        && state.mindspace.memory_dream.is_none()
+        && let Some(effect) = send_memory_dream_query(state)
+    {
+        effects.push(effect);
+    }
     if state.mindspace.nodes_loaded
         && let Some(effect) = request_preview(state)
     {
@@ -1231,16 +1707,42 @@ pub fn apply_memory_action(
     query_id: Option<&CommandId>,
     result: UiMemoryActionResult,
 ) {
-    if query_id.is_none() || state.memory.action_query.as_ref() != query_id {
+    // A background Dream status answer is its own slot and never consumes an
+    // action's notice or error.
+    if query_id.is_some() && state.mindspace.memory_dream_query.as_ref() == query_id {
+        state.mindspace.memory_dream_query = None;
+        if let Some(dream) = result.dream {
+            state.mindspace.memory_dream = Some(dream);
+        }
+        if !result.ok {
+            state.mindspace.error = Some(result.message);
+        }
+        return;
+    }
+    let matched_memory = query_id.is_some() && state.memory.action_query.as_ref() == query_id;
+    let matched_mindspace = query_id.is_some() && state.mindspace.action_query.as_ref() == query_id;
+    if !matched_memory && !matched_mindspace {
         return;
     }
     state.memory.action_query = None;
-    if result.ok {
-        state.mindspace.notice = Some(result.message);
+    state.mindspace.action_query = None;
+    state.mindspace.action_started = None;
+    state.mindspace.action_label = None;
+    let UiMemoryActionResult {
+        ok, message, dream, ..
+    } = result;
+    if let Some(dream) = dream {
+        state.mindspace.memory_dream = Some(dream);
+    }
+    if ok && message.trim().is_empty() && state.mindspace.memory_dream_query.is_some() {
+        state.mindspace.memory_dream_query = None;
+    }
+    if ok {
+        state.mindspace.notice = Some(message);
         state.mindspace.error = None;
         state.mindspace.nodes_loaded = false;
     } else {
-        state.mindspace.error = Some(result.message);
+        state.mindspace.error = Some(message);
         state.mindspace.notice = None;
     }
 }
@@ -1281,6 +1783,7 @@ fn handle_filter_key(state: &mut AppState, key: &KeyEvent) {
 }
 
 fn switch_tab(state: &mut AppState, tab: MindSpaceTab) {
+    let previous = state.mindspace.tab;
     state.mindspace.tab = tab;
     state.mindspace.detail_kind = None;
     state.mindspace.expanded = false;
@@ -1288,6 +1791,19 @@ fn switch_tab(state: &mut AppState, tab: MindSpaceTab) {
     state.mindspace.issue_scroll = 0;
     state.mindspace.preview_scroll = 0;
     state.mindspace.filter_editing = false;
+    state.mindspace.memory_prompt = None;
+    // The node list projection is directory-scoped: leaving or entering the
+    // memory tab reloads it for the right directory instead of showing the
+    // previous projection.
+    if tab == MindSpaceTab::Memory || previous == MindSpaceTab::Memory {
+        state.mindspace.nodes_loaded = false;
+        state.mindspace.nodes_error = None;
+        state.mindspace.nodes_query = None;
+    }
+    if tab == MindSpaceTab::Memory {
+        state.mindspace.selected_node = 0;
+        state.mindspace.nodes_truncated = false;
+    }
     if tab == MindSpaceTab::Proposals {
         state.mindspace.proposals_loaded = false;
     }
@@ -1310,6 +1826,45 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
     }
     if state.mindspace.setup.is_some() {
         return setup::key(state, key);
+    }
+    if state.mindspace.memory_prompt.is_some() {
+        return handle_memory_prompt_key(state, key);
+    }
+    // The unified memory tab owns its letters before the global overlay keys
+    // (for example `c` would otherwise open the Space setup form).
+    if memory_tab_list(state) && key.modifiers.is_empty() && primary_ready(state) {
+        match key.code {
+            KeyCode::Char('s') => {
+                cycle_memory_filter(state, MemoryFilter::Scope);
+                return Vec::new();
+            }
+            KeyCode::Char('t') => {
+                cycle_memory_filter(state, MemoryFilter::Status);
+                return Vec::new();
+            }
+            KeyCode::Char('g') => {
+                cycle_memory_filter(state, MemoryFilter::Category);
+                return Vec::new();
+            }
+            KeyCode::Char('a') => return memory_archive_toggle(state),
+            KeyCode::Char('c') => {
+                memory_open_prompt(state, MemoryPromptKind::CorrectFact);
+                return Vec::new();
+            }
+            KeyCode::Char('f') => {
+                memory_open_prompt(state, MemoryPromptKind::ForgetFact);
+                return Vec::new();
+            }
+            KeyCode::Char('p') => {
+                memory_open_prompt(state, MemoryPromptKind::Promote);
+                return Vec::new();
+            }
+            KeyCode::Char('d') => return memory_run_dream(state),
+            KeyCode::Char('u') => return memory_toggle_pause(state),
+            KeyCode::Char('x') => return memory_cancel_dream(state),
+            KeyCode::Char('i') => return memory_reindex(state),
+            _ => {}
+        }
     }
     if state.mindspace.filter_editing {
         handle_filter_key(state, key);
@@ -1478,7 +2033,8 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 MindSpaceTab::Notes => MindSpaceTab::Proposals,
                 MindSpaceTab::Proposals => MindSpaceTab::Issues,
                 MindSpaceTab::Issues => MindSpaceTab::Resources,
-                MindSpaceTab::Resources => MindSpaceTab::Notes,
+                MindSpaceTab::Resources => MindSpaceTab::Memory,
+                MindSpaceTab::Memory => MindSpaceTab::Notes,
             };
             switch_tab(state, next);
             let mut effects = tail_queries(state, Instant::now());
@@ -1527,6 +2083,15 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             }
             effects
         }
+        KeyCode::Char('5') => {
+            switch_tab(state, MindSpaceTab::Memory);
+            let mut effects: Vec<Effect> =
+                tail_queries(state, Instant::now()).into_iter().collect();
+            if let Some(effect) = send_memory_dream_query(state) {
+                effects.push(effect);
+            }
+            effects
+        }
         KeyCode::Up | KeyCode::Char('k') => {
             move_selection(state, -1);
             Vec::new()
@@ -1538,7 +2103,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('/')
             if matches!(
                 state.mindspace.tab,
-                MindSpaceTab::Notes | MindSpaceTab::Resources
+                MindSpaceTab::Notes | MindSpaceTab::Resources | MindSpaceTab::Memory
             ) =>
         {
             state.mindspace.filter_editing = true;
@@ -1549,7 +2114,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
                 return Vec::new();
             }
             match state.mindspace.tab {
-                MindSpaceTab::Notes => {
+                MindSpaceTab::Notes | MindSpaceTab::Memory => {
                     if selected_node(state).is_some() {
                         state.mindspace.detail_kind = Some("note".to_owned());
                         state.mindspace.expanded = true;
@@ -1602,7 +2167,7 @@ pub fn handle_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
 
 fn scroll_current(state: &mut AppState, delta: isize) {
     let target = match state.mindspace.tab {
-        MindSpaceTab::Notes => &mut state.mindspace.preview_scroll,
+        MindSpaceTab::Notes | MindSpaceTab::Memory => &mut state.mindspace.preview_scroll,
         MindSpaceTab::Proposals => &mut state.mindspace.proposal_scroll,
         MindSpaceTab::Issues => &mut state.mindspace.issue_scroll,
         MindSpaceTab::Resources => &mut state.mindspace.asset_scroll,
@@ -1616,7 +2181,7 @@ fn scroll_current(state: &mut AppState, delta: isize) {
 
 fn list_len(state: &AppState) -> usize {
     match state.mindspace.tab {
-        MindSpaceTab::Notes => filtered_nodes(state).len(),
+        MindSpaceTab::Notes | MindSpaceTab::Memory => filtered_nodes(state).len(),
         MindSpaceTab::Proposals => state.mindspace.proposals.len(),
         MindSpaceTab::Issues => state.mindspace.issues.len(),
         MindSpaceTab::Resources => {
@@ -1631,7 +2196,7 @@ fn list_len(state: &AppState) -> usize {
 
 fn selected_index_mut(state: &mut AppState) -> &mut usize {
     match state.mindspace.tab {
-        MindSpaceTab::Notes => &mut state.mindspace.selected_node,
+        MindSpaceTab::Notes | MindSpaceTab::Memory => &mut state.mindspace.selected_node,
         MindSpaceTab::Proposals => &mut state.mindspace.selected_proposal,
         MindSpaceTab::Issues => &mut state.mindspace.selected_issue,
         MindSpaceTab::Resources => &mut state.mindspace.selected_asset,
@@ -1650,7 +2215,7 @@ fn move_selection(state: &mut AppState, delta: isize) {
     if *index != next {
         *index = next;
         match state.mindspace.tab {
-            MindSpaceTab::Notes => {
+            MindSpaceTab::Notes | MindSpaceTab::Memory => {
                 state.mindspace.preview_scroll = 0;
             }
             MindSpaceTab::Proposals => {
@@ -2016,6 +2581,11 @@ fn header_lines(state: &AppState, width: usize, text: &MindSpaceText) -> Vec<Lin
             format!("[4] {} ({})", text.tab_assets, counts.assets),
             tab_style(state.mindspace.tab == MindSpaceTab::Resources),
         ),
+        Span::raw("  "),
+        Span::styled(
+            format!("[5] {} ({})", text.tab_memory, memory_tab_count(state)),
+            tab_style(state.mindspace.tab == MindSpaceTab::Memory),
+        ),
     ]));
     lines
 }
@@ -2043,6 +2613,7 @@ fn footer_hint(state: &AppState) -> String {
                 MindSpaceTab::Proposals => text.footer_proposals,
                 MindSpaceTab::Issues => text.footer_issues,
                 MindSpaceTab::Resources => text.footer_assets,
+                MindSpaceTab::Memory => text.footer_memory,
             };
             format!("{} · {hint}", text.setup_choices)
         }
@@ -2143,6 +2714,210 @@ fn note_list_lines(state: &AppState, width: usize) -> (Vec<Line<'static>>, Vec<(
             width,
         );
         let _ = meta;
+    }
+    (lines, Vec::new())
+}
+
+fn memory_scope_text(state: &AppState, parts: &MemoryPathParts) -> String {
+    let text = state.t().mindspace;
+    match parts.scope {
+        "project" => {
+            text.memory_scope_project
+                .replacen("{}", parts.project.as_deref().unwrap_or(""), 1)
+        }
+        "bot" => text
+            .memory_scope_bot
+            .replacen("{}", parts.bot.as_deref().unwrap_or(""), 1),
+        "bot_project" => text
+            .memory_scope_bot_project
+            .replacen("{}", parts.bot.as_deref().unwrap_or(""), 1)
+            .replacen("{}", parts.project.as_deref().unwrap_or(""), 1),
+        _ => text.memory_scope_global.to_owned(),
+    }
+}
+
+fn memory_tab_count(state: &AppState) -> usize {
+    state
+        .mindspace
+        .nodes
+        .iter()
+        .filter(|node| memory_path_parts(&node.path).is_some())
+        .count()
+}
+
+fn memory_dream_text(state: &AppState) -> &'static str {
+    let text = state.t().mindspace;
+    match &state.mindspace.memory_dream {
+        Some(dream) if dream.paused => text.memory_dream_paused,
+        Some(dream) if dream.running => {
+            if dream.cancel_requested {
+                text.memory_dream_cancel
+            } else {
+                text.memory_dream_running
+            }
+        }
+        Some(_) => text.memory_dream_idle,
+        None => "…",
+    }
+}
+
+fn memory_prompt_label(state: &AppState, prompt: &MemoryPrompt) -> &'static str {
+    let text = state.t().mindspace;
+    match (prompt.kind, prompt.step) {
+        (MemoryPromptKind::CorrectFact, 0) => text.memory_prompt_correct_old,
+        (MemoryPromptKind::CorrectFact, _) => text.memory_prompt_correct_new,
+        (MemoryPromptKind::ForgetFact, _) => text.memory_prompt_forget_fact,
+        (MemoryPromptKind::Promote, 0) => text.memory_prompt_promote_title,
+        (MemoryPromptKind::Promote, _) => text.memory_prompt_promote_content,
+    }
+}
+
+/// Keep the selected memory entry visible in a list pane of `height` rows.
+/// Each memory entry renders as two lines (title + meta) after the header
+/// lines, so the selected entry's range is deterministic.
+fn memory_list_scroll(state: &AppState, height: usize) -> usize {
+    if state.mindspace.tab != MindSpaceTab::Memory || height == 0 {
+        return 0;
+    }
+    let nodes = filtered_nodes(state);
+    if nodes.is_empty() {
+        return 0;
+    }
+    let selected = state
+        .mindspace
+        .selected_node
+        .min(nodes.len().saturating_sub(1));
+    let header = if state.mindspace.memory_prompt.is_some() || state.mindspace.filter_editing {
+        1
+    } else {
+        2
+    };
+    let item_top = header + selected * 2;
+    let item_bottom = item_top + 1;
+    if item_bottom < height {
+        0
+    } else {
+        (item_bottom + 1).saturating_sub(height)
+    }
+}
+
+fn memory_list_lines(state: &AppState, width: usize) -> (Vec<Line<'static>>, Vec<(Rect, String)>) {
+    let theme = state.theme.clone();
+    let text = state.t().mindspace;
+    let nodes = filtered_nodes(state);
+    let mut lines = Vec::new();
+    if let Some(prompt) = &state.mindspace.memory_prompt {
+        let label = format!("{}{}", memory_prompt_label(state, prompt), prompt.input);
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(&label, width),
+            Style::default().fg(theme.accent.primary),
+        )));
+    } else if state.mindspace.filter_editing {
+        let label = text.filter_label.replacen("{}", &state.mindspace.filter, 1);
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(&label, width),
+            Style::default().fg(theme.accent.primary),
+        )));
+    } else if state.mindspace.filter.is_empty() {
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(text.filter_placeholder, width),
+            Style::default().fg(theme.text.muted),
+        )));
+    } else {
+        let label = text.filter_label.replacen("{}", &state.mindspace.filter, 1);
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(&label, width),
+            Style::default().fg(theme.text.primary),
+        )));
+    }
+    let scope = state.mindspace.memory_scope.as_deref().unwrap_or("all");
+    let status = state
+        .mindspace
+        .memory_status_filter
+        .as_deref()
+        .unwrap_or("all");
+    let category = state.mindspace.memory_category.as_deref().unwrap_or("all");
+    let meta = format!(
+        "scope={scope} · status={status} · category={category} · {}: {}",
+        text.memory_dream,
+        memory_dream_text(state)
+    );
+    if state.mindspace.memory_prompt.is_none() && !state.mindspace.filter_editing {
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(&meta, width),
+            Style::default().fg(theme.text.muted),
+        )));
+    }
+    if let Some(error) = &state.mindspace.nodes_error {
+        push_wrapped(
+            &mut lines,
+            error,
+            Style::default().fg(theme.status.error),
+            width,
+        );
+        return (lines, Vec::new());
+    }
+    if !state.mindspace.nodes_loaded {
+        push_wrapped(
+            &mut lines,
+            text.loading,
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        return (lines, Vec::new());
+    }
+    if nodes.is_empty() {
+        push_wrapped(
+            &mut lines,
+            text.memory_empty,
+            Style::default().fg(theme.text.muted),
+            width,
+        );
+        return (lines, Vec::new());
+    }
+    let selected = state
+        .mindspace
+        .selected_node
+        .min(nodes.len().saturating_sub(1));
+    for (index, node) in nodes.iter().enumerate() {
+        let parts = memory_path_parts(&node.path);
+        let scope_label = parts
+            .as_ref()
+            .map(|parts| memory_scope_text(state, parts))
+            .unwrap_or_else(|| state.t().mindspace.memory_scope_global.to_owned());
+        let category = parts
+            .as_ref()
+            .map(|parts| parts.category)
+            .unwrap_or("General");
+        let status = if node.status.is_empty() {
+            ""
+        } else {
+            node.status.as_str()
+        };
+        push_item_line(
+            &mut lines,
+            node.title.clone(),
+            index == selected,
+            &theme,
+            width,
+        );
+        let meta = format!("{scope_label} · {category} · {status} · {}", node.trust);
+        lines.push(Line::from(Span::styled(
+            crate::render::truncate_display(&format!("  {meta}"), width),
+            Style::default().fg(theme.text.muted),
+        )));
+    }
+    if state.mindspace.nodes_truncated {
+        push_wrapped(
+            &mut lines,
+            &format!(
+                "… {}/{}",
+                state.mindspace.nodes.len(),
+                state.mindspace.nodes_total
+            ),
+            Style::default().fg(theme.text.muted),
+            width,
+        );
     }
     (lines, Vec::new())
 }
@@ -3390,6 +4165,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // List views.
     let list = match state.mindspace.tab {
         MindSpaceTab::Notes => note_list_lines(state, width),
+        MindSpaceTab::Memory => memory_list_lines(state, width),
         MindSpaceTab::Proposals => {
             let mut lines = Vec::new();
             if let Some(error) = &state.mindspace.proposals_error {
@@ -3609,8 +4385,9 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
     };
     let (list_lines, _) = list;
+    let list_scroll = memory_list_scroll(state, body.height as usize) as u16;
     if body.width < SPLIT_MIN_WIDTH {
-        frame.render_widget(Paragraph::new(list_lines), body);
+        frame.render_widget(Paragraph::new(list_lines).scroll((list_scroll, 0)), body);
         return;
     }
     let list_width = (((body.width as f64) * 0.42) as u16).clamp(20, body.width.saturating_sub(16));
@@ -3621,7 +4398,10 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     ])
     .split(body);
     let list_area = panes[0];
-    frame.render_widget(Paragraph::new(list_lines), list_area);
+    frame.render_widget(
+        Paragraph::new(list_lines).scroll((list_scroll, 0)),
+        list_area,
+    );
     // Separator.
     let sep_lines: Vec<Line<'static>> = (0..panes[1].height)
         .map(|_| Line::from(Span::styled("│", Style::default().fg(theme.border.subtle))))
@@ -3629,7 +4409,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(Paragraph::new(sep_lines), panes[1]);
     let pane_width = panes[2].width as usize;
     let pane_lines = match state.mindspace.tab {
-        MindSpaceTab::Notes => {
+        MindSpaceTab::Notes | MindSpaceTab::Memory => {
             let mut lines = note_preview_lines(state, pane_width);
             let scroll = state.mindspace.preview_scroll;
             // Preview panel scroll is only active in the expanded detail view;
@@ -4561,5 +5341,421 @@ mod tests {
         let text = rendered(&mut state, 50, 20);
         assert!(text.contains("知识空间"), "{text}");
         assert!(text.contains("R3 笔记"), "{text}");
+    }
+    fn memory_node(id: &str, path: &str, title: &str, status: &str) -> UiMindSpaceNodeSummary {
+        UiMindSpaceNodeSummary {
+            node_id: id.to_owned(),
+            path: path.to_owned(),
+            title: title.to_owned(),
+            node_type: "memory".to_owned(),
+            status: status.to_owned(),
+            trust: "user_authored".to_owned(),
+            content_hash: "b".repeat(64),
+            current_revision_id: "rev_mem".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn memory_state() -> AppState {
+        let mut state = active_state();
+        state.mindspace.tab = MindSpaceTab::Memory;
+        state.mindspace.nodes = vec![
+            memory_node(
+                "nd_g",
+                "06-Memory/Preferences/回答偏好.md",
+                "回答偏好",
+                "active",
+            ),
+            memory_node(
+                "nd_p",
+                "06-Memory/Projects/CodeLeveler/Decisions/ADR.md",
+                "ADR 决策",
+                "draft",
+            ),
+            memory_node(
+                "nd_b",
+                "06-Memory/Bots/bot-1/Profile/me.md",
+                "Bot 资料",
+                "archived",
+            ),
+            memory_node(
+                "nd_bp",
+                "06-Memory/Bots/bot-1/Projects/CodeLeveler/Daily/log.md",
+                "Bot 项目日志",
+                "active",
+            ),
+            node(),
+        ];
+        state.mindspace.nodes_loaded = true;
+        state
+    }
+
+    #[test]
+    fn memory_path_parts_mirror_the_host_layout() {
+        let global = memory_path_parts("06-Memory/Preferences/a.md").unwrap();
+        assert_eq!((global.scope, global.category), ("global", "Preferences"));
+        let project = memory_path_parts("06-Memory/Projects/CodeLeveler/Decisions/b.md").unwrap();
+        assert_eq!(
+            (project.scope, project.project.as_deref(), project.category),
+            ("project", Some("CodeLeveler"), "Decisions")
+        );
+        let bot = memory_path_parts("06-Memory/Bots/b1/Profile/me.md").unwrap();
+        assert_eq!(
+            (bot.scope, bot.bot.as_deref(), bot.category),
+            ("bot", Some("b1"), "Profile")
+        );
+        let bot_project = memory_path_parts("06-Memory/Bots/b1/Projects/p/Daily/log.md").unwrap();
+        assert_eq!(
+            (
+                bot_project.scope,
+                bot_project.bot.as_deref(),
+                bot_project.project.as_deref(),
+                bot_project.category
+            ),
+            ("bot_project", Some("b1"), Some("p"), "Daily")
+        );
+        assert_eq!(
+            memory_path_parts("06-Memory/Notes/x.md").unwrap().category,
+            "General"
+        );
+        assert!(memory_path_parts("03-Knowledge/a.md").is_none());
+        assert!(memory_path_parts("06-Memory/Projects/only").is_none());
+        assert!(memory_path_parts("06-Memory/../a.md").is_none());
+    }
+
+    #[test]
+    fn memory_tab_filters_by_path_scope_status_and_category() {
+        let mut state = memory_state();
+        assert_eq!(filtered_nodes(&state).len(), 4);
+        state.mindspace.memory_scope = Some("project".to_owned());
+        assert_eq!(filtered_nodes(&state)[0].node_id, "nd_p");
+        state.mindspace.memory_scope = Some("bot_project".to_owned());
+        assert_eq!(filtered_nodes(&state)[0].node_id, "nd_bp");
+        state.mindspace.memory_scope = None;
+        state.mindspace.memory_status_filter = Some("draft".to_owned());
+        assert_eq!(filtered_nodes(&state)[0].node_id, "nd_p");
+        state.mindspace.memory_status_filter = None;
+        state.mindspace.memory_category = Some("Profile".to_owned());
+        assert_eq!(filtered_nodes(&state)[0].node_id, "nd_b");
+        state.mindspace.memory_category = None;
+        state.mindspace.filter = "bot".to_owned();
+        assert_eq!(filtered_nodes(&state).len(), 2);
+    }
+
+    #[test]
+    fn memory_tab_keys_cycle_scope_status_and_category_filters() {
+        let mut state = memory_state();
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!(state.mindspace.memory_scope.as_deref(), Some("global"));
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('s')));
+        assert_eq!(state.mindspace.memory_scope.as_deref(), Some("project"));
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('t')));
+        assert_eq!(
+            state.mindspace.memory_status_filter.as_deref(),
+            Some("active")
+        );
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('g')));
+        assert_eq!(state.mindspace.memory_category.as_deref(), Some("Profile"));
+    }
+
+    #[test]
+    fn memory_tab_requests_only_the_06_memory_projection() {
+        let mut state = memory_state();
+        state.mindspace.nodes_loaded = false;
+        state.mindspace.nodes_query = None;
+        let effects = tail_queries(&mut state, Instant::now());
+        let directory = effects.into_iter().find_map(|effect| match effect {
+            Effect::Send(ClientCommand::ListMindSpaceNodes { directory, .. }) => Some(directory),
+            _ => None,
+        });
+        assert_eq!(directory, Some(Some("06-Memory".to_owned())));
+    }
+
+    #[test]
+    fn memory_tab_renders_scope_and_state_labels() {
+        let mut state = memory_state();
+        let text = rendered(&mut state, 140, 40);
+        assert!(text.contains("[5] 记忆"), "{text}");
+        assert!(text.contains("全局 · Preferences · active"), "{text}");
+        assert!(
+            text.contains("项目 CodeLeveler · Decisions · draft"),
+            "{text}"
+        );
+        assert!(text.contains("Bot bot-1 · Profile · archived"), "{text}");
+        assert!(
+            text.contains("Bot bot-1 × 项目 CodeLeveler · Daily · active"),
+            "{text}"
+        );
+        assert!(text.contains("scope=all"), "{text}");
+        assert!(
+            text.contains("Memory Dream") || text.contains("记忆整理"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn memory_tab_keys_send_typed_governance_commands() {
+        let mut state = memory_state();
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('a')));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Send(ClientCommand::ArchiveMemory { path, .. })]
+                if path == "06-Memory/Preferences/回答偏好.md"),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "archive".to_owned(),
+                ok: true,
+                message: "Archived".to_owned(),
+                dream: None,
+            },
+        );
+        assert!(!state.mindspace.nodes_loaded);
+        assert_eq!(state.mindspace.notice.as_deref(), Some("Archived"));
+
+        state.mindspace.nodes[0].status = "archived".to_owned();
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('a')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::RestoreMemory { .. })]
+            ),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "restore".to_owned(),
+                ok: true,
+                message: "Restored".to_owned(),
+                dream: None,
+            },
+        );
+
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('d')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::RunMemoryDream {
+                    batch: false,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "dream".to_owned(),
+                ok: false,
+                message: "Memory Dream did not run: no new memory content".to_owned(),
+                dream: None,
+            },
+        );
+        assert!(
+            state
+                .mindspace
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Memory Dream")
+        );
+
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('u')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Pause,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "dream_pause".to_owned(),
+                ok: true,
+                message: "Memory Dream paused.".to_owned(),
+                dream: Some(UiMemoryDreamState {
+                    paused: true,
+                    running: false,
+                    cancel_requested: false,
+                    last_dream_at: None,
+                }),
+            },
+        );
+        assert!(state.mindspace.memory_dream.as_ref().unwrap().paused);
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('u')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Resume,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "dream_resume".to_owned(),
+                ok: true,
+                message: "Memory Dream resumed.".to_owned(),
+                dream: Some(UiMemoryDreamState::default()),
+            },
+        );
+        assert!(!state.mindspace.memory_dream.as_ref().unwrap().paused);
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('x')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Cancel,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "dream_cancel".to_owned(),
+                ok: true,
+                message: "No memory Dream pass is running; nothing to cancel.".to_owned(),
+                dream: Some(UiMemoryDreamState::default()),
+            },
+        );
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('i')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ReindexMemory { .. })]
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn memory_fact_and_promote_prompts_send_typed_commands() {
+        let mut state = memory_state();
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('c')));
+        assert!(state.mindspace.memory_prompt.is_some());
+        for character in "旧事实".chars() {
+            handle_key(&mut state, &KeyEvent::from(KeyCode::Char(character)));
+        }
+        assert!(handle_key(&mut state, &KeyEvent::from(KeyCode::Enter)).is_empty());
+        for character in "新事实".chars() {
+            handle_key(&mut state, &KeyEvent::from(KeyCode::Char(character)));
+        }
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Send(ClientCommand::CorrectMemoryFact { path, fact, new_fact, .. })]
+                if path == "06-Memory/Preferences/回答偏好.md" && fact == "旧事实" && new_fact == "新事实"),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "correct_fact".to_owned(),
+                ok: true,
+                message: "Corrected fact".to_owned(),
+                dream: None,
+            },
+        );
+
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('f')));
+        for character in "旧事实".chars() {
+            handle_key(&mut state, &KeyEvent::from(KeyCode::Char(character)));
+        }
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Send(ClientCommand::ForgetMemoryFact { scope, path, fact, content_hash, .. })]
+                if scope == "global" && path == "06-Memory/Preferences/回答偏好.md"
+                    && fact == "旧事实" && content_hash == &"b".repeat(64)),
+            "{effects:?}"
+        );
+        let query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&query),
+            UiMemoryActionResult {
+                action: "forget_fact".to_owned(),
+                ok: true,
+                message: "Forgot the selected fact.".to_owned(),
+                dream: None,
+            },
+        );
+
+        handle_key(&mut state, &KeyEvent::from(KeyCode::Char('p')));
+        assert_eq!(
+            state.mindspace.memory_prompt.as_ref().unwrap().input,
+            "回答偏好"
+        );
+        assert!(handle_key(&mut state, &KeyEvent::from(KeyCode::Enter)).is_empty());
+        for character in "正文".chars() {
+            handle_key(&mut state, &KeyEvent::from(KeyCode::Char(character)));
+        }
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Enter));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Send(ClientCommand::PromoteMemory { paths, title, content, .. })]
+                if paths == &vec!["06-Memory/Preferences/回答偏好.md".to_owned()]
+                    && title == "回答偏好" && content == "正文"),
+            "{effects:?}"
+        );
+
+        let mut cancel = memory_state();
+        handle_key(&mut cancel, &KeyEvent::from(KeyCode::Char('c')));
+        handle_key(&mut cancel, &KeyEvent::from(KeyCode::Esc));
+        assert!(cancel.mindspace.memory_prompt.is_none());
+    }
+
+    #[test]
+    fn memory_dream_status_answer_updates_state_without_consuming_actions() {
+        let mut state = memory_state();
+        let effect = send_memory_dream_query(&mut state).unwrap();
+        let Effect::Send(ClientCommand::ControlMemoryDream {
+            query_id,
+            action: MemoryDreamControl::Status,
+            ..
+        }) = effect
+        else {
+            panic!("dream status query expected");
+        };
+        apply_memory_action(
+            &mut state,
+            query_id.as_ref(),
+            UiMemoryActionResult {
+                action: "dream_status".to_owned(),
+                ok: true,
+                message: String::new(),
+                dream: Some(UiMemoryDreamState {
+                    paused: true,
+                    running: false,
+                    cancel_requested: false,
+                    last_dream_at: Some("2026-12-31T00:00:00Z".to_owned()),
+                }),
+            },
+        );
+        assert!(state.mindspace.memory_dream.as_ref().unwrap().paused);
+        assert!(state.mindspace.memory_dream_query.is_none());
+        assert!(state.mindspace.action_query.is_none());
     }
 }

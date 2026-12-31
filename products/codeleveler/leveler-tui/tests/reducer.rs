@@ -4542,11 +4542,12 @@ fn memory_slash_commands_route_to_the_memory_surface() {
     s.composer.replace("/memory");
     let effects = reduce(&mut s, key(KeyCode::Enter));
     assert_eq!(s.active_screen, Screen::Memory);
+    assert!(s.mindspace.active, "/memory opens the unified MindSpace memory tab");
     assert_eq!(effects.len(), 1, "{effects:?}");
     assert!(
         matches!(
             &effects[0],
-            Effect::Send(ClientCommand::QueryMemory { session_id, query_id })
+            Effect::Send(ClientCommand::QueryMindSpace { session_id, query_id, .. })
                 if session_id == &s.session_id && query_id.is_some()
         ),
         "{effects:?}"
