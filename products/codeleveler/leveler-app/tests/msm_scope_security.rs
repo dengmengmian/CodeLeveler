@@ -422,6 +422,21 @@ async fn bot_scopes_follow_identity_and_project_switching() {
         "ordinary agent wrote Bot scope: {refused:?}"
     );
 
+    // J16: ordinary Agent and every Bot share the same Global memory scope;
+    // Bot-private notes remain invisible to the ordinary Agent.
+    let p_global = remember(
+        &app_a,
+        &session_ordinary,
+        "global",
+        "GLOBAL_SHARED_BOT_FACT",
+    )
+    .await
+    .unwrap()
+    .to_string_lossy()
+    .replace('\\', "/");
+    assert!(p_global.starts_with("06-Memory/Preferences/"), "{p_global}");
+    let ordinary_list = listing(&app_a, &session_ordinary).await;
+    assert!(ordinary_list.contains(&p_global), "{ordinary_list:?}");
     let p_bot_a = remember(&app_a, &session_a, "bot", "ALPHA_BOT_PRIVATE_FACT")
         .await
         .unwrap()
@@ -460,8 +475,12 @@ async fn bot_scopes_follow_identity_and_project_switching() {
         "{p_beta}"
     );
 
-    // Same Bot in project A: own private scope + A's Bot×Project note.
+    // Same Bot in project A: own private scope + A's Bot×Project note + Global.
     let list_a = listing(&app_a, &session_a).await;
+    assert!(
+        list_a.contains(&p_global),
+        "Bot must share Global memory: {list_a:?}"
+    );
     assert!(list_a.contains(&p_bot_a) && list_a.contains(&p_bot_a_proj_a));
     assert!(
         !list_a.contains(&p_bot_a_proj_b),
@@ -472,8 +491,12 @@ async fn bot_scopes_follow_identity_and_project_switching() {
         "other Bot private leaked: {list_a:?}"
     );
 
-    // Same Bot in project B: own private scope + B's Bot×Project note, never A's.
+    // Same Bot in project B: own private scope + B's Bot×Project note + Global.
     let list_b = listing(&app_b, &session_b).await;
+    assert!(
+        list_b.contains(&p_global),
+        "Bot must share Global memory in B: {list_b:?}"
+    );
     assert!(list_b.contains(&p_bot_a) && list_b.contains(&p_bot_a_proj_b));
     assert!(
         !list_b.contains(&p_bot_a_proj_a),
@@ -484,8 +507,9 @@ async fn bot_scopes_follow_identity_and_project_switching() {
         "other Bot leaked into B: {list_b:?}"
     );
 
-    // The other Bot sees only its own private scope, never alpha's notes.
+    // The other Bot sees its own private scope and Global, never alpha's notes.
     let list_beta = listing(&app_a, &session_beta).await;
+    assert!(list_beta.contains(&p_global), "{list_beta:?}");
     assert!(list_beta.contains(&p_beta));
     assert!(
         !list_beta.contains(&p_bot_a),
@@ -494,6 +518,10 @@ async fn bot_scopes_follow_identity_and_project_switching() {
     assert!(
         !list_beta.contains(&p_bot_a_proj_a),
         "alpha project leaked to beta: {list_beta:?}"
+    );
+    assert!(
+        !ordinary_list.contains(&p_bot_a) && !ordinary_list.contains(&p_beta),
+        "ordinary Agent must not see Bot-private memory: {ordinary_list:?}"
     );
 }
 

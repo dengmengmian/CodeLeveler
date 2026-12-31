@@ -415,6 +415,20 @@ def main() -> int:
                 raise RuntimeError(f"external Markdown note not reflected in TUI:\n{pty.screen.text()}")
             check("external Markdown file change refreshes the open TUI memory tab", True)
 
+            # J10: CLI hash-bound forget while the TUI memory tab is open
+            # removes the row via the same change boundary.
+            ext_rel = external_path.relative_to(vault).as_posix()
+            ext_hash = json.loads(run_cli(env, ["memory", "show", ext_rel, "--json"], workspace))["content_hash"]
+            forget_started = time.time()
+            run_cli(env, ["memory", "forget", ext_rel, "--hash", ext_hash], workspace)
+            deadline = time.time() + 10
+            while time.time() < deadline and "TUI_EXTERNAL_FILE" in pty.screen.text():
+                time.sleep(0.2)
+            pty.wait_stable(0.5, 5)
+            check("J10 CLI forget removes the row from the open TUI memory tab",
+                  "TUI_EXTERNAL_FILE" not in pty.screen.text() and time.time() - forget_started < 6.0,
+                  pty.screen.text())
+
             # Local filter typing owns governance letters; Enter ends editing.
             pty.key("/")
             time.sleep(0.2)
