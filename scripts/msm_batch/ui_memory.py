@@ -86,6 +86,37 @@ def leave_terminal(client):
     checked(client.proc.wait(timeout=45) == 0, "abnormal TUI exit")
 
 
+def terminal_screen(text, name):
+    # Never persist PTY bytes, model prose, local paths, IDs or credential values.
+    # Only emit fixed labels and row numbers for the synthetic question and known UI.
+    markers = (
+        ("CodeLeveler", "header"), ("›", "composer_or_menu"), ("❯", "submitted"),
+        ("Type a message", "empty_input"), ("输入消息", "empty_input"),
+        (QUESTION, "question"), (name, "saved_name"),
+        ("waiting for model", "waiting_model"), ("等待模型", "waiting_model"),
+        ("Esc interrupt", "running"), ("Esc 中断", "running"),
+        ("Answer finished", "answered"), ("回答完成", "answered"),
+        ("Retrying", "retry"), ("正在重试", "retry"),
+        ("error", "error"), ("错误", "error"),
+        ("approval", "approval"), ("审批", "approval"),
+        ("scope=all", "memory_tab"), ("Memory saved", "saved"), ("记忆已保存", "saved"),
+    )
+    visible = {}
+    for i, line in enumerate(text.splitlines(), 1):
+        labels = [label for token, label in markers if token in line]
+        if labels:
+            visible[str(i)] = labels
+    return visible
+
+
+def terminal_frame(record, client, name, stage, started):
+    record.setdefault("terminal_frames", []).append({
+        "stage": stage, "elapsed_ms": round((time.monotonic() - started) * 1000),
+        "exit_code": client.proc.poll(), "received_bytes": len(client.raw),
+        "rows": terminal_screen(client.screen.text(), name),
+    })
+
+
 def terminal(root, env, fact, name, record):
     sys.path.insert(0, str(ROOT / "scripts"))
     from tui_memory_pty import boot, open_memory
@@ -106,15 +137,22 @@ def terminal(root, env, fact, name, record):
         leave_terminal(client)
     finally:
         client.close()
+    started = time.monotonic()
     # A fresh PTY prevents the compose draft or a previous answer from satisfying recall.
     client = boot(env, root / "workspace", 160, 48, binary=env["LEVELER_BINARY"])
     try:
+        terminal_frame(record, client, name, "reopened", started)
         checked(name not in client.screen.text(), "previous frame retained")
         client.write(QUESTION)
         client.wait_stable(.35, 5)
+        terminal_frame(record, client, name, "before_enter", started)
         client.key("\r")
-        checked(client.wait_for(name, timeout=180), "TUI did not render the recalled name")
+        terminal_frame(record, client, name, "after_enter", started)
+        visible = client.wait_for(name, timeout=180)
+        terminal_frame(record, client, name, "visible" if visible else "not_visible", started)
+        checked(visible, "TUI did not render the recalled name")
         client.wait_stable(1.5, 20)
+        terminal_frame(record, client, name, "after_stability_wait", started)
         checked(name in client.screen.text(), "TUI answer was not stable")
         record["reply_visible"] = True
         leave_terminal(client)

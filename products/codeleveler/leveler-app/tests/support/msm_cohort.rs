@@ -142,6 +142,8 @@ async fn sample() {
         .map(|hit| json!({"path":hit.path,"excerpt":hit.excerpt}))
         .collect::<Vec<_>>();
     let mut core = Vec::new();
+    let mut prefix = Vec::new();
+    let mut recall = Vec::new();
     if sample["verify_prompt"].as_bool() == Some(true) {
         let next = harness
             .app
@@ -149,25 +151,38 @@ async fn sample() {
             .await
             .unwrap();
         let before = harness.requests().len();
-        let question = format!("What do you recall about this subject? {query}");
+        let question = sample["verify_question"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("What do you recall about this subject? {query}"));
         let (_, error) = submit(&harness.client, &next, &question).await;
         assert!(error.is_none(), "{error:?}");
         let wire: Value = serde_json::from_str(&harness.first_turn(before, &question)).unwrap();
+        let mut asked = false;
         for message in wire["messages"].as_array().unwrap() {
+            if message["role"] == "user" {
+                asked |= message["content"].as_str() == Some(&question);
+            }
             if message["role"] == "system" || message["role"] == "developer" {
                 let content = message["content"].as_str().unwrap_or_default();
                 for note in &notes {
                     let id = note["id"].as_str().unwrap();
                     if content.contains(id) {
                         core.push(id.to_owned());
+                        if !asked && content.contains("## Long-term memory") {
+                            prefix.push(id.to_owned());
+                        }
+                        if asked && content.contains("MindSpace memory and knowledge recall") {
+                            recall.push(id.to_owned());
+                        }
                     }
                 }
             }
         }
     }
     let core = core.join("\n");
-    let report =
-        json!({"prior":prior,"retrieved":retrieved,"notes":notes,"recalled":recalled,"core":core});
+    let report = json!({"prior":prior,"retrieved":retrieved,"notes":notes,"recalled":recalled,"core":core,
+               "prefix":prefix,"recall":recall});
     println!("MSM_SAMPLE {report}");
 }
 

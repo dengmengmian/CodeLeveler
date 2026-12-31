@@ -205,7 +205,15 @@ class Session:
                     path.write_text(path.read_text().replace("Hawthorn","Mooncrest"))
                 else:
                     path.unlink()
+                # Reindex projects accepted revisions. Reconcile the editor's
+                # bytes with the bound Vault before rebuilding that projection.
+                sync = json.loads(self.cli("mindspace", "reconcile", "--vault", str(self.vault),
+                                          "--state", str(self.home/"mindspace/state"), "--json"))
+                change = "external_edits" if step == 35 else "deleted"
+                require(sync[change] == 1 and sync["index_synced"], "external change not reconciled")
                 self.cli("memory","reindex","--json")
+                require(self.search("Mooncrest" if step == 35 else "Hawthorn") == (step == 35),
+                        "unexpected search result after external change")
                 answer = self.ask("What is my weekend studio called?")
                 require("Hawthorn" not in answer and ("Mooncrest" in answer)==(step==35),"stale external edit")
         elif step == 37:
@@ -218,9 +226,11 @@ class Session:
             self.env.update(LEVELER_BINARY=str(self.binary), TERM="xterm-256color", COLORTERM="truecolor")
             marker = "Pinecone773"
             proof = {}
-            terminal(self.base, self.env, f"天文社观测站的名字是 {marker}。", marker, proof)
-            proof.update(persisted_turn(self.base, marker))
-            atomic(self.directory/"terminal.json", proof)
+            try:
+                terminal(self.base, self.env, f"天文社观测站的名字是 {marker}。", marker, proof)
+                proof.update(persisted_turn(self.base, marker))
+            finally:
+                atomic(self.directory/"terminal.json", proof)
             paths = self.notes(marker)
             require(len(paths)==1 and self.search(marker), "CLI cannot see TUI memory")
             ref = paths[0].relative_to(self.vault).as_posix()

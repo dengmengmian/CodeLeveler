@@ -98,8 +98,48 @@ async fn dream(h: &Harness) {
     .unwrap();
 }
 
+#[test]
+fn month_of_personal_memory() {
+    // Finish the parent's process-wide HOME setup before spawning. The child
+    // gets its own OnceLock, so its harness never shares the Dream test's DB.
+    let env = isolated_env::IsolatedTestEnv::init_process("msm-memory-dream");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "month::simulate_month",
+            "--nocapture",
+            "--format=terse",
+        ])
+        .envs(env.child_environment())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "month simulation failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+
+    // An unmatched libtest filter also exits successfully. Require every day
+    // in order and forward the exact records expected by the batch runner.
+    let mut days = 0;
+    println!();
+    for line in stdout.lines() {
+        if let Some(data) = line.strip_prefix("MSM_DAY ") {
+            let record: serde_json::Value = serde_json::from_str(data).unwrap();
+            days += 1;
+            assert_eq!(record["id"], format!("SIM-D{days:02}"));
+            println!("{line}");
+        }
+    }
+    assert_eq!(days, 30, "incomplete month simulation:\n{stdout}\n{stderr}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn month_of_personal_memory() {
+#[ignore = "child process for the month simulation"]
+async fn simulate_month() {
     let h = harness().await;
     let config = MindSpaceConfig::for_paths(h.vault_root(), h.home.join("mindspace/state"));
     let space = init_space(&config, "Monthly fixture", SpaceKind::Personal).unwrap();

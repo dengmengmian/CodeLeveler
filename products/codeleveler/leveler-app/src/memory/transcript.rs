@@ -8,7 +8,7 @@
 //! An unparseable payload fails the job instead of silently shrinking the
 //! evidence.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use leveler_memory::capture_transcript::{TranscriptItem, TranscriptToolCall};
 use leveler_model::{ContentPart, ImageSource, Message, Role, TranscriptOrigin};
@@ -22,12 +22,22 @@ use leveler_model::{ContentPart, ImageSource, Message, Role, TranscriptOrigin};
 /// into a project fact is how a session contaminates later ones. The assistant's
 /// delivered text and tool results remain the evidence capture may use.
 pub(crate) fn transcript_items(payloads: &[String]) -> Result<Vec<TranscriptItem>, String> {
+    transcript_items_and_handled_memory_facts(payloads).map(|(items, _)| items)
+}
+
+/// Read exactly one turn at a time. Call IDs can be reused in another turn,
+/// and the condensed transcript deliberately omits those IDs.
+pub(super) fn transcript_items_and_handled_memory_facts(
+    payloads: &[String],
+) -> Result<(Vec<TranscriptItem>, HashSet<String>), String> {
     let mut messages = Vec::with_capacity(payloads.len());
     for payload in payloads {
         let message: Message = serde_json::from_str(payload)
             .map_err(|error| format!("stored message payload is not a message: {error}"))?;
         messages.push(message);
     }
+
+    let handled = handled_memory_facts(&messages);
 
     // Tool results carry only a call id in storage; recover the tool name from
     // the assistant call that produced them.
@@ -111,7 +121,61 @@ pub(crate) fn transcript_items(payloads: &[String]) -> Result<Vec<TranscriptItem
             Role::System => {}
         }
     }
-    Ok(items)
+    Ok((items, handled))
+}
+
+/// Only a unique assistant call followed by its successful tool result is
+/// evidence of a handled fact. Ignore synthetic messages and result prose.
+fn handled_memory_facts(messages: &[Message]) -> HashSet<String> {
+    enum Write<'a> {
+        Pending(&'a str),
+        Saved(&'a str),
+        Invalid,
+    }
+
+    let mut writes = HashMap::new();
+    for message in messages.iter().filter(|m| m.origin.is_none()) {
+        for part in &message.content {
+            match (&message.role, part) {
+                (Role::Assistant, ContentPart::ToolCall { call }) => {
+                    let id = call.id.as_str();
+                    if id.trim().is_empty() {
+                        continue;
+                    }
+                    let fact = match call.name.as_str() {
+                        "memory_remember" => call.arguments.get("content"),
+                        "memory_correct" => call.arguments.get("new_fact"),
+                        _ => None,
+                    }
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                    // Reused IDs are ambiguous even after a successful result.
+                    writes
+                        .entry(id)
+                        .and_modify(|v| *v = Write::Invalid)
+                        .or_insert(fact.map_or(Write::Invalid, Write::Pending));
+                }
+                (Role::Tool, ContentPart::ToolResult { result }) => {
+                    let state = writes
+                        .entry(result.call_id.as_str())
+                        .or_insert(Write::Invalid);
+                    *state = match *state {
+                        Write::Pending(text) if !result.is_error => Write::Saved(text),
+                        _ => Write::Invalid,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+    writes
+        .into_values()
+        .filter_map(|state| match state {
+            Write::Saved(text) => Some(text.to_owned()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn image_item(source: ImageSource) -> TranscriptItem {
@@ -135,6 +199,100 @@ mod tests {
 
     fn payload(message: &Message) -> String {
         serde_json::to_string(message).expect("message serializes")
+    }
+
+    fn memory_call(id: &str, name: &str, arguments: serde_json::Value) -> Message {
+        Message::from_parts(
+            Role::Assistant,
+            vec![ContentPart::ToolCall {
+                call: ToolCall {
+                    id: ToolCallId::new(id),
+                    name: name.to_owned(),
+                    arguments,
+                },
+            }],
+            None,
+        )
+    }
+
+    fn memory_result(id: &str, is_error: bool) -> Message {
+        Message::from_parts(
+            Role::Tool,
+            vec![ContentPart::ToolResult {
+                result: ToolResultContent {
+                    call_id: ToolCallId::new(id),
+                    content: "not evidence".to_owned(),
+                    is_error,
+                },
+            }],
+            None,
+        )
+    }
+
+    fn handled(messages: &[Message]) -> HashSet<String> {
+        let rows: Vec<_> = messages.iter().map(payload).collect();
+        transcript_items_and_handled_memory_facts(&rows).unwrap().1
+    }
+
+    #[test]
+    fn handled_facts_use_only_successful_write_arguments_by_id() {
+        let messages = [
+            memory_call(
+                "a",
+                "memory_remember",
+                serde_json::json!({
+                    "scope": "global", "content": "  Rust  1.90!  "
+                }),
+            ),
+            memory_call(
+                "b",
+                "memory_correct",
+                serde_json::json!({
+                    "path": "p", "fact": "old", "new_fact": "\nGo.\t"
+                }),
+            ),
+            memory_call(
+                "c",
+                "memory_remember",
+                serde_json::json!({"content": "failed"}),
+            ),
+            memory_call(
+                "d",
+                "memory_forget",
+                serde_json::json!({"fact": "forgotten"}),
+            ),
+            memory_result("d", false),
+            memory_result("b", false),
+            memory_result("c", true),
+            memory_result("a", false),
+        ];
+        assert_eq!(
+            handled(&messages),
+            HashSet::from(["Rust  1.90!".to_owned(), "Go.".to_owned()])
+        );
+        assert!(handled(&messages[..4]).is_empty());
+        assert!(handled(&messages[4..]).is_empty());
+    }
+
+    #[test]
+    fn ambiguous_or_synthetic_pairs_do_not_suppress_learning() {
+        let call = memory_call(
+            "a",
+            "memory_remember",
+            serde_json::json!({"content": "fact"}),
+        );
+        let result = memory_result("a", false);
+        let mut notice = result.clone();
+        notice.origin = Some(TranscriptOrigin::RuntimeNotice {
+            notice: leveler_model::RuntimeNoticeKind::CrashRecovery,
+        });
+        let mut user = call.clone();
+        user.role = Role::User;
+        assert!(handled(&[user, result.clone()]).is_empty());
+        assert!(handled(&[call.clone(), notice]).is_empty());
+        assert!(handled(&[result.clone(), call.clone()]).is_empty());
+        assert!(handled(&[call.clone(), result.clone(), call.clone()]).is_empty());
+        assert!(handled(&[call, result.clone(), result]).is_empty());
     }
 
     #[test]

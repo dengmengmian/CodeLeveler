@@ -56,7 +56,9 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
      memory-management requests, deletions, file paths, index checks or other bookkeeping \
      about the memory store. When `existing_memory_candidates` lists active notes (each note shown as \
      `[cand-N]`, each fact line inside it as `[cand-N.M]`), compare \
-     every observation with them and set `relation`: \"duplicate\" when a candidate states \
+     every observation with them. Verification by a tool or delegated agent is corroboration, \
+     not a separate fact or a change of scope. Do not store another copy unless the evidence \
+     establishes a distinct durable fact. Set `relation`: \"duplicate\" when a candidate states \
      the same fact (regardless of wording or language), \"supersedes\" when this observation \
      replaces or corrects an older candidate, \"conflict\" when it contradicts a candidate \
      that is still valid, otherwise \"new\". For duplicate, supersedes or conflict set \
@@ -1480,7 +1482,9 @@ pub(crate) async fn extract_range(
     if selected.is_empty() {
         return Ok(CaptureOutcomeDraft::Noop);
     }
-    let mut payloads = Vec::new();
+    let through_time = selected.last().and_then(|turn| turn.finished_at.as_deref());
+    let mut items = Vec::new();
+    let mut handled = std::collections::HashSet::new();
     for turn in selected {
         let messages = MessageRepository::new(db)
             .load_for_turn(session_id, &leveler_core::TurnId::new(turn.id.clone()))
@@ -1489,13 +1493,16 @@ pub(crate) async fn extract_range(
                 detail: format!("could not load the turn transcript: {error}"),
                 terminal: false,
             })?;
-        payloads.extend(messages);
-    }
-    let items =
-        super::transcript::transcript_items(&payloads).map_err(|detail| ExtractionFailure {
+        let (turn_items, saved) = super::transcript::transcript_items_and_handled_memory_facts(
+            &messages,
+        )
+        .map_err(|detail| ExtractionFailure {
             detail,
             terminal: true,
         })?;
+        items.extend(turn_items);
+        handled.extend(saved);
+    }
     // Generic lexical retrieval context: the user's words in this range (plus
     // assistant text when no user text exists). Ranking never decides meaning;
     // it only chooses which active notes the model compares against.
@@ -1635,16 +1642,29 @@ pub(crate) async fn extract_range(
             detail: "extraction model did not call the required tool".to_owned(),
             terminal: false,
         })?;
-    let parsed = parse_model_outcome(&arguments, &route.model, leveler_core::now().timestamp())
+    let mut parsed = parse_model_outcome(&arguments, &route.model, leveler_core::now().timestamp())
         .map_err(|detail| {
             ExtractionError::Failure(ExtractionFailure {
                 detail,
                 terminal: job.attempt >= MAX_CAPTURE_ATTEMPTS,
             })
         })?;
+    if let CaptureOutcomeDraft::Observations(observations) = &mut parsed {
+        // Only the exact fact from a successful write is accounted for.
+        // Keep other facts from the same turn, including a distinct body.
+        observations.retain(|observation| {
+            let statement = observation.statement.trim();
+            !handled.contains(statement)
+                || observation
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| !body.trim().is_empty() && body.trim() != statement)
+        });
+    }
     Ok(crate::mindspace::memory::resolve_capture_candidates(
         parsed,
         candidates.as_ref(),
+        through_time,
     ))
 }
 

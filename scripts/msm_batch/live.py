@@ -1,9 +1,11 @@
 """Opt-in product calls with a fresh home, real local provider and durable accounting."""
 import argparse
 from collections import Counter
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -51,6 +53,28 @@ def probe(directory, config, binary, candidate):
     return proof
 
 
+def capture_sources(base):
+    """Read only source links in the synthetic workspace before its removal."""
+    db = base / "msm/home/.leveler/mindspace/state/state.sqlite"
+    if db.resolve(strict=True) != db:
+        raise ValueError("unexpected capture state path")
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        con.row_factory = sqlite3.Row
+        return [dict(row) for row in con.execute("""
+            SELECT n.node_id, n.path, n.current_revision_id, n.status, n.trust,
+                   s.source_id, s.kind, s.evidence_level, s.status AS source_status,
+                   json_extract(s.locator_json,'$.kind') AS origin,
+                   json_extract(s.locator_json,'$.job_id') AS job_id,
+                   json_extract(s.locator_json,'$.observation_id') AS observation_id,
+                   json_extract(s.locator_json,'$.session_id') AS session_id,
+                   json_extract(s.locator_json,'$.from_turn') AS from_turn,
+                   json_extract(s.locator_json,'$.through_turn') AS through_turn
+            FROM nodes n JOIN json_each(n.source_ids_json) link
+                 JOIN sources s ON s.space_id=n.space_id AND s.source_id=link.value
+            WHERE n.node_type='memory'
+            ORDER BY n.node_id,s.source_id""")]
+
+
 def rust_case(directory, config, binary, candidate, case, test, limit=24, sample=None):
     with recorded(directory, config, binary, candidate, "provider", case, limit) as (base, env, proxy):
         if sample:
@@ -65,6 +89,8 @@ def rust_case(directory, config, binary, candidate, case, test, limit=24, sample
             code, output = 124, output + "\nConsumer exceeded its deadline. Check the per-request ledger.\n"
         output = output.replace(proxy.token, "[local]").replace(proxy.secret, "[redacted]").replace(str(base), "[run]")
         (directory / "result.log").write_text(output)
+        if case in {"REAL-17", "REAL-39"} and code == 0:
+            atomic(directory / "capture-sources.json", capture_sources(base))
     evidence = dict(code=code, test=test, passed=code == 0 and "1 passed; 0 failed" in output,
                     **tally(proxy.events))
     atomic(directory / "result.json", evidence)

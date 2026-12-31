@@ -436,6 +436,12 @@ async fn role_31_worker() {
         panic!("missing task")
     };
     let before = h.requests().len();
+    // Subscribe before Worker admission. Its durable terminal wakes a second
+    // leader turn, which may finish before the WorkerGet poll observes it.
+    let mut wake = h.client.subscribe_session(&leader);
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db);
+    let first = turns.latest_settled(&leader).await.unwrap().unwrap();
     let BotResponse::Worker { worker } = manage(
         &h.client,
         BotRequest::WorkerCreate {
@@ -496,9 +502,44 @@ async fn role_31_worker() {
             .contains(&expected)
     );
     usage(&h.app, &sid).await;
-    // A terminal Worker event can precede completion of its turn driver.
-    // Drain the runtime before the test's Tokio executor is torn down.
+    // The bounded daemon drain is for cleanup, not model work. Wait for the
+    // already scheduled review without submitting a second message.
+    timeout(LIMIT, async {
+        loop {
+            match wake.recv().await.unwrap() {
+                RuntimeEvent::TurnCompleted
+                | RuntimeEvent::TurnAnswered
+                | RuntimeEvent::TurnCompletedWithWarnings { .. } => break,
+                RuntimeEvent::TurnFailed { .. }
+                | RuntimeEvent::TurnCancelled
+                | RuntimeEvent::TurnInterrupted
+                | RuntimeEvent::TurnIncomplete { .. }
+                | RuntimeEvent::TurnTruncated { .. }
+                | RuntimeEvent::TurnBlocked { .. }
+                | RuntimeEvent::TurnPaused { .. }
+                | RuntimeEvent::TurnCompletedPartiallyUnverified { .. } => {
+                    panic!("leader did not finish reviewing the Worker")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("Worker completion did not settle the leader review");
     h.client.finish_daemon_retirement().await.unwrap();
+    let review = turns.latest_settled(&leader).await.unwrap().unwrap();
+    assert!(review.ordinal > first.ordinal && review.finished_at.is_some());
+    assert_eq!(review.status, "completed");
+    let rows = ModelRequestRepository::new(&db)
+        .load_for_session(&leader)
+        .await
+        .unwrap();
+    let last = rows
+        .iter()
+        .rfind(|r| r.kind == ModelCallKind::Round && r.turn_id.as_deref() == Some(&review.id))
+        .expect("no leader review usage");
+    assert!(last.error_kind.is_none() && last.input_tokens > 0 && last.output_tokens > 0);
+    eprintln!("REVIEW session={leader} turn={} id={}", review.id, last.id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

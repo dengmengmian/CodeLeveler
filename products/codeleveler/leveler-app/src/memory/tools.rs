@@ -113,9 +113,10 @@ impl Tool for MemoryRememberTool {
          the user across projects, `project` for facts about this project only (an ordinary \
          Agent cannot write Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). \
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
-         general). When the user corrects or replaces a stored fact, pass the old note's node ID \
-         or Vault path as `supersedes` so the previous note becomes superseded history instead of staying \
-         active. Do not use it for inferences, guesses, temporary task constraints, future \
+         general). For a change to an existing fact, perform exactly one write: use \
+         `memory_correct` for one fact within a topic, or replace the entire note here with \
+         its old node ID or Vault path as `supersedes`. Never also create a separate note \
+         for that change. Do not use it for inferences, guesses, temporary task constraints, future \
          plans, conditional or hypothetical statements, third-party reports or quotations, \
          credentials, or ordinary conversation, unless the user explicitly asks to save them; \
          background capture classifies inferred material as pending rather than active."
@@ -230,7 +231,8 @@ impl Tool for MemoryCorrectTool {
          or node id, the exact existing `fact` text (it must match one line) and the \
          replacement `new_fact`. The note keeps its identity, frontmatter, other facts and \
          history; the old fact is suppressed from later automatic capture. The replacement is \
-         saved immediately. Use `memory_remember` with `supersedes` instead when the whole note \
+         saved immediately. Never also save the replacement separately. Use `memory_remember` \
+         with `supersedes` instead when the whole note \
          is replaced by a new one."
     }
 

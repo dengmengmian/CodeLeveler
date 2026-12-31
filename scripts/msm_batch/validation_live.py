@@ -39,6 +39,53 @@ SAMPLES = {
 MEMORY = {"PERF-14": "cohort::incremental_dream", "PERF-22": "cohort::compact_memory"}
 
 
+def capture_checks(directory, rows, events, report, marker, *, coexist=False):
+    # A foreground save followed by a successful noop is REAL-19, not REAL-17.
+    extra = {}
+    if coexist:
+        # A separate session verifies both memory sources after Capture.
+        extra["new_session"] = bool(events and events[0].get("purpose") == "memory_capture" and
+            any(e.get("purpose") == "round" and e.get("session_id") and
+                e["session_id"] != events[0].get("session_id") for e in events[1:]))
+        rows = [r for r in rows if r["kind"] == "memory_capture"]
+        events = [e for e in events if e.get("purpose") == "memory_capture"]
+    successes = [e for e in events if e.get("http_status") == 200]
+    event = successes[0] if len(successes) == 1 else {}
+    matches = [r for r in rows if r.get("id") and r["id"] == event.get("product_id")]
+    row = matches[0] if len(matches) == 1 else {}
+    notes = [n for n in report["notes"] if marker in n["body"]]
+    note = notes[0] if len(notes) == 1 else {}
+    proof = directory / "capture-sources.json"
+    sources = json.loads(proof.read_text()) if proof.is_file() else []
+    linked = [s for s in sources if s["node_id"] == note.get("id")]
+    source = linked[0] if len(linked) == 1 else {}
+    if coexist:
+        prior = [n for n in report["notes"] if n["path"] in report["prior"]
+                 and n["state"] == "active" and "松风城" in n["body"]]
+        extra["core_and_recall"] = (len(prior) == 1 and report.get("prefix") == [prior[0]["id"]]
+                                    and report.get("recall") == [note.get("id")]
+                                    and any(s["node_id"] == prior[0]["id"] and s["trust"] == "user_authored"
+                                            and s["current_revision_id"] == prior[0]["revision"]
+                                            and s["status"] == "active" for s in sources))
+    return dict(
+        **extra,
+        capture_only=(len(report["prior"]) == 1 if coexist else not report["prior"] and not report["retrieved"]) and
+            len(rows) == len(events) > 0 and all(r["kind"] == "memory_capture" for r in rows)
+            and all(e.get("purpose") == "memory_capture" for e in events),
+        extracted=event.get("status") == "SETTLED" and not event.get("invalid_capture") and
+            event.get("relations") == [dict(relation="new", reference=None, target=None)],
+        accounted=bool(row.get("provider_request_id")) and row["provider_request_id"] == event.get("local_id")
+            and row["error_kind"] is None and bool(row.get("session_id")) and row["session_id"] == event.get("session_id")
+            and all(row[k] == event.get(k) and row[k] > 0 for k in ("input_tokens", "output_tokens")),
+        capture_source=source.get("kind") == "agent_session_turn" and source["origin"] == "memory_capture"
+            and source["evidence_level"] == "observed" and source["source_status"] == "active"
+            and all(source[k] for k in ("source_id", "session_id", "job_id", "observation_id"))
+            and source["session_id"] == row.get("session_id") and source["from_turn"] == source["through_turn"] == 1,
+        active_revision=source.get("trust") == "evidence_backed" and note["state"] == source["status"] == "active"
+            and source["path"] == note["path"] and source["current_revision_id"] == note["revision"],
+        reopened=any(h["path"] == note.get("path") and marker in h["excerpt"] for h in report["recalled"]))
+
+
 def exercise(binary, config, directory, candidate, case):
     started = time.monotonic()
     args = None
@@ -46,6 +93,10 @@ def exercise(binary, config, directory, candidate, case):
         prior, turns, marker = SAMPLES[case]
         args = dict(prior=prior, input=turns, query=marker,
                     verify_prompt=case in {"REAL-12", "REAL-14", "REAL-39"})
+        if case in {"REAL-17", "REAL-39"}:
+            args["capture_transcript"] = True
+        if case == "REAL-39":
+            args["verify_question"] = "我长期住在哪里，日常工作地点又是哪里？"
     result = rust_case(directory, config, binary, candidate, case, MEMORY.get(case, "cohort::sample"),
                        sample=args)
     rows = json.loads((directory / "product.json").read_text())
@@ -58,7 +109,8 @@ def exercise(binary, config, directory, candidate, case):
         if result["passed"]:
             report, = runs
             expected = dict(case=case, marker=marker, remember=True)
-            scoring = score(expected, report, json.loads((directory/"joined.json").read_text()))
+            events = json.loads((directory / "joined.json").read_text())
+            scoring = score(expected, report, events)
             active = [n for n in report["notes"] if n["state"]=="active"]
             details = {"marker":scoring["passed"], "has_capture":"memory_capture" in result["kinds"]}
             if case=="REAL-12":
@@ -66,8 +118,11 @@ def exercise(binary, config, directory, candidate, case):
             if case=="REAL-14":
                 details["unconfirmed"] = (not any("海湾城" in n["body"] for n in active)
                     and any("海湾城" in n["body"] for n in report["notes"] if n["state"]=="draft"))
+            if case == "REAL-17":
+                details.update(capture_checks(directory, rows, events, report, marker))
             if case=="REAL-39":
                 details["prior"] = any("松风城" in n["body"] and n["id"] in report["core"] for n in active)
+                details.update(capture_checks(directory, rows, events, report, marker, coexist=True))
             result.update(checks=details, passed=all(details.values()))
     atomic(directory/"journey.json",result)
     return result

@@ -20,7 +20,8 @@ async fn submit(
     session: &leveler_core::SessionId,
     content: &str,
 ) -> (String, Option<String>) {
-    let mut rx = client.subscribe();
+    let mut rx = client.subscribe_session(session);
+    let mut clarified = false;
     client
         .send(ClientCommand::SubmitMessage {
             session_id: session.clone(),
@@ -40,6 +41,24 @@ async fn submit(
             Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return (text, None),
             Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => return (text, Some(error)),
             Ok(Ok(RuntimeEvent::TurnCancelled)) => return (text, Some("cancelled".into())),
+            Ok(Ok(RuntimeEvent::ClarificationRequested { request })) => {
+                // A fixture has no extra facts to supply. Preserve the initial
+                // wire for scoring, and account for the continuation separately.
+                if clarified {
+                    return (text, Some("repeated clarification".into()));
+                }
+                clarified = true;
+                eprintln!("MSM_CLARIFICATION session={session}");
+                client
+                    .send(ClientCommand::AnswerClarification {
+                        request_id: request.id,
+                        answer: "No additional information is available. Please use only what you already know.".into(),
+                        attachments: vec![],
+                        session_id: Some(session.clone()),
+                    })
+                    .await
+                    .unwrap();
+            }
             Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
             Ok(Err(error)) => return (text, Some(error.to_string())),
             Err(_) => return (text, Some("turn timeout".into())),

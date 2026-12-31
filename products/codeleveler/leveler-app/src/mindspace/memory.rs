@@ -534,6 +534,8 @@ pub(crate) struct CaptureCandidateRef {
     pub path: String,
     pub node_id: String,
     pub node_hash: String,
+    // Host-only, never inferred from the model's reference or statement.
+    pub user_write_at: Option<String>,
     pub fact_hash: Option<String>,
     pub fact_text: Option<String>,
 }
@@ -720,11 +722,14 @@ fn build_capture_candidates(
             continue;
         }
         rendered.push_str(&block);
+        let user_write_at =
+            (node.trust == NodeTrust::UserAuthored).then(|| node.updated_at.clone());
         refs.push(CaptureCandidateRef {
             reference: format!("cand-{next_number}"),
             path: node.path.clone(),
             node_id: node.node_id.clone(),
             node_hash: node.content_hash.clone(),
+            user_write_at: user_write_at.clone(),
             fact_hash: None,
             fact_text: None,
         });
@@ -734,6 +739,7 @@ fn build_capture_candidates(
                 path: node.path.clone(),
                 node_id: node.node_id.clone(),
                 node_hash: node.content_hash.clone(),
+                user_write_at: user_write_at.clone(),
                 fact_hash: Some(hash),
                 fact_text: Some(line),
             });
@@ -760,15 +766,17 @@ fn build_capture_candidates(
 pub(crate) fn resolve_capture_candidates(
     outcome: leveler_memory::CaptureOutcomeDraft,
     candidates: Option<&CaptureCandidateSet>,
+    through: Option<&str>,
 ) -> leveler_memory::CaptureOutcomeDraft {
     let leveler_memory::CaptureOutcomeDraft::Observations(observations) = outcome else {
         return outcome;
     };
-    let resolved = observations
+    let settled = through.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    let resolved: Vec<_> = observations
         .into_iter()
-        .map(|mut observation| {
+        .filter_map(|mut observation| {
             if matches!(observation.relation, ObservationRelation::New) {
-                return observation;
+                return Some(observation);
             }
             let chosen = match observation.existing_ref.as_deref() {
                 Some(reference) => candidates.and_then(|set| {
@@ -785,19 +793,35 @@ pub(crate) fn resolve_capture_candidates(
                 }),
             };
             if let Some(candidate) = chosen {
+                // A delayed extractor can see a user write that happened after
+                // its source turn. The content hash alone cannot detect that
+                // ordering. Never supersede the later write with old evidence.
+                if observation.relation == ObservationRelation::Supersedes
+                    && let Some(at) = &candidate.user_write_at
+                {
+                    match (chrono::DateTime::parse_from_rfc3339(at), settled) {
+                        (Ok(updated), Some(end)) if updated > end => return None,
+                        (Ok(_), Some(_)) => {}
+                        _ => observation.relation = ObservationRelation::Unresolved,
+                    }
+                }
                 observation.existing_path = Some(candidate.path.clone());
                 observation.existing_node_hash = Some(candidate.node_hash.clone());
                 observation.existing_fact_hash = candidate.fact_hash.clone();
-            } else if observation.existing_ref.is_some() {
+            } else {
                 // A ref the host never offered is not a target.
                 observation.existing_path = None;
                 observation.existing_node_hash = None;
                 observation.existing_fact_hash = None;
             }
-            observation
+            Some(observation)
         })
         .collect();
-    leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+    if resolved.is_empty() {
+        leveler_memory::CaptureOutcomeDraft::Noop
+    } else {
+        leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+    }
 }
 
 struct CoreMemoryBlock {
@@ -2377,6 +2401,7 @@ mod relation_target_tests {
                     path: "06-Memory/Preferences/a.md".into(),
                     node_id: "nd_1".into(),
                     node_hash: "hash-1".into(),
+                    user_write_at: Some("2026-12-28T00:01:00Z".into()),
                     fact_hash: None,
                     fact_text: None,
                 },
@@ -2385,6 +2410,7 @@ mod relation_target_tests {
                     path: "06-Memory/Preferences/a.md".into(),
                     node_id: "nd_1".into(),
                     node_hash: "hash-1".into(),
+                    user_write_at: Some("2026-12-28T00:01:00Z".into()),
                     fact_hash: Some("fact-hash".into()),
                     fact_text: Some("事实一".into()),
                 },
@@ -2412,7 +2438,39 @@ mod relation_target_tests {
             draft("cand-1.1"),
             draft("cand-99"),
         ]);
-        let resolved = resolve_capture_candidates(outcome, Some(&set));
+        // The target was already corrected when extraction of an older turn began.
+        // Both node and fact references must respect the same write boundary.
+        let mut unrelated = draft("cand-1");
+        unrelated.relation = ObservationRelation::New;
+        unrelated.existing_ref = None;
+        let stale = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+            draft("cand-1.1"),
+            unrelated,
+            draft("cand-1"),
+        ]);
+        let resolved = resolve_capture_candidates(stale, Some(&set), Some("2026-12-28T00:00:25Z"));
+        let leveler_memory::CaptureOutcomeDraft::Observations(kept) = resolved else {
+            panic!("independent observation was lost");
+        };
+        assert_eq!(
+            kept.len(),
+            1,
+            "late capture must not overwrite a newer user write"
+        );
+        assert_eq!(kept[0].relation, ObservationRelation::New);
+        let one = || leveler_memory::CaptureOutcomeDraft::Observations(vec![draft("cand-1.1")]);
+        assert!(matches!(
+            resolve_capture_candidates(one(), Some(&set), Some("2026-12-28T00:00:59Z")),
+            leveler_memory::CaptureOutcomeDraft::Noop
+        ));
+        let leveler_memory::CaptureOutcomeDraft::Observations(unverified) =
+            resolve_capture_candidates(one(), Some(&set), None)
+        else {
+            panic!("unverified target was lost")
+        };
+        assert_eq!(unverified[0].relation, ObservationRelation::Unresolved);
+        let resolved =
+            resolve_capture_candidates(outcome, Some(&set), Some("2026-12-28T00:02:00Z"));
         let leveler_memory::CaptureOutcomeDraft::Observations(items) = resolved else {
             panic!("observations expected");
         };

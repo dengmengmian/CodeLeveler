@@ -353,3 +353,103 @@ fn watcher_filters_unchanged_draft_but_checks_external_edits() {
     assert_eq!(after.current_revision_id, node.current_revision_id);
     assert_eq!(after.status, NodeStatus::Draft);
 }
+
+#[test]
+fn watcher_filters_indexed_history_but_requires_full_checks_for_external_edits() {
+    use leveler_mindspace::{NodeStatus, SearchOptions, memory::transition_memory_note};
+    let mut full_scans = Vec::new();
+    for status in [
+        NodeStatus::Archived,
+        NodeStatus::Superseded,
+        NodeStatus::Expired,
+        NodeStatus::Rejected,
+    ] {
+        let fx = common::fixture();
+        let service = common::service(&fx);
+        let user = MemoryActor::user();
+        let now = now_utc_rfc3339();
+        let note = create_memory_note(
+            &service,
+            MemoryNoteDraft::new(
+                MemoryScope::Global,
+                MemoryCategory::Profile,
+                "History",
+                "Keep the rhododendron marker.",
+            ),
+            &user,
+            &now,
+            false,
+        )
+        .unwrap();
+        // Establish a healthy index before the transition, never repair it afterward.
+        service.rebuild_index().unwrap();
+        let id = note.node_id.unwrap();
+        let old = service.get_node(&id).unwrap();
+        let change = transition_memory_note(
+            &service,
+            &id,
+            Some(&old.current_revision_id),
+            status,
+            &user,
+            &now,
+        )
+        .unwrap();
+        assert_eq!(change.status, "applied", "{status:?}");
+        let node = service.get_node(&id).unwrap();
+        assert_eq!(node.status, status);
+        assert_eq!(node.path, old.path);
+        assert_ne!(node.content_hash, old.content_hash);
+        let (bytes, hash) = service.vault().read_node_file(&node.path).unwrap();
+        assert_eq!(hash, node.content_hash);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("rhododendron"));
+        let doc = leveler_mindspace::markdown::parse_document(&text).unwrap();
+        assert_eq!(doc.parse_mkp().unwrap().status, status);
+        let page = service
+            .search(
+                "rhododendron",
+                &SearchOptions {
+                    include_archived: true,
+                    statuses: Some(vec![status]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(page.results.len(), 1, "{status:?}");
+        let hit = &page.results[0];
+        assert_eq!(hit.node_id, id);
+        assert_eq!(hit.path, node.path);
+        assert_eq!(hit.content_hash, hash);
+        let recall = recall_memory(
+            &service,
+            "rhododendron",
+            &[MemoryScope::Global],
+            5,
+            512,
+            4096,
+        )
+        .unwrap();
+        assert!(recall.items.is_empty(), "{status:?}");
+        match service.try_reconcile_changed_path(&node.path).unwrap() {
+            Some(report) => assert_eq!((report.scanned_files, report.unchanged), (1, 1)),
+            None => full_scans.push(status),
+        }
+        let path = fx.config.vault_path.join(&node.path);
+        let edited = format!("{text}\nEdited outside the app.\n");
+        fs::write(&path, &edited).unwrap();
+        assert!(
+            service
+                .try_reconcile_changed_path(&node.path)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), edited);
+        let after = service.get_node(&id).unwrap();
+        assert_eq!(after.status, status);
+        assert_eq!(after.current_revision_id, node.current_revision_id);
+    }
+    assert!(
+        full_scans.is_empty(),
+        "unnecessary full scans: {full_scans:?}"
+    );
+}
