@@ -217,6 +217,44 @@ impl ObservationBasis {
     }
 }
 
+/// Semantic relation the extraction model determined between its observation
+/// and an existing active memory note supplied as a candidate. Open semantic
+/// equivalence/conflict judgment belongs to the model; the host validates the
+/// referenced path, scope and lifecycle before applying any action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObservationRelation {
+    #[default]
+    New,
+    Duplicate,
+    Supersedes,
+    Conflict,
+}
+
+impl ObservationRelation {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "new" => Ok(Self::New),
+            "duplicate" => Ok(Self::Duplicate),
+            "supersedes" => Ok(Self::Supersedes),
+            "conflict" => Ok(Self::Conflict),
+            _ => Err(CaptureError::Invalid(format!(
+                "unknown observation relation {value:?}"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Duplicate => "duplicate",
+            Self::Supersedes => "supersedes",
+            Self::Conflict => "conflict",
+        }
+    }
+}
+
+const MAX_EXISTING_PATH_BYTES: usize = 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationDraft {
     pub observation_type: ObservationType,
@@ -230,6 +268,10 @@ pub struct ObservationDraft {
     pub prompt_version: String,
     pub created_at: i64,
     pub body: Option<String>,
+    pub relation: ObservationRelation,
+    /// Candidate memory note path the model referenced for duplicate,
+    /// supersedes or conflict. Only a host-validated in-scope path is applied.
+    pub existing_path: Option<String>,
 }
 
 impl ObservationDraft {
@@ -254,6 +296,9 @@ impl ObservationDraft {
         }
         if let Some(topic) = &self.topic_hint {
             validate_text("topic hint", topic, 1, MAX_TOPIC_BYTES)?;
+        }
+        if let Some(path) = &self.existing_path {
+            validate_text("existing path", path, 1, MAX_EXISTING_PATH_BYTES)?;
         }
         if let Some(body) = &self.body
             && (body.is_empty()
@@ -2094,6 +2139,13 @@ fn render_observation(
         .map(&json)
         .transpose()?
         .unwrap_or_else(|| "null".to_owned());
+    let relation = json(observation.relation.as_str())?;
+    let existing_path = observation
+        .existing_path
+        .as_deref()
+        .map(&json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_owned());
     let mut rendered = match format {
         ObservationFormat::LegacyV2 => format!(
             "---\nschema_version: 2\ntype: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
@@ -2114,7 +2166,8 @@ fn render_observation(
             "---\nmkp_version: 1\nmkp_space: {}\ncapture_format: \"mkp-observation-1\"\nschema_version: 2\ntype: {}\ncategory: {}\nbasis: {}\ntopic_hint: {topic}\nkeywords: {keywords}\n\
              aliases: {aliases}\nsession_id: {}\nfrom_turn: {}\nthrough_turn: {}\n\
              extraction_model: {}\nprompt_version: {}\ncreated_at: {}\njob_id: {}\n\
-             observation_ordinal: {ordinal}\nobservation_count: {count}\nstatement: {statement}\nbody: {body}\n---\n\n# {}\n",
+             observation_ordinal: {ordinal}\nobservation_count: {count}\nstatement: {statement}\nbody: {body}\n\
+             relation: {relation}\nexisting_path: {existing_path}\n---\n\n# {}\n",
             json(space_id)?,
             observation.observation_type.as_str(),
             observation.category.as_str(),
@@ -2522,6 +2575,8 @@ mod r2_layout_tests {
             prompt_version: "mkp-v1".to_owned(),
             created_at: 1_000,
             body: Some("保留原始来源与证据。".to_owned()),
+            relation: ObservationRelation::New,
+            existing_path: None,
         }]);
         let committed = store.commit(&lease, &outcome, 1_001).unwrap();
         assert!(!committed.was_already_committed);

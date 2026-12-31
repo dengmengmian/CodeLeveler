@@ -442,13 +442,14 @@ const RECAP_STOP_OUTCOMES = {
 /** The durable stop reason a recap reports, in the user's words.
  * @param {any} detail @param {any} outcome */
 export function recapStopLabel(detail, outcome) {
-  const text = typeof detail === 'string' ? detail.trim() : '';
-  if (text.startsWith('no-progress streak')) return '无进展 · 连续拒绝后已停止';
-  if (text.includes('budget_exhausted') || text.includes('budget exhausted') || text.includes('预算已耗尽') || text.includes('model token budget') || text.includes('model cost budget') || text.includes('model_step_ceiling') || text.includes('mechanical safety breaker')) return '预算用尽 · 可以说「继续」接着做';
-  if (text.includes('update_goal')) return 'goal 未确认完成';
-  if (text) return text;
+  // Project the structured stop outcome. The free-form detail is diagnostic
+  // data shown verbatim when no structured outcome is present; it is never
+  // interpreted with language-specific phrase matching.
   const key = typeof outcome === 'string' ? outcome.trim() : '';
-  return RECAP_STOP_OUTCOMES[key] ?? key;
+  if (key && RECAP_STOP_OUTCOMES[key]) return RECAP_STOP_OUTCOMES[key];
+  const text = typeof detail === 'string' ? detail.trim() : '';
+  if (text) return text;
+  return key;
 }
 
 /** The new recap fields a client renders, with absent/old data tolerated.

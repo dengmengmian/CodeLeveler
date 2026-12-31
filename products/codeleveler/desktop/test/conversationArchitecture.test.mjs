@@ -345,13 +345,15 @@ test('a reopened snapshot restores durable goal recaps with the new detail field
   assert.equal(notice.message.recap.checkpoint_id, 'c1');
   const detail = recapDetail(notice.message.recap);
   assert.deepEqual(detail.steps, ['调研现状', '实现接口']);
-  assert.equal(detail.stop, '无进展 · 连续拒绝后已停止');
+  assert.equal(detail.stop, '本轮未完成');
 
   // A model-step ceiling is a resource stop, not a machine sentence.
   assert.equal(
     recapStopLabel('model_step_ceiling=1; mechanical safety breaker, not a task budget', 'turn_limit_reached'),
-    '预算用尽 · 可以说「继续」接着做',
+    '预算用尽',
   );
+  // Unstructured detail is data, not a trigger for phrase-based labels.
+  assert.equal(recapStopLabel('budget_exhausted dimension=model_tokens', 'incomplete'), '本轮未完成');
   assert.equal(recapStopLabel('', 'turn_limit_reached'), '预算用尽');
 
   // Old protocol data (summary only) still renders as the plain notice.

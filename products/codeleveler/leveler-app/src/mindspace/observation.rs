@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use leveler_memory::ObservationRelation;
 use leveler_mindspace::exchange::hash_bytes;
 use leveler_mindspace::forget::is_text_suppressed;
 use leveler_mindspace::ids::deterministic_id;
@@ -40,6 +41,8 @@ pub(crate) struct ParsedCaptureObservation {
     pub aliases: Vec<String>,
     pub statement: String,
     pub body: Option<String>,
+    pub relation: ObservationRelation,
+    pub existing_path: Option<String>,
     pub source_id: String,
     pub observation_id: String,
     pub source_content_hash: String,
@@ -75,6 +78,10 @@ struct CaptureFrontmatter {
     statement: String,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    relation: Option<String>,
+    #[serde(default)]
+    existing_path: Option<String>,
 }
 
 fn deterministic(prefix: &str, namespace: &str, seed: &str) -> Result<String, String> {
@@ -191,6 +198,17 @@ pub(crate) fn parse_capture_observation(
         aliases: frontmatter.aliases,
         statement: frontmatter.statement,
         body: frontmatter.body,
+        relation: match frontmatter.relation.as_deref() {
+            Some(value) => ObservationRelation::parse(value)
+                .map_err(|error| format!("capture observation relation is invalid: {error}"))?,
+            None => ObservationRelation::New,
+        },
+        existing_path: frontmatter
+            .existing_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned),
         source_id,
         observation_id,
         source_content_hash,

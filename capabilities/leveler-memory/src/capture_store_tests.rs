@@ -41,6 +41,8 @@ fn observation(statement: &str) -> ObservationDraft {
         prompt_version: "capture-v1".to_owned(),
         created_at: 1_788_000_000,
         body: Some("Bounded supporting detail.".to_owned()),
+        relation: ObservationRelation::New,
+        existing_path: None,
     }
 }
 

@@ -86,6 +86,14 @@ MindSpace 是唯一的长期记忆与知识管理系统，Vault Markdown（默�
 Bot 与普通 Agent 共用同一 Memory Engine、MindSpace、工具、检索、自动学习与上下文路径，仅按身份/工作区/权限模式收窄。通用 Runtime 与 Coding Domain 不依赖 MindSpace；产品 Host 负责组合。旧 `~/.leveler/memory` 仅通过显式 `leveler memory migrate --preview/--apply/--rollback` 迁移，原文件不动，幂等且可回滚。`capabilities/leveler-mindspace` 仍只依赖 `leveler-memory` 共享原语，不依赖 Runtime/产品。
 
 
+### 语义架构（Semantic Intelligence · Deterministic Execution）
+
+整个 CodeLeveler 仓库遵循开放式语义理解与确定性执行的职责分离，并适用于当前及未来所有业务领域：**模型负责理解，程序负责可靠执行，Host/Runtime/Domain 负责可信权威**。
+
+模型负责开放式语义理解、意图识别、规划、事实价值/语义等价/冲突/知识价值判断与工具选择；程序负责结构化契约、可信身份、权限、安全、状态、持久化、调度、验证、幂等、资源控制、可恢复执行与可信事实。禁止以不断增长的关键词、自然语言正则、固定语义句型、多语言词典、条件分支、模型专用业务逻辑或配置/Prompt 关键词表替代模型理解；新语言或新表达不应要求修改生产业务源码。仅凭文本相似度不得执行事实覆盖、删除或合并；相似度只用于候选检索，语义关系由模型以结构化操作表达，Host 校验身份、作用域、版本与权限后执行。优先复用现有主 Agent 推理、工具调用、Capture 提取与 Dream 整理，不得为每条消息新增固定分类模型请求或独立语义路由 Agent。
+
+合法的确定性规则必须保留：协议解析、显式命令、Schema/类型校验、权限与审批、凭据/安全检测、路径安全、Markdown/Frontmatter 解析、标准日期/数值运算、摘要、稳定 ID、事务/CAS/锁/租约、资源上限、调度、Provider 协议适配、结构化错误、执行证据与可证明的完全重复操作。模型自然语言声明不能成为权限、审批、持久化成功或任务完成的权威。判断标准：若换一种表达或语言就需修改生产源码才能理解相同意图，即存在架构问题。代理与客户端只投影结构化领域状态，不得解析自然语言结果推断业务状态。
+
 ### 工具准入与执行证据
 
 独立消费者为每个 ActiveTurn 绑定 `SecureToolHost`、可信 `ToolAuthority` 和审批端口。实现示例见 [Sales](../consumers/sales-agent/tests/real_secure_sales.rs)。宿主只注册可信实现，模型描述和第三方元数据没有授权能力。资源协议 v1 由 authority 解析规范身份、操作、读写范围与版本，只有可自动放行的读取可标为 Read。审批后重新解析资源和工具定义，实际访问时由 authority 核对版本。Full 跳过审批，Assisted 询问写操作，RequestApproval 逐次询问。Coding 保留原有 Permission V2、MCP、只读角色和 sandbox，在准入后锁定工具注册实例。

@@ -6,8 +6,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     CaptureOutcomeDraft, CaptureRange, CaptureStore, ClaimRequest, ConsolidationStore,
-    DreamClaimRequest, MemoryClock, ObservationDraft, ObservationType, SharedMemoryClock,
-    TopicOperation, ensure_scope_initialized,
+    DreamClaimRequest, MemoryClock, ObservationDraft, ObservationRelation, ObservationType,
+    SharedMemoryClock, TopicOperation, ensure_scope_initialized,
 };
 
 #[derive(Debug)]
@@ -68,6 +68,8 @@ fn capture_one_with_visibility(workspace: &Path, session: &str, is_exposed: bool
                 prompt_version: "test-1".to_owned(),
                 created_at: 10,
                 body: None,
+                relation: ObservationRelation::New,
+                existing_path: None,
             }]),
             10,
         )

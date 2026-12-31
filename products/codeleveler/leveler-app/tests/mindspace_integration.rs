@@ -1325,7 +1325,8 @@ fn seed_committed_mkp_capture(
 ) -> (String, String) {
     use leveler_memory::{
         CaptureOutcomeDraft, CaptureRange, CaptureScopeLayout, CaptureStore, ClaimRequest,
-        MemoryScope, ObservationBasis, ObservationCategory, ObservationDraft, ObservationType,
+        MemoryScope, ObservationBasis, ObservationCategory, ObservationDraft, ObservationRelation,
+        ObservationType,
     };
     let root = harness
         .root
@@ -1364,6 +1365,8 @@ fn seed_committed_mkp_capture(
                 prompt_version: "mkp-v1".into(),
                 created_at,
                 body: None,
+                relation: ObservationRelation::New,
+                existing_path: None,
             }]),
             created_at + 1,
         )
