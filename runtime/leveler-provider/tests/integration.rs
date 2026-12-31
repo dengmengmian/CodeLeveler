@@ -1214,6 +1214,42 @@ async fn complete_http_invalid_json_remains_protocol_decode() {
     assert_eq!(server.request_bodies().await.len(), 1);
 }
 
+#[tokio::test]
+async fn a_decode_failure_still_reports_the_providers_own_attempt_usage() {
+    let server = MockServer::start(vec![
+        MockResponse::json_ok(
+            r#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"record","arguments":"{"}}]}}],"usage":{"prompt_tokens":1285,"completion_tokens":159,"prompt_tokens_details":{"cached_tokens":1152},"completion_tokens_details":{"reasoning_tokens":9}}}"#,
+        ),
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}"#,
+        ]),
+    ])
+    .await;
+    let probe = leveler_provider::probe_basic(
+        &registry(&server),
+        &ModelRef::new("mock", "m"),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(server.request_count(), 2);
+    assert_eq!(probe.attempts.len(), 2);
+    let first = &probe.attempts[0];
+    let error = first.error.as_ref().unwrap();
+    assert_eq!(error.kind, leveler_model::ModelErrorKind::Decode);
+    assert_eq!(error.retryability(), leveler_model::Retryability::Never);
+    assert_eq!(error.reported_usage(), Some(first.usage));
+    let serialized = serde_json::to_value(error).unwrap();
+    assert!(serialized["diagnostics"].get("reported_usage").is_none());
+    assert_eq!(
+        (first.usage.input_tokens, first.usage.output_tokens),
+        (1285, 159)
+    );
+    assert_eq!(first.usage.cached_input_tokens, 1152);
+    assert_eq!(first.usage.reasoning_tokens, Some(9));
+    assert_eq!(probe.attempts[1].usage.total(), 4);
+}
+
 /// A failed catalog lookup must not remove an explicitly configured model.
 #[tokio::test]
 async fn malformed_discovery_preserves_manual_model_requests() {

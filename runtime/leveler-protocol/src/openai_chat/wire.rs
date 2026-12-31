@@ -228,6 +228,16 @@ pub struct CompletionTokensDetails {
 }
 
 impl Usage {
+    pub fn canonical(self) -> leveler_model::TokenUsage {
+        leveler_model::TokenUsage {
+            input_tokens: self.prompt_tokens,
+            output_tokens: self.completion_tokens,
+            cached_input_tokens: self.cached_input_tokens(),
+            cache_creation_input_tokens: self.cache_write_tokens(),
+            reasoning_tokens: self.reasoning_tokens(),
+        }
+    }
+
     /// Cached input tokens, normalized across the two spellings providers use.
     pub fn cached_input_tokens(&self) -> u64 {
         self.prompt_cache_hit_tokens

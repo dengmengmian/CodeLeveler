@@ -502,17 +502,22 @@ impl ModelRuntime for ProviderRegistry {
                 result = crate::transport::read_generation(response) => result?,
             };
 
-            let mut decoded =
-                provider
-                    .adapter
-                    .decode_response(&body, &context)
-                    .map_err(|e| match e {
+            let mut decoded = provider
+                .adapter
+                .decode_response(&body, &context)
+                .map_err(|e| {
+                    let error = match e {
                         ProtocolError::Refused(refusal) => ModelError::new(
                             ModelErrorKind::ContentFiltered,
                             format!("provider refused the response: {refusal}"),
                         ),
                         other => ModelError::new(ModelErrorKind::Decode, other.to_string()),
-                    })?;
+                    };
+                    match leveler_protocol::reported_usage(provider.config.protocol, &body) {
+                        Some(usage) => error.with_reported_usage(usage),
+                        None => error,
+                    }
+                })?;
             decoded.request_id = RequestId::new(request.request_id.into_inner());
             // The runtime that addressed this route records it on the turn it
             // produced. This is not a guess: the request just went to this

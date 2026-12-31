@@ -239,6 +239,82 @@ async fn prompt_body(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_fact_correction_requires_the_actual_session_scope() {
+    let fixture = fixture().await;
+    let workspace = fixture.root.path().join("editor");
+    let other = fixture.root.path().join("other");
+    init_git_project(&workspace, "editor");
+    init_git_project(&other, "other");
+    fixture.bind_workspace(&workspace);
+    fixture.bind_workspace(&other);
+    let app = fixture.app(&workspace);
+    let second = fixture.app(&other);
+    let model = ModelRef::new("mock", "m");
+    let ordinary = app.create_session(&model, "ordinary").await.unwrap();
+    let bot = app.create_session(&model, "bot").await.unwrap();
+    let remote_bot = second
+        .create_session(&model, "other project")
+        .await
+        .unwrap();
+    attach_bot(&app, &bot, "bot-editor").await;
+    attach_bot(&second, &remote_bot, "bot-editor").await;
+    let memory = app.memory();
+    let service =
+        MindSpaceService::open_existing(&fixture.ms_config, Some(&fixture.space_id)).unwrap();
+    for (owner, scope, text, denied) in [
+        (
+            &bot,
+            "bot_project",
+            "Bot color was indigo.",
+            vec![ordinary.as_str(), remote_bot.as_str()],
+        ),
+        (
+            &ordinary,
+            "project",
+            "Theme was teal.",
+            vec![bot.as_str(), "missing-session"],
+        ),
+        (
+            &ordinary,
+            "global",
+            "Language was English.",
+            vec!["missing-session"],
+        ),
+    ] {
+        let path = remember(&app, owner, scope, text).await.unwrap();
+        let path = path.to_str().unwrap();
+        let node = service.get_node(path).unwrap();
+        let file = fixture.ms_config.vault_path.join(path);
+        let initial = std::fs::read(&file).unwrap();
+        for session in denied {
+            for reference in [path, &node.node_id] {
+                let outcome = memory
+                    .update_memory_fact_for_session(Some(session), reference, text, "Unauthorized.")
+                    .await;
+                assert!(
+                    outcome.is_err(),
+                    "out-of-scope correction: {scope} {session} {outcome:?}"
+                );
+                assert_eq!(std::fs::read(&file).unwrap(), initial);
+            }
+        }
+        let revised = format!("Revised {scope} preference.");
+        let outcome = memory
+            .update_memory_fact_for_session(Some(owner.as_str()), &node.node_id, text, &revised)
+            .await
+            .unwrap();
+        assert!(outcome.applied(), "{outcome:?}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&revised));
+        let outcome = memory
+            .update_memory_fact_for_session(None, path, &revised, text)
+            .await
+            .unwrap();
+        assert!(outcome.applied(), "{outcome:?}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(text));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_a_and_b_are_isolated_and_frontmatter_cannot_widen_scope() {
     let fixture = fixture().await;
     let workspace_a = fixture.root.path().join("repo-a");

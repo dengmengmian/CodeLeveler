@@ -261,6 +261,17 @@ impl ModelError {
         self
     }
 
+    /// Preserve provider-reported counters even when decoding the answer failed.
+    pub fn with_reported_usage(mut self, usage: crate::TokenUsage) -> Self {
+        self.diagnostics_mut().reported_usage = Some(usage);
+        self
+    }
+
+    /// Measured usage for this attempt, never a projection or estimate.
+    pub fn reported_usage(&self) -> Option<crate::TokenUsage> {
+        self.diagnostics.as_deref()?.reported_usage
+    }
+
     /// The provider's own error code/type, when it reported one.
     pub fn provider_code(&self) -> Option<&str> {
         self.diagnostics.as_deref()?.code.as_deref()
@@ -603,6 +614,9 @@ pub struct ProviderDiagnostics {
     /// `Err` of most results in this crate must not grow for a diagnostic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<TransportObservation>,
+    /// Local accounting only. Serialized error diagnostics cannot supply usage.
+    #[serde(skip)]
+    pub reported_usage: Option<crate::TokenUsage>,
 }
 
 /// What the transport had observed of a response before a body-level failure.

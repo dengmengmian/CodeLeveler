@@ -162,7 +162,7 @@ pub async fn probe_basic_with_timeout(
             record_error(&mut report, &error);
             report.attempts.push(ProbedAttempt {
                 kind: ProbeAttemptKind::Generate,
-                usage: TokenUsage::default(),
+                usage: error.reported_usage().unwrap_or_default(),
                 finish_reason: None,
                 provider_request_id: Some(text_id),
                 error: Some(error),

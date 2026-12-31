@@ -2,7 +2,7 @@
 //! GLM both speak this protocol, so it is reused rather than duplicated.
 
 mod stream;
-mod wire;
+pub(super) mod wire;
 
 use async_stream::stream;
 use futures::StreamExt;
@@ -10,7 +10,7 @@ use futures::StreamExt;
 use leveler_model::{
     ContentPart, FinishReason, ImageSource, Message, ModelError, ModelErrorKind, ModelEvent,
     ModelRequest, ModelResponse, ProtocolAdapter, ProtocolContext, ProtocolError, ProtocolKind,
-    RawByteStream, ReasoningStyle, RequestProjection, Role, TokenUsage, ToolCall, ToolChoice,
+    RawByteStream, ReasoningStyle, RequestProjection, Role, ToolCall, ToolChoice,
 };
 
 use crate::sse::SseDecoder;
@@ -262,16 +262,7 @@ impl ProtocolAdapter for OpenAiChatAdapter {
             .map(map_finish_reason)
             .unwrap_or(FinishReason::Stop);
 
-        let usage = resp
-            .usage
-            .map(|u| TokenUsage {
-                input_tokens: u.prompt_tokens,
-                output_tokens: u.completion_tokens,
-                cached_input_tokens: u.cached_input_tokens(),
-                cache_creation_input_tokens: u.cache_write_tokens(),
-                reasoning_tokens: u.reasoning_tokens(),
-            })
-            .unwrap_or_default();
+        let usage = resp.usage.map(wire::Usage::canonical).unwrap_or_default();
 
         Ok(ModelResponse {
             request_id: request_id_from(&resp.id),

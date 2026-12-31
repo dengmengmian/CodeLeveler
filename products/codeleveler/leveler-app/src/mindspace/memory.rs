@@ -180,16 +180,24 @@ impl MindSpaceRuntime {
                 project_ephemeral: ephemeral,
             };
         };
+        self.session_memory_context(session_id).await.0
+    }
+
+    // A best-effort read can return a partial context. A manual edit needs
+    // proof that both the session and its identity were actually resolved.
+    async fn session_memory_context(&self, session_id: &str) -> (MemorySessionContext, bool) {
         let mut context = MemorySessionContext {
             session_id: Some(session_id.to_owned()),
             ..Default::default()
         };
         let Ok(db) = Database::connect(&self.database_path).await else {
-            return context;
+            return (context, false);
         };
         let id = SessionId::new(session_id.to_owned());
         let repo = SessionRepository::new(&db);
-        if let Ok(Some(record)) = repo.get(&id).await
+        let record = repo.get(&id).await;
+        let mut verified = matches!(record, Ok(Some(_)));
+        if let Ok(Some(record)) = record
             && let Some(repository) = record.repository
         {
             let path = PathBuf::from(repository);
@@ -199,12 +207,48 @@ impl MindSpaceRuntime {
                 context.project_key = Some(workspace_dir_name(&path));
             }
         }
-        if let Ok(Some(identity)) = repo.identity(&id).await
-            && identity.kind == "bot"
-        {
-            context.bot_id = Some(identity.id);
+        match repo.identity(&id).await {
+            Ok(None) => {}
+            Ok(Some(identity)) if identity.kind == "bot" => {
+                verified &= !identity.id.is_empty();
+                context.bot_id = Some(identity.id);
+            }
+            _ => verified = false,
         }
-        context
+        (context, verified)
+    }
+
+    pub(crate) async fn manual_correction_target(
+        &self,
+        session: Option<&str>,
+        reference: &str,
+    ) -> Result<(MemoryActor, String), String> {
+        // CLI and the Space management window operate directly for the owner.
+        // A chat channel must retain its own identity and project boundary.
+        let session_id = match session {
+            None | Some(leveler_client_protocol::mindspace::WORKSPACE_CHANNEL) => {
+                return Ok((MemoryActor::user(), reference.to_owned()));
+            }
+            Some(id) => id,
+        };
+        let (context, verified) = self.session_memory_context(session_id).await;
+        if !verified {
+            return Err("Cannot verify the session identity for this correction.".to_owned());
+        }
+        let service = self.open_memory_service()?;
+        let node = resolve_memory_node(&service, reference).map_err(|error| error.to_string())?;
+        if !node_memory_info(&node).is_some_and(|info| {
+            context.recall_scopes().contains(&info.scope)
+                && actor_may_write_scope(&context.actor(), &info.scope)
+        }) {
+            return Err("This session cannot correct that memory note.".to_owned());
+        }
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => MemoryActor::user(),
+        };
+        // Bind ID references to the scope-bearing path checked above.
+        Ok((actor, node.path))
     }
 
     /// Open the bound Space for memory operations.
