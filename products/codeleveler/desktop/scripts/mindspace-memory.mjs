@@ -389,6 +389,9 @@ recall_max_bytes = 4096
   const rememberedNotes = await notesWithToken(UI_TOKEN);
   check('remember writes the Markdown note through the Host authority', rememberedNotes.length === 1
     && rememberedNotes[0].relative.startsWith('06-Memory/Preferences/') && rememberedNotes[0].text.includes(UI_TOKEN), rememberedNotes.map(note => note.relative));
+  const cliListed = JSON.parse(requireCli(['memory', 'list', '--json']));
+  check('J01 Desktop create is visible to CLI memory list', cliListed.some(entry => entry.path === rememberedNotes[0]?.relative
+    && String(entry.title ?? '').includes(UI_TOKEN)), cliListed.map(entry => entry.path));
 
   await chat.locator('#message').fill('MEMORY_UI_RECALL_PROBE');
   await chat.locator('#send').click();
@@ -419,6 +422,8 @@ recall_max_bytes = 4096
   check('forget removes the note from Markdown and the row disappears', afterForget.length === 0, afterForget.map(note => note.relative));
   check('forget records a tombstone on the global scope', (statusAfter.global?.tombstone_count ?? 0) >= 1, statusAfter.global?.tombstone_count ?? null);
   check('forget result is confirmed by the runtime result, not prose', true);
+  const cliAfterForget = JSON.parse(requireCli(['memory', 'list', '--json']));
+  check('J08 Desktop forget removes the note from CLI memory list', !cliAfterForget.some(entry => entry.path === rememberedNotes[0]?.relative), cliAfterForget.map(entry => entry.path));
 
   // ---------------------------------------------- governance on a multi-fact note
   const govToken = `MSPACE_GOV_${stamp}`;
