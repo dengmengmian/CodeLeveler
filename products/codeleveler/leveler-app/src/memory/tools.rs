@@ -100,7 +100,10 @@ impl Tool for MemoryRememberTool {
     fn description(&self) -> &str {
         "Store one explicit long-term memory fact or preference the user asked you to remember, \
          corrected, or explicitly stated as a durable personal/project preference or fact for \
-         future sessions. It is saved immediately as a Markdown memory note under `06-Memory/` \
+         future sessions. This also applies when the user states a stable preference, habit, \
+         personal circumstance, or project decision without saying \"remember\": save it now \
+         instead of waiting for background extraction. It is saved immediately as a Markdown \
+         memory note under `06-Memory/` \
          in the MindSpace Vault and is recallable in later sessions without any \
          knowledge-document approval. Choose `scope`: `global` for personal facts that follow \
          the user across projects, `project` for facts about this project only (an ordinary \
@@ -161,6 +164,88 @@ impl Tool for MemoryRememberTool {
             }
             Ok(None) => Ok(ToolOutput::error("Nothing was saved: the note is empty.")),
             Err(error) => Ok(ToolOutput::error(format!("Nothing was saved: {error}"))),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CorrectInput {
+    /// Vault path (for example `06-Memory/Preferences/user-preferences.md`) or
+    /// node id of the topic memory note holding the fact.
+    path: String,
+    /// The existing fact text to replace; it must match exactly one line.
+    fact: String,
+    /// Replacement fact text for that line.
+    new_fact: String,
+}
+
+/// Correct one fact inside a memory topic note in place.
+pub(crate) struct MemoryCorrectTool {
+    memory: MemoryRuntime,
+}
+
+impl MemoryCorrectTool {
+    pub(crate) fn new(memory: MemoryRuntime) -> Self {
+        Self { memory }
+    }
+}
+
+#[async_trait]
+impl Tool for MemoryCorrectTool {
+    fn name(&self) -> &str {
+        "memory_correct"
+    }
+
+    fn description(&self) -> &str {
+        "Correct one fact inside an existing long-term memory topic note in place when the \
+         user changes a fact that shares its note with other facts. Pass the note's Vault path \
+         or node id, the exact existing `fact` text (it must match one line) and the \
+         replacement `new_fact`. The note keeps its identity, frontmatter, other facts and \
+         history; the old fact is suppressed from later automatic capture. The replacement is \
+         saved immediately. Use `memory_remember` with `supersedes` instead when the whole note \
+         is replaced by a new one."
+    }
+
+    fn requires_workspace(&self) -> bool {
+        false
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        let mut schema = leveler_tools::tools::schema_of::<CorrectInput>();
+        schema["properties"]["path"]["minLength"] = serde_json::json!(1);
+        schema["properties"]["fact"]["minLength"] = serde_json::json!(1);
+        schema["properties"]["new_fact"]["minLength"] = serde_json::json!(1);
+        schema
+    }
+
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::WorkspaceWrite
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        context: ToolContext,
+        _cancellation: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let input: CorrectInput = leveler_tools::tools::parse_input(self.name(), input)?;
+        let session = context.session_scope.as_deref();
+        if self.memory.config_for(session).rollout == MemoryRollout::Off {
+            return Ok(ToolOutput::error(
+                "Memory is off in this configuration; nothing was updated.",
+            ));
+        }
+        match self
+            .memory
+            .update_memory_fact_for_session(session, &input.path, &input.fact, &input.new_fact)
+            .await
+        {
+            Ok(outcome) => Ok(ToolOutput::ok(format!(
+                "Corrected memory {}: {}. Later sessions recall the updated fact.",
+                outcome.path, outcome.status
+            ))),
+            Err(error) => Ok(ToolOutput::error(format!("Nothing was updated: {error}"))),
         }
     }
 }

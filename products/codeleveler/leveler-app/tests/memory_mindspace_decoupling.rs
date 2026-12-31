@@ -18,13 +18,16 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn install_config() {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
+    static HOME: OnceLock<()> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let env = isolated_env::IsolatedTestEnv::init_process("msm-memory-decoupling");
         std::fs::write(
-            dir.path().join("config.toml"),
+            env.leveler_home().join("config.toml"),
             r#"
 [assist]
 prompt_suggestions = false
@@ -46,12 +49,7 @@ recall_max_bytes = 4096
 "#,
         )
         .unwrap();
-        unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-        }
-        dir
     });
-    let _ = dir;
 }
 
 fn text_response(content: &str) -> MockResponse {

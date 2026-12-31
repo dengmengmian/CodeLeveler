@@ -1200,6 +1200,13 @@ impl MindSpaceService {
         if trimmed.is_empty() || limit == 0 {
             return Ok(response);
         }
+        if !self.access_allowed("read", None) {
+            return Err(MindSpaceError::Forbidden(format!(
+                "principal {} may not search assets in space {}",
+                self.principal_id(),
+                space_id
+            )));
+        }
         let limit = limit.min(200);
         let offset = offset.min(100_000);
         let index = SearchIndex::open_existing(&self.config().index_db_path())?;

@@ -1027,6 +1027,21 @@ pub enum MindspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Rebuild a Space's state and index from Vault Markdown alone when the
+    /// state database is missing (never overwrites an existing state).
+    Recover {
+        #[command(flatten)]
+        paths: MindspacePaths,
+        /// Space display name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// Space kind: personal | project | organization.
+        #[arg(long, default_value = "personal")]
+        kind: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show initialization and index status without creating anything.
     Status {
         #[command(flatten)]
@@ -1855,6 +1870,21 @@ pub enum MemoryCommand {
         #[arg(long)]
         file: Option<std::path::PathBuf>,
     },
+    /// Replace one fact line inside a memory topic note in place (note
+    /// identity, other facts and history preserved).
+    Correct {
+        /// Vault path or node id of the memory note.
+        path: String,
+        /// Existing fact text to replace; must match exactly one line.
+        #[arg(long)]
+        fact: String,
+        /// Replacement fact text.
+        #[arg(long = "new")]
+        new_fact: String,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Move one memory note to a lifecycle state.
     Archive {
         /// Vault path of the memory note.
@@ -1895,8 +1925,43 @@ pub enum MemoryCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Run one incremental memory Dream consolidation pass.
+    /// Run one incremental memory Dream consolidation pass, or pause, resume,
+    /// cancel or inspect the current pass.
     Dream {
+        /// Pause automatic and manual memory Dream passes.
+        #[arg(long)]
+        pause: bool,
+        /// Resume paused memory Dream passes.
+        #[arg(long)]
+        resume: bool,
+        /// Cancel the currently running memory Dream pass.
+        #[arg(long)]
+        cancel: bool,
+        /// Show paused/running/cancel-requested status without running Dream.
+        #[arg(long)]
+        status: bool,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Promote one or more memory notes into a formal knowledge note; the
+    /// source memory notes become archived.
+    Promote {
+        /// Vault paths or node ids of the memory notes to promote.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Knowledge note title.
+        #[arg(long)]
+        title: String,
+        /// Relative Vault directory for the knowledge note.
+        #[arg(long, default_value = "03-Knowledge")]
+        directory: String,
+        /// Knowledge note body text.
+        #[arg(long)]
+        content: Option<String>,
+        /// Read the knowledge note body from this file instead.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,

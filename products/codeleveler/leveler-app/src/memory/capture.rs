@@ -86,13 +86,11 @@ pub(crate) fn capture_coalesce_window() -> Duration {
     }
     CAPTURE_COALESCE_WINDOW
 }
-/// Pending adjacent turns that trigger extraction immediately without waiting
-/// for the quiet or delay boundary: a long conversation costs at most one
-/// extraction request per this many settled turns.
-pub(crate) const CAPTURE_BATCH_TURNS: u32 = 4;
 /// Maximum delay from the first pending turn before extraction runs even when
-/// the session is not quiet and the batch is not full. Bounds how long a short
-/// important preference can wait for a boundary.
+/// the session is not quiet. Bounds how long a short important preference can
+/// wait for a boundary. A fixed settled-turn count is never, by itself, a
+/// reason to call the extraction model: turns accumulate until the quiet or
+/// maximum-delay boundary.
 pub(crate) const CAPTURE_MAX_DELAY: Duration = Duration::from_secs(60);
 
 /// What started a capture worker pass.
@@ -810,21 +808,20 @@ async fn latest_pending_turn_has_tool_activity(db: &Database, session_id: &Sessi
     items_have_tool_activity(&items)
 }
 
-/// Whether the pending capture batch is due for extraction: a full batch, a
-/// retryable job, the quiet boundary after the latest settled turn, or the
-/// maximum delay from when this batch started waiting. Content-independent:
-/// no turn is dropped, only extraction timing is batched.
+/// Whether the pending capture batch is due for extraction: a retryable job,
+/// the quiet boundary after the latest settled turn, or the maximum delay from
+/// when this batch started waiting. A settled-turn count is never a sufficient
+/// trigger by itself: extraction is a model call, so turns keep accumulating
+/// until a scheduling boundary arrives.
 #[cfg(test)]
 pub(crate) fn capture_batch_due(
     pending_jobs: u32,
-    pending_turns: u32,
     retryable: u32,
     quiet_elapsed: Duration,
     waited: Duration,
 ) -> bool {
     capture_batch_due_with_window(
         pending_jobs,
-        pending_turns,
         retryable,
         quiet_elapsed,
         waited,
@@ -834,7 +831,6 @@ pub(crate) fn capture_batch_due(
 
 fn capture_batch_due_with_window(
     pending_jobs: u32,
-    pending_turns: u32,
     retryable: u32,
     quiet_elapsed: Duration,
     waited: Duration,
@@ -843,10 +839,7 @@ fn capture_batch_due_with_window(
     if pending_jobs == 0 {
         return retryable > 0;
     }
-    pending_turns >= CAPTURE_BATCH_TURNS
-        || retryable > 0
-        || quiet_elapsed >= quiet_window
-        || waited >= CAPTURE_MAX_DELAY
+    retryable > 0 || quiet_elapsed >= quiet_window || waited >= CAPTURE_MAX_DELAY
 }
 
 /// Boundary decision for a pending batch.
@@ -884,24 +877,17 @@ pub(crate) fn capture_boundary_decision(
             BoundaryDecision::Wait
         };
     }
-    if capture_batch_due_with_window(
-        pending_jobs,
-        pending_turns,
-        retryable,
-        quiet_elapsed,
-        waited,
-        quiet_window,
-    ) {
+    if capture_batch_due_with_window(pending_jobs, retryable, quiet_elapsed, waited, quiet_window) {
         BoundaryDecision::Ready
     } else {
         BoundaryDecision::Wait
     }
 }
 
-/// Wait until this session's pending capture batch is due: the batch reached
-/// [`CAPTURE_BATCH_TURNS`] adjacent settled turns, the quiet window elapsed
-/// since the latest settled turn, the maximum delay elapsed, or retryable work
-/// exists. A restart recovery is itself a boundary. Cancellation interrupts
+/// Wait until this session's pending capture batch is due: the quiet window
+/// elapsed since the latest settled turn, the maximum delay elapsed, or
+/// retryable work exists. A settled-turn count never triggers a model call by
+/// itself. A restart recovery is itself a boundary. Cancellation interrupts
 /// the wait; the durable jobs stay claimable.
 pub(crate) async fn wait_for_capture_boundary(
     runtime: &MemoryRuntime,
@@ -1684,8 +1670,8 @@ pub(crate) fn sanitize_capture_outcome(
 #[cfg(test)]
 mod tests {
     use super::{
-        CAPTURE_BATCH_TURNS, CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY, capture_batch_due,
-        sanitize_capture_outcome, turn_finished_during_process,
+        CAPTURE_COALESCE_WINDOW, CAPTURE_MAX_DELAY, capture_batch_due, sanitize_capture_outcome,
+        turn_finished_during_process,
     };
     use leveler_memory::{
         CaptureOutcomeDraft, ObservationBasis, ObservationCategory, ObservationDraft,
@@ -1693,25 +1679,16 @@ mod tests {
     };
 
     #[test]
-    fn capture_boundary_waits_for_batch_quiet_or_max_delay() {
+    fn capture_boundary_waits_for_quiet_or_max_delay_not_turn_count() {
         use std::time::Duration;
         let short = Duration::from_secs(1);
-        // One pending turn and a fresh quiet window: keep accumulating.
-        assert!(!capture_batch_due(1, 1, 0, short, short));
-        // Two adjacent turns inside the quiet window still accumulate.
-        assert!(!capture_batch_due(2, 2, 0, short, short));
-        // A full batch extracts without waiting for quiet.
+        // Any number of pending turns inside the quiet window keeps
+        // accumulating: a settled-turn count never triggers a model call.
+        for pending_turns in [1u32, 2, 4, 8, 20, 100] {
+            assert!(!capture_batch_due(pending_turns, 0, short, short));
+        }
+        // Quiet boundary after the latest settled turn extracts the batch.
         assert!(capture_batch_due(
-            CAPTURE_BATCH_TURNS,
-            CAPTURE_BATCH_TURNS,
-            0,
-            Duration::ZERO,
-            Duration::ZERO
-        ));
-        // Quiet boundary after the latest settled turn extracts a smaller
-        // batch, including a lone important turn.
-        assert!(capture_batch_due(
-            1,
             1,
             0,
             CAPTURE_COALESCE_WINDOW,
@@ -1721,18 +1698,17 @@ mod tests {
         // arriving a few seconds apart batch into one extraction.
         assert!(!capture_batch_due(
             1,
-            1,
             0,
             CAPTURE_COALESCE_WINDOW - Duration::from_millis(1),
             Duration::ZERO
         ));
         // Maximum delay bounds how long a short important turn can wait.
-        assert!(capture_batch_due(1, 1, 0, short, CAPTURE_MAX_DELAY));
+        assert!(capture_batch_due(1, 0, short, CAPTURE_MAX_DELAY));
         // Retryable work is due on the next trigger without waiting.
-        assert!(capture_batch_due(1, 1, 1, Duration::ZERO, Duration::ZERO));
-        assert!(capture_batch_due(0, 0, 1, Duration::ZERO, Duration::ZERO));
+        assert!(capture_batch_due(1, 1, Duration::ZERO, Duration::ZERO));
+        assert!(capture_batch_due(0, 1, Duration::ZERO, Duration::ZERO));
         // An empty queue is never a due batch.
-        assert!(!capture_batch_due(0, 0, 0, Duration::ZERO, Duration::ZERO));
+        assert!(!capture_batch_due(0, 0, Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -1803,18 +1779,18 @@ mod tests {
             ),
             BoundaryDecision::Ready
         );
-        // A full batch extracts without waiting.
+        // Many pending turns still wait for a scheduling boundary.
         assert_eq!(
             capture_boundary_decision(
-                CAPTURE_BATCH_TURNS,
-                CAPTURE_BATCH_TURNS,
+                8,
+                8,
                 0,
                 Duration::ZERO,
                 Duration::ZERO,
                 false,
                 CAPTURE_COALESCE_WINDOW
             ),
-            BoundaryDecision::Ready
+            BoundaryDecision::Wait
         );
         // Retryable work is due immediately; an empty queue never is.
         assert_eq!(

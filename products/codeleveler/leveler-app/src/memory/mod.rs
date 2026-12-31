@@ -668,6 +668,51 @@ impl MemoryRuntime {
             .await
     }
 
+    /// Replace one fact line inside a memory topic note in place (same note
+    /// identity, other facts and history preserved).
+    pub async fn update_memory_fact_for_session(
+        &self,
+        session_scope: Option<&str>,
+        reference: &str,
+        old_fact: &str,
+        new_fact: &str,
+    ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err(
+                "Memory is off in this configuration (`[memory].rollout = \"off\"`); nothing was updated."
+                    .to_owned(),
+            );
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace
+            .update_memory_fact(&context, reference, old_fact, new_fact)
+            .await
+    }
+
+    /// Promote memory notes into a formal knowledge note (sources archived,
+    /// provenance persisted as Markdown relations).
+    pub async fn promote_memory_for_session(
+        &self,
+        session_scope: Option<&str>,
+        references: &[String],
+        directory: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<leveler_mindspace::promotion::KnowledgePromotionOutcome, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err(
+                "Memory is off in this configuration (`[memory].rollout = \"off\"`); nothing was promoted."
+                    .to_owned(),
+            );
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace
+            .promote_memory(&context, references, directory, title, body)
+            .await
+    }
+
     /// Rebuild the derived MindSpace index.
     pub async fn reindex_memory(&self) -> Result<String, String> {
         self.mindspace_runtime().reindex_memory().await
@@ -676,6 +721,26 @@ impl MemoryRuntime {
     /// Run one manual incremental memory Dream pass (CLI).
     pub async fn dream_memory(&self) -> Result<(bool, String), String> {
         self.mindspace_runtime().dream_memory_cli().await
+    }
+
+    /// Current memory Dream control state (paused/running/cancel/last run).
+    pub async fn dream_status(&self) -> Result<serde_json::Value, String> {
+        self.mindspace_runtime().memory_dream_status().await
+    }
+
+    /// Pause memory Dream passes for the bound Space.
+    pub async fn pause_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().pause_memory_dream().await
+    }
+
+    /// Resume memory Dream passes for the bound Space.
+    pub async fn resume_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().resume_memory_dream().await
+    }
+
+    /// Cancel the currently running memory Dream pass.
+    pub async fn cancel_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().cancel_memory_dream().await
     }
 
     /// Preview legacy `<home>/memory/` content for migration into Vault

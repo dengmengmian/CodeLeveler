@@ -17,13 +17,16 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn install_config() {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
+    static HOME: OnceLock<()> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let env = isolated_env::IsolatedTestEnv::init_process("msm-capture-gating");
         std::fs::write(
-            dir.path().join("config.toml"),
+            env.leveler_home().join("config.toml"),
             r#"
 [assist]
 prompt_suggestions = false
@@ -45,15 +48,12 @@ recall_max_bytes = 4096
 "#,
         )
         .unwrap();
+        // Debug-only test override: shrink the 25 s quiet window for a
+        // deterministic gating test (release ignores this variable).
         unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-            // Debug-only test override: shrink the 25 s quiet window for a
-            // deterministic gating test (release ignores this variable).
             std::env::set_var("LEVELER_MEMORY_TEST_COALESCE_MS", "5000");
         }
-        dir
     });
-    let _ = dir;
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -377,49 +377,185 @@ async fn explicit_memory_tool_turn_skips_background_capture() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn twenty_low_value_turns_use_five_batch_extractions_not_twenty() {
+async fn twenty_low_value_turns_wait_for_the_quiet_boundary_and_cost_one_extraction() {
     let harness = harness(vec![]).await;
-    for batch in 0..5u32 {
-        harness.server.clear().await;
-        for i in 0..4u32 {
-            harness
-                .server
-                .push(text_response(&format!("ack {}", batch * 4 + i)))
-                .await;
-        }
+    for i in 0..20u32 {
         harness
             .server
-            .push(capture_response(&format!(
-                "Batch {batch} low-value conversation summarized."
-            )))
+            .push(text_response(&format!("ack {i}")))
             .await;
-        for i in 0..4u32 {
-            harness
-                .submit(&format!("ok continue {}", batch * 4 + i))
-                .await;
+    }
+    harness
+        .server
+        .push(capture_response(
+            "The low-value conversation summarized once.",
+        ))
+        .await;
+    for i in 0..20u32 {
+        harness.submit(&format!("ok continue {i}")).await;
+    }
+    // No settled-turn count triggers extraction; turns merge at the 5 s test
+    // quiet boundary into one request covering all twenty turns.
+    assert_eq!(
+        harness.capture_requests().await,
+        0,
+        "no capture request before the scheduling boundary"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let activity = harness.app.memory().activity(harness.session.as_str());
+        if activity.last_captured_range == Some((1, 20)) && !activity.active {
+            break;
         }
-        let range = (batch * 4 + 1, batch * 4 + 4);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let activity = harness.app.memory().activity(harness.session.as_str());
-            if activity.last_captured_range == Some(range) && !activity.active {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "batch {batch} capture did not settle {range:?}: {activity:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "merged capture did not settle (1,20): {activity:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
         harness.capture_requests().await,
-        5,
-        "20 low-value turns use five batch extractions, never twenty per-turn captures"
+        1,
+        "twenty rapid turns merge into one quiet-boundary extraction"
     );
     assert_eq!(
         harness.server.request_count(),
-        25,
-        "20 foreground requests + 5 capture requests"
+        21,
+        "20 foreground requests + 1 extraction request"
+    );
+}
+
+async fn submit_on_session(client: &InProcessRuntimeClient, session: &SessionId, content: &str) {
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: content.to_owned(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::TurnAnswered))
+            | Ok(Ok(RuntimeEvent::TurnCompleted))
+            | Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return,
+            Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => panic!("turn failed: {error}"),
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("turn did not settle: {other:?}"),
+        }
+    }
+}
+
+async fn flush_session(client: &InProcessRuntimeClient, session: &SessionId) {
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::FlushMemory {
+            session_id: session.clone(),
+            query_id: None,
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(result.ok, "{result:?}");
+                return;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("flush did not settle: {other:?}"),
+        }
+    }
+}
+
+async fn wait_captured_range(app: &Application, session: &SessionId, range: (u32, u32)) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let activity = app.memory().activity(session.as_str());
+        if activity.last_captured_range == Some(range) && !activity.active {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture did not settle {range:?}: {activity:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_fact_from_another_session_is_deduplicated_but_distinct_facts_saved() {
+    let harness = harness(vec![]).await;
+    let model = ModelRef::new("mock", "m");
+    let second = harness.app.create_session(&model, "second").await.unwrap();
+
+    harness.server.push(text_response("a1")).await;
+    harness.server.push(text_response("a2")).await;
+    harness
+        .server
+        .push(capture_response("The user prefers dark mode."))
+        .await;
+    harness.submit("turn one").await;
+    harness.submit("turn two").await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (1, 2)).await;
+    assert_eq!(
+        harness
+            .memory_files()
+            .iter()
+            .filter(|(_, content)| content.contains("dark mode"))
+            .count(),
+        1
+    );
+
+    // A second session repeats the same fact with different punctuation: no
+    // second active note is created in the same scope.
+    harness.server.clear().await;
+    harness.server.push(text_response("b1")).await;
+    harness.server.push(text_response("b2")).await;
+    harness
+        .server
+        .push(capture_response("The user prefers dark mode!"))
+        .await;
+    submit_on_session(&harness.client, &second, "turn one").await;
+    submit_on_session(&harness.client, &second, "turn two").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (1, 2)).await;
+    assert_eq!(
+        harness
+            .memory_files()
+            .iter()
+            .filter(|(_, content)| content.contains("dark mode"))
+            .count(),
+        1,
+        "a repeated fact from another session must be deduplicated: {:?}",
+        harness.memory_files()
+    );
+
+    // A distinct fact is still saved: dedup is not over-broad.
+    harness.server.clear().await;
+    harness.server.push(text_response("c1")).await;
+    harness.server.push(text_response("c2")).await;
+    harness
+        .server
+        .push(capture_response(
+            "The user prefers Go for backend services.",
+        ))
+        .await;
+    submit_on_session(&harness.client, &second, "turn three").await;
+    submit_on_session(&harness.client, &second, "turn four").await;
+    flush_session(&harness.client, &second).await;
+    wait_captured_range(&harness.app, &second, (3, 4)).await;
+    assert!(
+        harness
+            .memory_files()
+            .iter()
+            .any(|(_, content)| content.contains("Go for backend services")),
+        "distinct fact was dropped: {:?}",
+        harness.memory_files()
     );
 }

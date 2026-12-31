@@ -23,7 +23,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::{MindSpaceError, MindSpaceResult};
 use crate::model::{
     BaseTarget, Change, EvidenceLevel, Node, NodeStatus, NodeTrust, ProposalKind, ProposalOrigin,
-    ProposalRisk, Source, SourceKind, SourceStatus, validate_markdown_path,
+    ProposalRisk, RelationStatus, RelationType, Source, SourceKind, SourceStatus,
+    validate_markdown_path,
 };
 use crate::proposal::ProposalDraft;
 use crate::secret::ensure_no_secret;
@@ -726,6 +727,86 @@ fn unique_memory_path(
     )))
 }
 
+/// Persist the replacement relationship in Markdown as a typed `supersedes`
+/// relation on the new note (`mkp_relations`). The old note's `superseded`
+/// status alone does not say which note replaced it; with this relation a
+/// Markdown-only recovery can restore the full replacement chain.
+fn persist_supersedes_relation(
+    service: &MindSpaceService,
+    space_id: &str,
+    node_id: &str,
+    superseded_id: &str,
+    actor: &MemoryActor,
+    now: &str,
+) -> MindSpaceResult<()> {
+    let existing = service.state().list_relations(space_id)?;
+    if existing.iter().any(|relation| {
+        relation.from_node_id == node_id
+            && relation.to_node_id == superseded_id
+            && relation.relation_type == RelationType::Supersedes
+            && relation.status == RelationStatus::Active
+    }) {
+        return Ok(());
+    }
+    let node = service
+        .state()
+        .get_node(space_id, node_id)?
+        .ok_or_else(|| MindSpaceError::NotFound(format!("memory node {node_id}")))?;
+    let info = node_memory_info(&node).ok_or_else(|| {
+        MindSpaceError::InvalidModel(format!("node {node_id} is not a memory note"))
+    })?;
+    let source_ids = if node.source_ids.is_empty() {
+        vec![ensure_writer_source(
+            service,
+            actor,
+            &info.scope,
+            node.content_hash.clone(),
+            now,
+        )?]
+    } else {
+        node.source_ids.clone()
+    };
+    let draft = ProposalDraft {
+        kind: ProposalKind::CreateRelation,
+        origin: ProposalOrigin {
+            actor: actor.actor.clone(),
+            operation_id: None,
+            session_id: actor.session_id.clone(),
+            model: actor.model.clone(),
+        },
+        risk: ProposalRisk::LowAuto,
+        base_targets: vec![BaseTarget {
+            node_id: Some(node.node_id.clone()),
+            path: Some(node.path.clone()),
+            base_revision_id: Some(node.current_revision_id.clone()),
+            base_content_hash: Some(node.content_hash.clone()),
+        }],
+        changes: vec![Change::AddRelation {
+            relation_id: None,
+            from: node.node_id.clone(),
+            to: superseded_id.to_owned(),
+            relation_type: RelationType::Supersedes,
+            target_space_id: None,
+            sources: source_ids.clone(),
+        }],
+        evidence_observation_ids: Vec::new(),
+        source_ids,
+        supersedes: None,
+    };
+    let proposal = crate::proposal::create_proposal(service.state(), space_id, draft, now, false)?;
+    match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
+        crate::proposal::CommitOutcome::Applied { .. }
+        | crate::proposal::CommitOutcome::AlreadyApplied { .. } => Ok(()),
+        crate::proposal::CommitOutcome::Conflicted { proposal, .. } => {
+            Err(MindSpaceError::Conflict(
+                proposal
+                    .last_error
+                    .unwrap_or_else(|| "supersedes relation commit conflict".to_owned()),
+            ))
+        }
+    }
+}
+
 /// Create one memory note in Vault Markdown and apply it immediately through
 /// the commit authority.
 ///
@@ -858,9 +939,11 @@ pub fn create_memory_note(
     }
     // A supersede is a separate transition on the old note so the new fact is
     // durable first; the old note stays as history with its terminal status.
+    // The replacement link itself is persisted on the new note as Markdown.
     if let Some(old_id) = draft.supersedes.as_deref()
         && old_id != node_id
     {
+        persist_supersedes_relation(service, &space_id, &node_id, old_id, actor, now)?;
         transition_memory_note(service, old_id, None, NodeStatus::Superseded, actor, now)?;
     }
     Ok(outcome)
@@ -1290,6 +1373,210 @@ pub fn forget_memory_fact(
                     revision_id: Some(revision_id),
                     content_hash: None,
                     reason: Some("fact removed".to_owned()),
+                }))
+        }
+        crate::proposal::CommitOutcome::AlreadyApplied { .. } => {
+            Ok(outcome_from_node(&node, "unchanged"))
+        }
+        crate::proposal::CommitOutcome::Conflicted { proposal, .. } => Ok(conflict_outcome(
+            Some(node.node_id.clone()),
+            node.path.clone(),
+            proposal
+                .last_error
+                .unwrap_or_else(|| "commit conflict".to_owned()),
+        )),
+    }
+}
+
+/// Replace one fact within a topic note in place, keeping the note identity,
+/// frontmatter, other facts and history. The replaced fact's normalized
+/// fingerprint is recorded so automatic capture/Dream cannot reintroduce the
+/// stale fact; an explicit re-provide can still restore it.
+pub fn update_memory_fact(
+    service: &MindSpaceService,
+    reference: &str,
+    old_fact: &str,
+    new_fact: &str,
+    actor: &MemoryActor,
+    now: &str,
+) -> MindSpaceResult<MemoryNoteOutcome> {
+    let node = resolve_memory_node(service, reference)?;
+    let info = node_memory_info(&node)
+        .ok_or_else(|| MindSpaceError::InvalidModel(format!("{reference} is not a memory note")))?;
+    if !actor_may_write_scope(&actor.actor, &info.scope) {
+        return Err(MindSpaceError::Forbidden(format!(
+            "actor {} may not update memory scope {}",
+            actor.actor,
+            info.scope.as_str()
+        )));
+    }
+    if node.status == NodeStatus::Deleted {
+        return Err(MindSpaceError::NotFound(format!(
+            "memory node {reference} is already deleted"
+        )));
+    }
+    let old_fact = old_fact.trim();
+    let new_fact = new_fact.trim();
+    if old_fact.is_empty() || new_fact.is_empty() {
+        return Err(MindSpaceError::InvalidModel(
+            "old and new fact text must not be empty".to_owned(),
+        ));
+    }
+    if new_fact.contains(['\n', '\r']) {
+        return Err(MindSpaceError::InvalidModel(
+            "a fact-level update must stay on one line".to_owned(),
+        ));
+    }
+    if old_fact == new_fact {
+        return Err(MindSpaceError::InvalidModel(
+            "old and new fact text are identical".to_owned(),
+        ));
+    }
+    let space_id = service.space().space_id.clone();
+    let (bytes, _) = service.vault().read_node_file(&node.path)?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
+    let document = crate::markdown::parse_document(&text)?;
+    let lines: Vec<&str> = document.body.lines().collect();
+    let matches: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| line.trim().contains(old_fact).then_some(index))
+        .collect();
+    match matches.len() {
+        0 => {
+            return Err(MindSpaceError::NotFound(format!(
+                "no fact matching `{old_fact}` was found in {}",
+                node.path
+            )));
+        }
+        1 => {}
+        _ => {
+            return Err(MindSpaceError::Conflict(format!(
+                "fact `{old_fact}` matches {} lines in {}; narrow the selector",
+                matches.len(),
+                node.path
+            )));
+        }
+    }
+    let index = matches[0];
+    let old_line = lines[index].trim().to_owned();
+    let leading: String = lines[index]
+        .chars()
+        .take_while(|character| character.is_whitespace())
+        .collect();
+    let body = lines[index].trim();
+    let next_body = body.replacen(old_fact, new_fact, 1);
+    if next_body == body {
+        return Err(MindSpaceError::InvalidModel(
+            "the fact text did not change".to_owned(),
+        ));
+    }
+    let new_lines: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(line_index, line)| {
+            if line_index == index {
+                format!("{leading}{next_body}")
+            } else {
+                (*line).to_owned()
+            }
+        })
+        .collect();
+
+    let new_body = new_lines.join("\n").trim_end().to_owned();
+    let updated = document.with_fields(&[(
+        "mkp_updated".to_owned(),
+        serde_yaml::Value::String(now.to_owned()),
+    )])?;
+    let prefix = updated
+        .strip_suffix(document.body.as_str())
+        .ok_or_else(|| MindSpaceError::InvalidModel("memory note rewrite failed".to_owned()))?;
+    let new_content = format!("{prefix}{new_body}\n");
+    crate::markdown::parse_document(&new_content)?.parse_mkp()?;
+    let source_ids = if node.source_ids.is_empty() {
+        vec![ensure_writer_source(
+            service,
+            actor,
+            &info.scope,
+            node.content_hash.clone(),
+            now,
+        )?]
+    } else {
+        node.source_ids.clone()
+    };
+    let draft = ProposalDraft {
+        kind: ProposalKind::UpdateNode,
+        origin: ProposalOrigin {
+            actor: actor.actor.clone(),
+            operation_id: None,
+            session_id: actor.session_id.clone(),
+            model: actor.model.clone(),
+        },
+        risk: ProposalRisk::LowAuto,
+        base_targets: vec![BaseTarget {
+            node_id: Some(node.node_id.clone()),
+            path: Some(node.path.clone()),
+            base_revision_id: Some(node.current_revision_id.clone()),
+            base_content_hash: Some(node.content_hash.clone()),
+        }],
+        changes: vec![Change::ReplaceNode {
+            node_id: node.node_id.clone(),
+            content: new_content,
+            base_hash: Some(node.content_hash.clone()),
+            base_revision: Some(node.current_revision_id.clone()),
+        }],
+        evidence_observation_ids: Vec::new(),
+        source_ids,
+        supersedes: None,
+    };
+    // An explicit user correction is a re-provide: it may release a prior
+    // forget suppression on the replacement text.
+    let proposal = crate::proposal::create_proposal_allowing_resupply(
+        service.state(),
+        &space_id,
+        draft,
+        now,
+        true,
+    )?;
+    match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
+        crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
+            if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&old_line) {
+                let tombstone_id = crate::ids::new_id("op")?;
+                let tombstone = crate::state::Tombstone {
+                    tombstone_id: tombstone_id.clone(),
+                    space_id: space_id.clone(),
+                    target_kind: "fact".to_owned(),
+                    target_id: node.node_id.clone(),
+                    target_path: Some(node.path.clone()),
+                    content_hash: crate::exchange::hash_bytes(old_line.as_bytes()),
+                    reason: "user_correction".to_owned(),
+                    purge_revisions: false,
+                    status: "completed".to_owned(),
+                    purge_blobs: Vec::new(),
+                    detail: Some(serde_json::json!({"fact_updated": true})),
+                    created_at: now.to_owned(),
+                    updated_at: now.to_owned(),
+                };
+                service.state().insert_tombstone(&tombstone)?;
+                service.state().add_suppressed_fingerprint(
+                    &space_id,
+                    "normalized_text",
+                    &fingerprint,
+                    &tombstone_id,
+                    now,
+                )?;
+            }
+            let updated_node = service.state().get_node(&space_id, &node.node_id)?;
+            Ok(updated_node
+                .map(|node| outcome_from_node(&node, "applied"))
+                .unwrap_or(MemoryNoteOutcome {
+                    status: "applied".to_owned(),
+                    node_id: Some(node.node_id),
+                    path: node.path,
+                    revision_id: Some(revision_id),
+                    content_hash: None,
+                    reason: Some("fact updated".to_owned()),
                 }))
         }
         crate::proposal::CommitOutcome::AlreadyApplied { .. } => {

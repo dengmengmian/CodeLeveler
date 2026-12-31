@@ -89,8 +89,8 @@ fn help_lists_the_unified_memory_subcommands() {
     );
     let help = String::from_utf8_lossy(&output.stdout);
     for command in [
-        "status", "list", "show", "search", "remember", "update", "archive", "restore", "forget",
-        "inspect", "reindex", "dream",
+        "status", "list", "show", "search", "remember", "update", "correct", "archive", "restore",
+        "forget", "inspect", "reindex", "dream", "promote",
     ] {
         assert!(help.contains(command), "help omits `{command}`:\n{help}");
     }
@@ -522,4 +522,182 @@ fn walk_memory_files(vault: &Path) -> Vec<(String, String)> {
     }
     files.sort();
     files
+}
+
+#[test]
+fn correct_replaces_one_fact_line_in_place_and_keeps_other_facts() {
+    let root = scratch("correct");
+    let body = "- 用户主要使用 Rust。\n- 用户偏好中文回答。\n- 用户主要使用 macOS。";
+    let remembered = leveler(&root, &["memory", "remember", "--", body]);
+    assert!(
+        remembered.status.success(),
+        "remember failed: {}",
+        String::from_utf8_lossy(&remembered.stderr)
+    );
+    let saved = String::from_utf8_lossy(&remembered.stdout);
+    let relative = saved
+        .split("Saved to memory: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let absolute = vault_root(&root).join(&relative);
+    let before_inspect = json(&leveler(&root, &["memory", "inspect", &relative, "--json"]));
+    let node_id = before_inspect["node_id"].as_str().unwrap().to_owned();
+
+    let corrected = json(&leveler(
+        &root,
+        &[
+            "memory",
+            "correct",
+            &relative,
+            "--fact",
+            "中文回答",
+            "--new",
+            "英文回答",
+            "--json",
+        ],
+    ));
+    assert_eq!(corrected["status"], "applied", "{corrected}");
+    assert_eq!(corrected["path"], relative.as_str(), "{corrected}");
+
+    let text = std::fs::read_to_string(&absolute).unwrap();
+    assert!(text.contains("- 用户偏好英文回答。"), "{text}");
+    assert!(!text.contains("中文回答"), "{text}");
+    assert!(text.contains("- 用户主要使用 Rust。"), "{text}");
+    assert!(text.contains("- 用户主要使用 macOS。"), "{text}");
+
+    let after_inspect = json(&leveler(&root, &["memory", "inspect", &relative, "--json"]));
+    assert_eq!(
+        after_inspect["node_id"], node_id,
+        "identity must stay stable"
+    );
+    let entries = json(&leveler(&root, &["memory", "list", "--json"]));
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
+
+    let new_hits = json(&leveler(&root, &["memory", "search", "英文回答", "--json"]));
+    assert!(
+        new_hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == relative.as_str()),
+        "{new_hits}"
+    );
+    let old_hits = json(&leveler(&root, &["memory", "search", "中文回答", "--json"]));
+    assert!(
+        old_hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["path"] != relative.as_str()),
+        "{old_hits}"
+    );
+}
+
+#[test]
+fn promote_moves_memory_fact_into_knowledge_and_archives_the_memory() {
+    let root = scratch("promote");
+    let remembered = leveler(
+        &root,
+        &["memory", "remember", "CodeLeveler uses a unified Runtime."],
+    );
+    assert!(
+        remembered.status.success(),
+        "remember failed: {}",
+        String::from_utf8_lossy(&remembered.stderr)
+    );
+    let saved = String::from_utf8_lossy(&remembered.stdout);
+    let relative = saved
+        .split("Saved to memory: ")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let promoted = json(&leveler(
+        &root,
+        &[
+            "memory",
+            "promote",
+            &relative,
+            "--title",
+            "Architecture",
+            "--directory",
+            "03-Knowledge",
+            "--content",
+            "CodeLeveler uses a unified Runtime.",
+            "--json",
+        ],
+    ));
+    assert_eq!(promoted["status"], "applied", "{promoted}");
+    assert_eq!(
+        promoted["knowledge_path"], "03-Knowledge/Architecture.md",
+        "{promoted}"
+    );
+    let knowledge = vault_root(&root).join("03-Knowledge/Architecture.md");
+    let text = std::fs::read_to_string(&knowledge).unwrap();
+    assert!(text.contains("unified Runtime"), "{text}");
+    assert!(
+        text.contains("derived_from"),
+        "provenance relation missing from knowledge Markdown: {text}"
+    );
+    let memory_text = std::fs::read_to_string(vault_root(&root).join(&relative)).unwrap();
+    assert!(
+        memory_text.contains("mkp_status: archived"),
+        "{memory_text}"
+    );
+    let entries = json(&leveler(
+        &root,
+        &["memory", "list", "--state", "active", "--json"],
+    ));
+    assert!(
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["path"] != relative.as_str()),
+        "promoted memory must not stay active: {entries}"
+    );
+}
+
+#[test]
+fn dream_pause_status_resume_cancel_controls_through_cli() {
+    let root = scratch("dreamctl");
+    let remembered = leveler(
+        &root,
+        &[
+            "memory",
+            "remember",
+            "Initialize the Space for dream control.",
+        ],
+    );
+    assert!(remembered.status.success());
+
+    let paused = json(&leveler(&root, &["memory", "dream", "--pause", "--json"]));
+    assert_eq!(paused["action"], "pause", "{paused}");
+    assert_eq!(paused["changed"], true, "{paused}");
+    let status = json(&leveler(&root, &["memory", "dream", "--status", "--json"]));
+    assert_eq!(status["paused"], true, "{status}");
+    assert_eq!(status["running"], false, "{status}");
+
+    // A paused manual Dream is refused without a model request.
+    let refused = leveler(&root, &["memory", "dream", "--json"]);
+    assert!(!refused.status.success(), "paused Dream must not run");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(output.contains("paused"), "{output}");
+
+    let resumed = json(&leveler(&root, &["memory", "dream", "--resume", "--json"]));
+    assert_eq!(resumed["changed"], true, "{resumed}");
+    let status = json(&leveler(&root, &["memory", "dream", "--status", "--json"]));
+    assert_eq!(status["paused"], false, "{status}");
+
+    let cancel = json(&leveler(&root, &["memory", "dream", "--cancel", "--json"]));
+    assert_eq!(cancel["changed"], false, "{cancel}");
+    let status = json(&leveler(&root, &["memory", "dream", "--status", "--json"]));
+    assert_eq!(status["cancel_requested"], false, "{status}");
+    assert_eq!(status["paused"], false, "{status}");
 }

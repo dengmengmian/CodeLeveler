@@ -21,8 +21,10 @@ pub mod markdown;
 pub mod memory;
 pub mod model;
 pub mod parse;
+pub mod promotion;
 pub mod proposal;
 pub mod reconcile;
+pub mod recovery;
 pub mod secret;
 pub mod service;
 pub mod state;
@@ -43,6 +45,9 @@ pub use layout::{
     VaultLayoutDetection, VaultSystemDir, detect_layout, migrate_layout, plan_layout_migration,
 };
 pub use model::*;
+pub use promotion::{KnowledgePromotionOutcome, promote_memory_notes};
+pub use reconcile::ReconcileReport;
+pub use recovery::{MarkdownRecoveryReport, recover_markdown_only};
 pub use service::{
     AutoCommitApplied, AutoCommitFailure, AutoCommitReport, MindSpaceService, RebuildReport,
     SearchOptions, SpaceStatusReport, StatusReport, init_space, rebuild_index_from_state, status,

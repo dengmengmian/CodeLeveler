@@ -13,13 +13,16 @@ use leveler_project::Layout;
 use leveler_storage::{SessionIdentity, SessionRepository};
 use leveler_test_support::{MockResponse, MockServer};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn config_home() -> &'static Path {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    static HOME: OnceLock<()> = OnceLock::new();
     HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
+        let env = isolated_env::IsolatedTestEnv::init_process("msm-scope");
         std::fs::write(
-            dir.path().join("config.toml"),
+            env.leveler_home().join("config.toml"),
             r#"
 [assist]
 prompt_suggestions = false
@@ -41,12 +44,8 @@ recall_max_bytes = 8192
 "#,
         )
         .unwrap();
-        unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-        }
-        dir
-    })
-    .path()
+    });
+    isolated_env::IsolatedTestEnv::init_process("msm-scope").leveler_home()
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -548,5 +547,85 @@ async fn projectless_or_ephemeral_session_sees_only_global_memory() {
     assert!(
         !body.contains(project_fact),
         "ephemeral prompt leaked project memory: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn projectless_bot_uses_its_private_memory_without_a_project_scope() {
+    let fixture = fixture().await;
+    let throwaway = tempfile::tempdir().unwrap();
+    fixture.bind_workspace(throwaway.path());
+    let app = fixture.app(throwaway.path());
+    let model = ModelRef::new("mock", "m");
+    let session_bot = app.create_session(&model, "projectless bot").await.unwrap();
+    attach_bot(&app, &session_bot, "bot-solo").await;
+    let session_ordinary = app.create_session(&model, "ordinary").await.unwrap();
+    let session_other = app.create_session(&model, "other bot").await.unwrap();
+    attach_bot(&app, &session_other, "bot-other").await;
+
+    // A projectless Bot cannot write a project scope.
+    let refused = remember(&app, &session_bot, "project", "SOLO_PROJECT_TRY").await;
+    assert!(
+        refused.is_err(),
+        "projectless Bot wrote project memory: {refused:?}"
+    );
+
+    let fact = "SOLO_BOT_PRIVATE_FACT_ONLY_FOR_THIS_BOT";
+    let path = remember(&app, &session_bot, "bot", fact)
+        .await
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert!(
+        path.starts_with("06-Memory/Bots/bot-solo/Preferences/"),
+        "{path}"
+    );
+
+    // The Bot recalls its own private note in a projectless session.
+    let listing_bot = listing(&app, &session_bot).await;
+    assert!(listing_bot.contains(&path), "{listing_bot:?}");
+    let bot_hits = app
+        .memory()
+        .memory_search(Some(&session_bot), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(
+        bot_hits.iter().any(|hit| hit.path == path),
+        "projectless Bot search missed its private fact: {bot_hits:?}"
+    );
+
+    // Ordinary Agent and another Bot neither list nor search it.
+    assert!(!listing(&app, &session_ordinary).await.contains(&path));
+    assert!(!listing(&app, &session_other).await.contains(&path));
+    let other_hits = app
+        .memory()
+        .memory_search(Some(&session_other), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(other_hits.is_empty(), "{other_hits:?}");
+    let ordinary_hits = app
+        .memory()
+        .memory_search(Some(&session_ordinary), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(ordinary_hits.is_empty(), "{ordinary_hits:?}");
+    // An ordinary Agent prompt never carries the Bot's private fact.
+    let ordinary_body = prompt_body(&fixture, &app, &session_ordinary, "what should I know?").await;
+    assert!(!ordinary_body.contains(fact), "{ordinary_body}");
+
+    // A Bot with a project still keeps its private Bot scope visible.
+    let project_workspace = fixture.root.path().join("repo-bot");
+    init_git_project(&project_workspace, "repo-bot");
+    fixture.bind_workspace(&project_workspace);
+    let app_project = fixture.app(&project_workspace);
+    let session_with_project = app_project
+        .create_session(&model, "bot with project")
+        .await
+        .unwrap();
+    attach_bot(&app_project, &session_with_project, "bot-solo").await;
+    let listing_project = listing(&app_project, &session_with_project).await;
+    assert!(
+        listing_project.contains(&path),
+        "same Bot in a project must keep its private memory: {listing_project:?}"
     );
 }

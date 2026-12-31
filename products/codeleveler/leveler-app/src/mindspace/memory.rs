@@ -16,6 +16,7 @@ use leveler_core::SessionId;
 use leveler_memory::config::MemoryRollout;
 use leveler_memory::{CaptureStore, MemoryScope as LegacyMemoryScope};
 use leveler_mindspace::MindSpaceService;
+use leveler_mindspace::StateStore;
 use leveler_mindspace::forget::{ForgetOutcome, ForgetReason};
 use leveler_mindspace::ids::deterministic_id;
 use leveler_mindspace::memory::{
@@ -722,6 +723,17 @@ fn materialize_one_observation(
     {
         return Ok(false);
     }
+    let (scope, state_status, trust) = capture_target(observation, context);
+    // Cross-role / continuation deduplication: the same fact repeated by a
+    // parent, subagent, worker, group member or resumed turn must not become a
+    // second active note in the same scope. Similarity is normalized-text
+    // based (not raw string equality), so punctuation/whitespace/CJK variants
+    // collapse while distinct facts stay separate.
+    if capture_duplicate_exists(service, &scope, &observation.statement)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
     let seed = format!(
         "{}\0{}\0{}\0{}\0{}",
         space_id,
@@ -778,7 +790,6 @@ fn materialize_one_observation(
             .map_err(|error| error.to_string())?;
     }
     let category = capture_category(observation);
-    let (scope, state_status, trust) = capture_target(observation, context);
     let title: String = observation
         .statement
         .chars()
@@ -813,6 +824,83 @@ fn materialize_one_observation(
     let outcome = create_memory_note(service, draft, &actor, now, false)
         .map_err(|error| error.to_string())?;
     Ok(outcome.status == "applied")
+}
+
+fn normalized_fact_chars(text: &str) -> Vec<char> {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .map(|character| character.to_lowercase().next().unwrap_or(character))
+        .collect()
+}
+
+/// Similarity of two fact statements in `[0, 1]`. Uses character-bigram
+/// Jaccard so CJK and mixed-language text compare consistently, with a short
+/// exact-prefix allowance for one-character facts.
+fn fact_similarity(left: &str, right: &str) -> f32 {
+    let left_chars = normalized_fact_chars(left);
+    let right_chars = normalized_fact_chars(right);
+    if left_chars.is_empty() || right_chars.is_empty() {
+        return 0.0;
+    }
+    if left_chars == right_chars {
+        return 1.0;
+    }
+    if left_chars.len() < 2 || right_chars.len() < 2 {
+        return 0.0;
+    }
+    let left_bigrams: std::collections::BTreeSet<(char, char)> = left_chars
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .collect();
+    let right_bigrams: std::collections::BTreeSet<(char, char)> = right_chars
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .collect();
+    let intersection = left_bigrams.intersection(&right_bigrams).count();
+    let union = left_bigrams.union(&right_bigrams).count();
+    if union == 0 {
+        0.0
+    } else {
+        intersection as f32 / union as f32
+    }
+}
+
+/// Whether an active/draft note in `scope` already states the same fact.
+fn capture_duplicate_exists(
+    service: &MindSpaceService,
+    scope: &MemoryScope,
+    statement: &str,
+) -> leveler_mindspace::MindSpaceResult<bool> {
+    if statement.trim().is_empty() {
+        return Ok(false);
+    }
+    let nodes = list_memory_nodes(
+        service,
+        std::slice::from_ref(scope),
+        Some(&[NodeStatus::Active, NodeStatus::Draft]),
+        None,
+    )?;
+    for memory in nodes {
+        let Ok((bytes, _)) = service.vault().read_node_file(&memory.node.path) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let Ok(document) = leveler_mindspace::markdown::parse_document(&text) else {
+            continue;
+        };
+        for line in document.body.lines() {
+            let fact = line.trim().trim_start_matches(['-', '*', '+']).trim();
+            if fact.is_empty() || fact.starts_with('#') {
+                continue;
+            }
+            if fact_similarity(fact, statement) >= 0.85 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn capture_category(observation: &super::observation::ParsedCaptureObservation) -> MemoryCategory {
@@ -1391,6 +1479,93 @@ impl MindSpaceRuntime {
     }
 }
 
+/// Replace one fact line inside a memory topic note, keeping the note
+/// identity, frontmatter, other facts and history.
+impl MindSpaceRuntime {
+    pub(crate) async fn update_memory_fact(
+        &self,
+        context: &MemorySessionContext,
+        reference: &str,
+        old_fact: &str,
+        new_fact: &str,
+    ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
+        let service = self.open_memory_service()?;
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => MemoryActor::user(),
+        };
+        let now = now_utc_rfc3339();
+        let reference = reference.to_owned();
+        let old_fact = old_fact.to_owned();
+        let new_fact = new_fact.to_owned();
+        let outcome = tokio::task::spawn_blocking(move || {
+            leveler_mindspace::memory::update_memory_fact(
+                &service, &reference, &old_fact, &new_fact, &actor, &now,
+            )
+        })
+        .await
+        .map_err(|error| format!("memory fact update task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+        self.memory_context_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        if outcome.status == "conflict" {
+            return Err(outcome
+                .reason
+                .unwrap_or_else(|| "memory note changed concurrently".to_owned()));
+        }
+        Ok(outcome)
+    }
+}
+
+/// Promote one or more memory notes into a formal knowledge note. The source
+/// memory notes become archived and the knowledge note records `derived_from`
+/// provenance in Markdown.
+impl MindSpaceRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn promote_memory(
+        &self,
+        context: &MemorySessionContext,
+        references: &[String],
+        directory: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<leveler_mindspace::promotion::KnowledgePromotionOutcome, String> {
+        let service = self.open_memory_service()?;
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => MemoryActor::user(),
+        };
+        let now = now_utc_rfc3339();
+        let references = references.to_vec();
+        let directory = directory.to_owned();
+        let title = title.to_owned();
+        let body = body.to_owned();
+        let session_id = context.session_id.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            leveler_mindspace::promotion::promote_memory_notes(
+                &service,
+                &references,
+                &directory,
+                &title,
+                &body,
+                &actor,
+                session_id.as_deref(),
+                &now,
+            )
+        })
+        .await
+        .map_err(|error| format!("memory promotion task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+        self.memory_context_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        Ok(outcome)
+    }
+}
+
 /// Reviewer read-only recall over unified memory + knowledge notes.
 impl MindSpaceRuntime {
     pub(crate) async fn review_memory_recall(
@@ -1570,6 +1745,17 @@ impl MindSpaceRuntime {
 
     /// Manual memory Dream for CLI clients (`leveler memory dream`).
     pub(crate) async fn dream_memory_cli(&self) -> Result<(bool, String), String> {
+        // A paused Space refuses Dream before touching the session database,
+        // so the control works even before any session exists.
+        if let Ok(Some(binding)) = self.resolve_binding()
+            && let Ok(state) = StateStore::open_existing(&binding.config.state_db_path())
+            && super::memory_dream::pause_requested(&state, &binding.space_id)
+        {
+            return Ok((
+                false,
+                "Memory Dream did not run: memory Dream is paused".to_owned(),
+            ));
+        }
         let db = Database::connect(&self.database_path)
             .await
             .map_err(|error| error.to_string())?;
