@@ -42,6 +42,7 @@ pub struct HeadlessControl {
     state: Mutex<State>,
     reader_started: AtomicBool,
     allow_plaintext_steer: AtomicBool,
+    steer_consumer: AtomicBool,
 }
 
 /// Removes a still-pending approval waiter when the caller drops the
@@ -87,6 +88,7 @@ impl HeadlessControl {
             }),
             reader_started: AtomicBool::new(false),
             allow_plaintext_steer: AtomicBool::new(false),
+            steer_consumer: AtomicBool::new(false),
         })
     }
 
@@ -129,6 +131,13 @@ impl HeadlessControl {
             state.cancellation = Some(token);
         }
         self.ensure_reader();
+    }
+
+    /// Mark that this run actively consumes steer lines. Approval-only JSONL
+    /// runs start the stdin reader for approvals but have no steering source,
+    /// so a queued steer there would never be delivered.
+    pub fn enable_steer(&self) {
+        self.steer_consumer.store(true, Ordering::SeqCst);
     }
 
     /// Match `run --allow-plaintext-secrets`: only an explicit opt-in may send
@@ -236,44 +245,19 @@ impl HeadlessControl {
         let _ = waiter.reply.send(result);
     }
 
+    fn reject_steer(&self, id: &str, reason: impl Into<String>) {
+        emit(serde_json::json!({
+            "type": "steer_rejected",
+            "id": id,
+            "reason": reason.into(),
+        }));
+    }
+
     fn route_steer(&self, value: serde_json::Value) {
         let text = value["text"]
             .as_str()
             .or_else(|| value["message"].as_str())
             .unwrap_or("");
-        if text.trim().is_empty() {
-            emit(serde_json::json!({
-                "type": "steer_rejected",
-                "reason": "steer text must not be empty",
-            }));
-            return;
-        }
-        if text.len() > MAX_STEER_BYTES {
-            emit(serde_json::json!({
-                "type": "steer_rejected",
-                "reason": format!("steer text exceeds {MAX_STEER_BYTES} bytes"),
-            }));
-            return;
-        }
-        let allow_plaintext = self.allow_plaintext_steer.load(Ordering::SeqCst);
-        if let Err(reason) =
-            leveler_app::secret_input::admit_uninteractive_input(text, allow_plaintext)
-        {
-            emit(serde_json::json!({
-                "type": "steer_rejected",
-                "reason": reason,
-            }));
-            return;
-        }
-        // Explicit plaintext opt-in must preserve the operator-provided steer
-        // exactly as the run seed does; sanitize only in the default mode.
-        let sanitized;
-        let text = if allow_plaintext {
-            text
-        } else {
-            sanitized = leveler_core::sanitize_model_visible(text).0;
-            sanitized.as_str()
-        };
         let id = value["id"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
@@ -285,20 +269,45 @@ impl HeadlessControl {
                     STEER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 )
             });
+        if !self.steer_consumer.load(Ordering::SeqCst) {
+            self.reject_steer(
+                &id,
+                "steer is only accepted when --control-channel jsonl is active",
+            );
+            return;
+        }
+        if text.trim().is_empty() {
+            self.reject_steer(&id, "steer text must not be empty");
+            return;
+        }
+        if text.len() > MAX_STEER_BYTES {
+            self.reject_steer(&id, format!("steer text exceeds {MAX_STEER_BYTES} bytes"));
+            return;
+        }
+        let allow_plaintext = self.allow_plaintext_steer.load(Ordering::SeqCst);
+        if let Err(reason) =
+            leveler_app::secret_input::admit_uninteractive_input(text, allow_plaintext)
+        {
+            self.reject_steer(&id, reason);
+            return;
+        }
+        // Explicit plaintext opt-in must preserve the operator-provided steer
+        // exactly as the run seed does; sanitize only in the default mode.
+        let sanitized;
+        let text = if allow_plaintext {
+            text
+        } else {
+            sanitized = leveler_core::sanitize_model_visible(text).0;
+            sanitized.as_str()
+        };
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(reason) = &state.closed {
-                emit(serde_json::json!({
-                    "type": "steer_rejected",
-                    "reason": reason,
-                }));
+                self.reject_steer(&id, reason);
                 return;
             }
             if state.admission_closed {
-                emit(serde_json::json!({
-                    "type": "steer_rejected",
-                    "reason": "turn input admission is closed",
-                }));
+                self.reject_steer(&id, "turn input admission is closed");
                 return;
             }
             state.steer.push_back((id.clone(), text.to_string()));
@@ -405,9 +414,9 @@ pub struct ControlSteering {
 
 impl ControlSteering {
     pub fn new() -> Self {
-        Self {
-            control: HeadlessControl::global(),
-        }
+        let control = HeadlessControl::global();
+        control.enable_steer();
+        Self { control }
     }
 }
 
@@ -441,7 +450,9 @@ mod tests {
     use super::*;
 
     fn control() -> Arc<HeadlessControl> {
-        HeadlessControl::start()
+        let hub = HeadlessControl::start();
+        hub.enable_steer();
+        hub
     }
 
     #[test]

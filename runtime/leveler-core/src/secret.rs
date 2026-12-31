@@ -1313,7 +1313,7 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
                 {
                     continue;
                 }
-                if plausible_unlabelled_credential(value) {
+                if plausible_unlabelled_credential(value, strict_credential_cue) {
                     out.push(SecretFinding {
                         start: offset + start,
                         end: offset + end,
@@ -1530,7 +1530,7 @@ fn model_reference_cue_context(
     has_context(pre) || has_context(between) || has_context(after)
 }
 
-fn plausible_unlabelled_credential(value: &str) -> bool {
+fn plausible_unlabelled_credential(value: &str, strict_cue: bool) -> bool {
     if value.len() < 8 || value.len() > 120 {
         return false;
     }
@@ -1545,7 +1545,17 @@ fn plausible_unlabelled_credential(value: &str) -> bool {
         && value.chars().any(|c| c.is_ascii_lowercase());
     let has_digit = value.chars().any(|c| c.is_ascii_digit());
     let has_separator = value.contains('-') || value.contains('_');
-    has_digit && (has_mixed || has_separator || shannon_entropy(value) >= 3.4)
+    if has_digit && (has_mixed || has_separator || shannon_entropy(value) >= 3.4) {
+        return true;
+    }
+    // An explicit credential cue (密码/password/token/...) followed by a long,
+    // high-entropy alphabetic value is still a secret even without digits
+    // (`密码：mysecretpassword`). Generic prose cues keep requiring a digit so
+    // ordinary words after "设置为"/"填入" are not flagged.
+    strict_cue
+        && value.len() >= 10
+        && value.chars().all(|c| c.is_ascii_alphabetic())
+        && shannon_entropy(value) >= 3.2
 }
 
 // ── Value shape helpers ───────────────────────────────────────────────────
@@ -2948,6 +2958,28 @@ mod tests {
             "注释：token= 之后没有值",
         ] {
             let _ = sanitize_model_visible(input);
+        }
+    }
+
+    #[test]
+    fn pure_alpha_secret_after_strict_cue_is_detected_without_flagging_model_refs() {
+        let findings = detect_secrets("密码：mysecretpassword");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.kind == SecretKind::ProseCredential),
+            "pure-alpha credential after strict CJK cue was not detected: {findings:?}"
+        );
+        // Legitimate model references must stay unflagged.
+        for input in [
+            "使用 taotoken/deepseek-v4.1-flash-1214 模型",
+            "provider bigmodel/glm-5.3-flash",
+        ] {
+            let findings = detect_secrets(input);
+            assert!(
+                findings.is_empty(),
+                "model reference was flagged: {input:?} -> {findings:?}"
+            );
         }
     }
 
