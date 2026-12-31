@@ -704,9 +704,20 @@ impl SearchIndex {
     }
 
     /// Ranked distinct-note search where any query token may match (`OR`,
-    /// FTS5 BM25). Used by generic candidate retrieval: the caller supplies
-    /// context text, statuses restrict the candidate set, and semantic
-    /// judgment stays with the model. Results are ordered by BM25 rank.
+    /// FTS5 BM25), followed by rare-token weighting over the same candidate
+    /// pool. Used by generic candidate retrieval: the caller supplies context
+    /// text, statuses restrict the candidate set, and semantic judgment stays
+    /// with the model.
+    ///
+    /// BM25 alone can let a cluster of common topic/value matches outrank the
+    /// one note carrying a rare subject token (or new-value distractors).
+    /// Candidate retrieval is lexical recall, not semantic judgment: the top
+    /// BM25 candidates are re-ranked by the squared inverse document frequency
+    /// of the query tokens each note contains, computed from the existing FTS
+    /// vocabulary. This is deterministic catalog statistics — no embedding
+    /// provider, no extra model request, no change to scope or authorization.
+    /// Ties fall back to recency then path. When the vocabulary cannot be read
+    /// the original BM25 order is preserved.
     pub fn search_any_terms(
         &self,
         space_id: &str,
@@ -726,6 +737,12 @@ impl SearchIndex {
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
+        let weights = self.rare_token_weights(&tokens);
+        let token_index: HashMap<&str, usize> = tokens
+            .iter()
+            .enumerate()
+            .map(|(index, token)| (token.as_str(), index))
+            .collect();
         let match_query = tokens
             .iter()
             .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
@@ -734,23 +751,41 @@ impl SearchIndex {
         let limit = limit.min(256);
         let mut stmt = self.conn.prepare(
             "SELECT f.rowid, f.rank, c.id, c.node_id, c.path, c.chunk_index, c.text, \
-             n.title, n.status, n.content_hash \
+             n.title, n.status, n.content_hash, c.token_text, n.updated_at \
              FROM chunks_fts f JOIN chunks c ON f.rowid = c.rowid \
              JOIN nodes_index n ON n.node_id = c.node_id AND n.space_id = c.space_id \
              WHERE chunks_fts MATCH ?1 AND c.space_id = ?2 \
              ORDER BY f.rank, f.rowid",
         )?;
         let mut rows = stmt.query(params![match_query, space_id])?;
-        let mut seen = HashSet::new();
-        let mut hits = Vec::new();
+        struct Candidate {
+            hit: SearchHit,
+            mask: u64,
+            updated_at: String,
+        }
+        let mut order: Vec<String> = Vec::new();
+        let mut by_node: HashMap<String, Candidate> = HashMap::new();
         while let Some(row) = rows.next()? {
             let node_id: String = row.get(3)?;
-            if !seen.insert(node_id.clone()) {
-                continue;
-            }
             let status: String = row.get(8)?;
             if !statuses.iter().any(|allowed| allowed.as_str() == status) {
                 continue;
+            }
+            let token_text: String = row.get(10)?;
+            let mut mask = 0u64;
+            for token in token_text.split_whitespace() {
+                if let Some(&index) = token_index.get(token) {
+                    mask |= 1u64 << index;
+                }
+            }
+            if let Some(candidate) = by_node.get_mut(&node_id) {
+                candidate.mask |= mask;
+                continue;
+            }
+            if order.len() >= limit {
+                // A new node beyond the candidate pool: BM25 already bounded
+                // recall; do not scan the remaining index rows.
+                break;
             }
             let title: String = row.get(7)?;
             let chunk_index: i64 = row.get(5)?;
@@ -760,20 +795,107 @@ impl SearchIndex {
             } else {
                 make_snippet(&row.get::<_, String>(6)?, 240)
             };
-            hits.push(SearchHit {
-                node_id,
+            let hit = SearchHit {
+                node_id: node_id.clone(),
                 path: row.get(4)?,
                 title,
                 chunk_id: row.get(2)?,
                 snippet,
                 score: -rank,
                 content_hash: row.get(9)?,
-            });
-            if hits.len() >= limit {
-                break;
-            }
+            };
+            order.push(node_id.clone());
+            by_node.insert(
+                node_id,
+                Candidate {
+                    hit,
+                    mask,
+                    updated_at: row.get(11)?,
+                },
+            );
         }
-        Ok(hits)
+        let mut candidates: Vec<Candidate> = order
+            .into_iter()
+            .filter_map(|node_id| by_node.remove(&node_id))
+            .collect();
+        let Some(weights) = weights else {
+            return Ok(candidates
+                .into_iter()
+                .map(|candidate| candidate.hit)
+                .collect());
+        };
+        if weights.iter().all(|weight| *weight == 0.0) {
+            return Ok(candidates
+                .into_iter()
+                .map(|candidate| candidate.hit)
+                .collect());
+        }
+        for candidate in &mut candidates {
+            let mut score = 0.0f64;
+            let mut bits = candidate.mask;
+            while bits != 0 {
+                let index = bits.trailing_zeros() as usize;
+                score += weights.get(index).copied().unwrap_or(0.0);
+                bits &= bits - 1;
+            }
+            candidate.hit.score = score;
+        }
+        candidates.sort_by(|left, right| {
+            right
+                .hit
+                .score
+                .partial_cmp(&left.hit.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+                .then_with(|| left.hit.path.cmp(&right.hit.path))
+                .then_with(|| left.hit.node_id.cmp(&right.hit.node_id))
+        });
+        Ok(candidates
+            .into_iter()
+            .map(|candidate| candidate.hit)
+            .collect())
+    }
+
+    /// Squared inverse-document-frequency weights for query tokens, from the
+    /// existing FTS5 vocabulary table (`doc` = indexed chunks containing the
+    /// term). Returns `None` when the vocabulary cannot be read so callers can
+    /// preserve the BM25 order instead of degrading to recency.
+    fn rare_token_weights(&self, tokens: &[String]) -> Option<Vec<f64>> {
+        let total: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM chunks", [], |row| row.get(0))
+            .ok()?;
+        if total <= 0 {
+            return None;
+        }
+        self.conn
+            .execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS temp.chunks_fts_vocab \
+                 USING fts5vocab(main, chunks_fts, row)",
+            )
+            .ok()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT doc FROM temp.chunks_fts_vocab WHERE term = ?1")
+            .ok()?;
+        let n = total as f64;
+        let mut weights = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            let df: i64 = stmt
+                .query_row(params![token], |row| row.get(0))
+                .optional()
+                .ok()?
+                .unwrap_or(0);
+            let weight = if df <= 0 {
+                0.0
+            } else {
+                let df = df as f64;
+                let idf = (1.0 + (n - df + 0.5).max(0.5) / (df + 0.5)).ln();
+                idf * idf
+            };
+            weights.push(weight);
+        }
+        Some(weights)
     }
 
     pub fn node_rows_for_space(&self, space_id: &str) -> MindSpaceResult<Vec<GraphNode>> {

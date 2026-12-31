@@ -251,3 +251,60 @@ fn source_references_are_projected_and_removed_on_rewrite() {
         0
     );
 }
+
+#[test]
+fn rare_token_weighting_ranks_unique_subject_above_common_template_matches() {
+    use leveler_mindspace::memory::{
+        MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryScope, create_memory_note,
+    };
+
+    let fx = common::fixture();
+    let service = common::service(&fx);
+    let now = "2026-12-30T00:00:00Z";
+    // Target note is created FIRST (oldest); every distractor is created after
+    // it and matches the common topic + value tokens of the query. Plain BM25
+    // with recency tie-breaks puts the distractors first.
+    let target = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Preferences,
+            "负责开发 星云005805 Python",
+            "负责开发 星云005805 Python。",
+        ),
+        &MemoryActor::user(),
+        now,
+        false,
+    )
+    .unwrap();
+    for index in 0..80 {
+        let title = format!("template note {index:03}");
+        let body = format!("负责开发{index:03} 周一上午九点。");
+        create_memory_note(
+            &service,
+            MemoryNoteDraft::new(
+                MemoryScope::Global,
+                MemoryCategory::Preferences,
+                &title,
+                &body,
+            ),
+            &MemoryActor::user(),
+            now,
+            false,
+        )
+        .unwrap();
+    }
+
+    let query = "user message about 负责开发 星云005805 周一上午九点";
+    let candidates = service.retrieve_candidates(query, 24, &|_| true).unwrap();
+    let paths: Vec<&str> = candidates.iter().map(|node| node.path.as_str()).collect();
+    assert_eq!(
+        paths.first().copied(),
+        Some(target.path.as_str()),
+        "rare subject token must outrank common-topic distractors: {paths:?}"
+    );
+    assert_eq!(
+        target.node_id.as_deref(),
+        Some(candidates[0].node_id.as_str())
+    );
+}
