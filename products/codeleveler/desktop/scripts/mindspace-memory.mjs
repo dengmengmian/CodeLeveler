@@ -368,6 +368,13 @@ recall_max_bytes = 4096
   await page.waitForFunction(token => (document.querySelector('.ms-note-view .ms-doc-title')?.textContent ?? '').includes(token), GLOBAL_TOKEN, { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector('.ms-note-view .ms-state.ms-loading'), null, { timeout: 20000 });
   check('opening a memory row uses the shared note view', true);
+  const sourceTab = page.locator('.ms-inspector-tab[data-tab="sources"]');
+  await sourceTab.click({ timeout: 15000 });
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('.ms-inspector');
+    return Boolean(panel) && panel.innerText.includes('来源') && !panel.innerText.includes('暂无来源');
+  }, null, { timeout: 15000 });
+  check('shared note inspector shows the memory note source', true);
   await page.locator('.ms-tabs .ms-tab').filter({ hasText: '记忆' }).click();
   await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
   await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 4, null, { timeout: 15000 });
@@ -512,6 +519,11 @@ recall_max_bytes = 4096
   await page.locator('.ms-memory-dreambar [data-dream-action="reindex"]').click();
   await page.waitForFunction(() => (document.querySelector('.ms-banner.ms-banner-success')?.textContent ?? '').includes('Rebuilt MindSpace index'), null, { timeout: 30000 });
   check('reindex rebuilds the derived index through the Host', true);
+
+  const externalToken = `MSPACE_EXTERNAL_${stamp}`;
+  requireCli(['memory', 'remember', `${externalToken} 另一个客户端写入的记忆。`]);
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), externalToken, { timeout: 12000 });
+  check('memory page picks up a note written by another client/window through the runtime projection', true);
 
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);
