@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -497,7 +497,7 @@ test('a creation failing after the main session switched still releases its brid
   assert.deepEqual((await h.call({ action: 'list', parentId, sourceId })).items, []);
 });
 
-test('side titles are a persistent per-owner short sequence and never copy snapshot content', async () => {
+test('new sides use the fixed default title and never copy snapshot content', async () => {
   let created = 0;
   const h = harness({
     snapshot: { ...normalSnapshot, title: 'LEAKED MAIN TITLE', goal: 'LEAKED MAIN GOAL' },
@@ -513,8 +513,8 @@ test('side titles are a persistent per-owner short sequence and never copy snaps
   });
   const first = await h.call({ action: 'create', parentId, sourceId, requestId: 'req-1' });
   const second = await h.call({ action: 'create', parentId, sourceId, requestId: 'req-2' });
-  assert.equal(first.title, '旁问 1');
-  assert.equal(second.title, '旁问 2');
+  assert.equal(first.title, '侧边聊天');
+  assert.equal(second.title, '侧边聊天');
   assert.equal(/LEAKED|引用上下文|用户提问/.test(`${first.title}${second.title}`), false);
   const h2 = harness({
     file: h.file,
@@ -526,10 +526,10 @@ test('side titles are a persistent per-owner short sequence and never copy snaps
     },
   });
   const third = await h2.call({ action: 'create', parentId, sourceId, requestId: 'req-3' });
-  assert.equal(third.title, '旁问 3');
+  assert.equal(third.title, '侧边聊天');
   const listed = await h2.call({ action: 'list', parentId, sourceId });
-  assert.deepEqual(listed.items.map(item => item.title), ['旁问 1', '旁问 2', '旁问 3']);
-  assert.equal(new Set(listed.items.map(item => item.title)).size, 3);
+  assert.deepEqual(listed.items.map(item => item.title), ['侧边聊天', '侧边聊天', '侧边聊天']);
+  assert.equal(readFileSync(h.file, 'utf8').includes('引用上下文消息'), false);
 });
 
 test('create rejects the removed title and quote fields without spawning a bridge', async () => {
@@ -848,4 +848,285 @@ test('discardUpload releases only its own side unknown wait', async () => {
   await assert.rejects(h.call({ action: 'discardUpload', parentId, sourceId, sideId: 'side-1', importId: 'wrong' }), /放弃|unknown/i);
   assert.deepEqual(await h.call({ action: 'discardUpload', parentId, sourceId, sideId: 'side-1', importId: pending.import_id }), { ok: true });
   await assert.rejects(h.call({ action: 'discardUpload', parentId, sourceId, sideId: 'side-1', importId: pending.import_id }), /放弃|unknown/i);
+});
+
+function messageEnvelope(content, commandId = 'c1') {
+  return {
+    command_id: commandId, session_id: 'side-session-1', expected_version: null,
+    issued_at: new Date().toISOString(),
+    command: { type: 'submit_message', session_id: 'side-session-1', content },
+  };
+}
+
+test('deliver titleCandidate sets the first question title once and survives reopen without storing the body', async () => {
+  const h = harness();
+  await h.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const content = 'How do I fix this? TAIL_SECRET_BODY';
+  const first = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'How do I fix this?', envelope: messageEnvelope(content),
+  });
+  assert.deepEqual(first, { ok: true, title: 'How do I fix this?' });
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, 'How do I fix this?');
+  const raw = readFileSync(h.file, 'utf8');
+  const persisted = JSON.parse(raw);
+  assert.equal(persisted.associations[0].title, 'How do I fix this?');
+  assert.equal(persisted.associations[0].titleFinal, true);
+  assert.equal(raw.includes('TAIL_SECRET_BODY'), false, 'only the title is stored, never message body');
+  assert.equal(h.bridges[0].calls.filter(c => c.method === 'deliver').length, 1);
+
+  const second = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Second question', envelope: messageEnvelope('Second question with more words', 'c2'),
+  });
+  assert.deepEqual(second, { ok: true, title: 'How do I fix this?' });
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, 'How do I fix this?');
+
+  const reopened = harness({ file: h.file });
+  assert.equal((await reopened.call({ action: 'list', parentId, sourceId })).items[0].title, 'How do I fix this?');
+  const opened = await reopened.call({ action: 'open', parentId, sourceId, sideId: 'side-1' });
+  assert.equal(opened.title, 'How do I fix this?');
+  await reopened.call({ action: 'snapshot', parentId, sourceId, sideId: 'side-1' });
+  assert.equal(readFileSync(h.file, 'utf8').includes('TAIL_SECRET_BODY'), false);
+  const replay = await reopened.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Third question', envelope: messageEnvelope('Third question', 'c3'),
+  });
+  assert.deepEqual(replay, { ok: true, title: 'How do I fix this?' });
+  assert.equal((await reopened.call({ action: 'list', parentId, sourceId })).items[0].title, 'How do I fix this?');
+});
+
+test('deliver titleCandidate validates shape, Unicode size and normalized content containment before sending', async () => {
+  const h = harness();
+  await h.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const deliver = (content, titleCandidate, type = 'submit_message', extra = {}) => h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1', titleCandidate,
+    envelope: {
+      command_id: 'c1', session_id: 'side-session-1', expected_version: null, issued_at: new Date().toISOString(),
+      command: { type, session_id: 'side-session-1', content, ...extra },
+    },
+  });
+  const badCandidates = [
+    ['', 'content'],
+    ['   ', 'content'],
+    ['a'.repeat(81), 'a'.repeat(81)],
+    ['line1\nline2', 'line1 line2'],
+    ['tab\there', 'tab here'],
+    ['bell\u0007x', 'bell x'],
+    ['\u200B', '\u200B'],
+    ['\u200B\u200C', '\u200B\u200C'],
+    ['\uFEFF\u00A0', '\uFEFF\u00A0'],
+    ['\u180E', '\u180E'],
+    ['\u2800', '\u2800'],
+    ['\u202Eabc', '\u202Eabc'],
+    ['abc\u2066', 'abc\u2066'],
+    ['abc\u200F', 'abc\u200F'],
+    ['a'.repeat(50000), 'a'],
+    ['not in the content', 'the actual content'],
+    ['Hello  world', 'Hello world'],
+    ['hello world', 'Hello world'],
+    [42, 'content'],
+  ];
+  for (const [candidate, content] of badCandidates) {
+    await assert.rejects(deliver(content, candidate), /title|标题/i);
+  }
+  await assert.rejects(deliver('steer text', 'steer text', 'steer_current_turn'), /title|标题/i);
+  assert.equal(h.bridges[0].calls.filter(c => c.method === 'deliver').length, 0, 'invalid title candidate never sends');
+
+  const normalized = await deliver('  First\n\tquestion   here  ', 'First question here');
+  assert.deepEqual(normalized, { ok: true, title: 'First question here' });
+
+  const emoji = harness();
+  await emoji.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const longContent = '😀'.repeat(81);
+  await assert.rejects(emoji.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: '😀'.repeat(81), envelope: messageEnvelope(longContent),
+  }), /title|标题/i);
+  const accepted = await emoji.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: '😀'.repeat(80), envelope: messageEnvelope(longContent),
+  });
+  assert.deepEqual(accepted, { ok: true, title: '😀'.repeat(80) });
+});
+
+test('secret confirmation and a first question without candidate keep the default title and lock it', async () => {
+  const ack = harness();
+  await ack.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const ackResult = await ack.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1', titleCandidate: 'my secret',
+    envelope: {
+      command_id: 'c1', session_id: 'side-session-1', expected_version: null, issued_at: new Date().toISOString(),
+      command: {
+        type: 'submit_user_input', session_id: 'side-session-1', content: 'my secret',
+        attachments: [], secret_captures: [], plaintext_secret_ack: true,
+      },
+    },
+  });
+  assert.deepEqual(ackResult, { ok: true, title: '侧边聊天' });
+  assert.equal(readFileSync(ack.file, 'utf8').includes('my secret'), false, 'secret confirmation is never written as a title');
+  const next = await ack.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Real question', envelope: messageEnvelope('Real question', 'c2'),
+  });
+  assert.deepEqual(next, { ok: true, title: '侧边聊天' });
+  assert.equal((await ack.call({ action: 'list', parentId, sourceId })).items[0].title, '侧边聊天');
+
+  const plain = harness();
+  await plain.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  assert.deepEqual(await plain.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1', envelope: messageEnvelope('First plain question'),
+  }), { ok: true });
+  const later = await plain.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Later question', envelope: messageEnvelope('Later question', 'c2'),
+  });
+  assert.deepEqual(later, { ok: true, title: '侧边聊天' });
+  assert.equal((await plain.call({ action: 'list', parentId, sourceId })).items[0].title, '侧边聊天');
+});
+
+test('failed delivery does not set or lock title and non-question commands leave it open', async () => {
+  let fail = true;
+  const h = harness({ sideRespond: async (method) => {
+    if (method === 'connect') return { source_id: sourceId };
+    if (method === 'create_identified') return { session: { ...normalSnapshot, id: 'side-session-1' } };
+    if (method === 'deliver') {
+      if (fail) throw Object.assign(new Error('not accepted'), { kind: 'rejected' });
+      return null;
+    }
+    return {};
+  } });
+  await h.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const failed = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'First question', envelope: messageEnvelope('First question'),
+  });
+  assert.deepEqual(failed, { ok: false, error: { message: 'not accepted', kind: 'rejected' } });
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, '侧边聊天');
+  fail = false;
+  const success = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Second question', envelope: messageEnvelope('Second question', 'c2'),
+  });
+  assert.deepEqual(success, { ok: true, title: 'Second question' });
+
+  const other = harness();
+  await other.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  assert.deepEqual(await other.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    envelope: {
+      command_id: 'c1', session_id: 'side-session-1', expected_version: 0, issued_at: new Date().toISOString(),
+      command: { type: 'select_model', session_id: 'side-session-1', model: { provider: 'mock', model: 'm2' } },
+    },
+  }), { ok: true });
+  const firstQuestion = await other.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'First real question', envelope: messageEnvelope('First real question', 'c2'),
+  });
+  assert.deepEqual(firstQuestion, { ok: true, title: 'First real question' });
+});
+
+test('title persistence failure never resends the message and reports titleError', async () => {
+  const h = harness();
+  await h.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  rmSync(h.file);
+  mkdirSync(h.file);
+  const result = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'First question', envelope: messageEnvelope('First question'),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.titleError, '标题保存失败', 'persistence failures use one stable brief hint');
+  assert.equal(result.titleError.includes(h.file), false, 'raw persistence paths are never leaked');
+  assert.equal(Object.hasOwn(result, 'title'), false);
+  assert.equal(h.bridges[0].calls.filter(c => c.method === 'deliver').length, 1, 'no duplicate send');
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, 'First question',
+    'the accepted first question keeps in-process title ownership');
+  const second = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Second question', envelope: messageEnvelope('Second question', 'c2'),
+  });
+  assert.deepEqual(second, { ok: true, title: 'First question' });
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, 'First question');
+});
+
+test('legacy numbered default titles load as the fixed default while preserving finalized titles', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'side-chat-legacy-'));
+  const file = path.join(dir, 'side-chat.json');
+  writeFileSync(file, JSON.stringify({ version: 1, associations: [
+    { sideId: 'legacy-1', parentId, sourceId, sessionId: 'legacy-session-1', title: '旁问 1' },
+    { sideId: 'legacy-2', parentId, sourceId, sessionId: 'legacy-session-2', title: '旁问 12' },
+    { sideId: 'legacy-3', parentId, sourceId, sessionId: 'legacy-session-3', title: '保留标题', titleFinal: true },
+    { sideId: 'legacy-4', parentId, sourceId, sessionId: 'legacy-session-4', title: '旁问 1', titleFinal: true },
+    { sideId: 'legacy-5', parentId, sourceId, sessionId: 'legacy-session-5', title: '旧自定义标题' },
+  ] }));
+  const h = harness({ file });
+  const listed = await h.call({ action: 'list', parentId, sourceId });
+  assert.deepEqual(listed.items.map(item => item.title), ['侧边聊天', '侧边聊天', '保留标题', '旁问 1', '旧自定义标题']);
+  const opened = await h.call({ action: 'open', parentId, sourceId, sideId: 'legacy-1' });
+  assert.equal(opened.title, '侧边聊天');
+  assert.equal(opened.sessionId, 'legacy-session-1');
+  const delivered = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'legacy-1',
+    titleCandidate: 'Legacy question',
+    envelope: {
+      command_id: 'c1', session_id: 'legacy-session-1', expected_version: null, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'legacy-session-1', content: 'Legacy question' },
+    },
+  });
+  assert.deepEqual(delivered, { ok: true, title: 'Legacy question' });
+  await h.call({ action: 'open', parentId, sourceId, sideId: 'legacy-3' });
+  const kept = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'legacy-3',
+    titleCandidate: 'New title',
+    envelope: {
+      command_id: 'c2', session_id: 'legacy-session-3', expected_version: null, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'legacy-session-3', content: 'New title' },
+    },
+  });
+  assert.deepEqual(kept, { ok: true, title: '保留标题' });
+  await h.call({ action: 'open', parentId, sourceId, sideId: 'legacy-5' });
+  const keptCustom = await h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'legacy-5',
+    titleCandidate: '追问标题',
+    envelope: {
+      command_id: 'c3', session_id: 'legacy-session-5', expected_version: null, issued_at: new Date().toISOString(),
+      command: { type: 'submit_message', session_id: 'legacy-session-5', content: '追问标题' },
+    },
+  });
+  assert.deepEqual(keptCustom, { ok: true, title: '旧自定义标题' });
+});
+
+test('concurrent first questions finalize the title once and never overwrite an earlier winner', async () => {
+  const started = [deferred(), deferred()];
+  const gates = [deferred(), deferred()];
+  const h = harness({ sideRespond: async (method, params) => {
+    if (method === 'connect') return { source_id: sourceId };
+    if (method === 'create_identified') return { session: { ...normalSnapshot, id: 'side-session-1' } };
+    if (method === 'deliver') {
+      const current = params.envelope.command.content.startsWith('First') ? 0 : 1;
+      started[current].resolve();
+      await gates[current].promise;
+      return null;
+    }
+    return {};
+  } });
+  await h.call({ action: 'create', parentId, sourceId, requestId: 'r' });
+  const first = h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'First question', envelope: messageEnvelope('First question', 'c1'),
+  });
+  const second = h.call({
+    action: 'deliver', parentId, sourceId, sideId: 'side-1',
+    titleCandidate: 'Second question', envelope: messageEnvelope('Second question', 'c2'),
+  });
+  await Promise.all(started.map(item => item.promise));
+  gates[1].resolve();
+  const secondResult = await second;
+  gates[0].resolve();
+  const firstResult = await first;
+  assert.deepEqual(secondResult, { ok: true, title: 'Second question' });
+  assert.deepEqual(firstResult, { ok: true, title: 'Second question' });
+  assert.equal((await h.call({ action: 'list', parentId, sourceId })).items[0].title, 'Second question');
+  assert.equal(JSON.parse(readFileSync(h.file, 'utf8')).associations[0].titleFinal, true);
 });

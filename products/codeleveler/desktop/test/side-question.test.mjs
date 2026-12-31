@@ -14,14 +14,14 @@ const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 
 test('right-dock + adds a blank tab and the chevron menu opens a side-question shell tab', () => {
   assert.match(renderer, /'side-question'/, 'side question is a first-class right-dock tab kind');
-  assert.match(renderer, /TAB_TITLES[\s\S]*['"]?side-question['"]?:\s*'旁问'/, 'the tab title is 旁问');
+  assert.match(renderer, /TAB_TITLES[\s\S]*['"]?side-question['"]?:\s*'侧边聊天'/, 'the tab title is 侧边聊天');
   assert.match(renderer, /TAB_ICON[\s\S]*'side-question'/, 'the tab has an icon');
   assert.match(renderer, /const add = el\('button', 'add-tab'\)[\s\S]*?add\.addEventListener\('click', \(\) => \{ openBlankTab\(pane\); \}\);/,
     '+ adds a blank tab directly');
   assert.match(renderer, /const addMenu = el\('button', 'add-tab-menu'\)[\s\S]*?openSideQuestionMenu\(addMenu, pane\)/,
     'the chevron opens the side-chat menu');
-  assert.match(renderer, /function openSideQuestionMenu[\s\S]*?label: '新建旁问'/,
-    'the menu offers 新建旁问');
+  assert.match(renderer, /function openSideQuestionMenu[\s\S]*?label: '新建侧边聊天'/,
+    'the menu offers 新建侧边聊天');
   assert.match(renderer, /openSideQuestionTab/, 'entry creates an independent tab');
   assert.match(renderer, /sideQuestionView/, 'the shell renders its own view');
   assert.doesNotMatch(renderer, /cancelSideQuestionQuote/, 'the old standalone quote-cancel shell is gone');
@@ -29,7 +29,7 @@ test('right-dock + adds a blank tab and the chevron menu opens a side-question s
 });
 
 test('main chat message menu can open a quoted side question', () => {
-  assert.match(renderer, /在旁问中讨论/);
+  assert.match(renderer, /在侧边聊天中讨论/);
   assert.match(renderer, /openSideQuestionTab\(message\)/);
 });
 
@@ -53,13 +53,18 @@ test('side-question binding and persistence stay isolated from the main session'
   assert.deepEqual(sideQuestionQuote({ id: 'm1', text: '解释这一段' }), { id: 'm1', text: '解释这一段' });
   assert.equal(sideQuestionQuote({ id: '', text: '' }), null);
   assert.deepEqual(sideQuestionPersistableTab({
-    id: 'tab2', kind: 'side-question', title: '旁问',
+    id: 'tab2', kind: 'side-question', title: '侧边聊天',
     ownerSessionId: 's1', ownerSource: 'local',
     draft: '尚未发送的草稿', body: '模型回复正文', quote: { id: 'm1', text: '引用正文' },
   }), {
-    id: 'tab2', kind: 'side-question', title: '旁问',
+    id: 'tab2', kind: 'side-question', title: '侧边聊天',
     ownerSessionId: 's1', ownerSource: 'local',
   });
+  // A persisted legacy title is user-visible state and must survive unchanged.
+  assert.equal(sideQuestionPersistableTab({
+    id: 'tab3', kind: 'side-question', title: '旁问 1',
+    ownerSessionId: 's1', ownerSource: 'local',
+  }).title, '旁问 1');
 });
 
 test('right-dock + opens a closable new-tab page while the default start page is a consumable blank', () => {
@@ -96,9 +101,11 @@ test('startView first card is 侧边聊天 with no fake shortcut and converts bl
   assert.doesNotMatch(start, /Start is pinned/, 'start is not described as a pinned page');
 });
 
-test('side-question create supports in-place blank adoption and multiple 旁问 N tabs', () => {
-  assert.match(renderer, /function sideQuestionTitle\(owner\)[\s\S]*?while \(used\.has\(`旁问 \$\{index\}`\)\) index \+= 1;[\s\S]*?return `旁问 \$\{index\}`;/,
-    'multiple side chats number 旁问 1/2/... per owner');
+test('side-question create supports in-place blank adoption and an unnumbered 侧边聊天 default', () => {
+  assert.doesNotMatch(renderer, /sideQuestionTitle/,
+    'the numbering helper is removed');
+  assert.match(renderer, /const nextTitle = typeof title === 'string' && title \? title : '侧边聊天';/,
+    'a fresh side chat uses the unnumbered 侧边聊天 title while an explicit title is preserved');
   assert.match(renderer, /function sideQuestionCreateTab\(owner, \{[\s\S]*?replaceTab = null[\s\S]*?\}/,
     'side chat creation accepts a replaceTab target');
   const create = renderer.match(/function sideQuestionCreateTab\([\s\S]*?\n\}/)?.[0] ?? '';

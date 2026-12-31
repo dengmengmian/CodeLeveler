@@ -167,7 +167,7 @@ test('header dynamic actions expose a discoverable new side question button', ()
   assert.ok(ensure, 'ensureHeaderActions is present');
   assert.ok(moduleDepsFor('createHeaderModule')?.includes('openSideQuestionTab'),
     'entry must inject the side question opener into the header module');
-  assert.match(ensure, /新建旁问/);
+  assert.match(ensure, /新建侧边聊天/);
   assert.match(ensure, /header-side-question/);
   assert.match(ensure, /deps\.openSideQuestionTab\(\)/);
   assert.match(functionSource('renderHeader') ?? '', /header-side-question/);
@@ -176,7 +176,7 @@ test('header dynamic actions expose a discoverable new side question button', ()
 test('side question entry covers assistant messages too', () => {
   assert.match(functionSource('assistantTextNode') ?? '', /decorateMessageActions\(/);
   assert.match(functionSource('decorateMessageActions') ?? '', /message-side-question/);
-  assert.match(functionSource('decorateMessageActions') ?? '', /在旁问中讨论/);
+  assert.match(functionSource('decorateMessageActions') ?? '', /在侧边聊天中讨论/);
   assert.ok(moduleDepsFor('createMemoryModule')?.includes('openSideQuestionTab'),
     'entry must inject the side question opener into the message action dispatcher');
   assert.match(functionSource('runMessageAction') ?? '', /kind === 'discuss'[\s\S]*?deps\.openSideQuestionTab\(message\)/);
@@ -184,7 +184,7 @@ test('side question entry covers assistant messages too', () => {
 
 test('right-dock add menu lists side chat history, reopens and dedupes', () => {
   assert.match(renderer, /await sideChats\.list\(\)/);
-  assert.match(renderer, /旁问历史/);
+  assert.match(renderer, /侧边聊天历史/);
   assert.match(renderer, /sideQuestionHistoryEntry\(/);
   assert.match(renderer, /sideQuestionFindTab\(/);
   assert.match(renderer, /sideQuestionOpenHistory\(/);
@@ -212,19 +212,22 @@ test('presentation pure helpers map owners, history, trace and persistable sideI
 
   const owner = { sessionId: 's1', source: 'local' };
   const tab = {
-    id: 'tab2', kind: 'side-question', title: '旁问',
+    id: 'tab2', kind: 'side-question', title: '侧边聊天',
     ownerSessionId: 's1', ownerSource: 'local', sideId: 'side-1',
     draft: '草稿', body: '正文', quote: { id: 'm1', text: '引用' },
   };
   assert.deepEqual(sideQuestionChatTab(tab, '引用正文'), {
-    id: 'tab2', parentId: 's1', sourceId: 'local', sideId: 'side-1', title: '旁问', quote: '引用正文',
+    id: 'tab2', parentId: 's1', sourceId: 'local', sideId: 'side-1', title: '侧边聊天', quote: '引用正文',
   });
   assert.deepEqual(sideQuestionChatTab(tab, ''), {
-    id: 'tab2', parentId: 's1', sourceId: 'local', sideId: 'side-1', title: '旁问',
+    id: 'tab2', parentId: 's1', sourceId: 'local', sideId: 'side-1', title: '侧边聊天',
   });
+  assert.equal(sideQuestionChatTab({ ...tab, title: '' }, '').title, '侧边聊天');
 
+  // Legacy user titles remain valid alongside the new default.
   const item = { sideId: 'side-1', title: '历史旁问', sessionId: 'side-session', sourceId: 'local' };
   assert.deepEqual(sideQuestionHistoryEntry(item, owner), item);
+  assert.equal(sideQuestionHistoryEntry({ ...item, title: '' }, owner).title, '侧边聊天');
   assert.equal(sideQuestionHistoryEntry(item, { sessionId: 's1', source: 'cloud' }), null);
   assert.equal(sideQuestionHistoryEntry({ ...item, sideId: '' }, owner), null);
 
@@ -233,21 +236,21 @@ test('presentation pure helpers map owners, history, trace and persistable sideI
   assert.equal(sideQuestionFindTab([{ ...tab, sideId: 'other' }], item, owner), null);
   assert.equal(sideQuestionFindTab([{ ...tab, kind: 'start' }], item, owner), null);
 
-  assert.equal(sideQuestionParentText({ title: '排查登录' }, '这是结论'), '来自旁问 · 排查登录\n\n这是结论');
-  assert.equal(sideQuestionParentText({ title: '' }, '这是结论'), '来自旁问 · 旁问\n\n这是结论');
+  assert.equal(sideQuestionParentText({ title: '排查登录' }, '这是结论'), '来自侧边聊天 · 排查登录\n\n这是结论');
+  assert.equal(sideQuestionParentText({ title: '' }, '这是结论'), '来自侧边聊天 · 侧边聊天\n\n这是结论');
 
   const chatTab = sideQuestionChatTab(tab);
   assert.deepEqual(sideQuestionParentAction(chatTab, owner, '结论', true), {
-    type: 'steer_current_turn', session_id: 's1', content: '来自旁问 · 旁问\n\n结论',
+    type: 'steer_current_turn', session_id: 's1', content: '来自侧边聊天 · 侧边聊天\n\n结论',
   });
   assert.deepEqual(sideQuestionParentAction(chatTab, owner, '结论', false), {
-    type: 'submit_message', session_id: 's1', content: '来自旁问 · 旁问\n\n结论',
+    type: 'submit_message', session_id: 's1', content: '来自侧边聊天 · 侧边聊天\n\n结论',
   });
   assert.equal(sideQuestionParentAction(chatTab, { sessionId: 's2', source: 'local' }, '结论', false), null);
   assert.equal(sideQuestionParentAction({ ...chatTab, sourceId: 'cloud' }, owner, '结论', false), null);
 
   assert.deepEqual(sideQuestionPersistableTab(tab), {
-    id: 'tab2', kind: 'side-question', title: '旁问',
+    id: 'tab2', kind: 'side-question', title: '侧边聊天',
     ownerSessionId: 's1', ownerSource: 'local', sideId: 'side-1',
   });
   assert.equal(JSON.stringify(sideQuestionPersistableTab(tab)).includes('正文'), false);
@@ -290,7 +293,7 @@ test('reopened side chat history keeps sideId and source and focuses the deduped
 test('side question entry covers user messages as well as assistant messages', () => {
   assert.match(functionSource('userMessageNode') ?? '', /decorateMessageActions\(/);
   assert.match(functionSource('assistantTextNode') ?? '', /decorateMessageActions\(/);
-  assert.match(functionSource('decorateMessageActions') ?? '', /message-side-question[\s\S]*?在旁问中讨论/);
+  assert.match(functionSource('decorateMessageActions') ?? '', /message-side-question[\s\S]*?在侧边聊天中讨论/);
   assert.ok(moduleDepsFor('createMemoryModule')?.includes('openSideQuestionTab'),
     'entry must inject the side question opener into the message action dispatcher');
   assert.match(functionSource('runMessageAction') ?? '', /kind === 'discuss'[\s\S]*?deps\.openSideQuestionTab\(message\)/);

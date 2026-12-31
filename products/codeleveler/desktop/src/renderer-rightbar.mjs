@@ -8,7 +8,7 @@ import { createSideChats } from './side-chat.mjs';
 import {
   safeToolPatch, browserChrome, browserSurfaceBounds, confirmedDiffOf, childConversationState, confirmedChangeFiles, sideQuestionOwner,
   sideQuestionQuote, sideQuestionHistory, sideQuestionHistoryEntry, sideQuestionParentAction, sideQuestionMatches, sideQuestionChatTab,
-  sideQuestionFindTab, sideQuestionPersistableTab, turnDelivery,
+  sideQuestionFindTab, sideQuestionExistingTab, sideQuestionPersistableTab, turnDelivery,
 } from './presentation.mjs';
 import { commandEnvelope, beginDiffQuery, expireDiffQuery, sessionModelState } from './state.mjs';
 import { fileIcon } from './icons.mjs';
@@ -71,18 +71,10 @@ function releaseSideChatOnOwnerChange() {
     if (!owner || pageOpen || !sideQuestionMatches(tab, owner)) releaseSideQuestionTab(tab);
   }
 }
-function sideQuestionTitle(owner) {
-  const used = new Set(Object.values(rightbarTabs)
-    .filter(tab => tab.kind === 'side-question' && sideQuestionMatches(tab, owner))
-    .map(tab => tab.title));
-  let index = 1;
-  while (used.has(`旁问 ${index}`)) index += 1;
-  return `旁问 ${index}`;
-}
 function sideQuestionCreateTab(owner, { title, quote = '', sideId, ownerSource, replaceTab = null } = {}) {
   if (deps.sideMode || !owner) return null;
   const source = typeof ownerSource === 'string' ? ownerSource : owner.source;
-  const nextTitle = typeof title === 'string' && title ? title : sideQuestionTitle(owner);
+  const nextTitle = typeof title === 'string' && title ? title : '侧边聊天';
   const active = activePane();
   const activeTab = active?.activeId ? rightbarTabs[active.activeId] : null;
   const replace = replaceTab ?? activeTab;
@@ -138,6 +130,56 @@ async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
   const quote = message ? sideQuestionQuote(message) : null;
   return sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
 }
+function focusSideChat(tab) {
+  if (!tab || !sideChats) return;
+  const run = () => {
+    if (!tab || !sideChats) return;
+    sideChats.focus(sideQuestionChatTabFor(tab));
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => { run(); requestAnimationFrame(run); });
+  } else run();
+}
+function openSideChat() {
+  if (deps.sideMode) return null;
+  const owner = sideQuestionOwnerNow();
+  if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
+  const ordered = [];
+  const add = id => {
+    const candidate = rightbarTabs[id];
+    if (candidate && !ordered.includes(candidate)) ordered.push(candidate);
+  };
+  const active = activePane();
+  if (active?.activeId) add(active.activeId);
+  for (const id of rightbarVisitOrder) add(id);
+  for (const tab of Object.values(rightbarTabs)) if (!ordered.includes(tab)) ordered.push(tab);
+  const existing = sideQuestionExistingTab(ordered, owner, active?.activeId ?? null);
+  if (existing) {
+    const pane = rightbarPanes.find(candidate => candidate.tabs.includes(existing.id));
+    const floating = rightbarFloats.find(item => item.tabId === existing.id);
+    if (pane) {
+      pane.activeId = existing.id;
+      rightbarActivePane = pane.id;
+    } else if (floating) {
+      floating.z = Math.max(1, ...rightbarFloats.map(item => item.z ?? 1)) + 1;
+    } else {
+      const target = ensureDockPane();
+      target.tabs.push(existing.id);
+      target.activeId = existing.id;
+      rightbarActivePane = target.id;
+    }
+    noteTabVisit(existing.id);
+    rightbarOpen = true;
+    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+    persistRightbar();
+    renderRightbar();
+    focusSideChat(existing);
+    return existing;
+  }
+  const tab = sideQuestionCreateTab(owner, {});
+  if (tab) focusSideChat(tab);
+  return tab;
+}
 function sideQuestionOpenHistory(entry, pane = null) {
   if (deps.sideMode) return null;
   const owner = sideQuestionOwnerNow();
@@ -165,7 +207,7 @@ function sideQuestionOpenHistory(entry, pane = null) {
     return existing;
   }
   return sideQuestionCreateTab(owner, {
-    title: entry.title || '旁问',
+    title: entry.title || '侧边聊天',
     sideId: entry.sideId,
     ownerSource: entry.sourceId || owner.source,
   });
@@ -219,7 +261,7 @@ async function openSideQuestionMenu(anchor, pane = null) {
       },
     },
     {
-      label: '新建旁问',
+      label: '新建侧边聊天',
       icon: 'plus',
       onSelect: () => {
         if (!sideQuestionSameOwner(owner, sideQuestionOwnerNow())) return;
@@ -239,9 +281,9 @@ async function openSideQuestionMenu(anchor, pane = null) {
         }
       },
     },
-    ...(entries.length ? [{ divider: true }, { heading: '旁问历史' }] : []),
+    ...(entries.length ? [{ divider: true }, { heading: '侧边聊天历史' }] : []),
     ...entries.map(entry => ({
-      label: entry.title || '旁问',
+      label: entry.title || '侧边聊天',
       icon: 'chat',
       checked: entry.sideId === currentSideId,
       onSelect: () => {
@@ -263,6 +305,7 @@ function sideQuestionParent() {
     botId,
     messages: deps.current?.messages ?? [],
     status: deps.current?.status,
+    plan: deps.current?.plan,
     model: deps.current ? sessionModelState(deps.current.session).configured : null,
     workspace: deps.current?.session.repository ?? null,
     mode: deps.current?.session.mode,
@@ -272,45 +315,58 @@ function sideQuestionParent() {
 }
 const sendToParent = async (tab, text) => {
   if (!tab || !sideQuestionMatches(tab, sideQuestionOwnerNow())) {
-    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+    throw new Error('侧边聊天不属于当前主会话，已拒绝发送到目标会话');
   }
   const owner = sideQuestionOwnerNow();
   if (!owner) {
-    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+    throw new Error('侧边聊天不属于当前主会话，已拒绝发送到目标会话');
   }
   if (!deps.current || deps.current.session.id !== owner.sessionId || (deps.currentSource ?? '') !== owner.source) {
-    throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
+    throw new Error('侧边聊天不属于当前主会话，已拒绝发送到目标会话');
   }
   const content = String(text ?? '').trim();
   if (!content) throw new Error('请输入要发送到主会话的内容');
+  const running = ['running', 'waiting_user'].includes(deps.current.status);
+  const command = sideQuestionParentAction(tab, owner, content, running);
+  if (!command) throw new Error('侧边聊天不属于当前主会话，已拒绝发送到目标会话');
+  // Scan the exact payload handed to the parent, including any source title
+  // prefix, so sensitive content outside the raw user text cannot bypass it.
+  const outgoing = typeof command.content === 'string' ? command.content : '';
+  if (!outgoing) throw new Error('发送到主会话的内容无效');
   let scan;
   try {
-    scan = await deps.api.scanSecrets(content);
+    scan = await deps.api.scanSecrets(outgoing);
   } catch (error) {
     throw new Error(`凭据扫描失败，内容未发送：${error?.message ?? '未知错误'}`);
+  }
+  if (!Array.isArray(scan?.findings)) {
+    throw new Error('凭据扫描结果无效，内容未发送');
+  }
+  if (scan.findings.length) {
+    throw new Error('内容包含疑似凭据，已拒绝发送到主会话；请移除凭据后重试');
   }
   const ownerAfter = sideQuestionOwnerNow();
   if (!ownerAfter || !sideQuestionMatches(tab, ownerAfter)
     || !deps.current || deps.current.session.id !== owner.sessionId || (deps.currentSource ?? '') !== owner.source) {
     throw new Error('主会话已切换，拒绝跨会话发送');
   }
-  if ((scan?.findings ?? []).length) {
-    throw new Error('内容包含疑似凭据，已拒绝发送到主会话；请移除凭据后重试');
-  }
   if (!connectionUsable(deps.connectionState)) {
     throw new Error('Runtime 连接不可用，内容未发送；请重试连接');
   }
-  const running = ['running', 'waiting_user'].includes(deps.current.status);
-  const command = sideQuestionParentAction(tab, ownerAfter, content, running);
-  if (!command) throw new Error('旁问不属于当前主会话，已拒绝发送到目标会话');
   let result;
   try {
     result = await deps.api.deliver(commandEnvelope(ownerAfter.sessionId, command, deps.current.session.last_sequence ?? 0));
   } catch (error) {
-    throw new Error(`发送到主会话失败：${error?.message ?? '未知错误'}`);
+    const failure = new Error(`发送到主会话失败：${error?.message ?? '未知错误'}`);
+    if (typeof error?.kind === 'string' && error.kind) failure.kind = error.kind;
+    throw failure;
   }
-  if (!result?.ok) throw new Error(`发送到主会话失败：${result?.error?.message ?? 'Runtime 未接受'}`);
-  toast(running ? '已插话到主会话当前回合' : '已发送到主会话', { tone: 'success', holdMs: 2200 });
+  if (!result?.ok) {
+    const failure = new Error(`发送到主会话失败：${result?.error?.message ?? 'Runtime 未接受'}`);
+    if (typeof result?.error?.kind === 'string' && result.error.kind) failure.kind = result.error.kind;
+    throw failure;
+  }
+  return result;
 };
 const sideChats = deps.sideMode ? null : createSideChats({
   api: deps.api,
@@ -955,7 +1011,7 @@ function changesTabTitle() {
 const TAB_TITLES = {
   start: '开始', 'new-tab': '新标签页', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
   preview: '预览', plan: '计划', subagent: '协作分工', background: '后台任务', review: '审查', 'tool-output': '完整输出',
-  'side-question': '旁问',
+  'side-question': '侧边聊天',
 };
 
 function tabTitle(kind, extra = {}) {
@@ -1582,32 +1638,41 @@ function startView(tab = null) {
   const mark = el('span', 'start-guide-mark');
   mark.append(iconNode('compass', { size: 56, stroke: 1.1 }));
   const cards = el('div', 'start-cards');
-  const card = (icon, tone, title, description, shortcut, onClick) => {
+  const card = (icon, tone, title, description, shortcut, onClick, unavailable = null) => {
     const button = el('button', 'start-card');
     button.type = 'button';
+    if (unavailable) {
+      button.disabled = true;
+      button.title = unavailable;
+      button.setAttribute('aria-disabled', 'true');
+    }
     if (shortcut) {
       button.setAttribute('aria-keyshortcuts', shortcut === '⌘ P' ? 'Meta+P' : shortcut === '⌃ `' ? 'Control+`' : 'Meta+T');
     }
     const iconWrap = el('span', `start-card-icon ${tone}`);
     iconWrap.append(iconNode(icon, { size: 26 }));
     const text = el('span', 'start-card-text');
-    text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', description));
+    text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', unavailable ?? description));
     button.append(iconWrap, text);
     if (shortcut) button.append(el('span', 'start-card-shortcut', shortcut));
-    button.addEventListener('click', onClick);
+    button.addEventListener('click', event => {
+      if (unavailable) { event?.preventDefault?.(); return; }
+      onClick(event);
+    });
     return button;
   };
   const openSideChat = () => {
     if (isBlankTab(tab)) { void openSideQuestionTab(null, { replaceTab: tab }); return; }
     else { void openSideQuestionTab(); }
   };
-  cards.append(card('chat', 'chat', '侧边聊天', '开启独立旁问', null, openSideChat));
+  cards.append(card('chat', 'chat', '侧边聊天', '输入 /btw 快速打开', null, openSideChat));
   const launch = kind => openRightbarTab(kind);
   const workspace = typeof deps.sessionFileRoot(deps.current?.session) === 'string' && deps.sessionFileRoot(deps.current?.session) !== '';
   if (workspace) {
     cards.append(card('folder', 'folder', '工作区文件', '浏览会话工作区的文件', '⌘ P', () => launch('files')));
-    cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal')));
   }
+  const terminalUnavailable = workspace ? null : (deps.current ? '当前会话没有工作区' : '请先打开有工作区的会话');
+  cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal'), terminalUnavailable));
   cards.append(card('globe', 'globe', '浏览器', '浏览网页', '⌘ T', () => launch('browser')));
   if (!cards.children.length) {
     guide.append(el('p', 'start-empty-note', '当前没有可用的工作区工具；可从会话中输入命令或附件。'));
@@ -2526,6 +2591,7 @@ function previewUnavailable(label, path) {
     set rightbarActivePane(nextValue) { rightbarActivePane = nextValue; },
     releaseSideChatOnOwnerChange,
     openSideQuestionTab,
+    openSideChat,
     get sideChats() { return sideChats; },
     get browserData() { return browserData; },
     set browserData(nextValue) { browserData = nextValue; },

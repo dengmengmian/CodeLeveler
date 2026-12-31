@@ -55,13 +55,18 @@ const server = createServer(async (request, response) => {
     response.end();
   };
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-  if (last.includes('side-probe')) { finish('SIDE-REPLY-OK'); return; }
+  // Side follow-ups win over forwarded text so context carried in the side
+  // prompt cannot hijack the scripted reply; parent forwarding runs before the
+  // broad side-probe fallback.
+  if (last.endsWith('progress-probe')) { finish('SIDE-PROGRESS-OK'); return; }
+  if (last.includes('写个 hello')) { finish('PARENT-HELLO-OK'); return; }
+  if (last.includes('SIDE-FORWARD-EDIT')) { finish('PARENT-FORWARD-OK'); return; }
+  if (last.endsWith('side-probe')) { finish('SIDE-REPLY-OK'); return; }
   if (last.includes('hold-parent')) {
     held = response;
     heldReady();
     return;
   }
-  if (last.includes('SIDE-FORWARD-EDIT')) { finish('PARENT-FORWARD-OK'); return; }
   if (last.includes('MAIN-FIRST')) { finish('MAIN-FIRST-OK'); return; }
   finish('UNEXPECTED');
 });
@@ -91,11 +96,11 @@ const send = async text => {
   await page.locator('#send').click();
   await page.waitForSelector('.session-row[aria-selected="true"]');
 };
-const waitSideOutcome = async frame => {
+const waitSideOutcome = async (frame, marker = 'SIDE-REPLY-OK') => {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     const texts = await frame.locator('#conversation .message.assistant').allInnerTexts().catch(() => []);
-    if (texts.some(text => text.includes('SIDE-REPLY-OK'))) return { ok: true };
+    if (texts.some(text => text.includes(marker))) return { ok: true };
     const banner = frame.locator('#error-banner');
     if (await banner.isVisible().catch(() => false)) {
       const error = (await banner.innerText().catch(() => '')).trim();
@@ -113,11 +118,11 @@ const waitSideReady = async frame => {
 };
 const visibleSideFrame = () => page.locator('iframe.side-chat-frame:visible');
 const sideFrameAt = () => page.frameLocator('iframe.side-chat-frame:visible');
-const waitSideTitle = async () => {
-  await page.waitForFunction(() => {
-    const title = document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title')?.textContent?.trim() ?? '';
-    return /^旁问 \d+$/.test(title);
-  });
+const waitSelectedTitle = async expected => {
+  await page.waitForFunction(title => {
+    const current = document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title')?.textContent?.trim() ?? '';
+    return current === title;
+  }, expected);
 };
 const paneTabs = () => page.evaluate(() => [...document.querySelectorAll('#right-panes .pane-tab')].map(node => ({
   id: node.dataset.tabId ?? '',
@@ -136,7 +141,7 @@ const layoutState = () => page.evaluate(sessionId => {
     panes: (layout.panes ?? []).map(pane => ({ id: pane.id, tabs: [...(pane.tabs ?? [])], activeId: pane.activeId ?? null })),
   };
 }, mainSessionBefore);
-const waitLayout = async ({ sideCount, sideId, nonEmptySideId } = {}) => {
+const waitLayout = async ({ sideCount, sideId, nonEmptySideId, sideTitle } = {}) => {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     const layout = await layoutState().catch(() => null);
@@ -145,6 +150,7 @@ const waitLayout = async ({ sideCount, sideId, nonEmptySideId } = {}) => {
       if (sideCount !== undefined && side.length !== sideCount) { await page.waitForTimeout(100); continue; }
       if (nonEmptySideId && !side.some(tab => typeof tab.sideId === 'string' && tab.sideId.length > 0)) { await page.waitForTimeout(100); continue; }
       if (sideId && !side.some(tab => tab.sideId === sideId)) { await page.waitForTimeout(100); continue; }
+      if (sideTitle && !side.some(tab => tab.title === sideTitle)) { await page.waitForTimeout(100); continue; }
       return layout;
     }
     await page.waitForTimeout(100);
@@ -205,14 +211,12 @@ try {
   await openDock();
   const baselineTabs = await paneTabs();
   assert.ok(baselineTabs.length > 0, 'the right workspace has existing tabs before opening a side question');
-  assert.equal(baselineTabs.some(tab => /旁问/.test(tab.title)), false, 'no side-question tab exists before opening');
+  assert.equal(baselineTabs.some(tab => tab.title === '侧边聊天'), false, 'no side-question tab exists before opening');
 
   await page.locator('#header-side-question').click();
   await page.waitForFunction(() => !document.querySelector('#rightbar')?.hidden);
-  await page.waitForFunction(() => {
-    const tab = document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title');
-    return /^旁问( \d+)?$/.test((tab?.textContent ?? '').trim());
-  });
+  await waitSelectedTitle('侧边聊天');
+  assert.equal((await page.locator('#right-panes .pane-tab[aria-selected="true"] .tab-title').innerText()).trim(), '侧边聊天', 'a fresh side chat starts as unnumbered 侧边聊天');
   assert.equal(await page.locator('#right-panes .side-chat-panel').count(), 1, 'the side-question tab mounts one .side-chat-panel placeholder');
   assert.equal(await page.locator('#right-panes .side-chat-panel iframe').count(), 0, 'the placeholder never hosts the iframe');
   const frameNode = visibleSideFrame();
@@ -231,13 +235,13 @@ try {
 
   const side = sideFrameAt();
   await waitSideReady(side);
-  await waitSideTitle();
+  await waitSelectedTitle('侧边聊天');
   await waitLayout({ sideCount: 1, nonEmptySideId: true });
   const layoutOpen = await layoutState();
   assert.ok(layoutOpen, 'rightbar layout is persisted for the main session');
   assert.equal(layoutOpen.sideTabs.length, 1, 'the side question adds exactly one side-question tab');
   const sideTabRecord = layoutOpen.sideTabs[0];
-  assert.match(sideTabRecord.title ?? '', /^旁问 \d+$/, 'the tab title follows the host 旁问 N title');
+  assert.equal(sideTabRecord.title, '侧边聊天', 'the initial side tab title is the unnumbered 侧边聊天');
   assert.equal(sideTabRecord.ownerSessionId ?? sideTabRecord.parentId, mainSessionBefore, 'the side tab belongs to the main session');
   assert.ok(Object.prototype.hasOwnProperty.call(sideTabRecord, 'ownerSource') || Object.prototype.hasOwnProperty.call(sideTabRecord, 'sourceId'), 'the side tab carries its source');
   assert.equal(sideTabRecord.draft, undefined, 'transient draft text never enters the rightbar layout');
@@ -254,7 +258,7 @@ try {
   assert.equal(openTabs.some(tab => tab.title === '开始'), false, 'no pinned start page remains beside the side chat');
   Object.assign(evidence.cases, { workspace_tab_layout: true, iframe_in_body: true, placeholder_panel: true, main_session_kept: true, default_start_replaced: true });
   await side.locator('#message').fill('SIDE-DRAFT-KEEP');
-  const sideTab = page.locator('#right-panes .pane-tab').filter({ hasText: /^旁问 \d+$/ }).first();
+  const sideTab = page.locator(`#right-panes .pane-tab[data-tab-id="${sideTabRecord.id}"]`);
   await page.locator('#right-panes .add-tab:visible').first().click();
   await page.waitForFunction(() => (document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title')?.textContent ?? '').trim() === '新标签页');
   const switchBlank = await page.locator('#right-panes .pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
@@ -266,7 +270,7 @@ try {
   await page.locator('.side-chat-panel:visible').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft is preserved while the side tab is inactive');
   await sideTab.click();
-  await waitSideTitle();
+  await waitSelectedTitle('侧边聊天');
   await visibleSideFrame().waitFor({ state: 'visible' });
   await side.locator('#message').waitFor({ state: 'visible' });
   assert.equal(await side.locator('#message').inputValue(), 'SIDE-DRAFT-KEEP', 'switching workspace tabs preserves the side-chat draft');
@@ -277,16 +281,21 @@ try {
   const sideOutcome = await waitSideOutcome(side);
   if (!sideOutcome.ok) throw new Error(`side chat send rejected: ${sideOutcome.error}`);
   assert.match(await side.locator('#conversation .message.assistant').last().innerText(), /SIDE-REPLY-OK/);
+  await waitSelectedTitle('side-probe');
+  assert.equal((await page.locator(`#right-panes .pane-tab[data-tab-id="${sideTabRecord.id}"] .tab-title`).innerText()).trim(), 'side-probe', 'the first side question names the tab');
+  await waitLayout({ sideCount: 1, sideTitle: 'side-probe' });
+  const layoutNamed = await layoutState();
+  assert.equal(layoutNamed.sideTabs[0].title, 'side-probe', 'the first-question title is persisted for the side tab');
   const sideRequest = requests.find(item => item.hasTools && item.last.includes('side-probe'));
   assert.ok(sideRequest, 'provider receives the side question');
-  assert.match(sideRequest.last, /MAIN-FIRST-OK/, 'side question carries the main conversation context');
+  assert.match(sideRequest.last, /MAIN-FIRST-OK/, 'side question carries the latest main progress');
   assert.match(sideRequest.last, /主会话/, 'side question carries the main context bundle');
-  assert.match(sideRequest.last, /side-probe/);
+  assert.match(sideRequest.last, /side-probe/, 'side question carries the first question text');
   assert.equal(held.writableEnded, false, 'main request must stay alive during the side answer');
   assert.equal(held.destroyed, false);
   assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft is preserved');
   await page.screenshot({ path: path.join(output, 'side-chat-held.png') });
-  Object.assign(evidence.cases, { independent_side_answer: true, main_held: true, main_draft_preserved: true });
+  Object.assign(evidence.cases, { independent_side_answer: true, main_held: true, main_draft_preserved: true, first_question_title: true });
 
   const sideReply = side.locator('#conversation .message.assistant').filter({ hasText: 'SIDE-REPLY-OK' }).last();
   await sideReply.hover();
@@ -323,10 +332,11 @@ try {
   await page.waitForFunction(() => !document.querySelector('#stop') || document.querySelector('#stop').hidden);
   const forwardRequests = requests.filter(item => item.hasTools && item.userTexts.some(text => text.includes('SIDE-FORWARD-EDIT')));
   assert.equal(forwardRequests.length, 1, 'forward reaches the model exactly once');
-  assert.ok(forwardRequests[0].userTexts.some(text => text.includes('来自旁问')), 'next model call carries 来自旁问');
-  await page.waitForFunction(() => [...document.querySelectorAll('.message.user')].some(node => node.innerText.includes('来自旁问')));
-  const forwardedRows = page.locator('.message.user').filter({ hasText: '来自旁问' });
-  assert.equal(await forwardedRows.count(), 1, 'main transcript shows 来自旁问 exactly once');
+  const forwardSource = '来自侧边聊天 · side-probe';
+  assert.ok(forwardRequests[0].userTexts.some(text => text.includes(forwardSource)), `next model call carries ${forwardSource}`);
+  await page.waitForFunction(source => [...document.querySelectorAll('.message.user')].some(node => node.innerText.includes(source)), forwardSource);
+  const forwardedRows = page.locator('.message.user').filter({ hasText: forwardSource });
+  assert.equal(await forwardedRows.count(), 1, `main transcript shows ${forwardSource} exactly once`);
   assert.match(await forwardedRows.first().innerText(), /SIDE-FORWARD-EDIT/);
   await page.screenshot({ path: path.join(output, 'side-chat-forwarded.png') });
   Object.assign(evidence.cases, { forward_preview_edit_confirm: true, forwarded_once: true });
@@ -335,7 +345,7 @@ try {
   const firstTabId = sideTabRecord.id;
   const closedTab = page.locator(`#right-panes .pane-tab[data-tab-id="${firstTabId}"]`);
   await closedTab.locator('.tab-close').click();
-  await page.waitForFunction(() => ![...document.querySelectorAll('#right-panes .pane-tab')].some(tab => /^旁问/.test((tab.querySelector('.tab-title')?.textContent ?? '').trim())));
+  await page.waitForFunction(tabId => ![...document.querySelectorAll('#right-panes .pane-tab')].some(tab => tab.dataset.tabId === tabId), firstTabId);
   await page.locator('iframe.side-chat-frame:visible').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.side-chat-panel').count(), 0, 'closing the tab removes the side-chat placeholder');
   await waitLayout({ sideCount: 0 });
@@ -365,35 +375,32 @@ try {
   await page.locator('#right-panes .add-tab-menu:visible').first().click();
   await page.waitForSelector('.menu');
   const menu = page.locator('.menu');
-  assert.ok(await menu.locator('.menu-item').filter({ hasText: '新建旁问' }).count() >= 1, '+ menu offers 新建旁问');
-  assert.equal(await menu.locator('.menu-heading').filter({ hasText: '旁问历史' }).count(), 1, '+ menu shows the 旁问历史 heading');
-  const historyItem = menu.locator('.menu-item').filter({ hasText: /^旁问 1$/ }).first();
+  assert.ok(await menu.locator('.menu-item').filter({ hasText: '新建侧边聊天' }).count() >= 1, '+ menu offers 新建侧边聊天');
+  assert.equal(await menu.locator('.menu-heading').filter({ hasText: '侧边聊天历史' }).count(), 1, '+ menu shows the 侧边聊天历史 heading');
+  const historyItem = menu.locator('.menu-item').filter({ hasText: /^side-probe$/ }).first();
   await historyItem.waitFor();
   await historyItem.click();
-  await page.waitForFunction(() => {
-    const tab = document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title');
-    return /^旁问 \d+$/.test((tab?.textContent ?? '').trim());
-  });
+  await waitSelectedTitle('side-probe');
   const reopenedFrame = visibleSideFrame();
   await reopenedFrame.waitFor({ state: 'visible' });
   assert.equal(await reopenedFrame.evaluate(node => Boolean(node.closest('#right-panes, #rightbar'))), false, 'reopened iframe stays in body');
   const reopened = sideFrameAt();
   await waitSideReady(reopened);
-  await waitSideTitle();
-  await waitLayout({ sideCount: 1, sideId: firstSideId });
+  await waitSelectedTitle('side-probe');
+  await waitLayout({ sideCount: 1, sideId: firstSideId, sideTitle: 'side-probe' });
   const layoutReopened = await layoutState();
   const reopenedTab = layoutReopened.sideTabs[0];
   assert.notEqual(reopenedTab.id, firstTabId, 'the reopened tab has a fresh unique id');
   assert.equal(reopenedTab.sideId, firstSideId, 'the restored tab keeps the sideId history');
-  assert.match(reopenedTab.title ?? '', /^旁问 1$/, 'the restored tab reuses the host history title');
+  assert.equal(reopenedTab.title, 'side-probe', 'the restored tab reuses the first-question title');
   const historyRestored = await sideHistoryShown(reopened, 15000);
-  assert.ok(historyRestored, 'reopened side chat restores the 旁问 1 history');
+  assert.ok(historyRestored, 'reopened side chat restores the side-probe history');
   assert.equal(await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'), mainSessionBefore, 'main session remains the same after side history reopen');
   assert.equal(await page.locator('#conversation .message.assistant .markdown').filter({ hasText: 'MAIN-FIRST-OK' }).count() > 0, true, 'main conversation is intact after side history reopen');
   assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft is preserved after side history reopen');
   const reopenedTabs = await paneTabs();
   assert.deepEqual(
-    reopenedTabs.filter(tab => !/^旁问/.test(tab.title)).map(({ id, title }) => ({ id, title })),
+    reopenedTabs.filter(tab => tab.id !== reopenedTab.id).map(({ id, title }) => ({ id, title })),
     contentTabsBeforeReopen.map(({ id, title }) => ({ id, title })),
     'reopening side history leaves the existing workspace content untouched',
   );
@@ -426,18 +433,20 @@ try {
   }
 
   await newPageCards.first().click();
-  await page.waitForFunction(() => (document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title')?.textContent ?? '').trim() === '旁问 2');
+  await waitSelectedTitle('侧边聊天');
   const transformedTab = page.locator(`#right-panes .pane-tab[data-tab-id="${newTabId}"]`);
-  assert.equal(await transformedTab.count(), 1, 'the new tab page turns into 旁问 2 in place');
-  assert.equal((await transformedTab.locator('.tab-title').innerText()).trim(), '旁问 2', 'the transformed tab keeps its id and becomes 旁问 2');
-  assert.equal(await page.locator(`#right-panes .pane-tab[data-tab-id="${reopenedTab.id}"] .tab-title`).innerText(), '旁问 1', 'the original 旁问 1 tab is kept');
+  assert.equal(await transformedTab.count(), 1, 'the new tab page turns into a side chat in place');
+  assert.equal((await transformedTab.locator('.tab-title').innerText()).trim(), '侧边聊天', 'the transformed tab keeps its id and starts as 侧边聊天');
+  assert.equal(await page.locator(`#right-panes .pane-tab[data-tab-id="${reopenedTab.id}"] .tab-title`).innerText(), 'side-probe', 'the original first side tab keeps its first-question title');
   await waitLayout({ sideCount: 2 });
   const deadlineTwoSides = Date.now() + 15000;
   let layoutTwoSides = null;
   while (Date.now() < deadlineTwoSides) {
     const layout = await layoutState().catch(() => null);
     const sides = layout?.sideTabs ?? [];
-    if (sides.length === 2 && sides.every(tab => typeof tab.sideId === 'string' && tab.sideId.length > 0)) {
+    if (sides.length === 2 && sides.every(tab => typeof tab.sideId === 'string' && tab.sideId.length > 0)
+      && sides.some(tab => tab.id === reopenedTab.id && tab.title === 'side-probe')
+      && sides.some(tab => tab.id === newTabId && tab.title === '侧边聊天')) {
       layoutTwoSides = layout;
       break;
     }
@@ -446,37 +455,79 @@ try {
   assert.ok(layoutTwoSides, 'both side tabs receive their own side session ids');
   const secondSideRecord = layoutTwoSides.sideTabs.find(tab => tab.id === newTabId);
   const firstSideRecord = layoutTwoSides.sideTabs.find(tab => tab.id === reopenedTab.id);
-  assert.ok(secondSideRecord, 'the new tab id becomes the 旁问 2 side tab');
-  assert.match(secondSideRecord.title ?? '', /^旁问 2$/, 'the new side tab keeps the 旁问 2 title');
-  assert.equal(secondSideRecord.ownerSessionId ?? secondSideRecord.parentId, mainSessionBefore, '旁问 2 belongs to the main session');
-  assert.ok(Object.prototype.hasOwnProperty.call(secondSideRecord, 'ownerSource') || Object.prototype.hasOwnProperty.call(secondSideRecord, 'sourceId'), '旁问 2 carries its source');
-  assert.notEqual(secondSideRecord.sideId, firstSideId, '旁问 2 has an independent side session');
-  assert.ok(firstSideRecord && firstSideRecord.sideId === firstSideId, '旁问 1 keeps its original side session');
+  assert.ok(secondSideRecord, 'the new tab id becomes the second side tab');
+  assert.equal(secondSideRecord.title, '侧边聊天', 'the unasked second side tab stays 侧边聊天');
+  assert.equal(secondSideRecord.ownerSessionId ?? secondSideRecord.parentId, mainSessionBefore, 'the second side tab belongs to the main session');
+  assert.ok(Object.prototype.hasOwnProperty.call(secondSideRecord, 'ownerSource') || Object.prototype.hasOwnProperty.call(secondSideRecord, 'sourceId'), 'the second side tab carries its source');
+  assert.notEqual(secondSideRecord.sideId, firstSideId, 'the second side tab has an independent side session');
+  assert.ok(firstSideRecord && firstSideRecord.sideId === firstSideId, 'the first side tab keeps its original side session');
+  assert.equal(firstSideRecord.title, 'side-probe', 'the first side tab keeps its first-question title');
   assert.ok(await visibleSideFrame().count() === 1, 'each side tab keeps its own iframe in body, only the active one is visible');
   const secondSide = sideFrameAt();
   await waitSideReady(secondSide);
-  await waitSideTitle();
-  assert.equal(await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'), mainSessionBefore, 'main session stays selected after opening 旁问 2');
-  assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft survives opening 旁问 2');
-  assert.equal(await page.locator('#conversation .message.assistant .markdown').filter({ hasText: 'MAIN-FIRST-OK' }).count() > 0, true, 'main conversation stays visible beside 旁问 2');
+  await waitSelectedTitle('侧边聊天');
+  assert.equal(await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'), mainSessionBefore, 'main session stays selected after opening the second side tab');
+  assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft survives opening the second side tab');
+  assert.equal(await page.locator('#conversation .message.assistant .markdown').filter({ hasText: 'MAIN-FIRST-OK' }).count() > 0, true, 'main conversation stays visible beside the second side tab');
 
   const selectSideTab = async (tabId, title) => {
     await page.locator(`#right-panes .pane-tab[data-tab-id="${tabId}"]`).click();
-    await page.waitForFunction(expected => (document.querySelector('#right-panes .pane-tab[aria-selected="true"] .tab-title')?.textContent ?? '').trim() === expected, title);
+    await waitSelectedTitle(title);
     await visibleSideFrame().waitFor({ state: 'visible' });
     assert.equal(await visibleSideFrame().count(), 1, 'only the active side tab iframe is visible');
     return sideFrameAt();
   };
   await secondSide.locator('#message').fill('SIDE-DRAFT-2');
-  const firstSide = await selectSideTab(reopenedTab.id, '旁问 1');
+  const firstSide = await selectSideTab(reopenedTab.id, 'side-probe');
+  assert.equal((await page.locator(`#right-panes .pane-tab[data-tab-id="${reopenedTab.id}"] .tab-title`).innerText()).trim(), 'side-probe', 'switching back to the first side tab keeps its first-question title');
   await firstSide.locator('#message').fill('SIDE-DRAFT-1');
-  const secondSideAgain = await selectSideTab(newTabId, '旁问 2');
-  assert.equal(await secondSideAgain.locator('#message').inputValue(), 'SIDE-DRAFT-2', '旁问 2 keeps its own draft across tab switches');
-  const firstSideAgain = await selectSideTab(reopenedTab.id, '旁问 1');
-  assert.equal(await firstSideAgain.locator('#message').inputValue(), 'SIDE-DRAFT-1', '旁问 1 keeps its own draft across tab switches');
+  const secondSideAgain = await selectSideTab(newTabId, '侧边聊天');
+  assert.equal(await secondSideAgain.locator('#message').inputValue(), 'SIDE-DRAFT-2', 'the second side tab keeps its own draft across tab switches');
+  const firstSideAgain = await selectSideTab(reopenedTab.id, 'side-probe');
+  assert.equal(await firstSideAgain.locator('#message').inputValue(), 'SIDE-DRAFT-1', 'the first side tab keeps its own draft across tab switches');
   assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP', 'main draft stays untouched while switching side drafts');
   await page.screenshot({ path: path.join(output, 'side-chat-new-tab-side2.png') });
   Object.assign(evidence.cases, { add_tab_opens_new_page: true, start_card_side_chat_in_place: true, second_side_tab_kept: true, side_drafts_independent: true });
+
+  // Clear the first side draft and submit directly to the parent without the
+  // forward preview; the main reply then has to reach the next side turn.
+  const helloSource = '来自侧边聊天 · side-probe';
+  await firstSideAgain.locator('#message').fill('让主对话写个 hello');
+  await firstSideAgain.locator('#side-parent-line').filter({ hasText: '将发送给主对话' }).waitFor();
+  assert.equal(await firstSideAgain.locator('.side-chat-parent-preview:not([hidden])').count(), 0, 'direct side send opens no manual forward preview');
+  await firstSideAgain.locator('#send').click();
+  await page.waitForFunction(source => [...document.querySelectorAll('.message.user')].some(node => node.innerText.includes(source) && node.innerText.includes('写个 hello')), helloSource);
+  await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('PARENT-HELLO-OK')));
+  const helloReceipt = firstSideAgain.locator('.side-parent-receipt');
+  await helloReceipt.waitFor({ state: 'visible' });
+  assert.match(await helloReceipt.innerText(), /主对话已接收 · 等待执行结果/, 'the side composer shows the forward receipt');
+  assert.match(await helloReceipt.innerText(), /写个 hello/, 'the forward receipt previews the stripped body');
+  assert.equal(await firstSideAgain.locator('#message').inputValue(), '', 'only a confirmed forward clears the side draft');
+  const helloRows = page.locator('.message.user').filter({ hasText: helloSource }).filter({ hasText: '写个 hello' });
+  assert.equal(await helloRows.count(), 1, `main transcript shows the ${helloSource} instruction exactly once`);
+  assert.ok(await helloRows.first().isVisible(), 'the forwarded side instruction is visible in the main transcript');
+  const helloRowText = await helloRows.first().innerText();
+  assert.ok(helloRowText.includes(helloSource), `main instruction keeps ${helloSource}`);
+  assert.ok(helloRowText.includes('写个 hello'), 'main instruction keeps its stripped body text');
+  assert.equal(helloRowText.includes('让主对话'), false, 'main instruction strips the side address');
+  const helloRequests = requests.filter(item => item.hasTools && item.userTexts.some(text => text.includes(helloSource) && text.includes('写个 hello')));
+  assert.equal(helloRequests.length, 1, 'the main conversation receives the direct side instruction exactly once');
+  assert.ok(helloRequests[0].userTexts.some(text => text.includes(helloSource) && text.includes('写个 hello') && !text.includes('让主对话')), 'the main request carries the source-tagged stripped instruction');
+  assert.equal(await page.locator('#conversation .message.assistant').filter({ hasText: 'PARENT-HELLO-OK' }).count(), 1, 'the main conversation shows PARENT-HELLO-OK exactly once');
+  assert.equal(await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'), mainSessionBefore, 'main session stays selected after the direct side submission');
+  assert.equal((await page.locator(`#right-panes .pane-tab[data-tab-id="${reopenedTab.id}"] .tab-title`).innerText()).trim(), 'side-probe', 'direct submission keeps the side title at side-probe');
+
+  await firstSideAgain.locator('#message').fill('progress-probe');
+  await firstSideAgain.locator('#send').click();
+  const progressOutcome = await waitSideOutcome(firstSideAgain, 'SIDE-PROGRESS-OK');
+  if (!progressOutcome.ok) throw new Error(`side follow-up rejected: ${progressOutcome.error}`);
+  assert.match(await firstSideAgain.locator('#conversation .message.assistant').last().innerText(), /SIDE-PROGRESS-OK/, 'progress-probe keeps the side reply independent from forwarded main text');
+  const progressRequests = requests.filter(item => item.hasTools && item.last.endsWith('progress-probe'));
+  assert.equal(progressRequests.length, 1, 'the side follow-up reaches the provider exactly once');
+  assert.match(progressRequests[0].last, /PARENT-HELLO-OK/, 'the side follow-up user message carries the main reply PARENT-HELLO-OK');
+  assert.equal((await page.locator(`#right-panes .pane-tab[data-tab-id="${reopenedTab.id}"] .tab-title`).innerText()).trim(), 'side-probe', 'a follow-up side question keeps the first-question title');
+  await page.screenshot({ path: path.join(output, 'side-chat-progress-context.png') });
+  Object.assign(evidence.cases, { direct_parent_submit: true, main_hello_once: true, side_followup_carries_main_progress: true });
 
   Object.assign(evidence, { passed: true, sessionId });
   await writeFile(path.join(output, 'side-chat-acceptance.json'), `${JSON.stringify(evidence, null, 2)}\n`);

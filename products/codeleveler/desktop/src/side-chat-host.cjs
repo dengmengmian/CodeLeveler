@@ -19,6 +19,29 @@ const SIDE_DELIVER_COMMANDS = new Set([
   'request_diff',
 ]);
 const MAX_ID = 4096;
+const DEFAULT_SIDE_TITLE = '侧边聊天';
+const LEGACY_DEFAULT_SIDE_TITLE = /^旁问 [0-9]+$/;
+const MAX_TITLE_CODE_POINTS = 80;
+const MAX_TITLE_UTF16_LENGTH = MAX_TITLE_CODE_POINTS * 2;
+const TITLE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+const TITLE_BLANK = /^[\s\u00ad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]*$/u;
+// Title candidates are renderer input: a single visible line without control,
+// bidi or invisible characters, bounded in UTF-16 before counting code points,
+// and matched against the whitespace-folded message content before the Host
+// can use it as metadata.
+function normalizeWhitespace(value) {
+  return value.replace(/\s+/gu, ' ').trim();
+}
+function validTitleCandidate(value) {
+  if (typeof value !== 'string' || value.length > MAX_TITLE_UTF16_LENGTH) return false;
+  if (TITLE_BLANK.test(value) || TITLE_FORBIDDEN.test(value)) return false;
+  let codePoints = 0;
+  for (const _ of value) {
+    codePoints += 1;
+    if (codePoints > MAX_TITLE_CODE_POINTS) return false;
+  }
+  return codePoints > 0;
+}
 
 function id(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID;
@@ -50,7 +73,7 @@ function assertRequest(request) {
   const optional = [];
   if (request.action === 'create') optional.push('requestId', 'botId');
   if (request.action === 'open' || request.action === 'close' || request.action === 'snapshot') optional.push('sideId');
-  if (request.action === 'deliver') optional.push('sideId', 'envelope');
+  if (request.action === 'deliver') optional.push('sideId', 'envelope', 'titleCandidate');
   const keys = Object.keys(request);
   const needed = request.action === 'create' ? ['action', 'parentId', 'sourceId', 'requestId']
     : request.action === 'list' ? required
@@ -82,14 +105,24 @@ class AssociationStore {
         && id(item.sideId) && id(item.parentId) && id(item.sourceId) && id(item.sessionId)
         && item.sessionId !== item.parentId
         && typeof item.title === 'string' && item.title.length > 0 && item.title.length <= 512
+        && (item.titleFinal === undefined || typeof item.titleFinal === 'boolean')
         && (item.requestId === undefined || id(item.requestId))
         && (item.botId === undefined || id(item.botId)))
-        .map(item => ({
-          sideId: item.sideId, parentId: item.parentId, sourceId: item.sourceId,
-          sessionId: item.sessionId, title: item.title,
-          ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
-          ...(item.botId === undefined ? {} : { botId: item.botId }),
-        }));
+        .map(item => {
+          const legacyDefault = item.titleFinal === undefined && LEGACY_DEFAULT_SIDE_TITLE.test(item.title);
+          const title = legacyDefault ? DEFAULT_SIDE_TITLE : item.title;
+          const titleFinal = item.titleFinal !== undefined
+            ? item.titleFinal
+            : (legacyDefault || title === DEFAULT_SIDE_TITLE ? undefined : true);
+          return {
+            sideId: item.sideId, parentId: item.parentId, sourceId: item.sourceId,
+            sessionId: item.sessionId,
+            title,
+            ...(titleFinal === undefined ? {} : { titleFinal }),
+            ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
+            ...(item.botId === undefined ? {} : { botId: item.botId }),
+          };
+        });
     } catch { return []; }
   }
   write() {
@@ -122,16 +155,17 @@ class AssociationStore {
     try { this.write(); }
     catch (error) { this.associations.pop(); throw error; }
   }
+  finalizeTitle(item, title) {
+    // The in-process title is accepted before persistence; a failed disk write
+    // must not let a later question take ownership of the accepted title.
+    item.title = title;
+    item.titleFinal = true;
+    this.write();
+  }
 }
 
 function sessionKey(sourceId, sessionId) {
   return JSON.stringify([sourceId, sessionId]);
-}
-function nextSideTitle(associations) {
-  const used = new Set(associations.map(item => item.title));
-  let index = 1;
-  while (used.has(`旁问 ${index}`)) index += 1;
-  return `旁问 ${index}`;
 }
 function projectTaskIndex(index, associations) {
   if (!index || typeof index !== 'object' || !Array.isArray(index.tasks)) return index;
@@ -330,7 +364,7 @@ function installSideChat({
       if (sessionId === request.parentId) throw new Error('旁问会话不能与主会话相同（parent session reuse）');
     };
     const persist = (item, session) => {
-      item.title = nextSideTitle(store.owned(request.parentId, request.sourceId));
+      item.title = DEFAULT_SIDE_TITLE;
       store.add(item);
       connection.sessionId = item.sessionId;
       connection.title = item.title;
@@ -464,9 +498,43 @@ function installSideChat({
       && connection.attachments?.selected?.vision !== true) {
       throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');
     }
-    return connection.bridge.request('deliver', { envelope }).then(() => ({ ok: true }), error => ({
-      ok: false, error: { message: error.message, kind: error.kind ?? 'outcome_unknown' },
-    }));
+    const command = envelope.command;
+    const hasCandidate = request.titleCandidate !== undefined;
+    if (hasCandidate) {
+      if (command.type !== 'submit_message' && command.type !== 'submit_user_input') {
+        throw new Error('titleCandidate is only supported for question submissions');
+      }
+      if (!validTitleCandidate(request.titleCandidate)) throw new Error('Invalid title candidate');
+      const normalizedContent = normalizeWhitespace(typeof command.content === 'string' ? command.content : '');
+      if (!normalizedContent.includes(request.titleCandidate)) {
+        throw new Error('Invalid title candidate: not part of the normalized message');
+      }
+    }
+    const delivered = await connection.bridge.request('deliver', { envelope }).then(
+      () => ({ ok: true }),
+      error => ({ ok: false, error: { message: error.message, kind: error.kind ?? 'outcome_unknown' } }),
+    );
+    if (!delivered.ok) return delivered;
+    if (command.type !== 'submit_message' && command.type !== 'submit_user_input') return delivered;
+    const plaintextAck = command.type === 'submit_user_input' && command.plaintext_secret_ack === true;
+    try {
+      return await withLock(`title:${request.sideId}`, () => {
+        const item = store.findOwner(request.sideId, request.parentId, request.sourceId);
+        if (!item) throw new Error('Side chat is not associated with this session');
+        if (item.titleFinal === true) {
+          return hasCandidate ? { ok: true, title: item.title } : { ok: true };
+        }
+        const title = !plaintextAck && hasCandidate ? request.titleCandidate : item.title;
+        const current = active.get(request.sideId);
+        if (current && current.parentId === item.parentId && current.sourceId === item.sourceId
+          && current.sessionId === item.sessionId) current.title = title;
+        store.finalizeTitle(item, title);
+        return hasCandidate ? { ok: true, title } : { ok: true };
+      });
+    } catch (error) {
+      // Persistence errors can carry local paths; only a stable hint crosses IPC.
+      return { ok: true, titleError: '标题保存失败' };
+    }
   }
 
   handle(SIDE_CHAT_CHANNEL, async raw => {

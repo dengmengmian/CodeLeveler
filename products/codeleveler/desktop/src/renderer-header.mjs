@@ -319,8 +319,8 @@ function refreshBackgroundTab() {
 
 function ensureHeaderActions() {
   const sessionActions = deps.$('header-session-actions');
-  const sideQuestionButton = iconButton('chat', '新建旁问', {
-    size: 15, className: 'icon-button header-side-question', tooltip: '新建旁问',
+  const sideQuestionButton = iconButton('chat', '新建侧边聊天', {
+    size: 15, className: 'icon-button header-side-question', tooltip: '新建侧边聊天',
   });
   sideQuestionButton.id = 'header-side-question';
   sideQuestionButton.addEventListener('click', () => { void deps.openSideQuestionTab(); });
