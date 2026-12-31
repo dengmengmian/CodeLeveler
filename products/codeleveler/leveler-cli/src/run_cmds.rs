@@ -126,6 +126,22 @@ fn emit_cli_failure(output: OutputFormat, session_id: Option<&str>, error: &anyh
     jsonl_failure(output, session_id, &code, &message);
 }
 
+/// Activate the headless JSONL control channel (steer/input/cancel) when the
+/// run opted in. Registers the same cancellation token SIGINT uses.
+fn control_steering_source(
+    control_channel: Option<&str>,
+    cancellation: &CancellationToken,
+    allow_plaintext_secrets: bool,
+) -> Option<Arc<dyn leveler_agent::SteeringSource>> {
+    if control_channel != Some("jsonl") {
+        return None;
+    }
+    let hub = crate::headless_control::HeadlessControl::global();
+    hub.set_steer_plaintext_ack(allow_plaintext_secrets);
+    hub.set_cancellation(cancellation.clone());
+    Some(Arc::new(crate::headless_control::ControlSteering::new()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_run(
     layout: Layout,
@@ -141,6 +157,7 @@ pub(crate) async fn cmd_run(
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
     approval_channel: Option<&str>,
+    control_channel: Option<&str>,
 ) -> anyhow::Result<std::process::ExitCode> {
     // No review surface exists on this path. Refuse a detected credential
     // before a session or a provider request exists; the explicit opt-in is
@@ -245,16 +262,19 @@ pub(crate) async fn cmd_run(
     let approver = build_approver(auto_approve, approval_channel);
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
+    let control_steering =
+        control_steering_source(control_channel, &cancellation, allow_plaintext_secrets);
 
     let mut message = TextMessage::default();
     let result = app
-        .run_in_session(
+        .run_in_session_with_steering(
             &session_id,
             &model_ref,
             execution_mode,
             &task,
             approver,
             sandbox,
+            control_steering,
             &mut |e| message.render(e, output),
             cancellation.clone(),
         )
@@ -2145,6 +2165,7 @@ pub(crate) async fn cmd_run_resume(
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
     approval_channel: Option<&str>,
+    control_channel: Option<&str>,
 ) -> anyhow::Result<std::process::ExitCode> {
     if let Some(instruction) = &instruction {
         // A resume instruction is appended to an existing transcript and has
@@ -2288,9 +2309,20 @@ pub(crate) async fn cmd_run_resume(
         println!("  collab: {}", collaboration.as_str());
     }
 
+    if instruction
+        .as_deref()
+        .is_none_or(|text| text.trim().is_empty())
+        && control_channel == Some("jsonl")
+    {
+        anyhow::bail!(
+            "--control-channel jsonl requires a continuation instruction when resuming; the steer would have no turn to enter"
+        );
+    }
     let approver = build_approver(auto_approve, approval_channel);
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
+    let control_steering =
+        control_steering_source(control_channel, &cancellation, allow_plaintext_secrets);
 
     let mut message = TextMessage::default();
     let result = match instruction.filter(|text| !text.trim().is_empty()) {
@@ -2303,7 +2335,7 @@ pub(crate) async fn cmd_run_resume(
                 leveler_model::Message::user_input(text),
                 approver,
                 std::sync::Arc::new(leveler_agent::AutoClarify),
-                None,
+                control_steering,
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 &mut |event| {

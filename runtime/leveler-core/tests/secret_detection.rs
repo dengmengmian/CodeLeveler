@@ -504,3 +504,92 @@ fn model_reference_exemption_does_not_allow_credentials_or_arbitrary_paths() {
         );
     }
 }
+
+#[test]
+fn model_reference_exemption_requires_model_context_not_a_password_cue() {
+    // R-08: a password whose value happens to have provider/model shape must
+    // still be detected, while real model references in model context stay
+    // ordinary.
+    for input in [
+        "密码：x9k2m7q4w1/abc-1",
+        "密码：x9k2m7q4w1/abc-1，其他正常",
+        "password is x9k2m7q4w1/abc-1",
+        "密码：model/abc-1",
+        "密码 model/abc-1",
+        "token: x9k2m7q4w1/abc-1",
+        "让 Pi 使用 taotoken/deepseek-v4.1-flash-1214，密码：x9k2m7q4w1/abc-1",
+    ] {
+        let findings = detect_secrets(input);
+        assert!(
+            !findings.is_empty(),
+            "model-reference exemption hid a credential in {input:?}"
+        );
+    }
+    for input in [
+        "taotoken/deepseek-v4.1-flash-1214",
+        "bigmodel/glm-5.3-flash",
+        "模型：taotoken/deepseek-v4.1-flash-1214",
+        "token 用量统计使用 deepseek/deepseek-flash",
+        "API key is used with taotoken/deepseek-v4.1-flash-1214",
+        "请检查 src/foo/bar-1.rs 这个文件",
+        "请让 Pi 使用 deepseek/deepseek-flash 并保留 token 用量统计",
+    ] {
+        assert_ordinary(input);
+    }
+    // Mixed text: the model reference stays ordinary, the credential after the
+    // password cue is still found and redacted.
+    let mixed = "让 Pi 使用 taotoken/deepseek-v4.1-flash-1214，密码：x9k2m7q4w1/abc-1";
+    let findings = detect_secrets(mixed);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        &mixed[findings[0].start..findings[0].end],
+        "x9k2m7q4w1/abc-1"
+    );
+}
+
+#[test]
+fn model_reference_exemption_cannot_be_bypassed_by_use_substrings_or_prior_clause() {
+    // R-08 bypasses found in independent review: `use` inside user/because must
+    // not count as model context, and an earlier `使用` clause must not exempt a
+    // following explicit credential cue.
+    for input in [
+        "user password is x9k2m7q4w1/abc-1",
+        "password is x9k2m7q4w1/abc-1 because it is long",
+        "让 Pi 使用 a/b-1，密码：x9k2m7q4w1/abc-1",
+        "让 Pi 使用 model/abc-1，密码：x9k2m7q4w1/abc-1",
+        "密码是使用 x9k2m7q4w1/abc-1",
+        "模型配置里 token: x9k2m7q4w1/abc-1",
+        "密码使用 x9k2m7q4w1/abc-1",
+        "password using x9k2m7q4w1/abc-1",
+        "password is x9k2m7q4w1/abc-1 for the model",
+        "token is x9k2m7q4w1/abc-1 for the model",
+    ] {
+        let findings = detect_secrets(input);
+        let values: Vec<&str> = findings.iter().map(|f| f.value(input)).collect();
+        assert!(
+            values.contains(&"x9k2m7q4w1/abc-1"),
+            "model-reference exemption hid a credential in {input:?}: {values:?}"
+        );
+    }
+    // Legitimate model references with nearby usage/context words stay ordinary.
+    for input in [
+        "token usage for taotoken/deepseek-v4.1-flash-1214",
+        "API key is used with bigmodel/glm-5.3-flash",
+        "token 用量统计使用 deepseek/deepseek-flash",
+        "模型：taotoken/deepseek-v4.1-flash-1214",
+        "密码：模型 model/abc-1 不是凭据",
+    ] {
+        assert_ordinary(input);
+    }
+}
+
+#[test]
+fn config_text_with_model_reference_and_synthetic_credential_flags_only_the_credential() {
+    let text = "model = \"bigmodel/glm-5.3-flash\"\napi_key = \"sk-2f8a1c9e4b7d6a5f3e2c1b0a\"\n";
+    let findings = detect_secrets(text);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        &text[findings[0].start..findings[0].end],
+        "sk-2f8a1c9e4b7d6a5f3e2c1b0a"
+    );
+}

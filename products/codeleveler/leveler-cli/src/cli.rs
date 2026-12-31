@@ -336,6 +336,11 @@ pub enum Command {
         /// stdout and read `approval_response` JSON lines from stdin).
         #[arg(long = "approval-channel", value_name = "CHANNEL")]
         approval_channel: Option<String>,
+        /// Headless control channel: `jsonl` reads structured JSON lines from
+        /// stdin (`steer`/`input` for mid-turn user input, `cancel` to stop).
+        /// Shares the stdin reader with `--approval-channel jsonl`.
+        #[arg(long = "control-channel", value_name = "CHANNEL")]
+        control_channel: Option<String>,
         /// Resume an interrupted non-interactive run by session id (headless,
         /// streams events). For interactive chat use `leveler resume <id>`.
         #[arg(long, value_name = "ID")]

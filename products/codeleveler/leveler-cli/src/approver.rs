@@ -111,7 +111,7 @@ impl Approver for CliApprover {
         eprintln!(
             "{} {} wants to run a {:?} action:",
             style("⚠ approval needed").yellow().bold(),
-            request.tool,
+            clean_approval_line(&request.tool),
             request.risk
         );
         let details = request_details(request);
@@ -140,6 +140,29 @@ impl Approver for CliApprover {
 /// Headless JSONL approval channel. Emits one `approval_request` JSON line on
 /// stdout and waits for an `approval_response` JSON line on stdin. Fail-closed:
 /// EOF, malformed input, a mismatched approval id or an unknown decision denies.
+/// The stdin reader is shared with the headless control channel (`steer` /
+/// `cancel`), so approval replies and control lines can interleave safely.
+/// 单行终端净化：去掉 ANSI/控制字符并折叠 CR/LF，避免模型可控的命令、
+/// 路径或描述伪造审批提示行或污染 JSONL 消费方终端。
+fn clean_approval_line(text: &str) -> String {
+    leveler_core::sanitize_terminal_output(text)
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
+fn approval_request_event(id: &str, request: &ApprovalRequest) -> serde_json::Value {
+    serde_json::json!({
+        "type": "approval_request",
+        "id": id,
+        "tool": clean_approval_line(&request.tool),
+        "risk": format!("{:?}", request.risk).to_ascii_lowercase(),
+        "description": clean_approval_line(&request.description),
+        "command": request.command.as_deref().map(clean_approval_line),
+        "paths": request.paths.iter().map(|path| clean_approval_line(&path.display().to_string())).collect::<Vec<_>>(),
+    })
+}
+
 pub struct JsonlApprover;
 
 #[async_trait]
@@ -147,28 +170,17 @@ impl Approver for JsonlApprover {
     async fn decide(&self, request: &ApprovalRequest) -> ApprovalDecision {
         let _input = INPUT_LOCK.lock().await;
         let id = request.id.as_str().to_string();
-        let event = serde_json::json!({
-            "type": "approval_request",
-            "id": id,
-            "tool": request.tool,
-            "risk": format!("{:?}", request.risk).to_ascii_lowercase(),
-            "description": request.description,
-            "command": request.command,
-            "paths": request.paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
-        });
+        let (receiver, _guard) = match crate::headless_control::HeadlessControl::global()
+            .register_approval(id.clone())
+        {
+            Ok(registration) => registration,
+            Err(_) => return ApprovalDecision::Deny,
+        };
+        let event = approval_request_event(&id, request);
         println!("{event}");
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        let reply = tokio::task::spawn_blocking(|| {
-            use std::io::BufRead;
-            let mut line = String::new();
-            let stdin = std::io::stdin();
-            let mut lock = stdin.lock();
-            let read = lock.read_line(&mut line);
-            (read, line)
-        })
-        .await;
-        let line = match reply {
-            Ok((Ok(n), line)) if n > 0 && n <= 8192 => line,
+        let line = match receiver.await {
+            Ok(Ok(line)) => line,
             _ => return ApprovalDecision::Deny,
         };
         let value: serde_json::Value = match serde_json::from_str(line.trim()) {
@@ -178,10 +190,10 @@ impl Approver for JsonlApprover {
         if value["type"].as_str() != Some("approval_response") {
             return ApprovalDecision::Deny;
         }
-        if let Some(returned_id) = value["approval_id"].as_str() {
-            if returned_id != id {
-                return ApprovalDecision::Deny;
-            }
+        if let Some(returned_id) = value["approval_id"].as_str()
+            && returned_id != id
+        {
+            return ApprovalDecision::Deny;
         }
         match value["decision"].as_str().unwrap_or("") {
             "allow_once" => ApprovalDecision::ApproveOnce,
@@ -196,13 +208,10 @@ fn request_details(request: &ApprovalRequest) -> String {
     // Escalation approvals can carry their scope, operation and reason in the
     // description with no separate command. Omitting it makes consent blind.
     if !request.description.trim().is_empty() {
-        lines.push(format!(
-            "    {}",
-            leveler_core::sanitize_terminal_output(&request.description)
-        ));
+        lines.push(format!("    {}", clean_approval_line(&request.description)));
     }
     if let Some(cmd) = &request.command {
-        lines.push(format!("    {}", style(cmd).bold()));
+        lines.push(format!("    {}", style(&clean_approval_line(cmd)).bold()));
     }
     // The resolved capability/resource bindings are authorization match keys:
     // they carry a project hash, a credential incarnation and an object
@@ -210,7 +219,10 @@ fn request_details(request: &ApprovalRequest) -> String {
     // description the prompt opens with. Printing them here showed the user a
     // hashed identity and a serialized resource instead of a decision.
     for path in &request.paths {
-        lines.push(format!("    path: {}", path.display()));
+        lines.push(format!(
+            "    path: {}",
+            clean_approval_line(&path.display().to_string())
+        ));
     }
     lines.join("\n")
 }
@@ -424,6 +436,56 @@ mod tests {
     /// prompt prints no part of the binding it matches on: the project identity,
     /// the capability name and the serialized resource are authorization data,
     /// not a decision a person can read.
+    #[test]
+    fn jsonl_approval_event_sanitizes_description_command_and_paths() {
+        let mut request = ApprovalRequest {
+            id: leveler_core::ApprovalId::new("sanitize-1"),
+            turn_id: None,
+            call_id: "call".into(),
+            agent_id: None,
+            action_fingerprint: "fp".into(),
+            tool: "run_command".into(),
+            risk: leveler_execution::RiskLevel::Destructive,
+            description: "delete\u{1b}[2J everything\rforged".into(),
+            command: Some("echo ok\u{1b}[31m\rrm -rf /".into()),
+            paths: vec![std::path::PathBuf::from("/tmp/a\u{1b}[2Jb\nforged")],
+            grant: None,
+            write_scope_expanded: false,
+            reason_code: None,
+            exact_call_only: false,
+        };
+        let event = approval_request_event("sanitize-1", &request);
+        let serialized = event.to_string();
+        assert!(!serialized.contains('\u{1b}'), "{serialized}");
+        assert!(!serialized.contains('\r'), "{serialized}");
+        assert!(!serialized.contains('\n'), "{serialized}");
+        for field in ["description", "command"] {
+            let decoded = event[field].as_str().unwrap();
+            assert!(!decoded.contains(['\r', '\n', '\u{1b}']), "{decoded}");
+        }
+        let decoded_path = event["paths"][0].as_str().unwrap();
+        assert!(
+            !decoded_path.contains(['\r', '\n', '\u{1b}']),
+            "{decoded_path}"
+        );
+        assert!(
+            event["description"]
+                .as_str()
+                .unwrap()
+                .contains("everything")
+        );
+        assert!(event["command"].as_str().unwrap().contains("rm -rf /"));
+        assert!(event["paths"][0].as_str().unwrap().contains("/tmp/a"));
+        // Ordinary values are preserved.
+        request.description = "run tests".into();
+        request.command = Some("cargo test".into());
+        request.paths = vec![std::path::PathBuf::from("/tmp/project")];
+        let event = approval_request_event("sanitize-1", &request);
+        assert_eq!(event["description"], "run tests");
+        assert_eq!(event["command"], "cargo test");
+        assert_eq!(event["paths"][0], "/tmp/project");
+    }
+
     #[test]
     fn bound_resource_offers_only_resource_scopes_and_prints_no_identity() {
         let mut request = ApprovalRequest {
