@@ -157,3 +157,9 @@ the matching request, original Markdown and clarification events. The checker
 recomputes the prompt hash, original note hashes and visible IDs. Missing,
 cancelled or incomplete captures do not become successes. A malformed model
 reply on a settled request is an incorrect prediction, not a retry candidate.
+
+An assembled or sealed root is read-only for run_validation.py. Inspect
+execution-state.json or use check_closure.py for that root. Assembly also
+covers shared benchmark, simulation and control files in each runner directory.
+An invalidated metered result is never replayed by resume or retry. Review
+the original attempts and use a fresh directory for any authorized new run.

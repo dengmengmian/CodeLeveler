@@ -26,6 +26,16 @@ def snapshot(out, folders, candidate):
         if row["state"]=="PASSED":
             row["state"] = "VERIFIED"
         state[case] = row
+    # Benchmarks, controls and multi-case suites also produce shared artifacts.
+    for folder in folders:
+        shared = folder.resolve() / "evidence" / "runner"
+        if shared.parent.is_symlink() or shared.is_symlink():
+            raise ValueError("linked runner directory")
+        for path in shared.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("linked runner evidence")
+            if path.is_file() and str(path) not in files:
+                files[str(path)] = digest(path)
     manifest = {str(Path(name).relative_to(out)):sha for name,sha in files.items()}
     return state, manifest
 

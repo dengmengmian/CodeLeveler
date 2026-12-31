@@ -41,6 +41,23 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(restored.needs("REAL-15", retry=True))
         self.assertTrue(restored.needs("EXT-040"))
 
+    def test_damaged_paid_result_needs_review_before_any_replay(self):
+        self.run.record("REAL-15", True, "completed")
+        (self.run.directory/"REAL-15.log").write_text("changed")
+        restored = Journal(self.root, self.head)
+        self.assertEqual(restored.entries["REAL-15"]["state"], "INVALIDATED")
+        self.assertFalse(restored.needs("REAL-15"))
+        self.assertFalse(restored.needs("REAL-15", retry=True))
+
+    def test_assembled_output_cannot_be_overwritten_by_a_single_journal(self):
+        for name in ["assembled-checkpoints.json", "sealed-evidence.json"]:
+            with self.subTest(name=name):
+                marker = self.root/name
+                marker.write_text("[]")
+                with self.assertRaisesRegex(ValueError, "check_closure"):
+                    Journal(self.root, self.head)
+                marker.unlink()
+
     def test_stale_or_modified_evidence_invalidates_success(self):
         self.run.record("BASE-021", True, "business assertion")
         self.assertFalse(self.run.verify())

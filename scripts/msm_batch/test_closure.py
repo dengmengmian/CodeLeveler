@@ -114,3 +114,17 @@ class CombinedJournal(unittest.TestCase):
         self.assertEqual(state["BASE-002"]["state"],"FAILED")
         self.assertEqual(state["BASE-003"]["state"],"UNKNOWN")
         self.assertEqual(state["BASE-004"]["state"],"REGISTERED")
+
+    def test_snapshot_protects_shared_input_and_control_evidence(self):
+        from assemble import snapshot
+        self.j.record("BASE-001", True, "ok")
+        shared = self.j.directory/"benchmark"/"cases.json"
+        shared.parent.mkdir()
+        atomic(shared, {"control": True})
+        _, manifest = snapshot(self.root, [self.root], self.source)
+        self.assertIn(str(shared.relative_to(self.root)), manifest)
+        atomic(shared, {"control": False})
+        self.assertFalse(verify_files(self.root, manifest))
+        (self.j.directory/"alias").symlink_to(shared)
+        with self.assertRaisesRegex(ValueError, "linked"):
+            snapshot(self.root, [self.root], self.source)

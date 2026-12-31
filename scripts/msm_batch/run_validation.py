@@ -66,6 +66,8 @@ def valid(row, root, candidate):
 
 class Journal:
     def __init__(self, root, candidate):
+        if any((root / marker).exists() for marker in ("assembled-checkpoints.json", "sealed-evidence.json")):
+            raise ValueError("assembled or sealed evidence is read-only, use check_closure.py")
         self.root = root
         self.candidate = candidate
         self.state = root / "execution-state.json"
@@ -89,7 +91,8 @@ class Journal:
         log = self.directory / (case + ".log")
         log.write_text(output, encoding="utf-8")
         self.save(case, "PASSED" if passed else "FAILED", path=str(log.relative_to(self.root)),
-                  sha256=digest(log), raw=raw_files(self.directory, case))
+                  sha256=digest(log), raw=raw_files(self.directory, case),
+                  external=self.entries.get(case, {}).get("external", INDEX[case] in REAL))
         print(case, self.entries[case]["state"], flush=True)
 
     def verify(self):
@@ -102,7 +105,11 @@ class Journal:
         return all(self.entries.get(case, {}).get("state") == "VERIFIED" for case in INDEX)
 
     def needs(self, case, retry=False):
-        state = self.entries.get(case, {}).get("state", "REGISTERED")
+        entry = self.entries.get(case, {})
+        state = entry.get("state", "REGISTERED")
+        # Missing evidence cannot tell us whether a billable request was delivered.
+        if state == "INVALIDATED" and entry.get("external", INDEX[case] in REAL):
+            return False
         if retry:
             return state == "FAILED"
         return state in {"REGISTERED", "INTERRUPTED", "INVALIDATED", "BLOCKED"}
