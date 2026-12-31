@@ -591,6 +591,51 @@ recall_max_bytes = 4096
   const cliForgetElapsedMs = Date.now() - cliForgetStarted;
   check('J10 CLI forget removes the row from the open Desktop memory page via event', cliForgetElapsedMs < 5000, { cliForgetElapsedMs });
 
+  // J20: closing and reopening the MindSpace window, then restarting the
+  // Electron app, keeps the persisted memory rows and the forgotten/corrected
+  // state. The chat window and MindSpace window stay open at the same time.
+  await page.close();
+  await sleep(400);
+  const reopenPromise = app.waitForEvent('window');
+  await chat.locator('#nav-knowledge').click();
+  page = await Promise.race([reopenPromise, new Promise((_, reject) => setTimeout(() => reject(new Error('MindSpace window did not reopen')), 20000))]);
+  page.setDefaultTimeout(30000);
+  page.on('pageerror', error => evidence.errors.push(`mindspace reopen pageerror: ${error.message}`));
+  await page.waitForFunction(() => document.querySelector('.ms-shell'), null, { timeout: 30000 });
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="记忆 · 统一记忆管理"]').click();
+  await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), govToken, { timeout: 30000 });
+  const reopenedRows = await page.evaluate(() => [...document.querySelectorAll('.ms-memory-row')].map(row => ({ path: row.dataset.path ?? '', text: row.innerText ?? '' })));
+  check('J20 reopened MindSpace window restores persisted rows and hides forgotten notes',
+    reopenedRows.some(row => row.path === globalRelative) && reopenedRows.some(row => row.text.includes(govToken))
+    && !reopenedRows.some(row => row.text.includes(UI_TOKEN)),
+    reopenedRows.map(row => row.path));
+
+  await stopOwnApp();
+  await settleOwnRuntime();
+  app = await electron.launch(desktopLaunchOptions({ root, profile, env }));
+  chat = await app.firstWindow();
+  chat.setDefaultTimeout(30000);
+  chat.on('pageerror', error => evidence.errors.push(`restart chat pageerror: ${error.message}`));
+  await chat.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'), null, { timeout: 60000 });
+  await chat.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } }, null, { timeout: 60000 });
+  const restartWindowPromise = app.waitForEvent('window');
+  await chat.locator('#nav-knowledge').click();
+  page = await Promise.race([restartWindowPromise, new Promise((_, reject) => setTimeout(() => reject(new Error('MindSpace window did not open after restart')), 20000))]);
+  page.setDefaultTimeout(30000);
+  page.on('pageerror', error => evidence.errors.push(`mindspace restart pageerror: ${error.message}`));
+  await page.waitForFunction(() => document.querySelector('.ms-shell'), null, { timeout: 30000 });
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="记忆 · 统一记忆管理"]').click();
+  await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), govToken, { timeout: 30000 });
+  const restartedRows = await page.evaluate(() => [...document.querySelectorAll('.ms-memory-row')].map(row => ({ path: row.dataset.path ?? '', text: row.innerText ?? '' })));
+  const govAfterRestart = await notesWithToken(govToken);
+  check('J20 Desktop app restart keeps the persisted memory page and archived promoted source',
+    restartedRows.some(row => row.path === globalRelative) && restartedRows.some(row => row.text.includes(govToken))
+    && !restartedRows.some(row => row.text.includes(UI_TOKEN))
+    && govAfterRestart.length === 1 && govAfterRestart[0].text.includes('mkp_status: archived'),
+    { rows: restartedRows.map(row => row.path), gov: govAfterRestart.map(note => note.relative) });
+
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);
   check('no renderer page or console errors', evidence.errors.length === 0, evidence.errors);
