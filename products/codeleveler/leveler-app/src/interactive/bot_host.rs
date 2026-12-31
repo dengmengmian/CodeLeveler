@@ -2123,3 +2123,29 @@ fn canonical_workspace(path: &Path, app_home: &Path) -> Result<PathBuf, BotError
     }
     Ok(canonical)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BotSessionRole;
+    use leveler_storage::SessionAutomaticBehavior;
+
+    #[test]
+    fn bot_session_roles_keep_one_capture_authority_and_suppress_unattended_duplicates() {
+        assert_eq!(
+            BotSessionRole::Main.automatic_behavior(),
+            SessionAutomaticBehavior::default(),
+            "a Bot's main conversation keeps the generic automatic behavior"
+        );
+        let group = BotSessionRole::GroupMember.automatic_behavior();
+        assert!(group.assists);
+        assert!(
+            !group.memory_capture,
+            "group members share one conversation; a member must not run a duplicate capture"
+        );
+        for role in [BotSessionRole::AutomationRun, BotSessionRole::Worker] {
+            let behavior = role.automatic_behavior();
+            assert_eq!(behavior, SessionAutomaticBehavior::disabled(), "{role:?}");
+            assert!(!behavior.memory_capture, "{role:?}");
+        }
+    }
+}
