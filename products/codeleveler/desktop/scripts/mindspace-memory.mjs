@@ -416,6 +416,17 @@ recall_max_bytes = 4096
   const cliSearch = JSON.parse(requireCli(['memory', 'search', UI_TOKEN, '--json']));
   check('J01 Desktop create is searchable from the CLI', cliSearch.some(entry => entry.path === rememberedNotes[0]?.relative), cliSearch.map(entry => entry.path));
   {
+    const probe = spawnSync('python3', [path.join(repoRoot, 'scripts', 'tui_cross_probe.py')], {
+      env: { ...process.env, ...baseEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8',
+        LEVELER_BINARY: leveler, LEVELER_TUI_WORKSPACE: workspace, LEVELER_TUI_PROBE_MODE: 'view', LEVELER_TUI_PROBE_TOKEN: UI_TOKEN },
+      encoding: 'utf8', timeout: 90000,
+    });
+    let probeResult = { ok: false };
+    try { probeResult = JSON.parse((probe.stdout ?? '').trim().split('\n').pop()); } catch { /* reported below */ }
+    check('J01 Desktop create is visible in the real TUI memory tab', probe.status === 0 && probeResult.ok === true,
+      { status: probe.status, stderr: (probe.stderr ?? '').slice(-200), result: probeResult });
+  }
+  {
     const beforeInspect = JSON.parse(requireCli(['memory', 'inspect', rememberedNotes[0].relative, '--json']));
     const notePath = path.join(vault, rememberedNotes[0].relative);
     const externalTitle = `EXTERNAL_EDIT_${stamp} ${UI_TOKEN} 外部标题`;
@@ -480,7 +491,7 @@ recall_max_bytes = 4096
   // ---------------------------------------------- governance on a multi-fact note
   const govToken = `MSPACE_GOV_${stamp}`;
   const govFactOne = `${govToken} 事实一：喜欢 Rust。`;
-  const govFactOneNew = `${govToken} 事实一：喜欢 Go。`;
+  let govFactOneNew = `${govToken} 事实一：喜欢 Go。`;
   const govFactTwo = `${govToken} 事实二：住在长沙。`;
   const rowMenu = async (token, itemLabel) => {
     const row = page.locator('.ms-memory-row').filter({ hasText: token });
@@ -537,6 +548,36 @@ recall_max_bytes = 4096
   }, govToken, { timeout: 30000 });
   govNotes = await notesWithToken(govToken);
   check('restore returns the note to active', govNotes[0]?.text.includes('mkp_status: active'), govNotes[0]?.text?.slice(0, 200));
+
+  // J03: a real TUI PTY edits the same fact while the Desktop memory page is
+  // open; the Desktop row refreshes through the MindSpace change event.
+  {
+    const tuiNewFact = `${govToken} 事实：由 TUI 纠正为 Python。`;
+    const probe = spawnSync('python3', [path.join(repoRoot, 'scripts', 'tui_cross_probe.py')], {
+      env: { ...process.env, ...baseEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8',
+        LEVELER_BINARY: leveler, LEVELER_TUI_WORKSPACE: workspace, LEVELER_TUI_PROBE_MODE: 'correct', LEVELER_TUI_PROBE_TOKEN: govToken,
+        LEVELER_TUI_PROBE_OLD: govFactOneNew, LEVELER_TUI_PROBE_NEW: tuiNewFact },
+      encoding: 'utf8', timeout: 90000,
+    });
+    let probeResult = { ok: false };
+    try { probeResult = JSON.parse((probe.stdout ?? '').trim().split('\n').pop()); } catch { /* reported below */ }
+    const tuiEditDone = Date.now();
+    let tuiRefreshed = false;
+    if (probe.status === 0 && probeResult.ok === true) {
+      try {
+        await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')]
+          .some(row => (row.innerText ?? '').includes(token)), '由 TUI 纠正为 Python', { timeout: 15000 });
+        tuiRefreshed = true;
+      } catch { /* checked below */ }
+    }
+    const tuiElapsedMs = Date.now() - tuiEditDone;
+    const tuiNotes = await notesWithToken(govToken);
+    check('J03 real TUI fact edit reaches the open Desktop memory page via event',
+      probe.status === 0 && probeResult.ok === true && tuiRefreshed && tuiElapsedMs < 5000
+      && tuiNotes[0]?.text.includes('由 TUI 纠正为 Python') && !tuiNotes[0]?.text.includes(govFactOneNew),
+      { status: probe.status, result: probeResult, tuiRefreshed, tuiElapsedMs, notes: tuiNotes.map(note => note.relative) });
+    govFactOneNew = tuiNewFact;
+  }
 
   await rowMenu(govToken, '提升为知识');
   const promoteDialog = page.locator('dialog.ms-memory-dialog[open]');
