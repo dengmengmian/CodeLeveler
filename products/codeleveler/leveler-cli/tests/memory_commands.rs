@@ -1044,7 +1044,11 @@ fn legacy_migration_sigkill_reapply_recovers_and_rollback_removes_all() {
     // Re-running apply repairs the journal from already-migrated identities and
     // finishes the remaining notes without duplicating the interrupted ones.
     let repaired = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
-    assert_eq!(repaired["errors"].as_array().map(Vec::len), Some(0), "{repaired}");
+    assert_eq!(
+        repaired["errors"].as_array().map(Vec::len),
+        Some(0),
+        "{repaired}"
+    );
     assert_eq!(
         walk_memory_files(&vault_root(&root)).len(),
         COUNT + 1,
@@ -1061,4 +1065,53 @@ fn legacy_migration_sigkill_reapply_recovers_and_rollback_removes_all() {
         1,
         "only the bootstrap note remains after rollback"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_migrate_tolerates_an_unreadable_legacy_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("migrate-permission");
+    let legacy = root.join("home/leveler/memory");
+    let topics = legacy.join("global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    std::fs::write(
+        topics.join("readable.md"),
+        "# Readable topic\n\nReadable durable fact.\n",
+    )
+    .unwrap();
+    let unreadable = topics.join("unreadable.md");
+    std::fs::write(
+        &unreadable,
+        "# Unreadable topic\n\nShould not be read without permission.\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let preview = json(&leveler(
+        &root,
+        &["memory", "migrate", "--preview", "--json"],
+    ));
+    assert_eq!(preview["ready"], 1, "{preview}");
+    assert_eq!(preview["topics"], 1, "{preview}");
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap permission note"])
+            .status
+            .success()
+    );
+    let applied = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(applied["applied"], 1, "{applied}");
+    let notes = walk_memory_files(&vault_root(&root));
+    assert_eq!(
+        notes.len(),
+        2,
+        "{:?}",
+        notes.iter().map(|n| &n.0).collect::<Vec<_>>()
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|(_, content)| !content.contains("Should not be read without permission."))
+    );
+    let _ = std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644));
 }
