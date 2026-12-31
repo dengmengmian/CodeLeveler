@@ -231,3 +231,241 @@ fn knowledge_edit_move_or_delete_does_not_reactivate_archived_memory() {
     .unwrap();
     assert!(recalled.items.is_empty(), "{recalled:?}");
 }
+
+fn source_id_with_hash(service: &MindSpaceService) -> (String, String) {
+    use leveler_mindspace::ids::new_id;
+    use leveler_mindspace::model::{EvidenceLevel, Source, SourceKind, SourceStatus};
+    let source_id = new_id("src").unwrap();
+    let hash = leveler_mindspace::exchange::hash_bytes(b"promotion suggestion evidence");
+    service
+        .state()
+        .insert_source(&Source {
+            schema_version: 1,
+            source_id: source_id.clone(),
+            space_id: service.space().space_id.clone(),
+            kind: SourceKind::AgentSessionTurn,
+            locator: serde_json::json!({"kind": "test"}),
+            content_hash: Some(hash.clone()),
+            artifact_ref: None,
+            captured_at: now().to_owned(),
+            evidence_level: EvidenceLevel::Observed,
+            verification_note: None,
+            status: SourceStatus::Active,
+        })
+        .unwrap();
+    (source_id, hash)
+}
+
+#[test]
+fn dream_promotion_suggestion_is_pending_and_acceptance_archives_memory_sources() {
+    use leveler_mindspace::model::DecisionAction;
+    use leveler_mindspace::promotion::{promote_memory_notes, propose_memory_promotion};
+    use leveler_mindspace::proposal::decide_proposal;
+
+    let (_root, config, service) = setup();
+    let (source_id, _) = source_id_with_hash(&service);
+    let mut draft = MemoryNoteDraft::new(
+        MemoryScope::Global,
+        MemoryCategory::Decisions,
+        "统一 Runtime",
+        "- 记忆：CodeLeveler 使用统一 Runtime。",
+    );
+    draft.source_ids = vec![source_id];
+    let memory_id = create_memory_note(
+        &service,
+        draft,
+        &MemoryActor::new("agent", "usr_local"),
+        now(),
+        false,
+    )
+    .unwrap()
+    .node_id
+    .unwrap();
+    let actor = MemoryActor::new("dream", "usr_local");
+    let body = "- CodeLeveler 使用统一 Runtime。";
+
+    // Suggestion creates a pending proposal, never knowledge directly.
+    let proposal = propose_memory_promotion(
+        &service,
+        std::slice::from_ref(&memory_id),
+        "03-Knowledge",
+        "架构设计原则",
+        body,
+        &actor,
+        now(),
+    )
+    .unwrap()
+    .expect("proposal created");
+    assert_eq!(
+        proposal.state,
+        leveler_mindspace::model::ProposalState::Pending
+    );
+    assert!(service.get_node("03-Knowledge/架构设计原则.md").is_err());
+    assert_eq!(
+        service.get_node(&memory_id).unwrap().status,
+        NodeStatus::Active
+    );
+
+    // Repeating the suggestion while the proposal is open is suppressed.
+    assert!(
+        propose_memory_promotion(
+            &service,
+            std::slice::from_ref(&memory_id),
+            "03-Knowledge",
+            "架构设计原则",
+            body,
+            &actor,
+            now(),
+        )
+        .unwrap()
+        .is_none()
+    );
+
+    // User accepts: knowledge node is committed, provenance links sources and
+    // sources are archived so only one active authority remains.
+    decide_proposal(
+        service.state(),
+        &service.space().space_id,
+        &proposal.proposal_id,
+        &proposal.content_hash,
+        DecisionAction::Approve,
+        "usr_local",
+        None,
+        now(),
+    )
+    .unwrap();
+    let outcome = service.commit_proposal(&proposal.proposal_id).unwrap();
+    assert!(matches!(
+        outcome,
+        leveler_mindspace::proposal::CommitOutcome::Applied { .. }
+    ));
+    let knowledge = service.get_node("03-Knowledge/架构设计原则.md").unwrap();
+    let text = fs::read_to_string(config.vault_path.join(&knowledge.path)).unwrap();
+    assert!(text.contains("CodeLeveler 使用统一 Runtime"), "{text}");
+    let relations = service
+        .state()
+        .list_relations(&service.space().space_id)
+        .unwrap();
+    assert!(relations.iter().any(|relation| {
+        relation.from_node_id == knowledge.node_id
+            && relation.to_node_id == memory_id
+            && relation.relation_type == RelationType::DerivedFrom
+    }));
+    assert_eq!(
+        service.get_node(&memory_id).unwrap().status,
+        NodeStatus::Archived
+    );
+    // One active authority: archived memory is no longer recalled.
+    let recalled = recall_memory(
+        &service,
+        "统一 Runtime",
+        &[MemoryScope::Global],
+        10,
+        512,
+        4096,
+    )
+    .unwrap();
+    assert!(recalled.items.is_empty(), "{recalled:?}");
+
+    // Explicit promotion after a suggestion does not resurrect the archived note.
+    let again = promote_memory_notes(
+        &service,
+        std::slice::from_ref(&memory_id),
+        "03-Knowledge",
+        "架构设计原则",
+        body,
+        &MemoryActor::user(),
+        None,
+        now(),
+    )
+    .unwrap();
+    assert_eq!(again.status, "unchanged");
+    assert_eq!(
+        service.get_node(&memory_id).unwrap().status,
+        NodeStatus::Archived
+    );
+}
+
+#[test]
+fn rejected_promotion_suggestion_is_suppressed_until_content_changes() {
+    use leveler_mindspace::model::DecisionAction;
+    use leveler_mindspace::promotion::propose_memory_promotion;
+    use leveler_mindspace::proposal::decide_proposal;
+
+    let (_root, _config, service) = setup();
+    let (source_id, _) = source_id_with_hash(&service);
+    let mut draft = MemoryNoteDraft::new(
+        MemoryScope::Global,
+        MemoryCategory::Decisions,
+        "唯一账本",
+        "- 记忆：不得新增第二套 Usage Ledger。",
+    );
+    draft.source_ids = vec![source_id];
+    let memory_id = create_memory_note(
+        &service,
+        draft,
+        &MemoryActor::new("agent", "usr_local"),
+        now(),
+        false,
+    )
+    .unwrap()
+    .node_id
+    .unwrap();
+    let actor = MemoryActor::new("dream", "usr_local");
+    let proposal = propose_memory_promotion(
+        &service,
+        std::slice::from_ref(&memory_id),
+        "03-Knowledge",
+        "唯一账本原则",
+        "- 不得新增第二套 Usage Ledger。",
+        &actor,
+        now(),
+    )
+    .unwrap()
+    .unwrap();
+    decide_proposal(
+        service.state(),
+        &service.space().space_id,
+        &proposal.proposal_id,
+        &proposal.content_hash,
+        DecisionAction::Reject,
+        "usr_local",
+        Some("not yet"),
+        now(),
+    )
+    .unwrap();
+
+    // Same evidence and content: suppressed.
+    let rejected = propose_memory_promotion(
+        &service,
+        std::slice::from_ref(&memory_id),
+        "03-Knowledge",
+        "唯一账本原则",
+        "- 不得新增第二套 Usage Ledger。",
+        &actor,
+        now(),
+    );
+    assert!(
+        matches!(
+            rejected,
+            Err(leveler_mindspace::MindSpaceError::Proposal(_))
+        ),
+        "{rejected:?}"
+    );
+
+    // Changed content creates a new suppression key and is evaluated again.
+    let refreshed = propose_memory_promotion(
+        &service,
+        &[memory_id],
+        "03-Knowledge",
+        "唯一账本原则",
+        "- 不得新增第二套 Usage Ledger。\n- 所有模型调用都进入统一账本。",
+        &actor,
+        now(),
+    )
+    .unwrap();
+    assert!(
+        refreshed.is_some(),
+        "changed content should be re-evaluated"
+    );
+}

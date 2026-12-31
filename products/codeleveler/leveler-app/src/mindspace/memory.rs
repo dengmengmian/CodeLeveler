@@ -833,20 +833,231 @@ fn normalized_fact_chars(text: &str) -> Vec<char> {
         .collect()
 }
 
+/// Semantic tokens that must stay equal before two non-identical statements
+/// can be treated as the same fact. Text similarity alone can rank near
+/// duplicates, but numeric changes (1000 vs 10000), negation, time shifts and
+/// threshold changes are different facts that must both be preserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FactSemanticSignature {
+    numbers: Vec<String>,
+    negations: usize,
+    temporal: Vec<(&'static str, usize)>,
+    qualifiers: Vec<(&'static str, usize)>,
+    units: Vec<(&'static str, usize)>,
+}
+
+fn count_marker(haystack: &str, marker: &str) -> usize {
+    // ASCII markers are matched on word boundaries so `now` does not match
+    // inside `know`; CJK markers use substring matching.
+    let ascii_word = marker.is_ascii();
+    let mut count = 0;
+    let mut offset = 0;
+    while let Some(index) = haystack[offset..].find(marker) {
+        let start = offset + index;
+        let end = start + marker.len();
+        if ascii_word {
+            let before_ok = haystack[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|character| !character.is_ascii_alphanumeric());
+            let after_ok = haystack[end..]
+                .chars()
+                .next()
+                .is_none_or(|character| !character.is_ascii_alphanumeric());
+            if before_ok && after_ok {
+                count += 1;
+            }
+        } else {
+            count += 1;
+        }
+        offset = end;
+    }
+    count
+}
+
+fn fact_semantic_signature(text: &str) -> FactSemanticSignature {
+    let lower = text.to_lowercase();
+    let mut numbers = Vec::new();
+    let mut current = String::new();
+    for character in lower.chars() {
+        if character.is_ascii_digit() {
+            current.push(character);
+        } else if !current.is_empty() {
+            numbers.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        numbers.push(current);
+    }
+    let negations = lower
+        .chars()
+        .filter(|character| {
+            matches!(
+                character,
+                '不' | '没' | '無' | '无' | '非' | '未' | '别' | '勿' | '莫'
+            )
+        })
+        .count()
+        + lower
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '\'')
+            .filter(|token| {
+                matches!(
+                    *token,
+                    "not"
+                        | "no"
+                        | "never"
+                        | "none"
+                        | "without"
+                        | "cannot"
+                        | "cant"
+                        | "dont"
+                        | "doesnt"
+                        | "didnt"
+                        | "wont"
+                        | "isnt"
+                        | "arent"
+                        | "disallow"
+                        | "forbid"
+                        | "prohibit"
+                        | "deny"
+                        | "disable"
+                        | "disabled"
+                )
+            })
+            .count();
+    const TEMPORAL: &[&str] = &[
+        "目前",
+        "现在",
+        "现今",
+        "当前",
+        "以前",
+        "过去",
+        "曾经",
+        "之前",
+        "之后",
+        "以后",
+        "未来",
+        "将来",
+        "今天",
+        "明天",
+        "昨天",
+        "今年",
+        "去年",
+        "明年",
+        "最近",
+        "周一",
+        "周二",
+        "周三",
+        "周四",
+        "周五",
+        "周六",
+        "周日",
+        "周天",
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+        "星期日",
+        "星期天",
+        "上午",
+        "下午",
+        "晚上",
+        "早上",
+        "currently",
+        "now",
+        "previously",
+        "formerly",
+        "yesterday",
+        "tomorrow",
+        "today",
+        "ago",
+        "used to",
+    ];
+    let temporal = TEMPORAL
+        .iter()
+        .map(|marker| (*marker, count_marker(&lower, marker)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    const QUALIFIERS: &[&str] = &[
+        "至少",
+        "最多",
+        "以上",
+        "以下",
+        "超过",
+        "低于",
+        "不少于",
+        "不超过",
+        "at least",
+        "at most",
+        "more than",
+        "less than",
+        "up to",
+        "no more than",
+        "minimum",
+        "maximum",
+        "before",
+        "after",
+    ];
+    let qualifiers = QUALIFIERS
+        .iter()
+        .map(|marker| (*marker, count_marker(&lower, marker)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    const UNITS: &[&str] = &[
+        "元",
+        "块",
+        "美元",
+        "人民币",
+        "小时",
+        "分钟",
+        "天",
+        "周",
+        "个月",
+        "年",
+        "gb",
+        "mb",
+        "tb",
+        "kb",
+        "km",
+        "kg",
+        "ms",
+        "sec",
+        "min",
+    ];
+    let units = UNITS
+        .iter()
+        .map(|marker| (*marker, count_marker(&lower, marker)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    FactSemanticSignature {
+        numbers,
+        negations,
+        temporal,
+        qualifiers,
+        units,
+    }
+}
+
 /// Similarity of two fact statements in `[0, 1]`. Uses character-bigram
 /// Jaccard so CJK and mixed-language text compare consistently, with a short
 /// exact-prefix allowance for one-character facts.
+#[cfg(test)]
 fn fact_similarity(left: &str, right: &str) -> f32 {
-    let left_chars = normalized_fact_chars(left);
-    let right_chars = normalized_fact_chars(right);
+    fact_similarity_chars(&normalized_fact_chars(left), &normalized_fact_chars(right))
+        .unwrap_or(0.0)
+}
+
+fn fact_similarity_chars(left_chars: &[char], right_chars: &[char]) -> Option<f32> {
     if left_chars.is_empty() || right_chars.is_empty() {
-        return 0.0;
+        return None;
     }
     if left_chars == right_chars {
-        return 1.0;
+        return Some(1.0);
     }
     if left_chars.len() < 2 || right_chars.len() < 2 {
-        return 0.0;
+        return None;
     }
     let left_bigrams: std::collections::BTreeSet<(char, char)> = left_chars
         .windows(2)
@@ -859,10 +1070,35 @@ fn fact_similarity(left: &str, right: &str) -> f32 {
     let intersection = left_bigrams.intersection(&right_bigrams).count();
     let union = left_bigrams.union(&right_bigrams).count();
     if union == 0 {
-        0.0
+        None
     } else {
-        intersection as f32 / union as f32
+        Some(intersection as f32 / union as f32)
     }
+}
+
+/// Whether two statements state the same fact.
+///
+/// Exact normalized equality (punctuation, whitespace and case only) is the
+/// merge case. Anything else must keep an equal semantic signature (numeric
+/// values, negation, time markers, qualifiers, units), equal normalized
+/// length, and a near-identical bigram set. Ambiguity stays preserved rather
+/// than silently dropped.
+fn facts_equivalent(left: &str, right: &str) -> bool {
+    let left_chars = normalized_fact_chars(left);
+    let right_chars = normalized_fact_chars(right);
+    if left_chars.is_empty() || right_chars.is_empty() {
+        return false;
+    }
+    if left_chars == right_chars {
+        return true;
+    }
+    if left_chars.len() != right_chars.len() {
+        return false;
+    }
+    if fact_semantic_signature(left) != fact_semantic_signature(right) {
+        return false;
+    }
+    fact_similarity_chars(&left_chars, &right_chars).is_some_and(|score| score >= 0.97)
 }
 
 /// Whether an active/draft note in `scope` already states the same fact.
@@ -895,7 +1131,7 @@ fn capture_duplicate_exists(
             if fact.is_empty() || fact.starts_with('#') {
                 continue;
             }
-            if fact_similarity(fact, statement) >= 0.85 {
+            if facts_equivalent(fact, statement) {
                 return Ok(true);
             }
         }
@@ -1779,5 +2015,252 @@ impl MindSpaceRuntime {
         };
         let session = SessionId::new(super::memory_dream::MEMORY_DREAM_CLI_SESSION);
         Ok(self.run_memory_dream_manual(&db, &session, &model).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::facts_equivalent;
+
+    /// Labeled dedup pairs. Every pair is checked against the expected merge
+    /// decision: `true` only for formatting-only duplicates; semantic changes
+    /// (negation, numbers, dates, units, version, place, subject, person,
+    /// temporal shift, scope) must stay preserved rather than silently merged.
+    #[test]
+    fn semantic_dedup_matrix_covers_at_least_one_hundred_labeled_pairs() {
+        let merge: &[(&str, &str)] = &[
+            ("The user prefers dark mode.", "the user prefers dark mode"),
+            ("The user prefers dark mode.", "The user prefers dark mode!"),
+            (
+                "The user prefers dark mode.",
+                "  The user prefers  dark mode  ",
+            ),
+            ("主要使用 Rust。", "主要使用Rust"),
+            ("默认中文回复。", "默认中文回复"),
+            ("用户喜欢咖啡。", "用户喜欢 咖啡"),
+            ("预算为 1000 元。", "预算为1000元"),
+            ("项目使用 PostgreSQL 16。", "项目使用PostgreSQL 16"),
+            ("周一上午九点开会。", "周一上午九点开会"),
+            ("User uses macOS.", "user uses macOS"),
+            ("Prefers English replies.", "Prefers English replies!"),
+            ("默认回复语言为中文。", "默认回复语言为 中文"),
+            ("客户在长沙办公。", "客户在长沙办公"),
+            ("使用 pnpm 管理依赖。", "使用pnpm管理依赖"),
+            ("允许自动执行测试。", "允许自动执行测试"),
+            ("Prefer direct answers.", "prefer direct answers."),
+            ("张三负责开发。", "张三负责开发"),
+            ("每次提交前运行测试。", "每次提交前运行测试！"),
+            ("PostgreSQL 16 用于生产。", "PostgreSQL 16 用于生产"),
+            ("使用 Rust 编写后端。", "使用Rust编写后端。"),
+        ];
+
+        let negation: &[(&str, &str)] = &[
+            ("我喜欢使用 Rust。", "我不喜欢使用 Rust。"),
+            ("允许自动执行测试。", "不允许自动执行测试。"),
+            ("User prefers dark mode.", "User does not prefer dark mode."),
+            (
+                "The project allows auto-merge.",
+                "The project disallows auto-merge.",
+            ),
+            ("默认启用自动格式化。", "默认禁用自动格式化。"),
+            ("可以提交到 main。", "不要提交到 main。"),
+            ("回复中允许使用表格。", "回复中不允许使用表格。"),
+            ("经常运行完整测试。", "不经常运行完整测试。"),
+            ("Never push to main.", "Push to main."),
+            ("每周都有代码评审。", "每周没有代码评审。"),
+            ("支持离线模式。", "不支持离线模式。"),
+            (
+                "The build runs automatically.",
+                "The build never runs automatically.",
+            ),
+            ("禁止自动合并。", "自动合并。"),
+            (
+                "Use tabs for indentation.",
+                "Do not use tabs for indentation.",
+            ),
+            ("用户接受匿名统计。", "用户拒绝匿名统计。"),
+            ("默认开启提示音。", "默认关闭提示音。"),
+            ("He can edit the repo.", "He cannot edit the repo."),
+            ("生产环境允许写操作。", "生产环境无写操作。"),
+            (
+                "Automatic deployment is enabled.",
+                "Automatic deployment is disabled.",
+            ),
+            ("先运行测试再提交。", "先运行测试别提交。"),
+        ];
+
+        let numbers: &[(&str, &str)] = &[
+            ("预算为 1000 元。", "预算为 10000 元。"),
+            ("超时时间为 30 秒。", "超时时间为 60 秒。"),
+            ("Retry limit is 3.", "Retry limit is 5."),
+            ("团队有 12 人。", "团队有 21 人。"),
+            ("最多重试 2 次。", "最多重试 4 次。"),
+            ("端口是 8080。", "端口是 8081。"),
+            ("窗口大小设为 1024。", "窗口大小设为 2048。"),
+            ("每批处理 100 条。", "每批处理 1000 条。"),
+            ("默认超时 5 分钟。", "默认超时 15 分钟。"),
+            ("Max output is 4096 tokens.", "Max output is 8192 tokens."),
+            ("版本号为 0.1.4。", "版本号为 0.1.5。"),
+            ("每次最多读取 10 个文件。", "每次最多读取 20 个文件。"),
+            ("延迟上限 200ms。", "延迟上限 250ms。"),
+            ("用户 ID 是 1042。", "用户 ID 是 1402。"),
+            ("数组长度为 16。", "数组长度为 64。"),
+        ];
+
+        let temporal: &[(&str, &str)] = &[
+            ("我目前住在长沙。", "我以前住在长沙。"),
+            ("周一上午九点开会。", "周二上午九点开会。"),
+            ("会议在周一。", "会议在周三。"),
+            ("明天发布新版本。", "昨天发布新版本。"),
+            ("现在使用 PostgreSQL。", "以前使用 PostgreSQL。"),
+            ("今年预算已确认。", "明年预算已确认。"),
+            (
+                "Currently based in Shanghai.",
+                "Previously based in Shanghai.",
+            ),
+            ("The meeting is on Friday.", "The meeting is on Monday."),
+            (
+                "Currently the default is English.",
+                "Formerly the default was English.",
+            ),
+            ("今天上线新接口。", "明天上线新接口。"),
+            ("截止日期是星期四。", "截止日期是星期五。"),
+            ("We ship this week.", "We shipped last week."),
+            ("用户今年搬到北京。", "用户去年搬到北京。"),
+            ("The report is due tomorrow.", "The report was due today."),
+            ("现在是上午九点。", "现在是下午九点。"),
+        ];
+
+        let entities: &[(&str, &str)] = &[
+            ("项目使用 PostgreSQL 16。", "项目使用 PostgreSQL 17。"),
+            ("张三负责开发。", "李四负责开发。"),
+            ("我希望使用英文回答。", "这个项目希望使用英文回答。"),
+            ("用户住在长沙。", "用户住在成都。"),
+            ("默认模型是 GPT。", "默认模型是 Claude。"),
+            ("使用 pnpm 而不是 npm。", "使用 yarn 而不是 npm。"),
+            ("The API lives in api/v1.", "The API lives in api/v2."),
+            ("部署在 us-east-1。", "部署在 eu-west-1。"),
+            ("负责人是王五。", "负责人是赵六。"),
+            ("数据库名是 main。", "数据库名是 dev。"),
+            ("用户偏好蓝色主题。", "用户偏好绿色主题。"),
+            ("生产中运行 uv。", "生产中运行 pip。"),
+            (
+                "The service listens on localhost.",
+                "The service listens on 10.0.0.5.",
+            ),
+            ("团队使用 GitHub。", "团队使用 GitLab。"),
+            ("目标文件是 Cargo.toml。", "目标文件是 package.json。"),
+            (
+                "Alice owns the billing service.",
+                "Bob owns the billing service.",
+            ),
+            ("默认工作目录是 /tmp。", "默认工作目录是 /var。"),
+            ("用户是后端工程师。", "用户是前端工程师。"),
+            ("测试框架使用 pytest。", "测试框架使用 unittest。"),
+            ("座位在 3 楼。", "座位在 5 楼。"),
+        ];
+
+        let units_and_qualifiers: &[(&str, &str)] = &[
+            ("预算是 1000 元。", "预算是 1000 块。"),
+            ("至少重试 3 次。", "最多重试 3 次。"),
+            ("最多等待 30 秒。", "至少等待 30 秒。"),
+            ("延迟不超过 100ms。", "延迟不少于 100ms。"),
+            ("文件不超过 5MB。", "文件至少 5MB。"),
+            (
+                "At least 2 reviewers are required.",
+                "At most 2 reviewers are required.",
+            ),
+            ("等待 5 分钟。", "等待 5 小时。"),
+            ("文件大小 100 MB。", "文件大小 100 GB。"),
+            ("距离 10 km。", "距离 10 m。"),
+            ("支撑至少 20 个用户。", "支撑超过 20 个用户。"),
+        ];
+
+        let updates: &[(&str, &str)] = &[
+            ("用户默认使用中文回复。", "用户默认使用英文回复。"),
+            ("前端使用 React。", "前端使用 Vue。"),
+            ("部署目标改为 K8s。", "部署目标改为 ECS。"),
+            ("用户现在希望更简洁的回答。", "用户现在希望更详细的回答。"),
+            ("默认分支是 main。", "默认分支是 develop。"),
+            ("项目改用 Rust 重写。", "项目改用 Go 重写。"),
+            ("存储从本地盘迁到 S3。", "存储从本地盘迁到 NAS。"),
+            ("首选编辑器是 Neovim。", "首选编辑器是 VSCode。"),
+            ("认证方式改为 OAuth。", "认证方式改为 SSO。"),
+            ("接口返回格式改成 JSON。", "接口返回格式改成 XML。"),
+        ];
+
+        let pending: &[(&str, &str)] = &[
+            ("用户喜欢蓝色。", "用户喜欢蓝色和绿色。"),
+            ("默认回复简洁。", "默认回复简洁但带示例代码。"),
+            (
+                "项目使用 monorepo。",
+                "项目使用 monorepo 加 Git submodule。",
+            ),
+            ("用户接受每周汇报。", "用户接受每周汇报（周一上午）。"),
+            ("团队使用 Rust。", "团队可能会使用 Rust。"),
+            ("预算按季度审批。", "预算按季度审批，特殊情况按月。"),
+            ("测试只在 CI 运行。", "测试只在 CI 的 PR 分支运行。"),
+            (
+                "用户偏好 Markdown 输出。",
+                "用户偏好 Markdown 输出，少用表格。",
+            ),
+            ("部署在单节点。", "部署在单节点，未来可能多节点。"),
+            ("接口暂不支持分页。", "接口暂不支持分页，后续再评估。"),
+        ];
+
+        let total = merge.len()
+            + negation.len()
+            + numbers.len()
+            + temporal.len()
+            + entities.len()
+            + units_and_qualifiers.len()
+            + updates.len()
+            + pending.len();
+        assert!(
+            total >= 100,
+            "the matrix must contain at least 100 labeled pairs, got {total}"
+        );
+
+        for (left, right) in merge {
+            assert!(
+                facts_equivalent(left, right),
+                "formatting-only duplicate must merge: {left:?} / {right:?}"
+            );
+        }
+        for (class, pairs) in [
+            ("negation", negation),
+            ("numbers", numbers),
+            ("temporal", temporal),
+            ("entities", entities),
+            ("units_and_qualifiers", units_and_qualifiers),
+            ("updates", updates),
+            ("pending", pending),
+        ] {
+            for (left, right) in pairs {
+                assert!(
+                    !facts_equivalent(left, right),
+                    "{class} pair must be preserved, not merged: {left:?} / {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_and_negation_changes_do_not_reach_the_similarity_threshold() {
+        // Regression for the original 0.85 bigram Jaccard false merge:
+        // "预算为1000元" and "预算为10000元" had identical bigram sets.
+        let before = super::fact_similarity("预算为 1000 元。", "预算为 10000 元。");
+        assert!(before >= 0.8, "old similarity was high: {before}");
+        assert!(!facts_equivalent("预算为 1000 元。", "预算为 10000 元。"));
+
+        let negated = super::fact_similarity(
+            "我喜欢使用Rust进行后端开发。",
+            "我不喜欢使用Rust进行后端开发。",
+        );
+        assert!(negated >= 0.8, "old similarity was high: {negated}");
+        assert!(!facts_equivalent(
+            "我喜欢使用Rust进行后端开发。",
+            "我不喜欢使用Rust进行后端开发。"
+        ));
     }
 }

@@ -1164,6 +1164,23 @@ impl MindSpaceService {
             now_unix,
             &now,
         )?;
+        if let CommitOutcome::Applied { proposal, .. } = &outcome {
+            // Accepting a knowledge-promotion proposal archives its source
+            // memory notes so one fact is not active in two authorities.
+            if let Err(error) =
+                crate::promotion::archive_sources_for_applied_knowledge(self, proposal)
+            {
+                let _ = self.state.record_audit(
+                    Some(&self.space.space_id),
+                    Some("promotion"),
+                    "archive_sources_failed",
+                    Some("proposal"),
+                    Some(&proposal.proposal_id),
+                    Some(&serde_json::json!({"error": error.to_string()})),
+                    &now,
+                );
+            }
+        }
         if matches!(outcome, CommitOutcome::Applied { .. }) && index.is_none() {
             // The derived index is the production recall path. If it did not
             // exist yet, rebuild it from authoritative state + Vault now so a

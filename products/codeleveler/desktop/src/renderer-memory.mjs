@@ -9,6 +9,75 @@ export function createMemoryModule(deps) {
 /* ------------------------------------------------------- cross-session memory */
 
 const MEMORY_SCOPE_LABELS = { global: '全局', workspace: '项目与 Bot' };
+const MEMORY_LOGICAL_SCOPE_LABELS = { global: '全局', project: '项目', bot: 'Bot', bot_project: 'Bot × 项目' };
+const MEMORY_CATEGORY_LABELS = {
+  profile: '关于我', preferences: '个人偏好', relationships: '关系', experiences: '经历',
+  decisions: '项目决策', daily: '日常', general: '通用',
+};
+const MEMORY_STATE_LABELS = { active: '有效', draft: '待确认', archived: '已归档' };
+
+function defaultMemoryFilters() {
+  return { scope: 'all', category: 'all', state: 'all', query: '' };
+}
+
+/** Logical scope comes from the authoritative directory layout, never from
+ * frontmatter. The runtime projections only carry the legacy bucket scope, so
+ * the page derives the finer label for display/filtering without changing
+ * which files the runtime disclosed. */
+function memoryLogicalScope(path) {
+  const parts = String(path ?? '').split('/');
+  if (parts[0] === '06-Memory' && parts[1] === 'Bots') {
+    return parts[3] === 'Projects' ? 'bot_project' : 'bot';
+  }
+  if (parts[0] === '06-Memory' && parts[1] === 'Projects') return 'project';
+  return 'global';
+}
+
+function memoryLogicalCategory(path) {
+  const parts = String(path ?? '').split('/');
+  let index = 1;
+  if (parts[1] === 'Bots') index = parts[3] === 'Projects' ? 5 : 3;
+  else if (parts[1] === 'Projects') index = 3;
+  return MEMORY_CATEGORY_LABELS[parts[index]] ? parts[index] : 'general';
+}
+
+function memoryLogicalState(file) {
+  if (file.kind === 'observation') return 'draft';
+  if (file.kind === 'archive') return 'archived';
+  return 'active';
+}
+
+function memoryMatchesFilters(file, filters) {
+  if (filters.scope !== 'all' && memoryLogicalScope(file.path) !== filters.scope) return false;
+  if (filters.category !== 'all' && memoryLogicalCategory(file.path) !== filters.category) return false;
+  if (filters.state !== 'all' && memoryLogicalState(file) !== filters.state) return false;
+  const query = filters.query.trim().toLowerCase();
+  if (query) {
+    const haystack = `${file.path} ${memoryLogicalScope(file.path)} ${MEMORY_CATEGORY_LABELS[memoryLogicalCategory(file.path)] ?? ''}`.toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+  return true;
+}
+
+function memoryFiltersActive(filters) {
+  return filters.scope !== 'all' || filters.category !== 'all' || filters.state !== 'all' || filters.query.trim() !== '';
+}
+
+function memoryFilterSelect(label, value, options, onChange) {
+  const wrapper = el('label', 'memory-filter');
+  wrapper.append(el('span', 'memory-filter-label', label));
+  const select = el('select', 'memory-filter-select');
+  select.setAttribute('aria-label', label);
+  for (const [optionValue, optionLabel] of options) {
+    const option = el('option', undefined, optionLabel);
+    option.value = optionValue;
+    if (optionValue === value) option.selected = true;
+    select.append(option);
+  }
+  select.addEventListener('change', () => onChange(select.value));
+  wrapper.append(select);
+  return wrapper;
+}
 const MEMORY_KIND_LABELS = { manifest: '索引', topic: '记忆', observation: '待确认', archive: '归档', other: '文件' };
 const MEMORY_ACTIVITY_LABELS = { idle: '空闲', capturing: '正在捕获', dreaming: '正在整理', failed: '上次记忆任务失败' };
 /** The runtime answers a memory query immediately; a missed answer is unknown. */
@@ -401,6 +470,7 @@ function currentMemorySignature() {
     } : null,
     previewLoading: view.previewLoading,
     previewError: view.previewError,
+    filters: view.filters ?? null,
     action: deps.memoryActions.current()?.queryId ?? null,
   });
 }
@@ -414,6 +484,7 @@ function paintMemoryDialog({ force = false } = {}) {
   const body = dialog.querySelector('.memory-body');
   const actions = dialog.querySelector('.memory-actions');
   const status = deps.memoryView.status;
+  const searchWasFocused = document.activeElement?.classList?.contains('memory-filter-search') ?? false;
   body.replaceChildren();
   actions.replaceChildren();
   actions.setAttribute('role', 'group');
@@ -452,6 +523,39 @@ function paintMemoryDialog({ force = false } = {}) {
     list.setAttribute('role', 'region');
     list.setAttribute('aria-label', '记忆作用域与文件');
     list.append(el('h3', 'memory-section-title', '作用域'));
+    const filters = deps.memoryView.filters ?? defaultMemoryFilters();
+    const filterBar = el('div', 'memory-filters');
+    filterBar.setAttribute('role', 'group');
+    filterBar.setAttribute('aria-label', '筛选记忆');
+    filterBar.append(
+      memoryFilterSelect('范围', filters.scope, [
+        ['all', '全部记忆'], ['global', '全局'], ['project', '项目'], ['bot', 'Bot'], ['bot_project', 'Bot × 项目'],
+      ], value => { filters.scope = value; paintMemoryDialog(); }),
+      memoryFilterSelect('类型', filters.category, [
+        ['all', '全部类型'],
+        ...Object.entries(MEMORY_CATEGORY_LABELS).map(([value, label]) => [value, label]),
+      ], value => { filters.category = value; paintMemoryDialog(); }),
+      memoryFilterSelect('状态', filters.state, [
+        ['all', '全部状态'], ['active', '有效'], ['draft', '待确认'], ['archived', '已归档'],
+      ], value => { filters.state = value; paintMemoryDialog(); }),
+    );
+    const search = el('input', 'memory-filter-search');
+    search.type = 'search';
+    search.placeholder = '搜索标题或路径…';
+    search.value = filters.query;
+    search.setAttribute('aria-label', '搜索记忆');
+    search.addEventListener('input', () => { filters.query = search.value; paintMemoryDialog(); });
+    filterBar.append(search);
+    if (memoryFiltersActive(filters)) {
+      const clear = memoryButton('清除筛选', () => {
+        deps.memoryView.filters = defaultMemoryFilters();
+        paintMemoryDialog();
+      });
+      filterBar.append(clear);
+    }
+    list.append(filterBar);
+    let visibleTotal = 0;
+    let disclosedTotal = 0;
     for (const scope of [status.global, status.workspace]) {
       const scopeName = MEMORY_SCOPE_LABELS[scope.scope] ?? scope.scope;
       const group = el('section', 'memory-scope');
@@ -469,8 +573,11 @@ function paintMemoryDialog({ force = false } = {}) {
       } else if (!scope.files.length) {
         group.append(el('div', 'memory-empty', '暂无记忆'));
       }
+      disclosedTotal += scope.files.length;
+      const files = scope.files.filter(file => memoryMatchesFilters(file, filters));
+      visibleTotal += files.length;
       let lastKind = null;
-      for (const file of scope.files) {
+      for (const file of files) {
         if (file.kind !== lastKind) {
           lastKind = file.kind;
           group.append(el('div', 'memory-kind', MEMORY_KIND_LABELS[file.kind] ?? file.kind));
@@ -479,15 +586,34 @@ function paintMemoryDialog({ force = false } = {}) {
         button.type = 'button';
         const selected = deps.memoryView.selected?.scope === file.scope && deps.memoryView.selected?.path === file.path;
         button.setAttribute('aria-selected', String(selected));
+        const logicalScope = memoryLogicalScope(file.path);
+        const category = memoryLogicalCategory(file.path);
+        const state = memoryLogicalState(file);
         button.append(
           el('span', 'memory-file-path', file.path),
-          el('span', 'memory-file-meta', `${file.bytes} B`),
+          el('span', 'memory-file-meta', `${MEMORY_LOGICAL_SCOPE_LABELS[logicalScope] ?? logicalScope} · ${MEMORY_CATEGORY_LABELS[category] ?? category} · ${MEMORY_STATE_LABELS[state] ?? state} · ${file.bytes} B`),
         );
-        button.title = `${file.scope} · ${file.path}`;
+        button.title = `${MEMORY_SCOPE_LABELS[file.scope] ?? file.scope} / ${MEMORY_LOGICAL_SCOPE_LABELS[logicalScope] ?? logicalScope} · ${file.path}`;
         button.addEventListener('click', () => { if (!selected) readMemoryPreview(file.scope, file.path); });
         group.append(button);
       }
+      if (!scope.error && scope.files.length && !files.length) {
+        group.append(el('div', 'memory-empty', '没有符合筛选条件的记忆'));
+      }
       list.append(group);
+    }
+    if (memoryFiltersActive(filters)) {
+      const summary = el('div', 'memory-filter-summary', `显示 ${visibleTotal} / ${disclosedTotal} 条记忆`);
+      list.append(summary);
+    }
+    if (searchWasFocused) {
+      // Keep typing position across the repaint triggered by this input.
+      const restored = list.querySelector('.memory-filter-search');
+      if (restored) {
+        restored.focus();
+        const end = restored.value.length;
+        if (restored.setSelectionRange) restored.setSelectionRange(end, end);
+      }
     }
     const previewPane = el('section', 'memory-preview');
     previewPane.setAttribute('aria-label', '记忆正文');

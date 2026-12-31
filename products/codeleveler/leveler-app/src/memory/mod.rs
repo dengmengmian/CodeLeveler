@@ -81,6 +81,11 @@ pub struct MemoryRuntime {
     /// enqueued (quiet-window boundary) and a generation counter so a running
     /// worker sees new activity without polling the database.
     capture_trigger: Arc<Mutex<HashMap<String, CaptureTriggerState>>>,
+    /// Consecutive automatic captures that produced no observation, per
+    /// session. Empty batches stretch the quiet/max-delay boundary (bounded)
+    /// so low-value conversation does not degrade into one model request per
+    /// turn when messages arrive slower than the quiet window.
+    capture_backoff: Arc<Mutex<HashMap<String, u32>>>,
     /// Per-session explicit flush wake/result handshake: `/flush` asks a
     /// worker that is only waiting for its automatic boundary to drain now and
     /// returns that worker's real outcome instead of reporting busy.
@@ -132,6 +137,7 @@ impl MemoryRuntime {
             paused_sessions: Arc::new(Mutex::new(HashSet::new())),
             process_started: leveler_core::now(),
             capture_trigger: Arc::new(Mutex::new(HashMap::new())),
+            capture_backoff: Arc::new(Mutex::new(HashMap::new())),
             capture_flush: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -162,6 +168,37 @@ impl MemoryRuntime {
                 )
             })
             .clone()
+    }
+
+    /// Quiet/max-delay multiplier for this session's next automatic capture:
+    /// 1 after a productive capture, doubling up to 8 across consecutive
+    /// empty captures. Explicit `/flush` and recovery bypass this wait.
+    pub(crate) fn capture_backoff_factor(&self, session_scope: &str) -> u32 {
+        let empty = self
+            .capture_backoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_scope)
+            .copied()
+            .unwrap_or(0);
+        (1u32 << (2 * empty.min(crate::memory::capture::CAPTURE_BACKOFF_MAX_STEPS)))
+            .min(crate::memory::capture::CAPTURE_BACKOFF_MAX_FACTOR)
+    }
+
+    /// Record whether one automatic capture produced observations. Productive
+    /// learning resets the adaptive window; an empty result narrows future
+    /// automatic attempts without dropping any queued turn.
+    pub(crate) fn note_capture_learning_outcome(&self, session_scope: &str, produced: bool) {
+        let mut backoff = self
+            .capture_backoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if produced {
+            backoff.remove(session_scope);
+        } else {
+            let step = backoff.entry(session_scope.to_owned()).or_insert(0);
+            *step = (*step + 1).min(crate::memory::capture::CAPTURE_BACKOFF_MAX_STEPS);
+        }
     }
 
     /// Record that a settled eligible turn entered this session's capture
