@@ -136,6 +136,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 description: String::new(),
                 soul: Some("# No Capture SOUL\n".into()),
                 model: None,
+                thinking: None,
                 default_workspace: Some(workspace.path().display().to_string()),
                 permission_mode: None,
             },

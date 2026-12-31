@@ -22,7 +22,7 @@ use leveler_client_protocol::schedule::{ScheduleRequest, ScheduleResponse, Sched
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
-use leveler_model::ModelRef;
+use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 use tokio::sync::Mutex;
@@ -112,6 +112,7 @@ struct Harness {
     _home: tempfile::TempDir,
     _workspace: tempfile::TempDir,
     workspace_path: PathBuf,
+    app: Arc<Application>,
     client: Arc<InProcessRuntimeClient>,
     main_model: ModelRef,
     main_server: MockServer,
@@ -141,7 +142,7 @@ async fn harness_at(
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         main_model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
@@ -151,6 +152,7 @@ async fn harness_at(
         workspace_path: workspace.path().to_path_buf(),
         _home: home,
         _workspace: workspace,
+        app,
         client,
         main_model,
         main_server,
@@ -192,6 +194,7 @@ async fn create_bot(h: &Harness, name: &str) -> BotView {
                 description: String::new(),
                 soul: Some(format!("# {name} SOUL\n")),
                 model: Some(h.main_model.clone()),
+                thinking: None,
                 default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
             },
@@ -272,6 +275,76 @@ async fn create_automation(
                     },
                 },
             },
+        )
+        .await,
+    )
+}
+
+async fn create_bot_with_model_thinking(
+    h: &Harness,
+    name: &str,
+    model: Option<ModelRef>,
+    thinking: Option<ThinkingLevel>,
+) -> BotView {
+    match ask_bots(
+        &h.client,
+        BotRequest::Create {
+            request_id: Some(CommandId::generate()),
+            create: BotCreate {
+                name: name.into(),
+                description: String::new(),
+                soul: Some(format!("# {name} SOUL\n")),
+                model,
+                thinking,
+                default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
+            },
+        },
+    )
+    .await
+    {
+        BotResponse::Bot { bot } => *bot,
+        other => panic!("expected Bot, got {other:?}"),
+    }
+}
+
+async fn create_inherited_bot(h: &Harness, name: &str) -> BotView {
+    create_bot_with_model_thinking(h, name, None, None).await
+}
+
+fn schedule_create_request(bot_id: &str, workspace_path: &Path, name: &str) -> BotRequest {
+    BotRequest::AutomationCreate {
+        bot_ref: bot_id.to_owned(),
+        request_id: Some(CommandId::generate()),
+        create: BotAutomationCreate {
+            expected_bot_version: None,
+            name: name.into(),
+            description: String::new(),
+            trigger: BotAutomationTrigger::Schedule {
+                trigger: ScheduleTriggerWire::Every {
+                    every_secs: 3600,
+                    anchor: None,
+                },
+            },
+            prompt: "Run the scheduled report.".into(),
+            task_title: Some(name.into()),
+            create_task: true,
+            budget: BotAutomationBudget::default(),
+            enabled: true,
+            grant_unattended: true,
+            allow_external_side_effects: true,
+            target: leveler_client_protocol::bot::BotExecutionTarget::Project {
+                path: workspace_path.to_string_lossy().into_owned(),
+            },
+        },
+    }
+}
+
+async fn create_schedule_automation(h: &Harness, bot_id: &str, name: &str) -> BotAutomationView {
+    expect_automation(
+        ask_bots(
+            &h.client,
+            schedule_create_request(bot_id, &h.workspace_path, name),
         )
         .await,
     )
@@ -482,7 +555,7 @@ async fn harness_with_extra_models(
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         main_model.clone(),
         leveler_execution::PermissionProfile::Assisted,
         false,
@@ -492,6 +565,7 @@ async fn harness_with_extra_models(
         workspace_path: workspace.path().to_path_buf(),
         _home: home,
         _workspace: workspace,
+        app,
         client,
         main_model,
         main_server,
@@ -1269,6 +1343,7 @@ async fn schedule_automation_links_existing_scheduler_and_requires_grant() {
                     description: bot.description,
                     config,
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -2397,6 +2472,7 @@ async fn automation_run_inherits_shared_tools_and_exposes_no_automation_manageme
                 description: String::new(),
                 soul: Some("# Read Only SOUL\n".into()),
                 model: Some(h.main_model.clone()),
+                thinking: None,
                 default_workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::RequestApproval),
             },
@@ -2999,6 +3075,7 @@ async fn automation_management_is_global_while_execution_requires_target_host() 
                 description: String::new(),
                 soul: Some("# Foreign SOUL\n".into()),
                 model: Some(h.main_model.clone()),
+                thinking: None,
                 default_workspace: Some(foreign_workspace.path().to_string_lossy().into_owned()),
                 permission_mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
             },
@@ -4319,6 +4396,7 @@ async fn waiting_workers_permission_narrowing_never_reuses_the_original_authoriz
                 ..bot.config
             },
             default_workspace_change: Default::default(),
+            clear_thinking: false,
         },
     };
     let bot = expect_bot(ask_bots(&h.client, update(bot, PermissionProfile::Assisted)).await);
@@ -4345,4 +4423,383 @@ async fn waiting_workers_permission_narrowing_never_reuses_the_original_authoriz
     let done = wait_run_terminal(&h, &id, &run.id).await;
     assert_eq!(done.outcome.as_deref(), Some("rejected"), "{done:?}");
     assert_eq!(h.main_server.request_count(), 1);
+}
+
+#[tokio::test]
+async fn thinking_change_invalidates_existing_automation_authorization() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![text_response("AUTOMATION_THINKING_OK")]).await;
+    let config_path = h._home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        format!(
+            "{text}\n[models.\"think\"]\nprovider = \"mock\"\nmodel_id = \"wire-think\"\nreasoning = true\nreasoning_style = \"open_ai_effort\"\nsupported_efforts = [\"low\", \"high\"]\nreasoning_effort = \"low\"\n"
+        ),
+    )
+    .unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        matches!(outcome, leveler_app::ReloadOutcome::Applied(_)),
+        "{outcome:?}"
+    );
+    let bot = create_bot(&h, "Thinking Automator").await;
+    let bot_id = bot.id.to_string();
+    let mut config = bot.config.clone();
+    config.model = Some(ModelRef::new("mock", "think"));
+    config.thinking = Some(ThinkingLevel::Low);
+    let bot = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: bot_id.clone(),
+                expected_version: bot.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: bot.name.clone(),
+                    description: bot.description.clone(),
+                    config,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: false,
+                },
+            },
+        )
+        .await,
+    );
+    let rule = create_automation(
+        &h,
+        &bot_id,
+        "Thinking rule",
+        event_rule(vec![BotEventKind::TaskStateChanged]),
+        "Report the current status.",
+        true,
+    )
+    .await;
+    let run = trigger_manual(&h, &bot_id, &rule.id, CommandId::generate()).await;
+    let done = wait_run_terminal(&h, &bot_id, &run.id).await;
+    assert_eq!(done.state, BotAutomationRunState::Completed, "{done:?}");
+    let bodies = h.main_server.request_bodies().await;
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let first: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(first["reasoning_effort"], "low", "{first}");
+
+    // Changing the Bot Thinking choice changes the authorization scope; the
+    // previously authorized automation must not silently run at the new level.
+    let mut high = bot.config.clone();
+    high.thinking = Some(ThinkingLevel::High);
+    let bot = expect_bot(
+        ask_bots(
+            &h.client,
+            BotRequest::Update {
+                bot_ref: bot_id.clone(),
+                expected_version: bot.config_version,
+                update: leveler_client_protocol::bot::BotUpdate {
+                    name: bot.name.clone(),
+                    description: bot.description.clone(),
+                    config: high,
+                    default_workspace_change: Default::default(),
+                    clear_thinking: false,
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(bot.config.thinking, Some(ThinkingLevel::High));
+    let second = trigger_manual(&h, &bot_id, &rule.id, CommandId::generate()).await;
+    let failed = wait_run_terminal(&h, &bot_id, &second.id).await;
+    assert_eq!(failed.state, BotAutomationRunState::Failed, "{failed:?}");
+    assert_eq!(failed.outcome.as_deref(), Some("rejected"), "{failed:?}");
+    let detail = failed.error.as_deref().unwrap_or_default().to_lowercase();
+    assert!(
+        detail.contains("authority") || detail.contains("grant"),
+        "thinking change must invalidate authorization: {failed:?}"
+    );
+    assert_eq!(
+        h.main_server.request_count(),
+        1,
+        "no silent high-cost model execution after authorization drift"
+    );
+
+    // Explicitly renewing the rule scope records the new Thinking choice.
+    let renewed = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationUpdate {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+                expected_version: rule.version,
+                update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            },
+        )
+        .await,
+    );
+    // Renewing the grant must not bypass the failure backoff of the rejected run.
+    assert!(renewed.enabled);
+    assert_ne!(renewed.revision, rule.revision);
+    assert_eq!(renewed.failure_streak, 1);
+    assert_eq!(renewed.state, "backoff");
+    assert_eq!(h.main_server.request_count(), 1);
+}
+
+#[tokio::test]
+async fn inherited_launch_default_model_and_global_thinking_changes_invalidate_grant() {
+    let _guard = ENV_LOCK.lock().await;
+    let other_server = MockServer::start(vec![]).await;
+    let h = harness_with_extra_models(vec![], vec![("mock", "m2", &other_server)]).await;
+    let m2 = ModelRef::new("mock", "m2");
+    assert!(
+        h.app.configured_default_model().is_none(),
+        "this test covers the launch-model fallback when no global default_model is configured"
+    );
+    let bot = create_inherited_bot(&h, "Inherited Automator").await;
+    assert_eq!(bot.config.model, None);
+    assert_eq!(bot.config.thinking, None);
+    let bot_id = bot.id.to_string();
+    let rule = create_schedule_automation(&h, &bot_id, "Launch default report").await;
+    assert_eq!(rule.grant_valid, Some(true));
+    assert_eq!(rule.state, "active");
+
+    // Changing the global Thinking configuration changes what the inherited
+    // rule would execute; the old unattended grant must stop authorizing it.
+    let config_path = h._home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(&config_path, format!("thinking = \"low\"\n{text}")).unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        !matches!(outcome, leveler_app::ReloadOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    let stale = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(stale.grant_valid, Some(false));
+    assert_eq!(stale.state, "needs_grant");
+    let (code, _) = expect_error(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    assert_eq!(h.main_server.request_count(), 0);
+    assert_eq!(other_server.request_count(), 0);
+
+    // Renew under the new Thinking configuration, then restart with another
+    // launch default model. The inherited authorization binds the launch
+    // model, so it must invalidate again without any provider request.
+    let renewed = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationUpdate {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+                expected_version: stale.version,
+                update: leveler_client_protocol::bot_automation::BotAutomationUpdate {
+                    expected_bot_version: Some(bot.config_version),
+                    grant_unattended: Some(true),
+                    allow_external_side_effects: Some(true),
+                    ..Default::default()
+                },
+            },
+        )
+        .await,
+    );
+    assert_eq!(renewed.grant_valid, Some(true));
+    assert_eq!(renewed.state, "active");
+
+    let layout = Layout::from_parts(
+        h.workspace_path.clone(),
+        h._home.path().join("configs"),
+        h._home.path().join("state"),
+    );
+    let restarted_app = Arc::new(Application::assemble(layout).unwrap());
+    let restarted = Arc::new(InProcessRuntimeClient::new(
+        restarted_app,
+        m2,
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    restarted.install_bot_orchestration();
+    let stale_after_restart = expect_automation(
+        ask_bots(
+            &restarted,
+            BotRequest::AutomationGet {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(stale_after_restart.grant_valid, Some(false));
+    assert_eq!(stale_after_restart.state, "needs_grant");
+    let (code, _) = expect_error(
+        ask_bots(
+            &restarted,
+            BotRequest::AutomationTrigger {
+                bot_ref: bot_id.clone(),
+                automation_id: rule.id.clone(),
+                request_id: CommandId::generate(),
+                origin: BotAutomationTriggerInput::Manual,
+            },
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    assert_eq!(h.main_server.request_count(), 0);
+    assert_eq!(other_server.request_count(), 0);
+}
+
+#[tokio::test]
+async fn unusable_project_default_model_blocks_inherited_automation_authorization() {
+    let _guard = ENV_LOCK.lock().await;
+    let h = harness(vec![]).await;
+    std::fs::create_dir_all(h.workspace_path.join(".leveler")).unwrap();
+    std::fs::write(
+        h.workspace_path.join(".leveler/config.yaml"),
+        "model: \"not-a-model-reference\"\n",
+    )
+    .unwrap();
+    let bot = create_inherited_bot(&h, "Invalid Project").await;
+    let (code, message) = expect_error(
+        ask_bots(
+            &h.client,
+            schedule_create_request(bot.id.as_str(), &h.workspace_path, "Invalid project report"),
+        )
+        .await,
+    );
+    assert_eq!(code, "blocked");
+    assert!(message.contains("project default model"), "{message}");
+    assert_eq!(h.main_server.request_count(), 0);
+}
+
+#[tokio::test]
+async fn explicit_bot_overrides_ignore_unrelated_default_changes() {
+    let _guard = ENV_LOCK.lock().await;
+    let other_server = MockServer::start(vec![]).await;
+    let h = harness_with_extra_models(vec![], vec![("mock", "m2", &other_server)]).await;
+    let inherited_bot =
+        create_bot_with_model_thinking(&h, "Explicit Model", Some(h.main_model.clone()), None)
+            .await;
+    let explicit_bot = create_bot_with_model_thinking(
+        &h,
+        "Explicit Thinking",
+        Some(h.main_model.clone()),
+        Some(ThinkingLevel::Auto),
+    )
+    .await;
+    let inherited_id = inherited_bot.id.to_string();
+    let explicit_id = explicit_bot.id.to_string();
+    let inherited_rule =
+        create_schedule_automation(&h, &inherited_id, "Explicit model report").await;
+    let explicit_rule =
+        create_schedule_automation(&h, &explicit_id, "Explicit thinking report").await;
+    assert_eq!(inherited_rule.grant_valid, Some(true));
+    assert_eq!(explicit_rule.grant_valid, Some(true));
+
+    // A global default model change is irrelevant to a Bot with an explicit
+    // model; both rules keep their authorization.
+    let config_path = h._home.path().join("config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(&config_path, format!("default_model = \"mock/m2\"\n{text}")).unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        !matches!(outcome, leveler_app::ReloadOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    let inherited_after_model = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: inherited_id.clone(),
+                automation_id: inherited_rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    let explicit_after_model = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: explicit_id.clone(),
+                automation_id: explicit_rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        inherited_after_model.grant_valid,
+        Some(true),
+        "an explicit Bot model ignores the global default model change"
+    );
+    assert_eq!(explicit_after_model.grant_valid, Some(true));
+
+    // A global Thinking change affects the inherited Thinking rule, while an
+    // explicit Thinking override remains authorized.
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(&config_path, format!("thinking = \"low\"\n{text}")).unwrap();
+    let outcome = h
+        .app
+        .reload_config(leveler_app::ReloadOrigin::Command, true)
+        .await;
+    assert!(
+        !matches!(outcome, leveler_app::ReloadOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    let inherited_after_thinking = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: inherited_id.clone(),
+                automation_id: inherited_rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    let explicit_after_thinking = expect_automation(
+        ask_bots(
+            &h.client,
+            BotRequest::AutomationGet {
+                bot_ref: explicit_id.clone(),
+                automation_id: explicit_rule.id.clone(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        inherited_after_thinking.grant_valid,
+        Some(false),
+        "inherited Thinking still follows the global Thinking configuration"
+    );
+    assert_eq!(inherited_after_thinking.state, "needs_grant");
+    assert_eq!(
+        explicit_after_thinking.grant_valid,
+        Some(true),
+        "an explicit Bot Thinking override ignores the global Thinking change"
+    );
+    assert_eq!(h.main_server.request_count(), 0);
+    assert_eq!(other_server.request_count(), 0);
 }

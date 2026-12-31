@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { botSessionTitle, botMessageText } from '../src/bots.mjs';
+import * as nodeModule from 'node:module';
+
+// The shared conversation package is bundled by Desktop; the isolated unit
+// sandbox substitutes only that missing module so Bot rendering logic runs.
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try { return nextResolve(specifier, context); }
+      catch (error) {
+        if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.endsWith('conversation-presentation/conversation.mjs')) throw error;
+        return { url: 'data:text/javascript,' + encodeURIComponent('export const explorationEntries = () => []; export default {};'), shortCircuit: true };
+      }
+    },
+  });
+}
+const { botSessionTitle, botMessageText } = await import('../src/bots.mjs');
 
 const id = '81121917-cf18-49ad-baae-d300e4b37dd3';
 const run = `[automation-run:brun_${id}]`;

@@ -1,6 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as nodeModule from 'node:module';
+import vm from 'node:vm';
+
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try { return nextResolve(specifier, context); }
+      catch (error) {
+        if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.endsWith('conversation-presentation/conversation.mjs')) throw error;
+        return { url: 'data:text/javascript,' + encodeURIComponent('export const explorationEntries = () => []; export default {};'), shortCircuit: true };
+      }
+    },
+  });
+}
 import { botConnectionBlocked, directoryLabels, groupRecipient, groupTaskUsage, orderedEntries } from '../src/bot-sidebar.mjs';
+import {
+  applyThinkingChoice, botModelSummary, createModelCatalog, normalizeModelCatalog, sameModelRef, thinkingChoices, thinkingCompatibility,
+  thinkingLevelText, thinkingModeValue, thinkingStateFor, thinkingStrengthChoices,
+} from '../src/bot-display.mjs';
+
+function preloadApi(invokeImpl) {
+  let exposed;
+  const context = {
+    require(id) {
+      assert.equal(id, 'electron');
+      return {
+        contextBridge: {
+          exposeInMainWorld(_name, api) {
+            // contextBridge copies values and keeps only Error.message when a
+            // function throws across it.
+            exposed = {};
+            for (const [key, value] of Object.entries(api)) {
+              exposed[key] = typeof value === 'function'
+                ? async (...args) => {
+                    try { return structuredClone(await value(...args)); }
+                    catch (error) { throw new Error(String(error?.message ?? error)); }
+                  }
+                : value;
+            }
+          },
+        },
+        ipcRenderer: { invoke: (...args) => invokeImpl(...args) },
+      };
+    },
+    process: { platform: 'darwin' },
+  };
+  vm.runInNewContext(readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8'), context, { filename: 'preload.cjs' });
+  return exposed;
+}
 
 test('a Bot visit defers the outgoing subscription disconnect until bridge resync', () => {
   const subscription = { event: 'bots_changed', data: { reason: 'disconnected' } };
@@ -191,4 +240,175 @@ test('returning to an earlier conversation projects its members even when the di
   assert.equal(bound?.group.sessions.one, 'previous');
   assert.equal(group.sessions.one, 'new');
   assert.equal(groupRecipient([group], 'previous', 'b'), null);
+});
+
+test('Thinking inheritance is distinct from explicit Auto and Off, and compatibility follows the host choices', () => {
+  assert.equal(thinkingModeValue(null), 'inherit');
+  assert.equal(thinkingModeValue('auto'), 'auto');
+  assert.equal(thinkingModeValue('off'), 'off');
+  assert.equal(thinkingModeValue('high'), 'custom');
+  const adjustable = { access: 'adjustable', choices: ['auto', 'off', 'low', 'high', 'max'], configured: 'high' };
+  assert.deepEqual(thinkingCompatibility(null, { access: 'unsupported', choices: [] }), { compatible: true, unknown: false, reason: null });
+  assert.equal(thinkingCompatibility('auto', adjustable).compatible, true);
+  assert.equal(thinkingCompatibility('off', adjustable).compatible, true);
+  assert.equal(thinkingCompatibility('high', adjustable).compatible, true);
+  assert.equal(thinkingCompatibility('minimal', adjustable).compatible, false);
+  assert.match(thinkingCompatibility('minimal', adjustable).reason, /unsupported_level/);
+  assert.equal(thinkingCompatibility('high', { access: 'fixed', choices: [] }).compatible, false);
+  assert.equal(thinkingCompatibility('auto', { access: 'unsupported', choices: [] }).compatible, false);
+  assert.deepEqual(thinkingCompatibility('high', null), { compatible: true, unknown: true, reason: 'unknown' });
+  assert.deepEqual(thinkingStrengthChoices(adjustable), ['low', 'high', 'max']);
+  assert.deepEqual(thinkingChoices({ access: 'fixed', choices: ['auto'] }), []);
+  assert.equal(thinkingLevelText('off', 'between_tools', 'zh'), '关闭前置思考');
+  assert.equal(thinkingLevelText('off', 'between_tools', 'en'), 'Off (up-front only)');
+  assert.equal(thinkingLevelText('high', null, 'en'), 'High');
+});
+
+test('thinking select input accepts only levels offered by the current host state', () => {
+  const state = { access: 'adjustable', choices: ['off', 'low', 'high'] };
+  const target = { thinking: 'high' };
+  assert.equal(applyThinkingChoice(target, 'thinking', 'mode', 'inherit', state), true);
+  assert.equal(target.thinking, null);
+  target.thinking = 'high';
+  assert.equal(applyThinkingChoice(target, 'thinking', 'mode', 'auto', state), false);
+  assert.equal(target.thinking, 'high', 'a level absent from state.choices is never applied');
+  assert.equal(applyThinkingChoice(target, 'thinking', 'mode', 'off', state), true);
+  assert.equal(target.thinking, 'off');
+  assert.equal(applyThinkingChoice(target, 'thinking', 'mode', 'custom', state), false);
+  assert.equal(target.thinking, 'off');
+  assert.equal(applyThinkingChoice(target, 'thinking', 'strength', 'medium', state), false);
+  assert.equal(target.thinking, 'off', 'an unsupported strength never silently replaces the draft');
+  assert.equal(applyThinkingChoice(target, 'thinking', 'strength', 'low', state), true);
+  assert.equal(target.thinking, 'low');
+  target.thinking = 'high';
+  assert.equal(applyThinkingChoice(target, 'thinking', 'strength', 'high', state), true);
+  assert.equal(target.thinking, 'high');
+  const fixedTarget = { thinking: 'high' };
+  assert.equal(applyThinkingChoice(fixedTarget, 'thinking', 'strength', 'high', { access: 'fixed', choices: [] }), false);
+  assert.equal(fixedTarget.thinking, 'high');
+  assert.equal(applyThinkingChoice(fixedTarget, 'thinking', 'mode', 'custom', { access: 'fixed', choices: [] }), true);
+  assert.equal(applyThinkingChoice(fixedTarget, 'thinking', 'mode', 'inherit', { access: 'fixed', choices: [] }), true);
+  assert.equal(fixedTarget.thinking, null);
+  const unknown = { thinking: 'high' };
+  assert.equal(applyThinkingChoice(unknown, 'thinking', 'strength', 'low', null), false);
+  assert.equal(applyThinkingChoice(unknown, 'thinking', 'mode', 'off', null), false);
+  assert.equal(unknown.thinking, 'high');
+  assert.equal(applyThinkingChoice(unknown, 'thinking', 'mode', 'inherit', null), true);
+  assert.equal(unknown.thinking, null);
+});
+
+test('the host thinking projection is looked up by exact provider and model', () => {
+  const model = { provider: 'fixture', model: 'v4' };
+  const state = { access: 'adjustable', choices: ['auto', 'high', 'max'] };
+  const catalog = normalizeModelCatalog({
+    models: [{ provider: 'fixture', model: 'v4' }, { provider: 'other', model: 'v4' }],
+    default_model: { provider: 'fixture', model: 'v4' },
+    thinking: [{ model: { provider: 'other', model: 'v4' }, state: { access: 'fixed', choices: [] } }, { model, state }],
+  });
+  assert.equal(thinkingStateFor(catalog, model), state);
+  assert.equal(thinkingStateFor(catalog, { provider: 'other', model: 'v4' }).access, 'fixed');
+  assert.equal(thinkingStateFor(catalog, { provider: 'missing', model: 'v4' }), null);
+  assert.equal(sameModelRef({ provider: 'p', model: 'm' }, { provider: 'p', model: 'm' }), true);
+  assert.equal(sameModelRef({ provider: 'p', model: 'm' }, { provider: 'q', model: 'm' }), false);
+});
+
+test('the shared model catalog deduplicates concurrent reads and keeps per-selection failures visible', async () => {
+  let calls = 0;
+  const catalog = createModelCatalog({
+    async listModels(selection) {
+      calls += 1;
+      if (selection === 'broken') throw new Error('provider offline');
+      return {
+        models: [{ provider: 'p', model: 'm' }],
+        default_model: { provider: 'p', model: 'm' },
+        thinking: [{ model: { provider: 'p', model: 'm' }, state: { access: 'adjustable', choices: ['auto', 'max'] } }],
+      };
+    },
+  });
+  const [a, b] = await Promise.all([catalog.load(null), catalog.load(null)]);
+  assert.equal(calls, 1);
+  assert.equal(a, b);
+  assert.equal(catalog.state(null).status, 'ready');
+  assert.equal(catalog.ready(null).default_model.model, 'm');
+  await catalog.load('project');
+  assert.equal(calls, 2);
+  await catalog.load('broken').catch(error => assert.match(error.message, /provider offline/));
+  assert.equal(catalog.state('broken').status, 'error');
+  assert.equal(catalog.ready('broken'), null);
+  await catalog.load(null, { refresh: true });
+  assert.equal(calls, 4);
+});
+
+test('Bot list model text distinguishes inherited defaults, explicit models and unavailable models', () => {
+  const zh = (text, _en) => text;
+  const en = (_zh, text) => text;
+  const catalog = normalizeModelCatalog({
+    models: [{ provider: 'fixture', model: 'fixture-v4' }, { provider: 'fixture-alt', model: 'fixture-v6' }],
+    default_model: { provider: 'fixture', model: 'fixture-v4' },
+    thinking: [],
+  });
+  const inherited = botModelSummary({ config: { model: null } }, catalog, zh);
+  assert.equal(inherited.inherit, true);
+  assert.equal(inherited.text, '跟随默认 · fixture-v4');
+  assert.match(inherited.tooltip, /fixture-v4/);
+  const explicit = botModelSummary({ config: { model: { provider: 'fixture-alt', model: 'fixture-v6' } } }, catalog, en);
+  assert.equal(explicit.inherit, false);
+  assert.equal(explicit.text, 'fixture-v6');
+  assert.equal(explicit.unavailable, false);
+  assert.match(explicit.tooltip, /fixture-alt/);
+  const missing = botModelSummary({ config: { model: { provider: 'fixture-alt', model: 'retired-1' } } }, catalog, zh);
+  assert.equal(missing.unavailable, true);
+  assert.match(missing.text, /不可用/);
+  assert.match(missing.tooltip, /模型不可用/);
+  const unknown = botModelSummary({ config: { model: null } }, null, en);
+  assert.equal(unknown.text, 'Follow default');
+  assert.equal(unknown.inherit, true);
+});
+
+test('connectBotProject carries structured IPC failure data across contextBridge', async () => {
+  const calls = [];
+  const api = preloadApi(async (channel, selection) => {
+    calls.push([channel, selection]);
+    return { __levelerIpcError: { message: 'Permission denied (os error 13)', kind: 'rejected', code: 'EACCES' } };
+  });
+  const result = await api.connectBotProject({ workspace: '/repo' });
+  assert.deepEqual(calls, [['desktop:connect-bot-project', { workspace: '/repo' }]]);
+  assert.equal(result.__levelerIpcError.code, 'EACCES');
+  assert.equal(result.__levelerIpcError.kind, 'rejected');
+  assert.equal(result.__levelerIpcError.message, 'Permission denied (os error 13)');
+});
+
+test('connectBotProject strips transport prefixes and returns failures as data', async () => {
+  const api = preloadApi(async () => {
+    throw new Error("Error invoking remote method 'desktop:connect-bot-project': Error: backend unavailable");
+  });
+  const result = await api.connectBotProject(null);
+  assert.equal(result.__levelerIpcError.message, 'backend unavailable');
+});
+
+test('connectBotProject keeps successful connections unchanged', async () => {
+  const api = preloadApi(async channel => {
+    assert.equal(channel, 'desktop:connect-bot-project');
+    return { source_id: 'source-1' };
+  });
+  const result = await api.connectBotProject(null);
+  assert.equal(result.source_id, 'source-1');
+  assert.equal(Object.hasOwn(result, '__levelerIpcError'), false);
+});
+
+test('restored connectBotProject failures retain machine codes for navigation', async () => {
+  const { restoreBotProjectResult } = await import('../src/bot-sidebar.mjs');
+  assert.equal(typeof restoreBotProjectResult, 'function');
+  const result = { __levelerIpcError: { message: 'Permission denied (os error 13)', kind: 'rejected', code: 'EACCES' } };
+  assert.throws(() => restoreBotProjectResult(result), error => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Permission denied (os error 13)');
+    assert.equal(error.kind, 'rejected');
+    assert.equal(error.code, 'EACCES');
+    assert.equal(Object.hasOwn(error, 'state'), false);
+    assert.equal(Object.hasOwn(error, 'nextStep'), false);
+    return true;
+  });
+  const connected = { source_id: 'source-1' };
+  assert.equal(restoreBotProjectResult(connected), connected);
 });

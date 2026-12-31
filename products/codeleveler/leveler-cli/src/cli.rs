@@ -3609,6 +3609,86 @@ mod browser_profile_command_tests {
     }
 }
 
+#[cfg(test)]
+mod bot_thinking_command_tests {
+    use clap::Parser;
+
+    use super::{BotCommand, Cli, Command};
+
+    fn bot(args: &[&str]) -> BotCommand {
+        let mut argv = vec!["leveler", "bot"];
+        argv.extend_from_slice(args);
+        let cli = Cli::try_parse_from(argv).expect("bot invocation must parse");
+        match cli.command {
+            Some(Command::Bot(command)) => command,
+            other => panic!("expected Bot command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_thinking_is_optional_and_explicit_values_are_preserved() {
+        match bot(&["create", "Helper"]) {
+            BotCommand::Create {
+                model, thinking, ..
+            } => {
+                assert!(model.is_none(), "omitted model follows the default");
+                assert!(thinking.is_none(), "omitted thinking follows the default");
+            }
+            other => panic!("expected Bot::Create, got {other:?}"),
+        }
+        match bot(&["create", "Helper", "--thinking", "auto"]) {
+            BotCommand::Create { thinking, .. } => {
+                assert_eq!(thinking.as_deref(), Some("auto"));
+            }
+            other => panic!("expected Bot::Create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_omits_or_sets_and_clears_thinking_explicitly() {
+        match bot(&["update", "Helper", "--name", "Renamed"]) {
+            BotCommand::Update {
+                name,
+                model,
+                thinking,
+                clear_model,
+                clear_thinking,
+                ..
+            } => {
+                assert_eq!(name.as_deref(), Some("Renamed"));
+                assert!(model.is_none() && !clear_model);
+                assert!(
+                    thinking.is_none() && !clear_thinking,
+                    "changing unrelated fields must leave thinking alone"
+                );
+            }
+            other => panic!("expected Bot::Update, got {other:?}"),
+        }
+        match bot(&["update", "Helper", "--thinking", "off", "--clear-model"]) {
+            BotCommand::Update {
+                thinking,
+                clear_model,
+                clear_thinking,
+                ..
+            } => {
+                assert_eq!(thinking.as_deref(), Some("off"));
+                assert!(clear_model && !clear_thinking);
+            }
+            other => panic!("expected Bot::Update, got {other:?}"),
+        }
+        match bot(&["update", "Helper", "--clear-thinking"]) {
+            BotCommand::Update {
+                thinking,
+                clear_thinking,
+                ..
+            } => {
+                assert!(thinking.is_none() && clear_thinking);
+            }
+            other => panic!("expected Bot::Update, got {other:?}"),
+        }
+    }
+}
+
 // The nested clap subcommand payloads make this enum large; it exists only as
 // a parsed CLI tree value and is never stored or moved in hot paths.
 #[allow(clippy::large_enum_variant)]
@@ -3637,6 +3717,10 @@ pub enum BotCommand {
         /// Explicit model reference; omitted follows the configured default.
         #[arg(long)]
         model: Option<String>,
+        /// Explicit Thinking Level (auto, off, minimal, low, medium, high, max);
+        /// omitted follows the configured default.
+        #[arg(long, value_name = "LEVEL")]
+        thinking: Option<String>,
         /// Default project for new sessions (alias --project; optional).
         #[arg(
             long,
@@ -3675,6 +3759,13 @@ pub enum BotCommand {
         /// Clear the explicit model (follow the configured default).
         #[arg(long = "clear-model")]
         clear_model: bool,
+        /// Set the Bot's Thinking Level (auto, off, minimal, low, medium, high,
+        /// max). Omitted keeps the current value.
+        #[arg(long, value_name = "LEVEL")]
+        thinking: Option<String>,
+        /// Clear the Bot's Thinking override (follow the configured default).
+        #[arg(long = "clear-thinking")]
+        clear_thinking: bool,
         /// Set the default project for new sessions (alias --project; does not
         /// change existing sessions, tasks or automations).
         #[arg(long, visible_alias = "project", value_name = "PATH", conflicts_with_all = ["clear_default_workspace"])]

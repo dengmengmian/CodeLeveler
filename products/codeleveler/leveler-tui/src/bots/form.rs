@@ -7,7 +7,8 @@ use super::*;
 use crate::composer::Composer;
 use crate::overlay::{SelectionModel, SelectionOption, SelectionOutcome};
 use crate::presentation::path::fit_path;
-use leveler_model::ModelRef;
+use leveler_client_protocol::{UiThinkingAccess, UiThinkingState};
+use leveler_model::{ModelRef, ThinkingLevel, ThinkingOffMode};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -17,14 +18,15 @@ enum Field {
     Role,
     Workspace,
     Model,
+    Thinking,
     Permission,
     Soul,
 }
 
 use Field::*;
 
-const CREATE: [Field; 6] = [Role, Name, Workspace, Model, Permission, Soul];
-const EDIT: [Field; 5] = [Name, Role, Workspace, Model, Permission];
+const CREATE: [Field; 7] = [Role, Name, Workspace, Model, Thinking, Permission, Soul];
+const EDIT: [Field; 6] = [Name, Role, Workspace, Model, Thinking, Permission];
 
 #[derive(Debug, Clone)]
 pub struct BotForm {
@@ -40,6 +42,8 @@ pub struct BotForm {
     workspace_original: String,
     soul: Composer,
     model: Option<ModelRef>,
+    thinking: Option<ThinkingLevel>,
+    thinking_original: Option<ThinkingLevel>,
     permission: Option<PermissionProfile>,
     picker: Option<SelectionModel>,
     confirm: Option<&'static str>,
@@ -74,6 +78,8 @@ impl BotForm {
                 .unwrap_or_default(),
             soul: Composer::new(),
             model: config.and_then(|c| c.model.clone()),
+            thinking: config.and_then(|c| c.thinking),
+            thinking_original: config.and_then(|c| c.thinking),
             permission: config.map(|c| c.permission_mode),
             picker: None,
             confirm: None,
@@ -183,9 +189,11 @@ impl BotForm {
                     config: leveler_client_protocol::bot::BotConfig {
                         default_workspace: (!workspace.is_empty()).then_some(workspace.clone()),
                         model: self.model.clone(),
+                        thinking: self.thinking,
                         permission_mode: self.permission.expect("editing has an explicit profile"),
                     },
                     default_workspace_change: change,
+                    clear_thinking: self.thinking.is_none() && self.thinking_original.is_some(),
                 },
             }
         } else {
@@ -196,6 +204,7 @@ impl BotForm {
                     description,
                     default_workspace: (!workspace.is_empty()).then_some(workspace),
                     model: self.model.clone(),
+                    thinking: self.thinking,
                     permission_mode: self.permission,
                     soul: (!soul.is_empty()).then(|| soul.to_owned()),
                 },
@@ -214,6 +223,7 @@ fn label(state: &AppState, f: Field) -> &'static str {
         Role => tr(state, "Responsibility", "职责"),
         Workspace => tr(state, "Default project (optional)", "默认项目（可选）"),
         Model => tr(state, "Model", "模型"),
+        Thinking => tr(state, "Thinking level", "思考强度"),
         Permission => tr(state, "Permission", "权限"),
         Soul => "SOUL",
     }
@@ -224,6 +234,223 @@ pub(crate) fn permission_label(state: &AppState, p: PermissionProfile) -> &'stat
         PermissionProfile::RequestApproval => tr(state, "Request approval", "请求批准"),
         PermissionProfile::Assisted => tr(state, "Auto", "自动审批"),
         PermissionProfile::FullAccess => tr(state, "Full access", "完全访问"),
+    }
+}
+
+/// What the open form knows about the selected model's Thinking capability.
+#[derive(Clone, Copy)]
+enum ThinkingLookup<'a> {
+    /// The form's one capability query is still unanswered.
+    Pending,
+    /// The runtime answered, but this workspace has no projection for the
+    /// effective model. No option may be invented in that case.
+    Unavailable,
+    /// The runtime's capability projection for the effective model.
+    Known(&'a UiThinkingState),
+}
+
+enum ThinkingStatus {
+    Inherit,
+    Compatible,
+    Incompatible {
+        level: ThinkingLevel,
+        available: Vec<ThinkingLevel>,
+    },
+    Unverified {
+        level: ThinkingLevel,
+    },
+}
+
+/// The effective model the Bot will use: its explicit model, else the runtime's
+/// resolved default model. An unresolved default is never guessed.
+fn thinking_capability<'a>(state: &'a AppState, form: &BotForm) -> ThinkingLookup<'a> {
+    let Some(snapshot) = state.bots.form_settings.as_ref() else {
+        // No latch means no query was sent (for example a disconnected
+        // runtime), so the options are unavailable rather than "still loading".
+        return if state.bots.form_settings_query.is_some() {
+            ThinkingLookup::Pending
+        } else {
+            ThinkingLookup::Unavailable
+        };
+    };
+    let model = form
+        .model
+        .clone()
+        .or_else(|| snapshot.resolved_default_model.clone());
+    let Some(model) = model else {
+        return ThinkingLookup::Unavailable;
+    };
+    match snapshot
+        .thinking_by_model
+        .iter()
+        .find(|entry| entry.model == model)
+    {
+        Some(entry) => match entry.ui_thinking_state.as_ref() {
+            Some(capability) => ThinkingLookup::Known(capability),
+            None => ThinkingLookup::Unavailable,
+        },
+        None => ThinkingLookup::Unavailable,
+    }
+}
+
+fn thinking_level_compatible(capability: &UiThinkingState, level: ThinkingLevel) -> bool {
+    // `auto` requests no reasoning override and is expressible on every model,
+    // including one whose thinking is fixed or unsupported.
+    if level == ThinkingLevel::Auto {
+        return true;
+    }
+    // A level can also be proven expressible by the runtime actually putting
+    // it in effect for this model, even when the selector does not show that
+    // spelling (for example `high` when the model's strongest level is called
+    // `max` in the selector).
+    capability.access == UiThinkingAccess::Adjustable
+        && (capability.choices.contains(&level) || capability.effective == level)
+}
+
+fn thinking_status(state: &AppState, form: &BotForm) -> ThinkingStatus {
+    let Some(level) = form.thinking else {
+        return ThinkingStatus::Inherit;
+    };
+    // Explicit `auto` requests no override and is valid without capability data.
+    if level == ThinkingLevel::Auto {
+        return ThinkingStatus::Compatible;
+    }
+    match thinking_capability(state, form) {
+        ThinkingLookup::Known(capability) if thinking_level_compatible(capability, level) => {
+            ThinkingStatus::Compatible
+        }
+        ThinkingLookup::Known(capability) => ThinkingStatus::Incompatible {
+            level,
+            available: if capability.access == UiThinkingAccess::Adjustable {
+                capability.choices.clone()
+            } else {
+                Vec::new()
+            },
+        },
+        ThinkingLookup::Pending | ThinkingLookup::Unavailable => {
+            ThinkingStatus::Unverified { level }
+        }
+    }
+}
+
+fn thinking_level_label(
+    state: &AppState,
+    level: ThinkingLevel,
+    off_mode: Option<ThinkingOffMode>,
+) -> String {
+    let t = state.t();
+    let description = match level {
+        ThinkingLevel::Auto => t.thinking_lv_auto,
+        ThinkingLevel::Off if off_mode == Some(ThinkingOffMode::BetweenTools) => {
+            t.thinking_lv_between_tools
+        }
+        ThinkingLevel::Off => t.thinking_lv_off,
+        ThinkingLevel::Minimal => t.thinking_lv_minimal,
+        ThinkingLevel::Low => t.thinking_lv_low,
+        ThinkingLevel::Medium => t.thinking_lv_medium,
+        ThinkingLevel::High => t.thinking_lv_high,
+        ThinkingLevel::Max => t.thinking_lv_max,
+    };
+    format!("{} · {}", level.as_str(), description)
+}
+
+fn inherited_thinking_text(state: &AppState, capability: &UiThinkingState) -> String {
+    let inherit = tr(state, "Follow model default", "跟随模型默认");
+    if capability.effective != capability.configured {
+        format!(
+            "{inherit} ({} → {})",
+            capability.configured, capability.effective
+        )
+    } else {
+        format!("{inherit} ({})", capability.configured)
+    }
+}
+
+fn thinking_value(state: &AppState, form: &BotForm) -> String {
+    let inherit = tr(state, "Follow model default", "跟随模型默认");
+    let capability = thinking_capability(state, form);
+    let off_mode = match capability {
+        ThinkingLookup::Known(capability) => capability.off_mode,
+        ThinkingLookup::Pending | ThinkingLookup::Unavailable => None,
+    };
+    match form.thinking {
+        Some(level) => thinking_level_label(state, level, off_mode),
+        None => match capability {
+            ThinkingLookup::Known(capability) => inherited_thinking_text(state, capability),
+            ThinkingLookup::Pending | ThinkingLookup::Unavailable => inherit.to_owned(),
+        },
+    }
+}
+
+fn thinking_warning(state: &AppState, form: &BotForm) -> Option<String> {
+    match thinking_status(state, form) {
+        ThinkingStatus::Inherit | ThinkingStatus::Compatible => None,
+        ThinkingStatus::Incompatible { level, available } => {
+            let keep = tr(
+                state,
+                "Choose a compatible level or follow the model default; your explicit value is kept.",
+                "请选择兼容级别或跟随模型默认；你的显式配置会保留。",
+            );
+            Some(if available.is_empty() {
+                format!(
+                    "{} {} · {}",
+                    tr(
+                        state,
+                        "Thinking is not adjustable on this model:",
+                        "当前模型的 Thinking 不可调整："
+                    ),
+                    level.as_str(),
+                    keep
+                )
+            } else {
+                let list = available
+                    .iter()
+                    .map(|level| level.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "{} {} · {}: {} · {}",
+                    tr(
+                        state,
+                        "Thinking is not offered by this model:",
+                        "当前模型不提供 Thinking 级别："
+                    ),
+                    level.as_str(),
+                    tr(state, "available", "可选"),
+                    list,
+                    keep
+                )
+            })
+        }
+        ThinkingStatus::Unverified { level } => {
+            let pending = matches!(thinking_capability(state, form), ThinkingLookup::Pending);
+            Some(if pending {
+                format!(
+                    "{} {}",
+                    tr(
+                        state,
+                        "Checking Thinking options… current value:",
+                        "正在读取 Thinking 选项… 当前值："
+                    ),
+                    level.as_str()
+                )
+            } else {
+                format!(
+                    "{} {} · {}",
+                    tr(
+                        state,
+                        "Thinking options unavailable for this model; current value kept:",
+                        "无法获取当前模型的 Thinking 选项；当前值保留："
+                    ),
+                    level.as_str(),
+                    tr(
+                        state,
+                        "saving keeps your explicit value",
+                        "保存时保留你的显式配置"
+                    )
+                )
+            })
+        }
     }
 }
 
@@ -242,7 +469,93 @@ fn picker(state: &AppState, form: &BotForm) -> SelectionModel {
             }
             if let Some(model) = &form.model {
                 current = model.to_string();
+                if !state.available_models.contains(model) {
+                    // Keep a saved model this workspace does not list visible
+                    // and selectable, so Enter on the focused row cannot clear it.
+                    rows.push(SelectionOption::new(
+                        current.clone(),
+                        format!(
+                            "{current} · {}",
+                            tr(state, "saved, not listed here", "已保存，当前环境未列出")
+                        ),
+                    ));
+                }
             }
+        }
+        Thinking => {
+            let inherit = tr(state, "Follow model default", "跟随模型默认");
+            let capability = thinking_capability(state, form);
+            let default_label = match capability {
+                ThinkingLookup::Known(capability) => inherited_thinking_text(state, capability),
+                ThinkingLookup::Pending => format!(
+                    "{inherit} — {}",
+                    tr(state, "checking options…", "正在读取选项…")
+                ),
+                ThinkingLookup::Unavailable => format!(
+                    "{inherit} — {}",
+                    tr(state, "options unavailable", "选项不可用")
+                ),
+            };
+            rows.push(SelectionOption::new("", default_label));
+            let off_mode = match capability {
+                ThinkingLookup::Known(capability) => capability.off_mode,
+                ThinkingLookup::Pending | ThinkingLookup::Unavailable => None,
+            };
+            if let ThinkingLookup::Known(capability) = capability
+                && capability.access == UiThinkingAccess::Adjustable
+            {
+                for level in &capability.choices {
+                    rows.push(SelectionOption::new(
+                        level.as_str(),
+                        thinking_level_label(state, *level, capability.off_mode),
+                    ));
+                }
+            }
+            // `auto` requests no reasoning override and is expressible on every
+            // model, including a fixed or unsupported one.
+            if !rows
+                .iter()
+                .any(|row| row.key == ThinkingLevel::Auto.as_str())
+            {
+                rows.push(SelectionOption::new(
+                    ThinkingLevel::Auto.as_str(),
+                    thinking_level_label(state, ThinkingLevel::Auto, None),
+                ));
+            }
+            // Keep an explicit saved value visible even when the effective
+            // model cannot express it. It stays disabled so Enter cannot
+            // silently rewrite it; the user can still move to inherit or a
+            // compatible level.
+            if let Some(current_level) = form.thinking
+                && !rows.iter().any(|row| row.key == current_level.as_str())
+            {
+                let label = thinking_level_label(state, current_level, off_mode);
+                let compatible = matches!(
+                    capability,
+                    ThinkingLookup::Known(state) if thinking_level_compatible(state, current_level)
+                );
+                if compatible {
+                    rows.push(SelectionOption::new(current_level.as_str(), label));
+                } else {
+                    let reason = match capability {
+                        ThinkingLookup::Known(_) => {
+                            tr(state, "not offered by this model", "该模型不提供此选项")
+                        }
+                        ThinkingLookup::Pending | ThinkingLookup::Unavailable => {
+                            tr(state, "options unavailable", "选项不可用")
+                        }
+                    };
+                    rows.push(
+                        SelectionOption::new(current_level.as_str(), format!("{label} ({reason})"))
+                            .disabled(reason),
+                    );
+                }
+            }
+            current = form
+                .thinking
+                .map(|level| level.as_str())
+                .unwrap_or("")
+                .to_owned();
         }
         Permission => {
             for mode in [
@@ -270,7 +583,60 @@ fn picker(state: &AppState, form: &BotForm) -> SelectionModel {
 
 pub(super) fn open(state: &mut AppState, bot: Option<&BotView>) -> Vec<Effect> {
     state.bots.form = Some(BotForm::new(bot));
-    Vec::new()
+    state.bots.form_settings = None;
+    state.bots.form_settings_query = None;
+    if !state.runtime_connected {
+        return Vec::new();
+    }
+    // One capability query per form open, never a poll. The projection carries
+    // every configured model of THIS runtime, so selecting another model in the
+    // form needs no second request.
+    let query_id = CommandId::generate();
+    state.bots.form_settings_query = Some(query_id.clone());
+    vec![Effect::Send(ClientCommand::QuerySettings {
+        requester_session_id: state.session_id.clone(),
+        query_id,
+    })]
+}
+
+/// Accept the form's settings answer. A closed form, another session or an
+/// answer for a superseded query is ignored without touching any state.
+pub(super) fn apply_settings_loaded(
+    state: &mut AppState,
+    query_id: &CommandId,
+    snapshot: &UiSettingsSnapshot,
+) {
+    if state.bots.form.is_none() || state.bots.form_settings_query.as_ref() != Some(query_id) {
+        return;
+    }
+    state.bots.form_settings_query = None;
+    state.bots.form_settings = Some(snapshot.clone());
+    // If the Thinking picker is already open, rebuild its rows from the real
+    // projection while keeping the row the person is on. This is still the
+    // answer to the one query the form opened with — never a poll.
+    let rebuild = state
+        .bots
+        .form
+        .as_ref()
+        .is_some_and(|form| form.field() == Thinking && form.picker.is_some());
+    if rebuild {
+        let focused = state
+            .bots
+            .form
+            .as_ref()
+            .and_then(|form| form.picker.as_ref())
+            .and_then(|picker| picker.focused_key())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let mut refreshed = {
+            let form = state.bots.form.as_ref().expect("form is open");
+            picker(state, form)
+        };
+        refreshed = refreshed.focus_key(&focused);
+        if let Some(form) = state.bots.form.as_mut() {
+            form.picker = Some(refreshed);
+        }
+    }
 }
 
 pub(crate) fn insert_text(state: &mut AppState, text: &str) {
@@ -310,11 +676,28 @@ fn select(state: &AppState, form: &mut BotForm, key: KeyEvent) {
     };
     match field {
         Model => {
-            form.model = state
+            if value.is_empty() {
+                form.model = None;
+            } else if let Some(model) = state
                 .available_models
                 .iter()
                 .find(|m| m.to_string() == value)
-                .cloned();
+                .cloned()
+            {
+                form.model = Some(model);
+            }
+            // Selecting the saved model (or any unknown key) keeps the current
+            // model; only the explicit inherit row clears it.
+            form.picker = None;
+        }
+        Thinking => {
+            // The inherit row clears the override; an explicit level sets it.
+            // An unknown key never rewrites the saved value.
+            if value.is_empty() {
+                form.thinking = None;
+            } else if let Some(level) = ThinkingLevel::parse(&value) {
+                form.thinking = Some(level);
+            }
             form.picker = None;
         }
         Permission => {
@@ -357,7 +740,11 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         select(state, &mut form, *key);
     } else {
         match key.code {
-            KeyCode::Esc => return vec![],
+            KeyCode::Esc => {
+                state.bots.form_settings_query = None;
+                state.bots.form_settings = None;
+                return vec![];
+            }
             KeyCode::F(2) if form.editing.is_none() => {
                 form.advanced = !form.advanced;
                 form.focus = form.focus.min(form.fields().len() - 1);
@@ -365,7 +752,7 @@ pub(super) fn key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
             KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % form.fields().len(),
             KeyCode::BackTab | KeyCode::Up => form.focus = form.focus.saturating_sub(1),
             KeyCode::Enter => return form.submit(state),
-            KeyCode::Char(' ') if matches!(form.field(), Model | Permission) => {
+            KeyCode::Char(' ') if matches!(form.field(), Model | Thinking | Permission) => {
                 form.picker = Some(picker(state, &form));
             }
             _ => {
@@ -436,6 +823,9 @@ fn display(state: &AppState, form: &BotForm, field: Field, width: usize) -> Stri
         }
     }
     let value = value(state, form, field).replace(['\r', '\n', '\t'], " ");
+    if matches!(field, Model | Thinking) {
+        return crate::render::truncate_display(&value, width);
+    }
     if field == Workspace {
         let lead = if field == form.field() { "▏" } else { "" };
         format!(
@@ -464,6 +854,7 @@ fn value(state: &AppState, form: &BotForm, field: Field) -> String {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| default.into()),
+        Thinking => thinking_value(state, form),
         Permission => permission_label(
             state,
             form.permission
@@ -520,8 +911,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 focus = lines.len();
             }
             let marker = if on { "›" } else { " " };
+            let label = crate::render::truncate_display(
+                &row.label,
+                (body.width as usize).saturating_sub(2).max(1),
+            );
             lines.push(Line::styled(
-                format!("{marker} {}", row.label),
+                format!("{marker} {label}"),
                 if on { active } else { Style::default() },
             ));
         }
@@ -544,6 +939,16 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 if on { active } else { Style::default() },
             ));
         }
+        if (form.editing.is_some() || form.advanced)
+            && let Some(warning) = thinking_warning(state, form)
+        {
+            for line in crate::render::wrap(&warning, (body.width as usize).max(1)) {
+                lines.push(Line::styled(
+                    line,
+                    Style::default().fg(theme.status.warning),
+                ));
+            }
+        }
         let info = if form.editing.is_some() {
             tr(
                 state,
@@ -553,10 +958,11 @@ pub(super) fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
         } else if form.advanced {
             tr(
                 state,
-                "Space selects model or permission.",
-                "空格选择模型或权限。",
+                "Space selects model, thinking or permission.",
+                "空格选择模型、Thinking 或权限。",
             )
         } else if form.model.is_some()
+            || form.thinking.is_some()
             || form.permission.is_some()
             || !form.soul.text().trim().is_empty()
         {

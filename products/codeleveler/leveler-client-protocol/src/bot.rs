@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use leveler_core::{CommandId, SessionId};
-use leveler_model::ModelRef;
+use leveler_model::{ModelRef, ThinkingLevel};
 
 use crate::PermissionProfile;
 use crate::bot_automation::{
@@ -135,6 +135,11 @@ pub struct BotConfig {
     /// Explicit model for new Bot sessions; `None` follows the configured default.
     #[serde(default)]
     pub model: Option<ModelRef>,
+    /// Explicit Thinking Level for new Bot sessions; `None` inherits the
+    /// effective model/global default. Explicit `auto` (no reasoning override)
+    /// and `off` (disable thinking) are distinct from inheritance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
     /// Optional default project used only to preselect/default the placement
     /// of NEW sessions. It never authorizes access and never changes the
     /// execution context of an existing Session, Task, Worker or Automation.
@@ -163,6 +168,9 @@ pub struct BotCreate {
     pub soul: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    /// Explicit Thinking Level for new Bot sessions; `None` inherits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingLevel>,
     /// Optional default project for new sessions. Omitted or `None` creates a
     /// projectless Bot; it never binds execution to the caller's workspace.
     #[serde(default, alias = "workspace", skip_serializing_if = "Option::is_none")]
@@ -201,6 +209,11 @@ pub struct BotUpdate {
     /// Explicit default-project mutation. Defaults to `Keep`.
     #[serde(default)]
     pub default_workspace_change: BotDefaultWorkspaceChange,
+    /// Explicitly clear a stored Thinking override so new sessions inherit
+    /// again. `false` is omitted on the wire so older clients keep the stored
+    /// value when their config payload carries no Thinking field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_thinking: bool,
 }
 
 /// Execution placement requested when opening or creating a new Bot session.

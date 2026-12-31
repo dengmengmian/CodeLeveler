@@ -20,12 +20,22 @@ const invoke = (...args) => ipcRenderer.invoke(...args).then(value => {
   const match = /^Error invoking remote method '[^']+': (?:Error: )?([\s\S]*)$/.exec(message);
   throw match ? new Error(match[1]) : error;
 });
+// contextBridge copies thrown Errors by message only, dropping fields such as
+// `code`. connectBotProject resolves Main's failure as plain data so the page
+// can restore the typed Error before classifying it.
+const asStructuredFailure = error => {
+  const info = { message: String(error?.message ?? error) };
+  for (const key of ['kind', 'code', 'state', 'nextStep']) {
+    if (error?.[key] !== undefined && error?.[key] !== null) info[key] = error[key];
+  }
+  return { __levelerIpcError: info };
+};
 // No generic invoke/send or Electron event is exposed to the page.
 contextBridge.exposeInMainWorld('desktop',Object.freeze({
   // Static host fact for platform chrome (traffic-light clearance, vibrancy).
   platform:process.platform,
   listTasks:options=>invoke('desktop:list',options),
-  connectBotProject:selection=>invoke('desktop:connect-bot-project',selection),
+  connectBotProject:selection=>invoke('desktop:connect-bot-project',selection).then(value=>value,asStructuredFailure),
   chooseFolder:()=>invoke('desktop:folder'),
   chooseMindspaceAsset:()=>invoke('desktop:mindspace-asset'),
   openMindspace:options=>invoke('desktop:mindspace-open',{settings:options?.settings===true}),

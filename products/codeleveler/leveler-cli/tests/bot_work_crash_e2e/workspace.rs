@@ -50,6 +50,7 @@ fn create(env: &Env) -> BotRequest {
             description: String::new(),
             soul: Some("# Durable SOUL".into()),
             model: Some(ModelRef::parse("mock/m").unwrap()),
+            thinking: None,
             default_workspace: Some(env.repo.display().to_string()),
             permission_mode: Some(PermissionProfile::FullAccess),
         },
@@ -338,6 +339,7 @@ fn update(bot: &BotView, mode: PermissionProfile, change: BotDefaultWorkspaceCha
             description: bot.description.clone(),
             config,
             default_workspace_change: change,
+            clear_thinking: false,
         },
     }
 }

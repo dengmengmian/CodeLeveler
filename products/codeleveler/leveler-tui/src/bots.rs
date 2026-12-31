@@ -16,6 +16,7 @@ use leveler_client_protocol::bot::{
     BotCreate, BotInteractionState, BotLifecycle, BotRequest, BotResponse, BotRuntimeState,
     BotSessionPlacement, BotUpdate, BotView, BotWorkspaceKind,
 };
+use leveler_client_protocol::settings::UiSettingsSnapshot;
 use leveler_client_protocol::{ClientCommand, CommandId, PermissionProfile, SessionId};
 
 use crate::action::Effect;
@@ -40,6 +41,23 @@ pub struct SoulEdit {
 mod form;
 pub use form::BotForm;
 pub(crate) use form::{insert_text, permission_label};
+
+/// Route one QuerySettings answer to the Bot form's own query latch. It only
+/// refreshes the projection an open form is waiting for, and never touches the
+/// `/settings` page state, the active screen or the session.
+pub(crate) fn apply_settings_loaded(
+    state: &mut AppState,
+    query_id: &CommandId,
+    snapshot: &UiSettingsSnapshot,
+) {
+    form::apply_settings_loaded(state, query_id, snapshot);
+}
+
+/// Drop the form's capability query projection when the form closes.
+fn clear_form_settings(state: &mut AppState) {
+    state.bots.form_settings_query = None;
+    state.bots.form_settings = None;
+}
 
 #[derive(Debug, Clone)]
 pub enum PlacementChoice {
@@ -82,6 +100,11 @@ pub struct BotsState {
     pub selected: usize,
     pub session_selected: usize,
     pub form: Option<BotForm>,
+    /// Correlation id of the single Thinking capability query an open Bot form
+    /// owes. `None` once answered or when the form is closed.
+    pub(crate) form_settings_query: Option<CommandId>,
+    /// Settings projection answered for the open Bot form. Cleared with it.
+    pub(crate) form_settings: Option<UiSettingsSnapshot>,
     pub confirm_delete: Option<String>,
     pub list_query: Option<CommandId>,
     pub chat_query: Option<CommandId>,
@@ -204,6 +227,7 @@ pub fn open(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     }
     state.bots.form = None;
+    clear_form_settings(state);
     state.bots.groups.dialog = None;
     state.bots.inbox = None;
     state.bots.stale = true;
@@ -426,6 +450,7 @@ pub fn apply_response(
             clamp_selection(state);
             state.bots.action_query = None;
             state.bots.form = None;
+            clear_form_settings(state);
             state.bots.list_query = None;
             state.bots.confirm_delete = None;
             state.bots.error = None;
@@ -709,6 +734,7 @@ pub fn back(state: &mut AppState) {
         return;
     }
     if state.bots.form.take().is_some() {
+        clear_form_settings(state);
         return;
     }
     if state.bots.inbox.take().is_some() || navigation::back(state) {
@@ -1596,6 +1622,13 @@ fn render_diagnostics(frame: &mut Frame, area: Rect, state: &mut AppState, offse
                 .map(ToString::to_string)
                 .unwrap_or_else(|| tr(state, "Default model", "默认模型").to_owned())
         ),
+        format!(
+            "{} · {}",
+            tr(state, "Thinking", "Thinking"),
+            c.thinking
+                .map(|level| level.as_str())
+                .unwrap_or(tr(state, "inherit", "继承"))
+        ),
         format!("SOUL v{} · {}", bot.soul_version, bot.soul_sha256),
     ];
     // Capabilities are not Bot configuration: tools, Skills, MCP and
@@ -1691,6 +1724,13 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &AppState, theme: &crate:
             .map(ToString::to_string)
             .unwrap_or_else(|| tr(state, "Default model", "默认模型").to_owned())
     )));
+    if let Some(thinking) = bot.config.thinking {
+        lines.push(Line::from(format!(
+            "{} · {}",
+            tr(state, "Thinking", "Thinking"),
+            thinking.as_str()
+        )));
+    }
     let mut focus = 0;
     if state.bots.choosing() {
         if state

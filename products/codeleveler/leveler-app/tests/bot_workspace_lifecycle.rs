@@ -164,6 +164,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Global identity".into(),
                     soul: Some("# B SOUL\n".into()),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(ws_b.path().display().to_string()),
                     permission_mode: None,
                 },
@@ -204,6 +205,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Updated from another host".into(),
                     config: bot_b.config.clone(),
                     default_workspace_change: BotDefaultWorkspaceChange::Keep,
+                    clear_thinking: false,
                 },
             },
         )
@@ -312,6 +314,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     default_workspace_change: BotDefaultWorkspaceChange::Set {
                         path: ws_a.path().display().to_string(),
                     },
+                    clear_thinking: false,
                 },
             },
         )
@@ -332,6 +335,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: moved.description.clone(),
                     config: moved.config.clone(),
                     default_workspace_change: BotDefaultWorkspaceChange::Clear,
+                    clear_thinking: false,
                 },
             },
         )

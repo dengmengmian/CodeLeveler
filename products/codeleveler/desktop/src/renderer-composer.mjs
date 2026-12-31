@@ -160,11 +160,17 @@ function openModelMenu(anchor) {
       items.push({ label: '打开模型设置', icon: 'settings', onSelect: () => deps.openSettings('models') });
     } else {
       items.push({ heading: '模型' });
+      const configured = sessionModelState(deps.current.session).configured;
+      const owner = deps.botNav.sessionOwner?.(deps.current.session.id);
+      const botDefault = owner?.config?.model ?? null;
+      if (botDefault && !sameModel(botDefault, configured)) {
+        items.push({ heading: `Bot 默认模型：${botDefault.model} · ${botDefault.provider}（仅新建会话；当前会话保持自己的模型）` });
+      }
       for (const model of models) {
         items.push({
           label: model.model,
           badge: model.provider,
-          checked: sameModel(sessionModelState(deps.current.session).configured, model),
+          checked: sameModel(configured, model),
           onSelect: () => deps.action(async () => {
             if (deps.uploadPending()) throw new Error('附件处理尚未完成，暂不能切换模型');
             await deps.deliver({ type: 'select_model', session_id: deps.current.session.id, model });

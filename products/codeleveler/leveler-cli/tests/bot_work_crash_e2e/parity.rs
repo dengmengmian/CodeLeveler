@@ -51,6 +51,7 @@ async fn pair(
                     description: String::new(),
                     soul: Some("Parity probe".into()),
                     model: Some(model),
+                    thinking: None,
                     default_workspace,
                     permission_mode: Some(mode),
                 },

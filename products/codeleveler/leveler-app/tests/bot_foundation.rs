@@ -120,6 +120,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                         "# Maintainer\n\nAudit architecture and propose minimal changes.\n".into(),
                     ),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                 },
@@ -199,6 +200,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     description: "Maintains MuxLayer".into(),
                     soul: Some("# MuxLayer Maintainer\n\nOwn the MuxLayer surface.\n".into()),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(other_workspace.path().display().to_string()),
                     permission_mode: Some(PermissionProfile::Assisted),
                 },
@@ -233,6 +235,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     description: created_a.description.clone(),
                     config: created_a.config.clone(),
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -252,6 +255,7 @@ async fn persistent_bot_identity_lifecycle_sessions_and_delete_are_authoritative
                     description: String::new(),
                     config: created_a.config.clone(),
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )

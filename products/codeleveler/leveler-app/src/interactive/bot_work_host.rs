@@ -31,9 +31,7 @@ use leveler_client_protocol::bot_work::{
     BotWorkerWorkspaceRequest, BotWorkerWorkspaceView,
 };
 use leveler_client_protocol::{ClientError, CommandId, RuntimeEvent, SessionId};
-use leveler_local_transport::{
-    CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService as _,
-};
+use leveler_local_transport::{CollaborationMode, CreateSessionRequest, CreateWorkspaceSelection};
 use leveler_model::{Message, Role, TranscriptOrigin};
 use leveler_storage::{
     EventRepository, MessageRepository, ModelRequestRepository, SessionIdentity, SessionRepository,
@@ -2317,6 +2315,7 @@ impl InProcessRuntimeClient {
                 // when the task owner explicitly selected another provider.
                 BotConfig {
                     model: d.recipient.config.model.clone(),
+                    thinking: d.recipient.config.thinking,
                     default_workspace: None,
                     permission_mode: crate::bot::policy::clamp_wire_mode(
                         d.recipient.config.permission_mode,
@@ -2326,6 +2325,25 @@ impl InProcessRuntimeClient {
             }
             None => record.config.clone(),
         };
+        // The Worker session snapshots the Bot's Thinking choice the same way
+        // it snapshots the model: an explicit Worker model override must still
+        // be able to express that choice; an incompatible pair is refused
+        // before the Worker record is persisted.
+        let model = match create.model.clone().or_else(|| snapshot.model.clone()) {
+            Some(explicit) => Some(explicit),
+            None => self
+                .app
+                .config_snapshot()
+                .project_default_model(Some(&task_workspace))
+                .map_err(BotError::invalid)?,
+        };
+        let thinking_model = model.clone().or_else(|| self.ordinary_default_model());
+        self.validate_thinking_for_model(
+            snapshot.thinking,
+            thinking_model.as_ref(),
+            &format!("Worker for Bot {}", record.name),
+        )
+        .await?;
         let effective_preview = match &delegation {
             Some(d) => crate::bot::policy::delegated_worker_effective_config(
                 &record.config,
@@ -2342,7 +2360,7 @@ impl InProcessRuntimeClient {
         let effective_tools = self
             .app
             .worker_effective_tool_names(
-                create.model.as_ref().or(snapshot.model.as_ref()),
+                model.as_ref(),
                 crate::bot::policy::wire_mode_to_runtime(effective_preview.permission_mode),
                 Some(task_workspace.as_path()),
                 create.read_only,
@@ -2361,7 +2379,6 @@ impl InProcessRuntimeClient {
             )));
         }
         let mode = snapshot.permission_mode;
-        let model = create.model.clone().or_else(|| snapshot.model.clone());
         let new = NewBotWorker {
             id: worker_id.clone(),
             bot_id: record.id.clone(),
@@ -4781,6 +4798,18 @@ impl InProcessRuntimeClient {
         let task_workspace = self
             .task_project_root(&task)
             .map_err(|error| error.to_string())?;
+        let thinking = worker.config_snapshot.thinking;
+        let thinking_model = worker
+            .model
+            .clone()
+            .or_else(|| self.ordinary_default_model());
+        self.validate_thinking_for_model(
+            thinking,
+            thinking_model.as_ref(),
+            &format!("Worker {}", worker.id),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         let request = CreateSessionRequest {
             request_id: Some(CommandId::new(worker.session_request_id.clone())),
             workspace: CreateWorkspaceSelection::Workspace {
@@ -4794,10 +4823,21 @@ impl InProcessRuntimeClient {
             collaboration: CollaborationMode::Goal,
         };
         let bootstrap = self
-            .create_session(request)
+            .create_session_with_thinking(request, thinking)
             .await
             .map_err(|error| format!("could not create Worker session: {error}"))?;
         let session = bootstrap.session.id;
+        if let Err(error) = self
+            .validate_thinking_for_model(
+                thinking,
+                bootstrap.session.model.as_ref(),
+                &format!("Worker {}", worker.id),
+            )
+            .await
+        {
+            self.discard_session(&session).await;
+            return Err(error.to_string());
+        }
         match self
             .attach_bot_identity(&session, &bot.id, super::bot_host::BotSessionRole::Worker)
             .await

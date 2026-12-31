@@ -34,8 +34,10 @@ import { connectionUsable } from './connection-state.mjs';
 import { composeQuestion } from './mindspace/question.mjs';
 import { createKnowledgeSpace } from './knowledge.mjs';
 import { createBotTasks } from './bot-tasks.mjs';
-import { botSidebar, sessionInSource } from './bot-sidebar.mjs';
+import { botSidebar, restoreBotProjectResult, sessionInSource } from './bot-sidebar.mjs';
 import { createBotsPage } from './bots.mjs';
+import { pickModel } from './bot-editor.mjs';
+import { createModelCatalog } from './bot-display.mjs';
 import { parseUserShellInput } from './user-shell.mjs';
 import {
   recentWorkspaces, browserChrome, slashIntent, commandCandidates, composerCommandSpan, composerEditMenu, productVersionLabel,
@@ -776,7 +778,7 @@ async function switchBotProject(path) {
   // projectless (null) attaches the no-project Runtime; a project path is
   // validated by Main and attaches that project's Runtime. No ordinary
   // session is created and the current draft is stashed before the switch.
-  const connection = await api.connectBotProject(target ? (folder ? folder.id : { workspace: target }) : null);
+  const connection = restoreBotProjectResult(await api.connectBotProject(target ? (folder ? folder.id : { workspace: target }) : null));
   if (current) {
     runtimeApi.stashDraft();
     runtimeApi.leaveActiveSession(current, currentSource);
@@ -792,7 +794,10 @@ async function switchBotProject(path) {
   runtimeApi.render();
   return connection.source_id;
 }
+const botCatalog = createModelCatalog(api);
 const botNav = botSidebar({
+  catalog: botCatalog,
+  folder: path => chosenWorkspaces.get(workspaceKey(path)),
   syncTasks: scope => botTasks.sync(scope),
   headerChanged() {
     runtimeApi.renderHeader();
@@ -801,6 +806,7 @@ const botNav = botSidebar({
     if (current) runtimeApi.renderComposerMeta();
   },
   switchProject: switchBotProject, appendDraft: appendBotDraft, workspace: botWorkspace,
+  defaultModel: () => providerState.data?.resolved_default_model ?? null,
   api, locale: () => botLanguage || browserSettingsState?.data?.language || 'zh',
   session: () => current?.session.id, openSession: runtimeApi.openBotSession,
   sessionScope: () => ({
@@ -825,7 +831,7 @@ const botNav = botSidebar({
   repaint() { runtimeApi.renderHeader(); runtimeApi.renderConversation(); },
 });
 const botsPage = createBotsPage({
-  sharedSubscription: true, entryName: botNav.entryName,
+  sharedSubscription: true, catalog: botCatalog, entryName: botNav.entryName,
   isGroupSession: botNav.isGroupSession,
   groupName: botNav.groupName,
   group: id => botNav.entries().find(entry => entry.id === id && entry.members) || null,
@@ -875,11 +881,7 @@ const botsPage = createBotsPage({
     await botNav.refresh();
     return source;
   },
-  pickModel(anchor, models, selected, onSelect, defaultLabel) {
-    const items = [{ label: defaultLabel, checked: !selected, onSelect: () => onSelect(null) },
-      ...runtimeApi.modelChoices(models, selected, onSelect)];
-    openMenu({ anchor, items, width: 280, side: 'top' });
-  },
+  pickModel,
   pickPermission(anchor, selected, onSelect, label) {
     openMenu({ anchor, items: runtimeApi.permissionChoices(selected, onSelect, label), width: 300, side: 'top' });
   },

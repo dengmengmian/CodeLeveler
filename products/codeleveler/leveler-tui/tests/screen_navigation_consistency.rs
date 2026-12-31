@@ -754,6 +754,7 @@ fn seed(state: &mut AppState, screen: Screen) {
                 thinking_default: None,
                 theme_default: None,
                 context_soft_percent: Some(80),
+                thinking_by_model: Vec::new(),
                 providers: Vec::new(),
                 sources: Vec::new(),
             });

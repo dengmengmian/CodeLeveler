@@ -1254,6 +1254,185 @@ async fn direct_task_cli_binds_home_checks_file_and_replays_creation() {
     assert_eq!(server.request_count(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_model_and_thinking_flags_preserve_or_clear_without_touching_other_fields() {
+    let server = MockServer::start(vec![]).await;
+    let env = test_env(&server.base_url());
+    // The Bot may store a Thinking Level the model can express; use a
+    // reasoning-capable fixture so host validation does not reject `low`.
+    std::fs::write(
+        env.config_dir.join("models/m.yaml"),
+        r#"
+id: m
+provider: mock
+model_id: mock-model
+protocol: openai_chat
+thinking: high
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: false
+  structured_output: true
+  reasoning: true
+  vision: false
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, high]
+  default_effort: low
+limits:
+  context_window: 131072
+  reliable_context: 65536
+  max_output_tokens: 4096
+  max_tool_schema_bytes: 65536
+  max_parallel_tool_calls: 1
+compatibility:
+  synthesize_tool_call_ids: true
+  drop_unsupported_fields: true
+"#,
+    )
+    .unwrap();
+    let ready = env.home.join("daemon-ready.json");
+    let mut daemon = spawn_daemon(&env, &ready, None);
+    wait_ready(&ready, &mut daemon, Duration::from_secs(30));
+
+    let explicit = cli_json(
+        &env,
+        &[
+            "bot",
+            "create",
+            "Thinking Bot",
+            "--model",
+            "mock/m",
+            "--thinking",
+            "low",
+            "--json",
+        ],
+    );
+    assert_eq!(explicit["config"]["model"]["provider"], "mock");
+    assert_eq!(explicit["config"]["model"]["model"], "m");
+    assert_eq!(explicit["config"]["thinking"], "low");
+    let bot = explicit["id"].as_str().unwrap().to_owned();
+
+    let inherited = cli_json(&env, &["bot", "create", "Inherited Bot", "--json"]);
+    assert!(
+        inherited["config"]["model"].is_null(),
+        "omitted model inherits: {inherited}"
+    );
+    assert!(
+        inherited["config"]["thinking"].is_null(),
+        "omitted thinking inherits and is distinct from auto: {inherited}"
+    );
+
+    let renamed = cli_json(
+        &env,
+        &[
+            "bot",
+            "update",
+            &bot,
+            "--name",
+            "Renamed Bot",
+            "--description",
+            "still keeps config",
+            "--mode",
+            "assisted",
+            "--json",
+        ],
+    );
+    assert_eq!(renamed["name"], "Renamed Bot");
+    assert_eq!(renamed["config"]["model"], explicit["config"]["model"]);
+    assert_eq!(renamed["config"]["thinking"], "low");
+    assert_eq!(renamed["config"]["permission_mode"], "assisted");
+
+    let auto = cli_json(
+        &env,
+        &["bot", "update", &bot, "--thinking", "auto", "--json"],
+    );
+    assert_eq!(auto["config"]["thinking"], "auto");
+    assert_eq!(auto["config"]["model"], explicit["config"]["model"]);
+    let shown = run_cli(&env, &["bot", "show", &bot]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let shown_text = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown_text.contains("auto (Bot override)"), "{shown_text}");
+    assert!(
+        shown_text.contains("mock/m (Bot override; effective: mock/m)"),
+        "{shown_text}"
+    );
+
+    let cleared = cli_json(&env, &["bot", "update", &bot, "--clear-thinking", "--json"]);
+    assert!(cleared["config"]["thinking"].is_null());
+    assert_eq!(cleared["config"]["model"], explicit["config"]["model"]);
+    let shown = run_cli(&env, &["bot", "show", &bot]);
+    let shown_text = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown_text.contains("thinking:    (inherited; configured default: high)"),
+        "{shown_text}"
+    );
+
+    let high = cli_json(
+        &env,
+        &["bot", "update", &bot, "--thinking", "high", "--json"],
+    );
+    assert_eq!(high["config"]["thinking"], "high");
+    let cleared_model = cli_json(&env, &["bot", "update", &bot, "--clear-model", "--json"]);
+    assert!(cleared_model["config"]["model"].is_null());
+    assert_eq!(
+        cleared_model["config"]["thinking"], "high",
+        "clearing the model must not clear thinking"
+    );
+    let shown = run_cli(&env, &["bot", "show", &bot]);
+    let shown_text = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown_text.contains(
+            "model:       (inherited; no configured default; first configured model: mock/m; effective: mock/m)"
+        ),
+        "{shown_text}"
+    );
+
+    let conflict = run_cli(
+        &env,
+        &[
+            "bot",
+            "update",
+            &bot,
+            "--thinking",
+            "low",
+            "--clear-thinking",
+        ],
+    );
+    assert!(!conflict.status.success());
+    let error = String::from_utf8_lossy(&conflict.stderr);
+    assert!(
+        error.contains("--clear-thinking cannot be combined with --thinking"),
+        "{error}"
+    );
+
+    let invalid = run_cli(
+        &env,
+        &[
+            "bot",
+            "create",
+            "Bad thinking",
+            "--thinking",
+            "xhigh",
+            "--json",
+        ],
+    );
+    assert!(!invalid.status.success());
+    let error = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        error.contains("xhigh") && error.contains("auto, off, minimal, low, medium, high, max"),
+        "{error}"
+    );
+    let stored = cli_json(&env, &["bot", "show", &bot, "--json"]);
+    assert_eq!(stored["config"]["thinking"], "high");
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
 #[cfg(feature = "test-crash-barrier")]
 #[path = "bot_automation_e2e/recovery.rs"]
 mod recovery;

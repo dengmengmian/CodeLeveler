@@ -172,6 +172,10 @@ pub fn apply_loaded(
     if requester_session_id != &state.session_id {
         return;
     }
+    // The Bot form owns its own single capability query latch. Route every
+    // settings answer to it first, so a query sent by the form is not dropped
+    // by the `/settings` page's latch and vice versa.
+    crate::bots::apply_settings_loaded(state, query_id, &snapshot);
     if state.settings.query.as_ref() != Some(query_id) {
         return;
     }
@@ -1133,6 +1137,7 @@ mod tests {
             thinking_default: Some(leveler_model::ThinkingLevel::High),
             theme_default: Some("dark".into()),
             context_soft_percent: Some(80),
+            thinking_by_model: Vec::new(),
             providers: vec![UiProviderSetting {
                 id: "deepseek".into(),
                 protocol: "openai_chat".into(),

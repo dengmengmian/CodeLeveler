@@ -6489,6 +6489,18 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .bot-welcome .bot-actions { justify-content: center; }
 .bot-welcome p { white-space: pre-wrap; max-height: 9em; overflow: auto; color: var(--text-secondary); }
 .bot-quick-note { color: var(--text-tertiary); font-size: var(--text-micro); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-quick-model { flex: none; max-width: 46%; color: var(--text-tertiary); font-size: var(--text-micro); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-quick-model.unavailable { color: var(--warning); }
+.bot-model-provider > div { font-size: var(--text-caption); color: var(--text-primary); }
+.bot-advanced { margin: var(--space-12) 0; }
+.bot-thinking-warning > span { display: block; }
+.bot-thinking-warning .bot-actions { margin-top: var(--space-8); }
+.bot-model-picker[open] { display: grid; gap: var(--space-8); width: min(380px, 92vw); }
+.bot-model-option { display: flex; align-items: center; gap: var(--space-8); width: 100%; padding: 7px 9px; border-radius: var(--radius-md); text-align: left; font-size: var(--text-small); }
+.bot-model-option:hover:not(:disabled) { background: var(--hover); }
+.bot-model-option .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-model-option .badge-unconnected { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-model-picker .bot-sheet-list { max-height: 46vh; }
 .bot-search-result { display: flex; align-items: center; width: 100%; gap: var(--space-8); padding: 6px 10px; font-size: var(--text-small); border-radius: var(--radius-md); text-align: left; }
 .bot-search-result:hover { background: var(--hover); }
 .bot-quick-row { border-radius: var(--radius-md); padding: 0 5px 0 19px; gap: var(--space-4); }

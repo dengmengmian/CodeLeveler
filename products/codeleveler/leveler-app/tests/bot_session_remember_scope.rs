@@ -119,6 +119,7 @@ async fn create_bot(
                     description: String::new(),
                     soul: Some(format!("# {name} SOUL\n")),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.display().to_string()),
                     permission_mode: mode,
                 },
@@ -519,6 +520,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Updated description mid-turn".into(),
                     config: reader.config.clone(),
                     default_workspace_change: Default::default(),
+                    clear_thinking: false,
                 },
             },
         )
@@ -587,6 +589,7 @@ async fn delegated_read_rechecks_recipient(
         description: member.description,
         config: member.config,
         default_workspace_change: Default::default(),
+        clear_thinking: false,
     };
     update.config.model = Some(ModelRef::parse("mockw/m2").unwrap());
     let set = |expected_version, update| BotRequest::Update {

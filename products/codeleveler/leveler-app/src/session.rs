@@ -6,6 +6,7 @@
 //! `AgentEvent` observer signature is kept as a temporary shim until the UIs
 //! consume `EngineEvent` directly (plan B6).
 
+use leveler_model::ModelRuntime;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -1224,6 +1225,46 @@ impl Application {
         .await
     }
 
+    /// Refuse a Bot session whose stored Thinking Level cannot be expressed by
+    /// the model that will serve the request. Non-Bot sessions keep their
+    /// existing projection semantics.
+    pub(crate) async fn validate_bot_session_thinking_for_model(
+        &self,
+        session_id: &leveler_core::SessionId,
+        model: &ModelRef,
+    ) -> Result<(), AppError> {
+        let db = self.open_database().await?;
+        let repository = SessionRepository::new(&db);
+        let Some(identity) = repository.identity(session_id).await? else {
+            return Ok(());
+        };
+        if identity.kind != crate::bot::service::BOT_IDENTITY_KIND {
+            return Ok(());
+        }
+        let Some(raw) = repository.thinking(session_id).await? else {
+            return Ok(());
+        };
+        let level = leveler_model::ThinkingLevel::parse(&raw).ok_or_else(|| {
+            AppError::Bot(format!(
+                "session {session_id} stores invalid Thinking Level `{raw}`"
+            ))
+        })?;
+        if level == leveler_model::ThinkingLevel::Auto {
+            return Ok(());
+        }
+        let profile = self.registry().profile(model).await.map_err(|error| {
+            AppError::Bot(format!(
+                "Bot session {session_id} cannot resolve model `{model}` for its Thinking Level: {error}"
+            ))
+        })?;
+        crate::model_resolver::validate_thinking_level(&model.to_string(), &profile, level)
+            .map_err(|error| {
+                AppError::Bot(format!(
+                    "Bot session {session_id} cannot run with thinking = \"{level}\": {error}; change the session Thinking level to follow default/auto or choose a compatible model before sending a request"
+                ))
+            })
+    }
+
     /// The product axes a turn in `session_id` executes under.
     ///
     /// Reload collaboration from the session row for every turn.
@@ -1269,6 +1310,8 @@ impl Application {
         // turn read the same mapping.
         let execution = CollaborationExecution::of(collaboration);
 
+        self.validate_bot_session_thinking_for_model(session_id, model)
+            .await?;
         let engine = self
             .engine_for_session_with_query(
                 model,
@@ -1365,6 +1408,8 @@ impl Application {
         let collaboration = self.turn_axes(&repo, session_id).await?;
         let execution = CollaborationExecution::of(collaboration);
         let goal = goal_from_content(&content);
+        self.validate_bot_session_thinking_for_model(session_id, model)
+            .await?;
         let engine = self
             .engine_for_session_with_query(
                 model,
@@ -1746,6 +1791,8 @@ impl Application {
         // Product axes: SoT is the session row, not Application defaults.
         let execution = CollaborationExecution::of(crate::axes_from_session_record(&record));
 
+        self.validate_bot_session_thinking_for_model(session_id, &model)
+            .await?;
         let engine = self
             .engine_for_session(
                 &model,

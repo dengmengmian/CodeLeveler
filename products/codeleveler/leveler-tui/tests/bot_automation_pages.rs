@@ -524,6 +524,7 @@ fn listed_bot() -> BotView {
         lifecycle: BotLifecycle::Active,
         config: BotConfig {
             model: None,
+            thinking: None,
             default_workspace: Some("/tmp/workspace-a".into()),
             permission_mode: PermissionProfile::RequestApproval,
         },

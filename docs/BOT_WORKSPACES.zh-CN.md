@@ -10,6 +10,15 @@ Bot 是长期存在的助手身份（`<home>/bots/bots.db`、`bots/<id>/SOUL.md`
 - 归档或删除 Bot 会检查所有已知运行时存储中的运行中会话、待处理交互与活动工作。历史记录与用户文件保留，只清除各存储中的 Bot 身份关联。
 - Group 同样拥有全局身份；协作发生在绑定一个项目或无项目上下文的 **GroupConversation** 中，成员会话、消息、任务、委派与预算相互隔离。
 
+## 模型与 Thinking
+
+- Bot 只保存可选覆盖值。创建时省略 `model` 表示继承；更新时省略 `model` 表示保持当前值。`leveler bot update <bot> --model provider/model` 设置覆盖，`--clear-model` 为新会话恢复继承。修改 Bot 名称、描述、权限模式或默认项目不会清除 `model` 或 `thinking`。
+- 新会话按顺序解析继承模型：显式 Bot `model`（永不改写）；否则在项目上下文中使用该项目的 `.leveler/config.yaml` `model`（前提是项目可访问且该模型在当前环境已配置）；否则使用 Host 配置的默认模型（无默认模型时执行阶段使用稳定顺序的首个已配置模型）。无项目会话使用 Host 配置的默认模型。项目默认模型不可读、格式错误、不是合法模型引用或未在当前环境配置时按不可用/未知 fail closed：不会静默回退到全局默认，其余已配置模型仍可用于修复。
+- 已有会话保留自身持久化上下文与会话级 `model`/`thinking`；修改 Bot 的 `model`、`thinking`、默认项目或项目 `model` 不会改写它们，只作用于新会话。创建时没有自身固定模型或 Thinking 选择的会话与普通 Agent 会话一样继续跟随 Host 配置默认值。`--clear-model` 与 `--clear-thinking` 为新会话移除 Bot 覆盖（分别恢复项目/Host 模型继承与模型配置的 Thinking 继承）；`auto` 始终是显式的非继承 Thinking 覆盖。`--clear-default-workspace` 移除默认项目预选，使后续默认新会话变为无项目。
+- `thinking` 使用 CodeLeveler 的 Thinking Level 词汇：`auto`、`off`、`minimal`、`low`、`medium`、`high`、`max`。`--thinking <level>` 设置显式覆盖；创建时省略表示继承配置默认值，更新时省略表示保持当前值；`--clear-thinking` 清除覆盖并恢复继承。
+- 继承（`None`）与 `auto` 不同：继承跟随有效模型配置的 Thinking Level（`[models.<id>] thinking`，否则全局 `thinking`，否则 `high`）；`auto` 是显式要求不发送推理覆盖，由 Provider 自身默认值生效。
+- `leveler bot show <bot>` 显示当前配置、`model` 与 `thinking` 的来源（Bot 覆盖或继承），以及可确定的有效模型（显式模型，否则可访问的 Bot 默认项目已配置模型，否则 Host 配置的默认模型，否则按稳定顺序的首个已配置模型；均不存在时报告不可用/未知）。`create` 与 `update` 输出同一投影。继承按 Bot 的 `default_workspace` 计算，可能与调用者的 `--repo` 不同；项目不可访问时报告不可用/未知，绝不显示为全局默认。`--json` 保持 `BotView` 文档，并向后兼容地新增 `config.thinking` 字段。
+
 ## 执行上下文
 
 | 上下文 | 所在 Runtime | 说明 |
@@ -22,7 +31,7 @@ Bot 是长期存在的助手身份（`<home>/bots/bots.db`、`bots/<id>/SOUL.md`
 
 ## 能力与权限
 
-- **Agent 能力一致性：** Bot 与普通 Agent 共用同一套 Tool Registry、能力发现与激活、Skills、MCP、Browser、Computer Use、Native Actions、Web、代码智能、Memory、MindSpace、Subagent 和审批/沙箱机制。Bot 配置只保留 `model`、可选 `default_workspace` 与 `permission_mode`（`request_approval` 默认 / `assisted` / `full_access`），不再有独立的工具、Skills、MCP 或知识读写目录白名单。
+- **Agent 能力一致性：** Bot 与普通 Agent 共用同一套 Tool Registry、能力发现与激活、Skills、MCP、Browser、Computer Use、Native Actions、Web、代码智能、Memory、MindSpace、Subagent 和审批/沙箱机制。Bot 配置只保留 `model`、可选 `thinking`、可选 `default_workspace` 与 `permission_mode`（`request_approval` 默认 / `assisted` / `full_access`），不再有独立的工具、Skills、MCP 或知识读写目录白名单。
 - 同一执行上下文中，普通 Agent 可发现和执行的能力对 Bot 同等可用；项目级 Skills、MCP、Instructions 与知识只作用于该项目，不会带入其他项目或无项目上下文。Bot 的 `/remember`、自动捕获与知识贡献统一使用 MindSpace Vault Markdown 权威：记忆只写入 Bot 自己的 `06-Memory/Bots/<bot-id>/…`（或 `Bot×Project`）作用域，共享知识保持在同一绑定 Space 可用，修订来源保留 `bot:<id>` 主体用于审计；没有 Bot 专属记忆引擎或旧记忆回退存储。
 - Worker 保留真实执行约束：不获得 Task/Worker/Group 编排管理工具，只读 Worker 仍限定在只读工具子集，权限上限取 Bot、接收者与创建快照的最小值并随收窄即时生效；Group 成员能力投影反映当前执行上下文的真实有效工具。Automation 仍按独立规则、固定目标、显式无人值守授权、预算与指纹运行；权限扩大不会自动继承已有授权，名称或默认项目变化不会使授权失效。
 - 旧 Bot 数据库（包括带旧能力白名单字段的版本）不会迁移或自动放宽权限，Runtime 明确拒绝并保留原文件。
@@ -49,11 +58,17 @@ Bot 是长期存在的助手身份（`<home>/bots/bots.db`、`bots/<id>/SOUL.md`
 ```bash
 leveler bot create "助手"                        # 默认无项目
 leveler bot create "审查助手" --project /path/to/repo
-leveler bot update "助手" --clear-default-workspace
-leveler bot chat "助手" --no-project
-leveler bot chat "助手" --project /path/to/repo
-leveler bot chat "助手" --managed-base /path/to/base
-leveler bot task create "助手" "思考" --no-project
+leveler bot create "助手" --model provider/model --thinking high
+leveler bot update "助手" --name "新名字"             # 保持 model 与 thinking
+leveler bot update "新名字" --thinking auto
+leveler bot update "新名字" --clear-thinking
+leveler bot update "新名字" --clear-model
+leveler bot show "新名字"
+leveler bot update "新名字" --clear-default-workspace
+leveler bot chat "新名字" --no-project
+leveler bot chat "新名字" --project /path/to/repo
+leveler bot chat "新名字" --managed-base /path/to/base
+leveler bot task create "新名字" "思考" --no-project
 leveler bot automation create ... --no-project
 leveler tui --no-workspace                       # TUI 连接无项目 Host
 ```

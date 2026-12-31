@@ -31,7 +31,7 @@ try {
     const bot = { id: 'a', attention: [], description: '', name: 'Alpha', lifecycle: 'active', accessible_here: true, config_version: 1, soul_version: 1, soul: 'start', config: {
       default_workspace: '/workspace', permission_mode: 'full_access', model: { model: 'Writer 3', provider: 'Example' },
     } };
-    const other = { ...bot, id: 'b', name: 'Bravo', config: { workspace: '/other' }, attention: [{ key: 'ask', session_id: 'approval', kind: 'approval', summary: 'Review', created_at: '2026-01-01T00:00:00Z' }] };
+    const other = { ...bot, id: 'b', name: 'Bravo', config: { ...bot.config, default_workspace: '/another-default' }, attention: [{ key: 'ask', session_id: 'approval', workspace: '/other', workspace_kind: 'project', kind: 'approval', summary: 'Review', created_at: '2026-01-01T00:00:00Z' }] };
     const api = {
       async listModels() { return { models: [] }; },
       async skillCatalog() { return { skills: [] }; },
@@ -65,7 +65,7 @@ try {
           bot.config.permission_mode = 'assisted';
           return { type: 'error', code: 'conflict', current_version: bot.config_version };
         }
-        if (request.type === 'automation_list') return { automations: [{ id: 'r', name: 'report', version: 2, trigger: { kind: 'schedule', trigger: { kind: 'daily', time: '08:30' } }, budget: { max_model_requests: 40, max_duration_secs: 900, max_model_tokens: 1500000 }, prompt: 'Create report', enabled: true, state: 'needs_grant', grant_valid: false }] };
+        if (request.type === 'automation_list') return { automations: [{ id: 'r', name: 'report', version: 2, target: { kind: 'project', path: '/fixed' }, trigger: { kind: 'schedule', trigger: { kind: 'daily', time: '08:30' } }, budget: { max_model_requests: 40, max_duration_secs: 900, max_model_tokens: 1500000 }, prompt: 'Create report', enabled: true, state: 'needs_grant', grant_valid: false }] };
         if (request.type === 'automation_runs') return { runs: [] };
         return {};
       },
@@ -110,21 +110,29 @@ try {
   await page.evaluate(() => document.querySelector('#rightbar').replaceChildren());
   await view('automations');
   assert.match(await page.locator('.bot-detail').innerText(), /08:30/);
-  const checkScope = async (root, version, write) => {
+  const checkScope = async (root, version, permission, thinking, fixed = true) => {
     const scope = page.locator(root + ' .bot-scope');
     const text = await scope.innerText();
-    for (const value of ['Writer 3', 'Bot configuration v' + version, '/workspace', 'Full', 'Example', 'read_file',
-      'Review <report>', 'calendar-' + 'x'.repeat(120), 'Entire MindSpace', write]) {
+    for (const value of ['Writer 3', 'Example', 'Bot configuration v' + version, '/workspace', permission, thinking]) {
       assert.ok(text.includes(value), 'Missing scope value ' + value);
     }
+    for (const legacy of ['read_file', 'Review <report>', 'calendar-' + 'x'.repeat(120), 'Entire MindSpace', 'Notes/']) {
+      assert.equal(text.includes(legacy), false, 'Unexpected legacy scope value ' + legacy);
+    }
     const fields = await scope.locator('.bot-kv > b').allTextContents();
-    assert.equal(fields.length, 8);
-    assert.deepEqual(fields.slice(-2), ['Entire MindSpace', write]);
+    assert.deepEqual(fields, ['/workspace', ...(fixed ? ['/fixed'] : []), permission, 'Writer 3 · Example', thinking]);
+    const labels = await scope.locator('.bot-kv > span').allTextContents();
+    assert.deepEqual(labels, ['Default project (preselect only)', ...(fixed ? ['Execution target'] : []), 'Permission', 'Model', 'Thinking']);
     assert.equal(await scope.evaluate(node => node.scrollWidth <= node.clientWidth), true);
     assert.equal(await page.locator(root).evaluate(node => node.scrollWidth <= node.clientWidth), true);
   };
   await page.setViewportSize({ width: 420, height: 690 });
-  await checkScope('.bot-detail', 1, 'Notes/');
+  await checkScope('.bot-detail', 1, 'Full', 'Follow model default');
+  await page.evaluate(async () => {
+    window.bot.config.thinking = 'off';
+    await window.app.refresh();
+  });
+  await checkScope('.bot-detail', 1, 'Full', 'Off');
   await action('rule-grant').click();
   const confirmation = await page.locator('dialog.confirm-modal .confirm-body').innerText();
   assert.match(confirmation, /Bot configuration v1/);
@@ -134,7 +142,7 @@ try {
   assert.equal(grant?.expected_version, 2);
   assert.deepEqual(grant.update, { expected_bot_version: 1, grant_unattended: true, allow_external_side_effects: true });
   await action('new-rule').click();
-  await checkScope('.bot-modal', 1, 'Notes/');
+  await checkScope('.bot-modal', 1, 'Full', 'Off', false);
   await page.setViewportSize({ width: 920, height: 690 });
   await field('ruleName').fill('Scheduled report');
   await field('rulePrompt').fill('Create report');
@@ -151,7 +159,7 @@ try {
   assert.equal(rule.budget.max_model_tokens, 45000);
   assert.equal(rule.expected_bot_version, 1);
   await action('edit-rule').click();
-  await checkScope('.bot-modal', 1, 'Notes/');
+  await checkScope('.bot-modal', 1, 'Full', 'Off');
   await field('ruleName').fill('Updated report');
   await field('ruleGrant').check();
   await field('ruleExternal').check();
@@ -160,7 +168,7 @@ try {
   await page.locator('.bot-modal [role="alert"]').waitFor();
   assert.equal((await request('automation_update')).update.expected_bot_version, 1);
   assert.equal(await field('ruleName').inputValue(), 'Updated report');
-  await checkScope('.bot-modal', 7, 'Entire MindSpace');
+  await checkScope('.bot-modal', 7, 'Assisted', 'Off');
   assert.equal(await field('ruleGrant').isChecked(), false);
   assert.equal(await field('ruleExternal').isChecked(), false);
   await field('ruleGrant').check();
@@ -191,7 +199,7 @@ try {
   assert.equal(await page.evaluate(() => window.opened[2].view.runId), 'run');
   await action('close-modal').click();
   await view('settings');
-  assert.equal(await action('bot-permission').textContent(), 'Full');
+  assert.equal(await action('bot-permission').textContent(), 'Assisted');
   await field('name').fill('My draft');
   await page.evaluate(() => { window.bot.config_version++; window.bot.name = 'Latest'; window.eventHandler({ event: 'bots_changed', data: { reason: 'changed' } }); });
   await page.getByText('Latest', { exact: true }).first().waitFor();

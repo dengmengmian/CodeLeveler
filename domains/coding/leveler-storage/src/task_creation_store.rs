@@ -38,6 +38,23 @@ pub trait TaskCreationStore: Send + Sync {
         fingerprint: &str,
         execution_workspace: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError>;
+
+    /// Same as [`Self::create_task_identified`], additionally persisting an
+    /// initial Thinking Level in the creation transaction. `None` leaves the
+    /// session inheriting configuration; a replay never rewrites it.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_task_identified_with_thinking(
+        &self,
+        record: &SessionRecord,
+        mode: &str,
+        permission_contract: i64,
+        sandbox: bool,
+        kind: &str,
+        request_id: &leveler_core::CommandId,
+        fingerprint: &str,
+        execution_workspace: Option<&str>,
+        thinking: Option<&str>,
+    ) -> Result<(TaskId, bool), StorageError>;
 }
 
 #[async_trait]
@@ -51,7 +68,16 @@ impl TaskCreationStore for Database {
         kind: &str,
     ) -> Result<TaskId, StorageError> {
         Ok(self
-            .create_task_once(record, mode, permission_contract, sandbox, kind, None, None)
+            .create_task_once(
+                record,
+                mode,
+                permission_contract,
+                sandbox,
+                kind,
+                None,
+                None,
+                None,
+            )
             .await?
             .0)
     }
@@ -67,6 +93,32 @@ impl TaskCreationStore for Database {
         fingerprint: &str,
         execution_workspace: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError> {
+        self.create_task_identified_with_thinking(
+            record,
+            mode,
+            permission_contract,
+            sandbox,
+            kind,
+            request_id,
+            fingerprint,
+            execution_workspace,
+            None,
+        )
+        .await
+    }
+
+    async fn create_task_identified_with_thinking(
+        &self,
+        record: &SessionRecord,
+        mode: &str,
+        permission_contract: i64,
+        sandbox: bool,
+        kind: &str,
+        request_id: &leveler_core::CommandId,
+        fingerprint: &str,
+        execution_workspace: Option<&str>,
+        thinking: Option<&str>,
+    ) -> Result<(TaskId, bool), StorageError> {
         self.create_task_once(
             record,
             mode,
@@ -75,6 +127,7 @@ impl TaskCreationStore for Database {
             kind,
             Some((request_id, fingerprint)),
             execution_workspace,
+            thinking,
         )
         .await
     }
@@ -122,6 +175,7 @@ impl Database {
         kind: &str,
         identity: Option<(&leveler_core::CommandId, &str)>,
         execution_workspace: Option<&str>,
+        thinking: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         if let Some((request_id, fingerprint)) = identity {
@@ -151,8 +205,9 @@ impl Database {
         sqlx::query(
             "INSERT INTO sessions \
              (id, repository, goal, status, model, state, created_at, updated_at, \
-              collaboration, work_profile, mode, permission_contract, sandbox, kind, model_pinned) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+              collaboration, work_profile, mode, permission_contract, sandbox, kind, model_pinned, \
+              thinking) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )
         .bind(&record.id)
         .bind(&record.repository)
@@ -169,6 +224,7 @@ impl Database {
         .bind(sandbox)
         .bind(kind)
         .bind(record.model_pinned)
+        .bind(thinking)
         .execute(&mut *tx)
         .await?;
 
@@ -461,6 +517,161 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn identified_creation_persists_initial_thinking_with_the_aggregate() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        let id = leveler_core::CommandId::new("create-thinking");
+        let session = SessionId::new(record.id.clone());
+        let (task, inserted) = db
+            .create_task_identified_with_thinking(
+                &record,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:fp",
+                None,
+                Some("off"),
+            )
+            .await
+            .unwrap();
+        assert!(inserted);
+        assert_eq!(task, TaskId::new(record.id.clone()));
+        assert_eq!(
+            SessionRepository::new(&db)
+                .thinking(&session)
+                .await
+                .unwrap(),
+            Some("off".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn identified_creation_without_thinking_keeps_inheritance() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        let session = SessionId::new(record.id.clone());
+        db.create_task_identified(
+            &record,
+            "assisted",
+            2,
+            false,
+            "direct",
+            &leveler_core::CommandId::new("create-inherit"),
+            "create:fp",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            SessionRepository::new(&db)
+                .thinking(&session)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn identified_replay_does_not_rewrite_persisted_thinking() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        let id = leveler_core::CommandId::new("create-thinking-replay");
+        let session = SessionId::new(record.id.clone());
+        let (task, inserted) = db
+            .create_task_identified_with_thinking(
+                &record,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:fp",
+                None,
+                Some("off"),
+            )
+            .await
+            .unwrap();
+        assert!(inserted);
+        let retry = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        assert_eq!(
+            db.create_task_identified_with_thinking(
+                &retry,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:fp",
+                None,
+                Some("high"),
+            )
+            .await
+            .unwrap(),
+            (task, false)
+        );
+        assert_eq!(
+            SessionRepository::new(&db)
+                .thinking(&session)
+                .await
+                .unwrap(),
+            Some("off".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_after_user_clears_thinking_keeps_inheritance() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        let id = leveler_core::CommandId::new("create-thinking-cleared");
+        let session = SessionId::new(record.id.clone());
+        let (task, inserted) = db
+            .create_task_identified_with_thinking(
+                &record,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:fp",
+                None,
+                Some("off"),
+            )
+            .await
+            .unwrap();
+        assert!(inserted);
+        SessionRepository::new(&db)
+            .set_thinking(&session, None, leveler_core::now())
+            .await
+            .unwrap();
+        let retry = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        assert_eq!(
+            db.create_task_identified_with_thinking(
+                &retry,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:fp",
+                None,
+                Some("off"),
+            )
+            .await
+            .unwrap(),
+            (task, false)
+        );
+        assert_eq!(
+            SessionRepository::new(&db)
+                .thinking(&session)
+                .await
+                .unwrap(),
+            None
         );
     }
 }

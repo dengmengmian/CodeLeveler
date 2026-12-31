@@ -2476,6 +2476,7 @@ mod tests {
                     BotConfig {
                         default_workspace: None,
                         model: None,
+                        thinking: None,
                         permission_mode: leveler_client_protocol::PermissionProfile::Assisted,
                     },
                     None,
@@ -2915,6 +2916,7 @@ mod tests {
                 BotConfig {
                     default_workspace: None,
                     model: None,
+                    thinking: None,
                     permission_mode: leveler_client_protocol::PermissionProfile::Assisted,
                 },
                 None,

@@ -1742,10 +1742,52 @@ fn valid_desktop_secret_ref(value: &str) -> bool {
 /// The configured model refs, read through the same config authority the
 /// runtime uses. No session and no runtime process are created.
 fn model_list_payload(layout: Layout) -> anyhow::Result<Value> {
+    let project_workspace = layout.primary_workspace().map(std::path::Path::to_path_buf);
     let config = leveler_app::ConfigManager::load(layout)?;
-    let mut models = config.snapshot().registry.model_refs();
+    let snapshot = config.snapshot();
+    let mut models = snapshot.registry.model_refs();
     models.sort_by_key(|model| model.to_string());
-    Ok(json!({ "models": models }))
+    let configured_default = snapshot
+        .loaded
+        .default_model
+        .as_deref()
+        .and_then(leveler_model::ModelRef::parse);
+    let default_model = match project_workspace.as_deref() {
+        Some(workspace) => match snapshot.project_default_model(Some(workspace)) {
+            Ok(Some(model)) => Some(model),
+            Ok(None) => effective_default_model(configured_default, &models),
+            Err(_) => None,
+        },
+        None => effective_default_model(configured_default, &models),
+    };
+    let thinking = models
+        .iter()
+        .map(|model| {
+            let profile = snapshot.registry.profile_snapshot(model)?;
+            let state = leveler_app::ui_thinking_state(Some(&profile), None);
+            Ok::<_, anyhow::Error>(json!({"model": model, "state": state}))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(json!({
+        "models": models,
+        "default_model": default_model,
+        "thinking": thinking,
+    }))
+}
+
+/// The deterministic effective default for new sessions: the configured
+/// default when this environment resolves it, else the first configured model
+/// in stable order.
+fn effective_default_model(
+    configured: Option<leveler_model::ModelRef>,
+    sorted_models: &[leveler_model::ModelRef],
+) -> Option<leveler_model::ModelRef> {
+    if let Some(preferred) = configured
+        && sorted_models.contains(&preferred)
+    {
+        return Some(preferred);
+    }
+    sorted_models.first().cloned()
 }
 
 /// The host-side credential scan the Desktop UI uses for its review. It reuses
@@ -4238,6 +4280,7 @@ id: m
 provider: mock
 model_id: mock-model
 protocol: openai_chat
+thinking: high
 capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }
 limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 1024, max_tool_schema_bytes: 8192, max_parallel_tool_calls: 1 }
 compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
@@ -4253,19 +4296,205 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             payload.get("bot_tools").is_none() && payload.get("bot_controls").is_none(),
             "retired Bot capability catalogs are not served: {payload}"
         );
+        let mut keys: Vec<String> = payload
+            .as_object()
+            .expect("the model list payload is an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
         assert_eq!(
-            payload.as_object().map(|object| object.len()),
-            Some(1),
-            "only the model list remains: {payload}"
+            keys,
+            vec![
+                "default_model".to_owned(),
+                "models".to_owned(),
+                "thinking".to_owned()
+            ],
+            "the payload carries models, default_model and thinking: {payload}"
         );
+        let models = payload["models"].as_array().unwrap();
         assert!(
-            payload["models"]
-                .as_array()
-                .unwrap()
+            models
                 .iter()
                 .any(|model| model["provider"] == "mock" && model["model"] == "m"),
             "the configured model must be listed: {payload}"
         );
+        let thinking = payload["thinking"].as_array().unwrap();
+        assert_eq!(
+            thinking.len(),
+            models.len(),
+            "every listed model has one thinking entry: {payload}"
+        );
+        let entry = thinking
+            .iter()
+            .find(|entry| entry["model"]["provider"] == "mock" && entry["model"]["model"] == "m")
+            .unwrap_or_else(|| panic!("mock/m thinking entry missing: {payload}"));
+        let state = &entry["state"];
+        assert_eq!(state["configured"], "high", "{state}");
+        assert_eq!(state["effective"], "auto", "{state}");
+        assert_eq!(state["access"], "unsupported", "{state}");
+        assert!(
+            state.get("choices").is_none(),
+            "a non-reasoning model offers no choices: {state}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_list_thinking_choices_come_from_the_host_projection() {
+        let dir =
+            std::env::temp_dir().join(format!("leveler-desktop-thinking-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config_dir = dir.join("configs");
+        std::fs::create_dir_all(config_dir.join("providers")).unwrap();
+        std::fs::create_dir_all(config_dir.join("models")).unwrap();
+        std::fs::write(
+            config_dir.join("providers/mock.yaml"),
+            "id: mock\nprotocol: openai_chat\nbase_url: http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        std::fs::write(
+            config_dir.join("models/r.yaml"),
+            r#"
+id: r
+provider: mock
+model_id: reasoning-model
+protocol: openai_chat
+thinking: low
+capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: true, vision: false }
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, high]
+  default_effort: low
+limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 1024, max_tool_schema_bytes: 8192, max_parallel_tool_calls: 1 }
+compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
+"#,
+        )
+        .unwrap();
+        let layout = Layout::no_workspace(
+            leveler_core::LevelerHome::from_root(dir.join("home")),
+            Some(config_dir),
+        );
+        let payload = model_list_payload(layout).unwrap();
+        let entry = payload["thinking"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["model"]["provider"] == "mock" && entry["model"]["model"] == "r")
+            .unwrap_or_else(|| panic!("mock/r thinking entry missing: {payload}"));
+        let state = &entry["state"];
+        assert_eq!(state["configured"], "low", "{state}");
+        assert_eq!(state["current"], "low", "{state}");
+        assert_eq!(state["effective"], "low", "{state}");
+        assert_eq!(state["access"], "adjustable", "{state}");
+        assert_eq!(
+            state["choices"],
+            json!(["auto", "low", "max"]),
+            "choices are the host's distinct projected effects: {state}"
+        );
+        assert!(
+            payload.get("default_model").is_some(),
+            "default_model is always present: {payload}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_list_default_prefers_a_resolvable_default_then_the_first_model() {
+        use leveler_model::ModelRef;
+        let first = ModelRef::new("aaa", "first");
+        let default = ModelRef::new("mock", "m");
+        assert_eq!(
+            effective_default_model(Some(default.clone()), &[first.clone(), default.clone()]),
+            Some(default.clone())
+        );
+        assert_eq!(
+            effective_default_model(
+                Some(ModelRef::new("missing", "gone")),
+                std::slice::from_ref(&first)
+            ),
+            Some(first.clone())
+        );
+        assert_eq!(
+            effective_default_model(None, std::slice::from_ref(&first)),
+            Some(first)
+        );
+        assert_eq!(effective_default_model(None, &[]), None);
+    }
+
+    #[test]
+    fn model_list_default_uses_the_primary_project_and_fails_closed_when_invalid() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-desktop-project-default-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project = dir.join("project");
+        let config_dir = dir.join("configs");
+        std::fs::create_dir_all(project.join(".leveler")).unwrap();
+        std::fs::create_dir_all(config_dir.join("providers")).unwrap();
+        std::fs::create_dir_all(config_dir.join("models")).unwrap();
+        std::fs::write(
+            config_dir.join("providers/a09.yaml"),
+            "id: a09\nprotocol: openai_chat\nbase_url: http://127.0.0.1:9\n",
+        )
+        .unwrap();
+        for id in ["a", "b"] {
+            std::fs::write(
+                config_dir.join(format!("models/{id}.yaml")),
+                format!(
+                    r#"
+id: {id}
+provider: a09
+model_id: a09-{id}
+protocol: openai_chat
+capabilities: {{ streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }}
+limits: {{ context_window: 131072, reliable_context: 65536, max_output_tokens: 1024, max_tool_schema_bytes: 8192, max_parallel_tool_calls: 1 }}
+compatibility: {{ synthesize_tool_call_ids: true, drop_unsupported_fields: true }}
+"#
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(project.join(".leveler/config.yaml"), "model: \"a09/b\"\n").unwrap();
+        let layout = Layout::from_parts(project.clone(), config_dir.clone(), dir.join("state"));
+        let payload = model_list_payload(layout).unwrap();
+        assert_eq!(payload["default_model"]["provider"], "a09", "{payload}");
+        assert_eq!(payload["default_model"]["model"], "b", "{payload}");
+        let models = payload["models"].as_array().unwrap();
+        let thinking = payload["thinking"].as_array().unwrap();
+        assert!(
+            models
+                .iter()
+                .any(|model| model["provider"] == "a09" && model["model"] == "a")
+                && models
+                    .iter()
+                    .any(|model| model["provider"] == "a09" && model["model"] == "b"),
+            "configured models stay listed: {payload}"
+        );
+        assert_eq!(
+            thinking.len(),
+            models.len(),
+            "the project default adds no inferred thinking entries: {payload}"
+        );
+
+        for yaml in ["model: \"not-a-model-reference\"\n", "model: [unclosed\n"] {
+            std::fs::write(project.join(".leveler/config.yaml"), yaml).unwrap();
+            let layout = Layout::from_parts(project.clone(), config_dir.clone(), dir.join("state"));
+            let payload = model_list_payload(layout).unwrap();
+            assert!(
+                payload["default_model"].is_null(),
+                "an unusable project default must not silently fall back to the global default: {payload}"
+            );
+            let models = payload["models"].as_array().unwrap();
+            assert!(
+                models
+                    .iter()
+                    .any(|model| model["provider"] == "a09" && model["model"] == "b"),
+                "available models remain usable for repair: {payload}"
+            );
+            assert_eq!(payload["thinking"].as_array().unwrap().len(), models.len());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

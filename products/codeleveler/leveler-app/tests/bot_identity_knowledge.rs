@@ -218,6 +218,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                         "# Contributor SOUL\n\nRecord only verified project facts.\n".into(),
                     ),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                 },
@@ -235,6 +236,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Reads shared project knowledge".into(),
                     soul: Some("# Reader SOUL\n\nUse only shared project facts.\n".into()),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                 },
@@ -255,6 +257,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                             .into(),
                     ),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     // Full is explicit authority for the session; the Bot's
                     // workspace and knowledge boundaries must still hold.
@@ -625,6 +628,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     description: "Concurrent contributor".into(),
                     soul: Some("# Second Contributor SOUL\n".into()),
                     model: None,
+                    thinking: None,
                     default_workspace: Some(workspace.path().display().to_string()),
                     permission_mode: None,
                 },

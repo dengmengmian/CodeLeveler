@@ -23,7 +23,7 @@
 //! a reload can never swap the provider or model under a running request.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -188,6 +188,69 @@ struct Watcher {
     cancel: tokio_util::sync::CancellationToken,
 }
 
+impl ConfigSnapshot {
+    /// The explicitly configured default model, when this generation can
+    /// resolve it. `None` means "no configured default": callers keep the
+    /// model they already have rather than inventing one.
+    pub fn configured_default_model(&self) -> Option<leveler_model::ModelRef> {
+        let preferred = self
+            .loaded
+            .default_model
+            .as_deref()
+            .and_then(leveler_model::ModelRef::parse)?;
+        self.registry
+            .model_refs()
+            .contains(&preferred)
+            .then_some(preferred)
+    }
+
+    /// The default model declared by a workspace project's
+    /// `.leveler/config.yaml`.
+    ///
+    /// `Ok(None)` means the workspace is absent or its config declares no
+    /// model. A config file that exists but cannot be read or parsed, a model
+    /// string that is not a valid reference, or a reference this environment
+    /// has not configured is an error: callers must fail closed instead of
+    /// silently replacing it with the global default.
+    pub fn project_default_model(
+        &self,
+        workspace: Option<&Path>,
+    ) -> Result<Option<leveler_model::ModelRef>, String> {
+        let Some(workspace) = workspace else {
+            return Ok(None);
+        };
+        let path = workspace.join(".leveler/config.yaml");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "project default model cannot be read from {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let config = leveler_project::ProjectConfig::parse(&raw).ok_or_else(|| {
+            format!(
+                "project configuration {} is invalid; refusing to resolve its default model",
+                path.display()
+            )
+        })?;
+        let Some(raw_model) = config.model.as_deref() else {
+            return Ok(None);
+        };
+        let model = leveler_model::ModelRef::parse(raw_model).ok_or_else(|| {
+            format!("project default model `{raw_model}` is not a valid model reference")
+        })?;
+        if !self.registry.model_refs().contains(&model) {
+            return Err(format!(
+                "project default model `{model}` is not configured in this environment"
+            ));
+        }
+        Ok(Some(model))
+    }
+}
+
 pub struct ConfigManager {
     layout: Layout,
     /// Optional explicit global config file (Server Mode's validated home).
@@ -325,17 +388,7 @@ impl ConfigManager {
     /// resolve it. `None` means "no configured default": callers keep the
     /// model they already have rather than inventing one.
     pub fn configured_default_model(&self) -> Option<leveler_model::ModelRef> {
-        let snapshot = self.snapshot();
-        let preferred = snapshot
-            .loaded
-            .default_model
-            .as_deref()
-            .and_then(leveler_model::ModelRef::parse)?;
-        snapshot
-            .registry
-            .model_refs()
-            .contains(&preferred)
-            .then_some(preferred)
+        self.snapshot().configured_default_model()
     }
 
     /// Re-read every configured source and publish the result.
