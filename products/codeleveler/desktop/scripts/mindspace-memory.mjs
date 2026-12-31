@@ -641,6 +641,48 @@ ${j14Token} 第二条事实：保持不变。`);
   await j14Correct.getByRole('button', { name: '取消' }).click();
   await dialogGone();
 
+  // J15: Desktop opens a correction dialog for a fact; a real TUI process
+  // corrects the same fact to a different value before Desktop submits. The
+  // Host must refuse the stale Desktop write and keep the TUI value.
+  const j15Token = `MSPACE_J15_${stamp}`;
+  const j15Old = `${j15Token} 第一条事实：原值。`;
+  const j15Desktop = `${j15Token} 第一条事实：桌面新值。`;
+  const j15Tui = `${j15Token} 第一条事实：TUI 新值。`;
+  await page.locator('.ms-memory-actions').getByRole('button', { name: '新增记忆' }).click();
+  const j15Dialog = page.locator('dialog.ms-memory-dialog[open]');
+  await j15Dialog.waitFor({ timeout: 15000 });
+  await j15Dialog.locator('textarea').fill(`${j15Old}\n${j15Token} 第二条事实：保持不变。`);
+  await j15Dialog.getByRole('button', { name: '保存记忆' }).click();
+  await dialogGone();
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), j15Token, { timeout: 30000 });
+  await rowMenu(j15Token, '事实级纠正');
+  const j15Correct = page.locator('dialog.ms-memory-dialog[open]');
+  await j15Correct.waitFor({ timeout: 15000 });
+  await j15Correct.locator('textarea').nth(0).fill(j15Old);
+  await j15Correct.locator('textarea').nth(1).fill(j15Desktop);
+  const j15Probe = spawnSync('python3', [path.join(repoRoot, 'scripts', 'tui_cross_probe.py')], {
+    env: { ...process.env, ...baseEnv(), TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8',
+      LEVELER_BINARY: leveler, LEVELER_TUI_WORKSPACE: workspace, LEVELER_TUI_PROBE_MODE: 'correct', LEVELER_TUI_PROBE_TOKEN: j15Token,
+      LEVELER_TUI_PROBE_OLD: j15Old, LEVELER_TUI_PROBE_NEW: j15Tui },
+    encoding: 'utf8', timeout: 90000,
+  });
+  let j15ProbeResult = { ok: false };
+  try { j15ProbeResult = JSON.parse((j15Probe.stdout ?? '').trim().split('\n').pop()); } catch { /* reported below */ }
+  await j15Correct.getByRole('button', { name: '纠正事实' }).click();
+  await page.waitForFunction(() => {
+    const line = document.querySelector('dialog.ms-memory-dialog[open] .ms-error-line');
+    return line && !line.hidden && (line.textContent ?? '').trim().length > 0;
+  }, null, { timeout: 15000 });
+  const j15TrailError = await j15Correct.locator('.ms-error-line').innerText();
+  const j15Notes = await notesWithToken(j15Token);
+  check('J15 simultaneous Desktop and TUI fact edits keep one TUI result and reject the stale Desktop write',
+    j15Probe.status === 0 && j15ProbeResult.ok === true && j15TrailError.trim().length > 0
+    && j15Notes.length === 1 && j15Notes[0].text.includes(j15Tui) && !j15Notes[0].text.includes(j15Desktop)
+    && j15Notes[0].text.includes('第二条事实：保持不变。'),
+    { status: j15Probe.status, probe: j15ProbeResult, error: j15TrailError.slice(0, 200), notes: j15Notes.map(note => note.relative) });
+  await j15Correct.getByRole('button', { name: '取消' }).click();
+  await dialogGone();
+
   // ------------------------------------------------ Dream controls and index
   await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 15000 });
   check('dream bar reads the structured idle state from the runtime', (await page.locator('.ms-memory-dream-state').innerText()).includes('空闲'));
