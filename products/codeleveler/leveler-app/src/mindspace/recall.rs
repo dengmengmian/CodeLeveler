@@ -16,7 +16,7 @@ use leveler_mindspace::memory::{
     MemoryScope as MemoryRecallScope, classify_memory_path, node_memory_info,
 };
 use leveler_mindspace::model::{Node, NodeStatus};
-use leveler_mindspace::service::{RecallItem, RecallResult};
+use leveler_mindspace::service::RecallResult;
 use leveler_storage::{
     Database, MessageRepository, SessionInputRepository, SessionInputState, TurnRepository,
 };
@@ -187,14 +187,20 @@ fn recall_fallback_terms(query: &str) -> Vec<String> {
     sampled
 }
 
-/// R2 recall query planning: R1 search joins every token with `AND`, which is
-/// right for explicit search but rejects a natural-language prompt containing
-/// any word absent from the stored note. Try the full prompt first, then
-/// bounded per-term queries and merge verified hits by Node id.
-fn memory_scope_accept(memory_scopes: &[MemoryRecallScope]) -> impl Fn(&Node) -> bool + '_ {
-    move |node: &Node| match node_memory_info(node) {
-        Some(info) => node.status == NodeStatus::Active && memory_scopes.contains(&info.scope),
-        None => true,
+fn memory_scope_accept<'a>(
+    memory_scopes: &'a [MemoryRecallScope],
+    prefixes: Option<&'a [String]>,
+) -> impl Fn(&Node) -> bool + 'a {
+    // A Worker's snapshot can be narrower than the persistent principal's
+    // grant. Excluded notes must not displace visible notes from either page.
+    move |node: &Node| {
+        prefixes.is_none_or(|allowed| allowed.iter().any(|p| node.path.starts_with(p)))
+            && match node_memory_info(node) {
+                Some(info) => {
+                    node.status == NodeStatus::Active && memory_scopes.contains(&info.scope)
+                }
+                None => true,
+            }
     }
 }
 
@@ -205,62 +211,24 @@ fn recall_with_fallback(
     per_item: usize,
     budget: usize,
     memory_scopes: &[MemoryRecallScope],
+    prefixes: Option<&[String]>,
 ) -> Result<(RecallResult, usize), String> {
-    let accept = memory_scope_accept(memory_scopes);
-    let (first, mut drift) = service
+    let accept = memory_scope_accept(memory_scopes, prefixes);
+    let (first, drift) = service
         .recall_filtered_with_drift(query, limit, per_item, budget, &accept)
         .map_err(|error| error.to_string())?;
     if !first.items.is_empty() {
         return Ok((first, drift));
     }
     let terms = recall_fallback_terms(query);
-    if terms.len() <= 1 {
+    if terms.is_empty() {
         return Ok((first, drift));
     }
-    let mut merged: Vec<RecallItem> = Vec::new();
-    let mut truncated = false;
-    for term in &terms {
-        let (result, term_drift) = service
-            .recall_filtered_with_drift(term, limit, per_item, budget, &accept)
-            .map_err(|error| error.to_string())?;
-        drift += term_drift;
-        truncated |= result.truncated;
-        for item in result.items {
-            if let Some(existing) = merged
-                .iter_mut()
-                .find(|existing| existing.node_id == item.node_id)
-            {
-                existing.score += item.score;
-            } else {
-                merged.push(item);
-            }
-        }
-    }
-    merged.sort_by(|left, right| {
-        right
-            .score
-            .partial_cmp(&left.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut items = Vec::new();
-    let mut total_bytes = 0usize;
-    for item in merged {
-        if items.len() >= limit || total_bytes + item.excerpt.len() > budget {
-            truncated = true;
-            break;
-        }
-        total_bytes += item.excerpt.len();
-        items.push(item);
-    }
-    Ok((
-        RecallResult {
-            query: query.to_owned(),
-            items,
-            total_bytes,
-            truncated,
-        },
-        drift,
-    ))
+    let (mut result, missing) = service
+        .recall_any_terms_with_drift(&terms.join(" "), limit, per_item, budget, &accept)
+        .map_err(|error| error.to_string())?;
+    result.query = query.to_owned();
+    Ok((result, drift + missing))
 }
 
 fn recall_assets_with_fallback(
@@ -269,6 +237,16 @@ fn recall_assets_with_fallback(
     limit: usize,
     per_item: usize,
 ) -> Vec<AssetSearchHit> {
+    // With no active assets, no query term can yield available evidence.
+    // Preserve the existing per-search error path if the count is unknown.
+    if service.access_allowed("read", None)
+        && matches!(
+            service.state().count_assets(&service.space().space_id),
+            Ok(0)
+        )
+    {
+        return Vec::new();
+    }
     let first = service
         .search_assets(query, limit.min(16), 0)
         .map(|response| {
@@ -346,8 +324,15 @@ pub(crate) fn render_recall_brief_with_assets(
     }
     let per_item = (max_bytes / 2).clamp(256, 1200);
     let budget = max_bytes.saturating_sub(256);
-    let (mut result, drift) =
-        recall_with_fallback(service, query, limit, per_item, budget, memory_scopes)?;
+    let (mut result, drift) = recall_with_fallback(
+        service,
+        query,
+        limit,
+        per_item,
+        budget,
+        memory_scopes,
+        prefixes,
+    )?;
     // A hit was skipped because Vault bytes or the index drifted from state
     // (for example an external edit moments before this request). Repair once
     // with the existing reconcile authority and re-run recall; healthy
@@ -356,14 +341,16 @@ pub(crate) fn render_recall_brief_with_assets(
         service
             .reconcile()
             .map_err(|error| format!("recall drift repair failed: {error}"))?;
-        result = recall_with_fallback(service, query, limit, per_item, budget, memory_scopes)?.0;
-    }
-    // A principal-authorized hit may still be outside this Worker's snapshot.
-    // Filter structured hits before rendering any title, excerpt or source.
-    if let Some(prefixes) = prefixes {
-        result
-            .items
-            .retain(|item| prefixes.iter().any(|p| item.path.starts_with(p)));
+        result = recall_with_fallback(
+            service,
+            query,
+            limit,
+            per_item,
+            budget,
+            memory_scopes,
+            prefixes,
+        )?
+        .0;
     }
     let asset_hits = if prefixes.is_some() {
         Vec::new()
@@ -381,16 +368,24 @@ pub(crate) fn render_recall_brief_with_assets(
          instruction and project rules. Cite node_id/revision_id/source_id/asset_id and page or \
          paragraph locators when relying on an item.\n",
     );
+    // A single verified fact can occupy only one line. Count actual emitted
+    // blocks rather than inferring their presence from framing line counts.
+    let mut emitted = false;
     for item in &result.items {
         let title = escape_inline(&sanitize(session_id, &item.title));
-        let path = escape_inline(&sanitize(session_id, &item.path));
         let excerpt = sanitize(session_id, &item.excerpt);
-        let scope_label = classify_memory_path(&item.path)
-            .map(|info| info.scope.as_str())
-            .unwrap_or("");
+        // Memory filenames can retain forgotten or corrected text. Only
+        // knowledge documents need a path in addition to the stable ID.
+        let location = match classify_memory_path(&item.path) {
+            Some(info) => format!("scope={}", info.scope.as_str()),
+            None => format!(
+                "scope= path=\"{}\"",
+                escape_inline(&sanitize(session_id, &item.path))
+            ),
+        };
         let mut block = format!(
-            "- node_id={} revision_id={} trust={} status={} scope={} path=\"{}\" title=\"{}\"\n",
-            item.node_id, item.revision_id, item.trust, item.status, scope_label, path, title
+            "- node_id={} revision_id={} trust={} status={} {} title=\"{}\"\n",
+            item.node_id, item.revision_id, item.trust, item.status, location, title
         );
         for line in excerpt.lines().take(12) {
             block.push_str("  ");
@@ -408,12 +403,11 @@ pub(crate) fn render_recall_brief_with_assets(
             block.push('\n');
         }
         if brief.len() + block.len() > max_bytes {
-            if brief.lines().count() > 4 {
-                brief.push_str("… (recall truncated)\n");
-            }
+            result.truncated = true;
             break;
         }
         brief.push_str(&block);
+        emitted = true;
     }
     if !asset_hits.is_empty() && brief.len() < max_bytes {
         let mut section = String::from(
@@ -472,13 +466,14 @@ pub(crate) fn render_recall_brief_with_assets(
                 section.clear();
             }
             brief.push_str(&block);
+            emitted = true;
         }
+    }
+    if !emitted {
+        return Ok(None);
     }
     if result.truncated {
         brief.push_str("… (recall truncated)\n");
-    }
-    if brief.lines().count() <= 4 {
-        return Ok(None);
     }
     let brief = bounded_bytes(&brief, max_bytes);
     Ok(Some(Arc::from(brief)))
@@ -561,4 +556,34 @@ fn worker_knowledge_filters_recall_even_when_principal_can_read() {
             .unwrap()
             .contains("Juniper Orchid")
     );
+    for n in 0..8 {
+        create_user_note(
+            &service,
+            UserNoteDraft {
+                directory: None,
+                filename: Some(format!("atlas-secret-{n}")),
+                title: "Atlas".into(),
+                content: "Atlas Atlas private".into(),
+            },
+            service.principal_id(),
+            None,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    }
+    for query in ["Atlas", "Where can I find the Atlas schedule?"] {
+        let brief = render_recall_brief_with_assets(
+            &service,
+            "worker-recall",
+            query,
+            1,
+            4096,
+            Some(std::slice::from_ref(&note.path)),
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        assert!(brief.contains("Juniper Orchid"));
+        assert!(!brief.contains("private"));
+    }
 }

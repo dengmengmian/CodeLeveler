@@ -124,28 +124,25 @@ pub async fn probe_basic_with_timeout(
     cancellation: CancellationToken,
     attempt_timeout: Option<Duration>,
 ) -> BasicProbeReport {
+    let text_request = probe_request(model);
+    let text_id = text_request.request_id.to_string();
     let mut report = BasicProbeReport {
-        estimated_input_tokens: leveler_model::estimate_tokens(&probe_request(model).messages),
+        estimated_input_tokens: leveler_model::estimate_tokens(&text_request.messages),
         ..Default::default()
     };
 
     // 1. Non-streaming text.
     let started = Instant::now();
     let generated = match attempt_timeout {
-        Some(limit) => match tokio::time::timeout(
-            limit,
-            runtime.generate(probe_request(model), cancellation.clone()),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(probe_timeout_error("generate", limit)),
-        },
-        None => {
-            runtime
-                .generate(probe_request(model), cancellation.clone())
+        Some(limit) => {
+            match tokio::time::timeout(limit, runtime.generate(text_request, cancellation.clone()))
                 .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(probe_timeout_error("generate", limit)),
+            }
         }
+        None => runtime.generate(text_request, cancellation.clone()).await,
     };
     let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     match generated {
@@ -155,7 +152,7 @@ pub async fn probe_basic_with_timeout(
                 kind: ProbeAttemptKind::Generate,
                 usage: resp.usage,
                 finish_reason: Some(resp.finish_reason),
-                provider_request_id: Some(resp.request_id.to_string()),
+                provider_request_id: Some(text_id),
                 error: None,
                 latency_ms,
                 estimated_input_tokens: report.estimated_input_tokens,
@@ -167,7 +164,7 @@ pub async fn probe_basic_with_timeout(
                 kind: ProbeAttemptKind::Generate,
                 usage: TokenUsage::default(),
                 finish_reason: None,
-                provider_request_id: None,
+                provider_request_id: Some(text_id),
                 error: Some(error),
                 latency_ms,
                 estimated_input_tokens: report.estimated_input_tokens,
@@ -176,22 +173,19 @@ pub async fn probe_basic_with_timeout(
     }
 
     // 2. Streaming text.
+    let stream_request = probe_request(model);
+    let stream_id = stream_request.request_id.to_string();
     let started = Instant::now();
     let opened = match attempt_timeout {
-        Some(limit) => match tokio::time::timeout(
-            limit,
-            runtime.stream(probe_request(model), cancellation.clone()),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(probe_timeout_error("stream", limit)),
-        },
-        None => {
-            runtime
-                .stream(probe_request(model), cancellation.clone())
+        Some(limit) => {
+            match tokio::time::timeout(limit, runtime.stream(stream_request, cancellation.clone()))
                 .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(probe_timeout_error("stream", limit)),
+            }
         }
+        None => runtime.stream(stream_request, cancellation.clone()).await,
     };
     let mut stream_error: Option<ModelError> = None;
     match opened {
@@ -223,7 +217,7 @@ pub async fn probe_basic_with_timeout(
                         report.finish_reason = Some(finish_reason);
                         completed = true;
                     }
-                    Ok(ModelEvent::Error { error }) => {
+                    Ok(ModelEvent::Error { error }) | Err(error) => {
                         record_error(&mut report, &error);
                         stream_error.get_or_insert(error);
                     }
@@ -235,7 +229,7 @@ pub async fn probe_basic_with_timeout(
                 kind: ProbeAttemptKind::Stream,
                 usage: report.usage,
                 finish_reason: report.finish_reason,
-                provider_request_id: None,
+                provider_request_id: Some(stream_id),
                 error: stream_error,
                 latency_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
                 estimated_input_tokens: report.estimated_input_tokens,
@@ -247,7 +241,7 @@ pub async fn probe_basic_with_timeout(
                 kind: ProbeAttemptKind::Stream,
                 usage: TokenUsage::default(),
                 finish_reason: None,
-                provider_request_id: None,
+                provider_request_id: Some(stream_id),
                 error: Some(error),
                 latency_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
                 estimated_input_tokens: report.estimated_input_tokens,

@@ -527,8 +527,11 @@ fn forget_with_lease(
         })),
         now,
     )?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K07");
     tx.commit()?;
-
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K08");
     complete_tombstone(state, vault, blobs, index, space_id, &tombstone, now)
 }
 

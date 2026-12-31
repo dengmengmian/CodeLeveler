@@ -481,6 +481,98 @@ pub fn propose_memory_promotion(
     Ok(Some(proposal))
 }
 
+// Coordination only: proposal ID -> source ID -> expected revision. Authority
+// still comes from the approved proposal, its published revision and the ACL.
+type PendingArchives =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+fn archive_key(space_id: &str) -> String {
+    format!("promotion_archives.{space_id}")
+}
+
+fn pending_archives(state: &crate::StateStore, space_id: &str) -> MindSpaceResult<PendingArchives> {
+    Ok(state
+        .get_meta(&archive_key(space_id))?
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+// Runs in the same SQLite transaction that publishes the knowledge revision.
+// A Markdown link introduced later must never cause an archive on restart.
+pub(crate) fn stage_source_archives(
+    state: &crate::StateStore,
+    proposal: &Proposal,
+    node: &Node,
+    relations: &[crate::model::Relation],
+) -> MindSpaceResult<()> {
+    if proposal.kind != ProposalKind::CreateNode
+        || node.node_type != "knowledge"
+        || node.path.starts_with("06-Memory/")
+        || proposal.risk != ProposalRisk::RequiresApproval
+        || !proposal.decision.as_ref().is_some_and(|d| {
+            d.action == crate::model::DecisionAction::Approve
+                && d.content_hash == proposal.content_hash
+        })
+    {
+        return Ok(());
+    }
+    let mut versions = std::collections::BTreeMap::new();
+    for rel in relations {
+        if rel.relation_type != RelationType::DerivedFrom
+            || rel.status != RelationStatus::Active
+            || rel
+                .target_space_id
+                .as_deref()
+                .is_some_and(|id| id != node.space_id)
+        {
+            continue;
+        }
+        if let Some(source) = state.get_node(&node.space_id, &rel.to_node_id)?
+            && node_memory_info(&source).is_some()
+            && source.status == NodeStatus::Active
+        {
+            versions.insert(source.node_id, source.current_revision_id);
+        }
+    }
+    if !versions.is_empty() {
+        let mut pending = pending_archives(state, &node.space_id)?;
+        pending.insert(proposal.proposal_id.clone(), versions);
+        state.set_meta(
+            &archive_key(&node.space_id),
+            &serde_json::to_string(&pending)?,
+        )?;
+    }
+    Ok(())
+}
+
+fn clear_archive(service: &MindSpaceService, proposal_id: &str) -> MindSpaceResult<()> {
+    let state = service.state();
+    let space = &service.space().space_id;
+    let tx = state.begin_immediate()?;
+    let mut pending = pending_archives(state, space)?;
+    pending.remove(proposal_id);
+    state.set_meta(&archive_key(space), &serde_json::to_string(&pending)?)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn recover_source_archives(service: &MindSpaceService) -> MindSpaceResult<()> {
+    let space = &service.space().space_id;
+    for id in pending_archives(service.state(), space)?.keys() {
+        let Some(proposal) = service.state().get_proposal(space, id)? else {
+            clear_archive(service, id)?;
+            continue;
+        };
+        if proposal.state != ProposalState::Applied {
+            clear_archive(service, id)?;
+            continue;
+        }
+        archive_sources_for_applied_knowledge(service, &proposal)?;
+    }
+    Ok(())
+}
+
 /// After a user commits a knowledge document that carries `derived_from`
 /// relations to memory notes, archive those source memory notes so the fact
 /// is not active in two authoritative places at once. Runs only for applied
@@ -503,6 +595,35 @@ pub fn archive_sources_for_applied_knowledge(
         return Ok(Vec::new());
     };
     let space_id = service.space().space_id.clone();
+    let versions = pending_archives(service.state(), &space_id)?.remove(&proposal.proposal_id);
+    let mut retry_pending = false;
+    if proposal.risk == ProposalRisk::RequiresApproval {
+        let Some(decision) = &proposal.decision else {
+            return Ok(Vec::new());
+        };
+        if versions.is_none()
+            || proposal.state != ProposalState::Applied
+            || decision.action != crate::model::DecisionAction::Approve
+            || decision.content_hash != proposal.content_hash
+            || decision.actor_principal != service.principal_id()
+            || !service.checked_access("write", Some(path))?
+        {
+            return Ok(Vec::new());
+        }
+        let current = service.state().get_node(&space_id, node_id)?;
+        if !current.as_ref().is_some_and(|node| {
+            node.status == NodeStatus::Active
+                && node.path == *path
+                && proposal
+                    .commit
+                    .as_ref()
+                    .is_some_and(|commit| commit.revision_ids.contains(&node.current_revision_id))
+        }) || service.vault().file_hash(path)? != current.map(|node| node.content_hash)
+        {
+            clear_archive(service, &proposal.proposal_id)?;
+            return Ok(Vec::new());
+        }
+    }
     let relations = service.state().list_relations(&space_id)?;
     let actor = MemoryActor::user();
     let now = crate::model::now_utc_rfc3339();
@@ -520,13 +641,38 @@ pub fn archive_sources_for_applied_knowledge(
         let Some(_info) = node_memory_info(&target) else {
             continue;
         };
-        if target.status == NodeStatus::Archived {
+        if target.status == NodeStatus::Archived
+            || target.status == NodeStatus::Deleted
+            || relation
+                .target_space_id
+                .as_deref()
+                .is_some_and(|id| id != space_id)
+        {
+            continue;
+        }
+        if let Some(snapshot) = versions.as_ref()
+            && (snapshot.get(&target.node_id) != Some(&target.current_revision_id)
+                || !service.checked_access("write", Some(&target.path))?
+                || service.vault().file_hash(&target.path)?.as_ref() != Some(&target.content_hash))
+        {
+            let detail = serde_json::json!({
+                "proposal_id": proposal.proposal_id, "status": "changed_or_revoked"
+            });
+            service.state().record_audit(
+                Some(&space_id),
+                Some("promotion"),
+                "archive_source_skipped",
+                Some("node"),
+                Some(&target.node_id),
+                Some(&detail),
+                &now,
+            )?;
             continue;
         }
         match transition_memory_note(
             service,
             &target.node_id,
-            None,
+            Some(&target.current_revision_id),
             NodeStatus::Archived,
             &actor,
             &now,
@@ -544,6 +690,9 @@ pub fn archive_sources_for_applied_knowledge(
                 );
             }
             Err(error) => {
+                // Keep the checkpoint on transient failure. Successfully
+                // archived nodes are skipped on the next pass.
+                retry_pending = true;
                 let _ = service.state().record_audit(
                     Some(&space_id),
                     Some("promotion"),
@@ -555,6 +704,9 @@ pub fn archive_sources_for_applied_knowledge(
                 );
             }
         }
+    }
+    if versions.is_some() && !retry_pending {
+        clear_archive(service, &proposal.proposal_id)?;
     }
     Ok(archived)
 }

@@ -661,6 +661,50 @@ fn promote_moves_memory_fact_into_knowledge_and_archives_the_memory() {
 }
 
 #[test]
+fn dream_without_a_chat_can_open_the_ledger_after_a_first_explicit_write() {
+    let root = scratch("dream-fresh");
+    std::fs::write(
+        root.join("home/leveler/config.toml"),
+        r#"default_model = "mock/m"
+[providers.mock]
+base_url = "http://127.0.0.1:1"
+api_key = "fixture"
+[models.m]
+provider = "mock"
+model_id = "mock-model"
+context_window = 131072
+reliable_context = 65536
+max_output_tokens = 2048
+streaming = true
+tool_calling = true
+"#,
+    )
+    .unwrap();
+    let saved = leveler(
+        &root,
+        &["memory", "remember", "My fixture depot is Larkspur."],
+    );
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let result = leveler(&root, &["memory", "dream", "--json"]);
+    let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap_or_else(|_| {
+        panic!(
+            "Dream did not settle: {}",
+            String::from_utf8_lossy(&result.stderr)
+        )
+    });
+    assert!(
+        status["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("no new memory content")),
+        "{status}"
+    );
+}
+
+#[test]
 fn dream_pause_status_resume_cancel_controls_through_cli() {
     let root = scratch("dreamctl");
     let remembered = leveler(
@@ -837,11 +881,10 @@ Never migrate this credential.
         &["memory", "migrate", "--preview", "--json"],
     ));
     assert_eq!(conflicted["conflicts"], 1, "{conflicted}");
-    assert_eq!(
+    assert!(
         std::fs::read_to_string(vault_root(&root).join(&migrated))
             .unwrap()
             .contains("User corrected the unique fact."),
-        true,
         "conflict preview must not rewrite the user's note"
     );
 }

@@ -522,12 +522,29 @@ fn apply_with_binding(
                 .map_err(|error| error.to_string())?
                 && !journal.entries.iter().any(|entry| entry.node_id == node_id)
             {
+                // A heading or frontmatter edit may leave the normalized
+                // body unchanged. Only the actual imported revision can
+                // authorize a future rollback, never today's file hash.
+                let source_id = deterministic_source_id(&space_id, candidate)?;
+                let imported = service
+                    .state()
+                    .list_revisions_for_node(&space_id, &node_id)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|rev| {
+                        rev.parent_revision_id.is_none()
+                            && rev.reason != leveler_mindspace::model::RevisionReason::Adopt
+                            && rev.source_ids.contains(&source_id)
+                    });
+                let Some(imported) = imported else {
+                    continue;
+                };
                 journal.entries.push(JournalEntry {
                     node_id,
                     path: memory.path,
                     source_path: relative.clone(),
                     source_hash: candidate.source_hash.clone(),
-                    content_hash: memory.content_hash,
+                    content_hash: imported.content_hash,
                 });
                 write_journal(&jpath, &journal)?;
             }
@@ -593,6 +610,8 @@ fn apply_with_binding(
         let outcome = create_memory_note(&service, draft, &MemoryActor::user(), &now, false)
             .map_err(|error| error.to_string())?;
         if outcome.status == "applied" {
+            #[cfg(feature = "test-crash-barrier")]
+            leveler_memory::test_barrier::hit("K24");
             applied += 1;
             if let Some(revision_id) = outcome.revision_id.clone() {
                 let path = outcome.path.clone();
@@ -659,9 +678,30 @@ fn rollback_with_binding(binding: &ResolvedBinding) -> Result<LegacyMigrationRol
     for entry in &journal.entries {
         match resolve_memory_node(&service, &entry.path) {
             Ok(node) => {
-                if !entry.content_hash.is_empty() && node.content_hash != entry.content_hash {
+                // External editors can change Markdown without first updating
+                // SQLite. Reject stale or unbound rollback evidence before
+                // creating a tombstone for content the user has since edited.
+                if entry.content_hash.is_empty()
+                    || node.node_id != entry.node_id
+                    || node.content_hash != entry.content_hash
+                {
                     skipped_edited += 1;
                     continue;
+                }
+                match service.vault().file_hash(&entry.path) {
+                    Ok(Some(hash)) if hash == entry.content_hash => {}
+                    Ok(Some(_)) => {
+                        skipped_edited += 1;
+                        continue;
+                    }
+                    Ok(None) => {
+                        already_removed += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", entry.path));
+                        continue;
+                    }
                 }
                 match forget_memory_note(
                     &service,
@@ -671,16 +711,21 @@ fn rollback_with_binding(binding: &ResolvedBinding) -> Result<LegacyMigrationRol
                     ForgetReason::UserRequest,
                 ) {
                     Ok(outcome) => {
-                        if outcome.already_forgotten {
+                        if outcome.quarantined {
+                            skipped_edited += 1;
+                        } else if outcome.already_forgotten {
                             already_removed += 1;
                         } else {
                             removed += 1;
+                            #[cfg(feature = "test-crash-barrier")]
+                            leveler_memory::test_barrier::hit("K25");
                         }
                     }
                     Err(error) => errors.push(format!("{}: {error}", entry.path)),
                 }
             }
-            Err(_) => already_removed += 1,
+            Err(leveler_mindspace::MindSpaceError::NotFound(_)) => already_removed += 1,
+            Err(error) => errors.push(format!("{}: {error}", entry.path)),
         }
     }
     // A user-edited note stays in the Vault; keep the journal open so a

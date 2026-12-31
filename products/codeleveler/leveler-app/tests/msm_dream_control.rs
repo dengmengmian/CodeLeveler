@@ -11,23 +11,19 @@ use std::time::Duration;
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_core::SessionId;
-use leveler_execution::PermissionProfile;
 use leveler_mindspace::memory::{
     MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryScope, create_memory_note,
 };
 use leveler_mindspace::model::{NodeStatus, NodeTrust, now_utc_rfc3339};
 use leveler_mindspace::{MindSpaceConfig, MindSpaceService, StateStore};
-use leveler_model::ModelRef;
-use leveler_project::Layout;
 use leveler_storage::{ModelCallKind, ModelRequestRepository};
 use leveler_test_support::{MockResponse, MockServer};
 use tokio::sync::Notify;
 
-#[path = "support/isolated_env.rs"]
-mod isolated_env;
+#[path = "support/msm_local.rs"]
+mod msm_local;
 
 struct Harness {
-    _env: &'static isolated_env::IsolatedTestEnv,
     home: PathBuf,
     server: MockServer,
     app: Arc<Application>,
@@ -62,72 +58,13 @@ fn dream_response(operations: serde_json::Value) -> MockResponse {
 }
 
 async fn harness() -> Harness {
-    let env = isolated_env::IsolatedTestEnv::init_process("msm-dream-control");
-    let home = env.leveler_home().to_path_buf();
-    std::fs::write(
-        home.join("config.toml"),
-        r#"
-lang = "en"
-
-[assist]
-prompt_suggestions = false
-away_summary = false
-
-[memory]
-rollout = "active"
-
-[mindspace]
-vault_path = "mindspace/vault"
-state_path = "mindspace/state"
-auto_capture = true
-auto_dream = true
-dream_min_pending = 1
-idle_secs = 3600
-recall_limit = 5
-recall_max_bytes = 4096
-"#,
-    )
-    .unwrap();
-    let workspace = env.root().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::create_dir_all(home.join("configs/providers")).unwrap();
-    std::fs::create_dir_all(home.join("configs/models")).unwrap();
-    let server = MockServer::start(vec![]).await;
-    std::fs::write(
-        home.join("configs/providers/mock.yaml"),
-        format!(
-            "id: mock\nprotocol: openai_chat\nbase_url: {}\n",
-            server.base_url()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("configs/models/m.yaml"),
-        r#"
-id: m
-provider: mock
-model_id: mock-model
-protocol: openai_chat
-capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: false }
-limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 4096, max_tool_schema_bytes: 65536, max_parallel_tool_calls: 1 }
-compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
-"#,
-    )
-    .unwrap();
-    let layout = Layout::from_parts(workspace.clone(), home.join("configs"), home.join("state"));
-    let app = Arc::new(
-        Application::assemble(layout)
-            .unwrap()
-            .with_collaboration(leveler_agent::CollaborationMode::Chat),
-    );
-    let model = ModelRef::new("mock", "m");
-    let session = app.create_session(&model, "dream control").await.unwrap();
-    let client = Arc::new(InProcessRuntimeClient::new(
-        app.clone(),
-        model.clone(),
-        PermissionProfile::Assisted,
-        false,
-    ));
+    let msm_local::LocalApp {
+        home,
+        app,
+        client,
+        server,
+        session,
+    } = msm_local::local_app("msm-dream-control").await;
     // Initialize the Space through the product path.
     let mut rx = client.subscribe();
     client
@@ -170,10 +107,9 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         );
         draft.status = NodeStatus::Active;
         draft.trust = NodeTrust::EvidenceBacked;
-        create_memory_note(&service, draft, &actor, "2026-12-31T00:00:00Z", false).unwrap();
+        create_memory_note(&service, draft, &actor, &now_utc_rfc3339(), false).unwrap();
     }
     Harness {
-        _env: env,
         home,
         server,
         app,
@@ -309,8 +245,6 @@ async fn dream_pause_resume_and_cancel_controls() {
     assert!(status["last_dream_at"].is_string(), "{status}");
 
     // --- Cancel aborts an in-flight pass before apply; the next pass runs. ---
-    // The cursor has second precision; wait so the new notes are strictly newer.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
     harness
         .seed_note(
             "梦控事实三",
@@ -386,6 +320,32 @@ async fn dream_pause_resume_and_cancel_controls() {
         2,
         "the in-flight call is accounted"
     );
+    let db = harness.app.open_database().await.unwrap();
+    let cancelled = ModelRequestRepository::new(&db)
+        .load_for_session(&harness.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.kind == ModelCallKind::MemoryDream && record.error_kind.is_some())
+        .expect("cancelled Dream ledger row");
+    assert!(
+        cancelled.input_tokens > 0 || cancelled.estimated_tokens.is_some_and(|tokens| tokens > 0),
+        "a dispatched request keeps usage or its input estimate"
+    );
+    let cancelled_id = cancelled.provider_request_id.expect("cancelled request id");
+    assert!(
+        harness
+            .server
+            .request_heads()
+            .await
+            .last()
+            .unwrap()
+            .lines()
+            .any(|line| {
+                line.eq_ignore_ascii_case(&format!("x-client-request-id: {cancelled_id}"))
+            }),
+        "the cancelled row must match the actual dispatched request"
+    );
     let status = harness.app.memory().dream_status().await.unwrap();
     assert_eq!(status["cancel_requested"], false, "{status}");
     assert_eq!(status["running"], false, "{status}");
@@ -404,4 +364,111 @@ async fn dream_pause_resume_and_cancel_controls() {
         before,
         "noop Dream leaves notes unchanged"
     );
+
+    // A CLI pass has no session owner. A valid model response must settle
+    // in the global ledger even if no session was selected.
+    harness
+        .seed_note("CLI sample", "Fixture on the CLI route")
+        .await;
+    harness.server.clear().await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([])))
+        .await;
+    let (ok, message) = harness.app.memory().dream_memory().await.unwrap();
+    assert!(ok, "CLI Dream: {message}");
+    let cli_calls: i64 = rusqlite::Connection::open_with_flags(
+        harness.home.join("state/sessions.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT COUNT(*) FROM model_requests WHERE session_id IS NULL AND kind = 'memory_dream' AND input_tokens = 200 AND output_tokens = 50",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap();
+    assert_eq!(cli_calls, 1);
+    assert_eq!(harness.dream_request_count().await, 3);
+
+    // A rejected application still paid for inference. A failed exchange
+    // keeps its input estimate, while an invalid tool call keeps actual usage.
+    harness
+        .seed_note("Retry", "A new fixture for failed attempts.")
+        .await;
+    let before = harness.memory_files();
+    for response in [
+        MockResponse::Status {
+            code: 400,
+            body: r#"{"error":{"message":"test rejection"}}"#.to_owned(),
+        },
+        MockResponse::TruncatedBody {
+            body: r#"{"choices":["#.to_owned(),
+            content_type: "application/json".to_owned(),
+        },
+        dream_response(serde_json::json!([{"op":"archive","paths":["absent.md"]}])),
+    ] {
+        harness.server.clear().await;
+        harness.server.push(response).await;
+        let result = harness.run_dream().await;
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(harness.memory_files(), before);
+    }
+    harness.server.clear().await;
+    harness
+        .server
+        .push(dream_response(serde_json::json!([])))
+        .await;
+    let recovered = harness.run_dream().await;
+    assert!(recovered.ok, "{recovered:?}");
+    let records = ModelRequestRepository::new(&db)
+        .load_for_session(&harness.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == ModelCallKind::MemoryDream)
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 7);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|row| row.error_kind.is_some())
+            .count(),
+        3
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|row| row.input_tokens == 200 && row.output_tokens == 50)
+            .count(),
+        4
+    );
+    assert!(
+        records
+            .iter()
+            .filter(|row| row.error_kind.is_some())
+            .all(|row| {
+                row.input_tokens > 0 || row.estimated_tokens.is_some_and(|tokens| tokens > 0)
+            })
+    );
+    let no_change = harness.run_dream().await;
+    assert!(!no_change.ok && no_change.message.contains("no new memory content"));
+    assert_eq!(harness.dream_request_count().await, 7);
+    let heads = harness.server.request_heads().await;
+    let ids = records
+        .iter()
+        .map(|row| row.provider_request_id.as_ref().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 7);
+    for id in ids {
+        let header = format!("x-client-request-id: {id}");
+        assert_eq!(
+            heads
+                .iter()
+                .filter(|head| { head.lines().any(|line| line.eq_ignore_ascii_case(&header)) })
+                .count(),
+            1,
+            "each charge must identify exactly one exchange"
+        );
+    }
 }

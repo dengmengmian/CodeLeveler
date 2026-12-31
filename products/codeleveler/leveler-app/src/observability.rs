@@ -40,6 +40,7 @@ pub(crate) async fn record_auxiliary_call(
     provider: &str,
     model: &str,
     reasoning_effort: Option<&str>,
+    request_id: &str,
     outcome: &Result<leveler_model::ModelResponse, leveler_model::ModelError>,
     latency_ms: u64,
     budget_scope: Option<&str>,
@@ -53,6 +54,7 @@ pub(crate) async fn record_auxiliary_call(
         provider,
         model,
         reasoning_effort,
+        request_id,
         outcome,
         latency_ms,
         budget_scope,
@@ -72,24 +74,23 @@ pub(crate) async fn record_auxiliary_call_in_registry(
     provider: &str,
     model: &str,
     reasoning_effort: Option<&str>,
+    request_id: &str,
     outcome: &Result<leveler_model::ModelResponse, leveler_model::ModelError>,
     latency_ms: u64,
     budget_scope: Option<&str>,
     estimated_tokens: Option<u64>,
 ) -> Result<(), leveler_storage::StorageError> {
-    let (usage, finish_reason, provider_request_id, error_kind, error_detail) = match outcome {
+    let (usage, finish_reason, error_kind, error_detail) = match outcome {
         Ok(response) => (
             response.usage,
             serde_json::to_value(response.finish_reason)
                 .ok()
                 .and_then(|value| value.as_str().map(ToOwned::to_owned)),
-            Some(response.request_id.to_string()),
             None,
             None,
         ),
         Err(error) => (
             leveler_model::TokenUsage::default(),
-            None,
             None,
             Some(auxiliary_error_kind(error)),
             error.transport_observation_json(),
@@ -131,7 +132,9 @@ pub(crate) async fn record_auxiliary_call_in_registry(
         budget_scope: budget_scope.map(str::to_string),
         estimated_tokens,
         id: leveler_core::EventId::generate().into_inner(),
-        provider_request_id,
+        // Match the main loop's local correlation ID even if transport
+        // cancelled or failed before returning a response.
+        provider_request_id: Some(request_id.to_owned()),
         session_id: session_id.clone(),
         provider: provider.to_string(),
         model: profile

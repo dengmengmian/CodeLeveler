@@ -18,6 +18,9 @@ use leveler_test_support::{MockResponse, MockServer};
 #[path = "support/isolated_env.rs"]
 mod isolated_env;
 
+#[path = "support/msm_month.rs"]
+mod month;
+
 fn text_response(content: &str) -> MockResponse {
     let frame = serde_json::json!({
         "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
@@ -40,7 +43,7 @@ fn capture_response(observations: serde_json::Value) -> MockResponse {
                         "function": {
                             "name": "record_memory_observations",
                             "arguments": serde_json::json!({
-                                "outcome": "observations",
+                                "outcome": if observations == serde_json::json!([]) { "noop" } else { "observations" },
                                 "observations": observations
                             }).to_string()
                         }

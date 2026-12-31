@@ -667,6 +667,62 @@ fn ensure_writer_source(
     Ok(source_id)
 }
 
+// A Markdown-only restore preserves historical references, but cannot
+// reconstruct the original evidence ledger. Only the present owner's explicit
+// edit can supply new evidence for references that were absent at adoption.
+// Leave provenance in the Markdown intact and never recreate a missing ID.
+fn edit_sources(
+    service: &MindSpaceService,
+    node: &Node,
+    actor: &MemoryActor,
+    scope: &MemoryScope,
+    now: &str,
+) -> MindSpaceResult<Vec<String>> {
+    let ids = &node.source_ids;
+    let writer = || ensure_writer_source(service, actor, scope, node.content_hash.clone(), now);
+    if ids.is_empty() {
+        return Ok(vec![writer()?]);
+    }
+    if actor.actor != "user"
+        || actor.session_id.is_some()
+        || actor.model.is_some()
+        || actor.principal != service.principal_id()
+        || service.space().owner_id.as_deref() != Some(actor.principal.as_str())
+    {
+        return Ok(ids.clone());
+    }
+    let state = service.state();
+    let mut evidence = Vec::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        match state.get_source(&node.space_id, id)? {
+            Some(source) if source.status != SourceStatus::Forgotten => evidence.push(id.clone()),
+            Some(_) => return Ok(ids.clone()),
+            None if state.is_fingerprint_suppressed(&node.space_id, "source_id", id)? => {
+                return Ok(ids.clone());
+            }
+            None => missing.push(id),
+        }
+    }
+    if missing.is_empty()
+        || state
+            .list_audit_entries(&node.space_id, &["markdown_recovery"], 1)?
+            .is_empty()
+        || !state
+            .list_revisions_for_node(&node.space_id, &node.node_id)?
+            .iter()
+            .any(|rev| {
+                rev.reason == crate::model::RevisionReason::Adopt
+                    && rev.parent_revision_id.is_none()
+                    && missing.iter().all(|id| rev.source_ids.contains(id))
+            })
+    {
+        return Ok(ids.clone());
+    }
+    evidence.push(writer()?);
+    Ok(evidence)
+}
+
 fn outcome_from_node(node: &Node, status: &str) -> MemoryNoteOutcome {
     MemoryNoteOutcome {
         status: status.to_owned(),
@@ -755,17 +811,7 @@ fn persist_supersedes_relation(
     let info = node_memory_info(&node).ok_or_else(|| {
         MindSpaceError::InvalidModel(format!("node {node_id} is not a memory note"))
     })?;
-    let source_ids = if node.source_ids.is_empty() {
-        vec![ensure_writer_source(
-            service,
-            actor,
-            &info.scope,
-            node.content_hash.clone(),
-            now,
-        )?]
-    } else {
-        node.source_ids.clone()
-    };
+    let source_ids = edit_sources(service, &node, actor, &info.scope, now)?;
     let draft = ProposalDraft {
         kind: ProposalKind::CreateRelation,
         origin: ProposalOrigin {
@@ -807,21 +853,23 @@ fn persist_supersedes_relation(
     }
 }
 
-/// Create one memory note in Vault Markdown and apply it immediately through
-/// the commit authority.
-///
-/// `allow_resupply` is the explicit user re-provide path: it releases the
-/// automatic forget suppression that blocks capture/Dream from resurrecting
-/// forgotten text. Automatic callers always pass `false`.
-#[allow(clippy::too_many_arguments)]
+// The writer mirrors a one-line fact into the title and the leading H1.
+// Never collapse two actual body lines or a different user-authored heading.
+fn mirrored_heading(lines: &[&str], title: &str) -> Option<usize> {
+    let first = lines.iter().position(|line| !line.trim().is_empty())?;
+    (lines[first].trim().strip_prefix("# ") == Some(title)
+        && lines[first + 1..].iter().any(|line| line.trim() == title))
+    .then_some(first)
+}
+
 /// Locate the fact line(s) a fact-level selector addresses. Exact trimmed
 /// line equality wins; a unique substring match applies only when no exact
 /// line exists (for example a list item or table row written by the user).
-fn locate_fact_lines(lines: &[&str], fact: &str) -> Vec<usize> {
+fn locate_fact_lines(lines: &[&str], fact: &str, mirror: Option<usize>) -> Vec<usize> {
     let exact: Vec<usize> = lines
         .iter()
         .enumerate()
-        .filter_map(|(index, line)| (line.trim() == fact).then_some(index))
+        .filter_map(|(index, line)| (Some(index) != mirror && line.trim() == fact).then_some(index))
         .collect();
     if !exact.is_empty() {
         return exact;
@@ -829,10 +877,18 @@ fn locate_fact_lines(lines: &[&str], fact: &str) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter_map(|(index, line)| line.trim().contains(fact).then_some(index))
+        .filter_map(|(index, line)| {
+            (Some(index) != mirror && line.trim().contains(fact)).then_some(index)
+        })
         .collect()
 }
 
+/// Create one memory note in Vault Markdown and apply it immediately through
+/// the commit authority.
+///
+/// `allow_resupply` is the explicit user re-provide path: it releases the
+/// automatic forget suppression that blocks capture/Dream from resurrecting
+/// forgotten text. Automatic callers always pass `false`.
 pub fn create_memory_note(
     service: &MindSpaceService,
     mut draft: MemoryNoteDraft,
@@ -1019,17 +1075,7 @@ pub fn transition_memory_note(
             ),
         ));
     }
-    let source_ids = if node.source_ids.is_empty() {
-        vec![ensure_writer_source(
-            service,
-            actor,
-            &info.scope,
-            node.content_hash.clone(),
-            now,
-        )?]
-    } else {
-        node.source_ids.clone()
-    };
+    let source_ids = edit_sources(service, &node, actor, &info.scope, now)?;
     let draft = ProposalDraft {
         kind: ProposalKind::UpdateNode,
         origin: ProposalOrigin {
@@ -1266,7 +1312,8 @@ pub fn forget_memory_fact(
         .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
     let document = crate::markdown::parse_document(&text)?;
     let mut lines: Vec<&str> = document.body.lines().collect();
-    let matches = locate_fact_lines(&lines, fact);
+    let mirror = mirrored_heading(&lines, &node.title);
+    let matches = locate_fact_lines(&lines, fact, mirror);
     let index = match matches.len() {
         0 => {
             return Err(MindSpaceError::NotFound(format!(
@@ -1318,27 +1365,30 @@ pub fn forget_memory_fact(
             }),
         });
     }
-    let new_body = lines.join("\n").trim_end().to_owned();
-    let updated = document.with_fields(&[(
+    let mut fields = vec![(
         "mkp_updated".to_owned(),
         serde_yaml::Value::String(now.to_owned()),
-    )])?;
+    )];
+    let replacement;
+    if let Some(heading) = mirror
+        && node.title == removed_line
+    {
+        let title = info.category.as_str();
+        replacement = format!("# {title}");
+        lines[heading] = &replacement;
+        fields.push((
+            "mkp_title".to_owned(),
+            serde_yaml::Value::String(title.to_owned()),
+        ));
+    }
+    let new_body = lines.join("\n").trim_end().to_owned();
+    let updated = document.with_fields(&fields)?;
     let prefix = updated
         .strip_suffix(document.body.as_str())
         .ok_or_else(|| MindSpaceError::InvalidModel("memory note rewrite failed".to_owned()))?;
     let new_content = format!("{prefix}{new_body}\n");
     crate::markdown::parse_document(&new_content)?.parse_mkp()?;
-    let source_ids = if node.source_ids.is_empty() {
-        vec![ensure_writer_source(
-            service,
-            actor,
-            &info.scope,
-            node.content_hash.clone(),
-            now,
-        )?]
-    } else {
-        node.source_ids.clone()
-    };
+    let source_ids = edit_sources(service, &node, actor, &info.scope, now)?;
     let draft = ProposalDraft {
         kind: ProposalKind::UpdateNode,
         origin: ProposalOrigin {
@@ -1468,7 +1518,8 @@ pub fn update_memory_fact(
         .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
     let document = crate::markdown::parse_document(&text)?;
     let lines: Vec<&str> = document.body.lines().collect();
-    let matches = locate_fact_lines(&lines, old_fact);
+    let mirror = mirrored_heading(&lines, &node.title);
+    let matches = locate_fact_lines(&lines, old_fact, mirror);
     match matches.len() {
         0 => {
             return Err(MindSpaceError::NotFound(format!(
@@ -1501,14 +1552,14 @@ pub fn update_memory_fact(
     // A note titled after the replaced fact keeps a matching heading and
     // mkp_title; a user-authored title unrelated to the fact is preserved.
     let title_derived_from_fact = node.title == old_line;
-    let heading_old = format!("# {old_line}");
     let mut title_replaced = false;
     let mut new_lines: Vec<String> = Vec::with_capacity(lines.len());
     for (line_index, line) in lines.iter().enumerate() {
         if line_index == index {
             new_lines.push(format!("{leading}{next_body}"));
-        } else if title_derived_from_fact && line.trim() == heading_old {
-            new_lines.push(format!("# {new_fact}"));
+        } else if title_derived_from_fact && Some(line_index) == mirror {
+            validate_title(&next_body)?;
+            new_lines.push(format!("# {next_body}"));
             title_replaced = true;
         } else {
             new_lines.push((*line).to_owned());
@@ -1521,10 +1572,7 @@ pub fn update_memory_fact(
         serde_yaml::Value::String(now.to_owned()),
     )];
     if title_replaced {
-        fields.push((
-            "mkp_title".to_owned(),
-            serde_yaml::Value::String(new_fact.to_owned()),
-        ));
+        fields.push(("mkp_title".to_owned(), serde_yaml::Value::String(next_body)));
     }
     let updated = document.with_fields(&fields)?;
     let prefix = updated
@@ -1532,17 +1580,7 @@ pub fn update_memory_fact(
         .ok_or_else(|| MindSpaceError::InvalidModel("memory note rewrite failed".to_owned()))?;
     let new_content = format!("{prefix}{new_body}\n");
     crate::markdown::parse_document(&new_content)?.parse_mkp()?;
-    let source_ids = if node.source_ids.is_empty() {
-        vec![ensure_writer_source(
-            service,
-            actor,
-            &info.scope,
-            node.content_hash.clone(),
-            now,
-        )?]
-    } else {
-        node.source_ids.clone()
-    };
+    let source_ids = edit_sources(service, &node, actor, &info.scope, now)?;
     let draft = ProposalDraft {
         kind: ProposalKind::UpdateNode,
         origin: ProposalOrigin {
@@ -1694,17 +1732,7 @@ pub fn update_memory_note_body(
     if new_hash == node.content_hash {
         return Ok(outcome_from_node(&node, "unchanged"));
     }
-    let source_ids = if node.source_ids.is_empty() {
-        vec![ensure_writer_source(
-            service,
-            actor,
-            &info.scope,
-            node.content_hash.clone(),
-            now,
-        )?]
-    } else {
-        node.source_ids.clone()
-    };
+    let source_ids = edit_sources(service, &node, actor, &info.scope, now)?;
     let draft = ProposalDraft {
         kind: ProposalKind::UpdateNode,
         origin: ProposalOrigin {

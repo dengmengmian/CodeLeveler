@@ -750,8 +750,12 @@ impl MemoryRuntime {
         }
         let mindspace = self.mindspace_runtime();
         let context = mindspace.memory_context(session_scope).await;
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => leveler_mindspace::memory::MemoryActor::user(),
+        };
         mindspace
-            .update_memory_fact(&context, reference, old_fact, new_fact)
+            .update_memory_fact(actor, reference, old_fact, new_fact)
             .await
     }
 

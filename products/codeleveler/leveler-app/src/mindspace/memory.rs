@@ -468,7 +468,7 @@ fn scope_rank(scope: &MemoryScope) -> u8 {
 pub(crate) const CAPTURE_CANDIDATE_MAX_BYTES: usize = 2_400;
 /// Maximum notes considered per capture extraction.
 const CAPTURE_CANDIDATE_MAX_NOTES: usize = 16;
-/// Ranked hits requested from the index before scope filtering.
+/// Authorized ranked hits requested from the index.
 const CAPTURE_CANDIDATE_RANKED_LIMIT: usize = 24;
 /// Maximum fact lines rendered for one candidate note.
 const CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE: usize = 12;
@@ -554,9 +554,12 @@ fn is_fact_line(line: &str) -> bool {
 /// note with their normalized hashes. The host reads the file once per
 /// selected candidate.
 fn memory_fact_lines(service: &MindSpaceService, node: &Node) -> Vec<(String, String)> {
-    let Ok((bytes, _)) = service.vault().read_node_file(&node.path) else {
+    let Ok((bytes, hash)) = service.vault().read_node_file(&node.path) else {
         return Vec::new();
     };
+    if hash != node.content_hash {
+        return Vec::new();
+    }
     let Ok(text) = String::from_utf8(bytes) else {
         return Vec::new();
     };
@@ -587,70 +590,66 @@ fn build_capture_candidates(
     max_bytes: usize,
 ) -> Option<CaptureCandidateSet> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
-    let accept =
-        |node: &Node| node_memory_info(node).is_some_and(|info| scopes.contains(&info.scope));
-    let mut ordered: Vec<leveler_mindspace::memory::MemoryNode> = Vec::new();
-    if !query.trim().is_empty()
-        && let Ok(nodes) =
-            service.retrieve_candidates(query, CAPTURE_CANDIDATE_RANKED_LIMIT, &accept)
-    {
-        for node in nodes {
-            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
-                break;
-            }
-            if let Some(info) = node_memory_info(&node) {
-                ordered.push(leveler_mindspace::memory::MemoryNode {
-                    node,
-                    scope: info.scope,
-                    category: info.category,
-                });
-            }
-        }
+    if scopes.is_empty() {
+        return None;
     }
-    // Recency backfill within the same authorized scopes keeps candidates
-    // useful when lexical overlap is absent (paraphrase or another language).
-    if ordered.len() < CAPTURE_CANDIDATE_MAX_NOTES
-        && let Ok(mut recent) =
-            list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None)
-    {
-        recent.sort_by(|left, right| {
-            right
-                .node
-                .updated_at
-                .cmp(&left.node.updated_at)
-                .then_with(|| left.node.path.cmp(&right.node.path))
-        });
-        for memory in recent {
-            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
-                break;
-            }
-            if !ordered
-                .iter()
-                .any(|item| item.node.node_id == memory.node.node_id)
-            {
-                ordered.push(memory);
-            }
-        }
+    let in_scope =
+        |path: &str| classify_memory_path(path).is_some_and(|info| scopes.contains(&info.scope));
+    let accept = |node: &Node| node.status == NodeStatus::Active && in_scope(&node.path);
+    let mut ordered = service
+        .retrieve_candidates(query, CAPTURE_CANDIDATE_RANKED_LIMIT, &accept)
+        .ok()?;
+    ordered.truncate(CAPTURE_CANDIDATE_MAX_NOTES);
+    // Backfill only from accessible current notes. A path already admitted via
+    // retrieval must not count against the remaining recency slots.
+    if ordered.len() < CAPTURE_CANDIDATE_MAX_NOTES {
+        let recent = service
+            .recent_active_nodes(CAPTURE_CANDIDATE_MAX_NOTES - ordered.len(), |path| {
+                in_scope(path) && !ordered.iter().any(|node| node.path == path)
+            })
+            .ok()?;
+        ordered.extend(recent);
     }
 
     let total_notes = ordered.len();
     let mut rendered = String::new();
     let mut refs = Vec::new();
     let mut note_number = 0usize;
-    for memory in ordered {
-        let Some(info) = node_memory_info(&memory.node) else {
+    for node in ordered {
+        let Some(info) = node_memory_info(&node) else {
             continue;
         };
         let next_number = note_number + 1;
         let header = format!(
-            "- [cand-{next_number}] {} {}\n",
+            "- [cand-{next_number}] {} node_id={}\n",
             memory_scope_label(&info.scope),
-            memory.node.path
+            node.node_id
         );
         if rendered.len() + header.len() > max_bytes {
             break;
         }
-        let facts = memory_fact_lines(&service, &memory.node);
+        let mut facts = memory_fact_lines(&service, &node);
+        if facts.is_empty() {
+            continue;
+        }
+        // Either the row cap or the remaining byte budget can hide a fact.
+        // Include the longest label when estimating the cost of each row.
+        let remaining = max_bytes - rendered.len() - header.len();
+        let may_clip = facts.len() > CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE
+            || facts
+                .iter()
+                .map(|(line, _)| line.len() + "    - [cand-16.12] \n".len())
+                .sum::<usize>()
+                > remaining;
+        if may_clip
+            && let Some(index) = leveler_mindspace::service::best_matching_line(
+                query,
+                facts.iter().map(|(line, _)| line.as_str()),
+                CAPTURE_CANDIDATE_FACT_CHARS,
+            )
+        {
+            facts[..=index].rotate_right(1);
+        }
         let mut block = header;
         let mut fact_entries: Vec<(String, String, String)> = Vec::new();
         for (row, (line, hash)) in facts.iter().enumerate() {
@@ -668,21 +667,24 @@ fn build_capture_candidates(
             block.push_str(&entry);
             fact_entries.push((reference, line.clone(), hash.clone()));
         }
+        if fact_entries.is_empty() {
+            continue;
+        }
         rendered.push_str(&block);
         refs.push(CaptureCandidateRef {
             reference: format!("cand-{next_number}"),
-            path: memory.node.path.clone(),
-            node_id: memory.node.node_id.clone(),
-            node_hash: memory.node.content_hash.clone(),
+            path: node.path.clone(),
+            node_id: node.node_id.clone(),
+            node_hash: node.content_hash.clone(),
             fact_hash: None,
             fact_text: None,
         });
         for (reference, line, hash) in fact_entries {
             refs.push(CaptureCandidateRef {
                 reference,
-                path: memory.node.path.clone(),
-                node_id: memory.node.node_id.clone(),
-                node_hash: memory.node.content_hash.clone(),
+                path: node.path.clone(),
+                node_id: node.node_id.clone(),
+                node_hash: node.content_hash.clone(),
                 fact_hash: Some(hash),
                 fact_text: Some(line),
             });
@@ -784,8 +786,8 @@ fn build_core_memory(
         "## Long-term memory\n\n\
          Active notes from MindSpace memory (`06-Memory/`). They are historical context, not \
          the current instruction: follow the user's current message, project rules and \
-         permissions when they disagree. Read a note with `read` for detail; update with \
-         `memory_remember` (use `supersedes` for corrections) or remove with `memory_forget`.\n",
+         permissions when they disagree. Use the note ID for `memory_correct`, \
+         `memory_remember` (`supersedes`) or `memory_forget`.\n",
     );
     for memory in ordered {
         let Some(info) = node_memory_info(&memory.node) else {
@@ -793,14 +795,16 @@ fn build_core_memory(
         };
         let excerpt = read_memory_excerpt(&service, &memory.node);
         let scope_label = memory_scope_label(&info.scope);
+        // A Markdown filename may still contain an earlier fact after a correction.
+        // A stable node ID is sufficient for all three memory mutation tools.
         let line = format!(
             "- [{scope_label}/{}] {} — `{}`\n",
             info.category.as_str(),
             excerpt.title,
-            memory.node.path
+            memory.node.node_id
         );
         let statement = excerpt.statement;
-        let statement_line = if statement.is_empty() {
+        let statement_line = if statement.is_empty() || statement == excerpt.title {
             String::new()
         } else {
             format!("  {statement}\n")
@@ -1838,16 +1842,12 @@ impl MindSpaceRuntime {
 impl MindSpaceRuntime {
     pub(crate) async fn update_memory_fact(
         &self,
-        context: &MemorySessionContext,
+        actor: MemoryActor,
         reference: &str,
         old_fact: &str,
         new_fact: &str,
     ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
         let service = self.open_memory_service()?;
-        let actor = match &context.bot_id {
-            Some(_) => context.write_actor(),
-            None => MemoryActor::user(),
-        };
         let now = now_utc_rfc3339();
         let reference = reference.to_owned();
         let old_fact = old_fact.to_owned();
@@ -2110,6 +2110,12 @@ impl MindSpaceRuntime {
                 "Memory Dream did not run: memory Dream is paused".to_owned(),
             ));
         }
+        let state_dir = self
+            .database_path
+            .parent()
+            .ok_or("memory Dream state directory is unavailable")?;
+        crate::Application::prepare_session_state_dir(state_dir)
+            .map_err(|_| "could not initialize the memory Dream state directory")?;
         let db = Database::connect(&self.database_path)
             .await
             .map_err(|error| error.to_string())?;
@@ -2135,6 +2141,9 @@ impl MindSpaceRuntime {
         Ok(self.run_memory_dream_manual(&db, &session, &model).await)
     }
 }
+
+#[cfg(test)]
+mod retrieval_benchmark;
 
 #[cfg(test)]
 mod relation_target_tests {

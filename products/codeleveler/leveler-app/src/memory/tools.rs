@@ -109,8 +109,8 @@ impl Tool for MemoryRememberTool {
          the user across projects, `project` for facts about this project only (an ordinary \
          Agent cannot write Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). \
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
-         general). When the user corrects or replaces a stored fact, pass the old note's Vault \
-         path as `supersedes` so the previous note becomes superseded history instead of staying \
+         general). When the user corrects or replaces a stored fact, pass the old note's node ID \
+         or Vault path as `supersedes` so the previous note becomes superseded history instead of staying \
          active. Do not use it for inferences, guesses, temporary task constraints, future \
          plans, conditional or hypothetical statements, third-party reports or quotations, \
          credentials, or ordinary conversation, unless the user explicitly asks to save them; \
@@ -259,9 +259,12 @@ impl Tool for MemoryCorrectTool {
                 "Memory is off in this configuration; nothing was updated.",
             ));
         }
-        match self
-            .memory
-            .update_memory_fact_for_session(session, &input.path, &input.fact, &input.new_fact)
+        // The model may request a correction, but cannot supply the human
+        // owner's authority to re-establish evidence after Markdown recovery.
+        let mindspace = self.memory.mindspace_runtime();
+        let actor = mindspace.memory_context(session).await.write_actor();
+        match mindspace
+            .update_memory_fact(actor, &input.path, &input.fact, &input.new_fact)
             .await
         {
             Ok(outcome) => {

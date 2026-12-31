@@ -427,6 +427,16 @@ impl SearchIndex {
             }
         }
 
+        // This transaction replaces a complete Space projection. Clear the two
+        // derived edge sets once instead of issuing two deletes per document.
+        tx.execute(
+            "DELETE FROM wikilinks WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        tx.execute(
+            "DELETE FROM sources_index WHERE space_id = ?1",
+            params![space_id],
+        )?;
         let mut seen: HashSet<String> = HashSet::new();
         for input in nodes {
             if input.node.space_id != space_id {
@@ -437,14 +447,6 @@ impl SearchIndex {
             }
             if input.content.is_none() {
                 delete_node_chunks(&tx, space_id, &input.node.node_id)?;
-                tx.execute(
-                    "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
-                    params![space_id, input.node.node_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM sources_index WHERE space_id = ?1 AND node_id = ?2",
-                    params![space_id, input.node.node_id],
-                )?;
                 continue;
             }
             seen.insert(input.node.node_id.clone());
@@ -462,11 +464,6 @@ impl SearchIndex {
                 insert_node_index(&tx, &input.node, &aliases_json)?;
                 index_node_chunks(&tx, &input.node, input.content.as_deref().unwrap_or(""))?;
             }
-            // Wikilinks and source references are cheap; always refresh.
-            tx.execute(
-                "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
-                params![space_id, input.node.node_id],
-            )?;
             for link in &input.wikilinks {
                 tx.execute(
                     "INSERT INTO wikilinks(space_id, from_node_id, from_path, raw, target_text, alias, embed, resolved_node_id, resolved) \
@@ -482,10 +479,6 @@ impl SearchIndex {
                     ],
                 )?;
             }
-            tx.execute(
-                "DELETE FROM sources_index WHERE space_id = ?1 AND node_id = ?2",
-                params![space_id, input.node.node_id],
-            )?;
             for source_id in &input.node.source_ids {
                 tx.execute(
                     "INSERT OR IGNORE INTO sources_index(space_id, node_id, source_id) VALUES (?1, ?2, ?3)",
@@ -496,14 +489,6 @@ impl SearchIndex {
         for node_id in existing.keys() {
             if !seen.contains(node_id) {
                 delete_node_chunks(&tx, space_id, node_id)?;
-                tx.execute(
-                    "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
-                    params![space_id, node_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM sources_index WHERE space_id = ?1 AND node_id = ?2",
-                    params![space_id, node_id],
-                )?;
             }
         }
 
@@ -725,6 +710,19 @@ impl SearchIndex {
         limit: usize,
         statuses: &[NodeStatus],
     ) -> MindSpaceResult<Vec<SearchHit>> {
+        self.search_any_terms_filtered(space_id, query, limit, statuses, |_, _, _| Ok(true))
+    }
+
+    /// Count only eligible notes toward the reranking pool. In particular,
+    /// matches owned by another project cannot exhaust a small visible page.
+    pub(crate) fn search_any_terms_filtered(
+        &self,
+        space_id: &str,
+        query: &str,
+        limit: usize,
+        statuses: &[NodeStatus],
+        mut accept: impl FnMut(&str, &str, &str) -> MindSpaceResult<bool>,
+    ) -> MindSpaceResult<Vec<SearchHit>> {
         if limit == 0 || statuses.is_empty() {
             return Ok(Vec::new());
         }
@@ -771,6 +769,18 @@ impl SearchIndex {
             if !statuses.iter().any(|allowed| allowed.as_str() == status) {
                 continue;
             }
+            if !by_node.contains_key(&node_id) {
+                if order.len() >= limit {
+                    break;
+                }
+                if !accept(
+                    &node_id,
+                    &row.get::<_, String>(4)?,
+                    &row.get::<_, String>(9)?,
+                )? {
+                    continue;
+                }
+            }
             let token_text: String = row.get(10)?;
             let mut mask = 0u64;
             for token in token_text.split_whitespace() {
@@ -781,11 +791,6 @@ impl SearchIndex {
             if let Some(candidate) = by_node.get_mut(&node_id) {
                 candidate.mask |= mask;
                 continue;
-            }
-            if order.len() >= limit {
-                // A new node beyond the candidate pool: BM25 already bounded
-                // recall; do not scan the remaining index rows.
-                break;
             }
             let title: String = row.get(7)?;
             let chunk_index: i64 = row.get(5)?;
@@ -1190,6 +1195,15 @@ impl SearchIndex {
         Ok(count as usize)
     }
 
+    pub(crate) fn contains_node_version(&self, node: &Node) -> MindSpaceResult<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM nodes_index
+                WHERE space_id = ?1 AND node_id = ?2 AND path = ?3 AND content_hash = ?4)",
+            params![node.space_id, node.node_id, node.path, node.content_hash],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn space_status(&self, space_id: &str) -> MindSpaceResult<Option<String>> {
         Ok(self
             .conn
@@ -1494,6 +1508,13 @@ fn index_node_chunks(conn: &Connection, node: &Node, content: &str) -> MindSpace
 }
 
 fn recompute_wikilink_resolutions(conn: &Connection, space_id: &str) -> MindSpaceResult<()> {
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM wikilinks WHERE space_id = ?1)",
+        params![space_id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
     let mut nodes: Vec<(String, String, String, Vec<String>)> = Vec::new();
     {
         let mut stmt = conn.prepare(
@@ -1627,6 +1648,8 @@ pub fn rebuild_index_file(
     let result = (|| {
         let index = SearchIndex::open_or_create(&temp_path)?;
         build(&index)?;
+        #[cfg(feature = "test-crash-barrier")]
+        leveler_memory::test_barrier::hit("K29");
         drop(index);
         std::fs::rename(&temp_path, index_path).map_err(|source| MindSpaceError::Io {
             path: index_path.to_path_buf(),
@@ -1664,6 +1687,8 @@ pub fn sync_single_node(
     delete_node_chunks(&tx, space_id, &node.node_id)?;
     insert_node_index(&tx, node, &aliases_json)?;
     index_node_chunks(&tx, node, content)?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K04");
     tx.execute(
         "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
         params![space_id, node.node_id],

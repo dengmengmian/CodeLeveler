@@ -2176,6 +2176,17 @@ impl Application {
         self
     }
 
+    /// Standalone memory commands may be the first to open the usage ledger,
+    /// before a chat has initialized the private session directory.
+    fn prepare_session_state_dir(path: &std::path::Path) -> Result<(), AppError> {
+        std::fs::create_dir_all(path)
+            .and_then(|()| leveler_core::private_fs::restrict_dir(path))
+            .map_err(|source| AppError::Io {
+                path: path.display().to_string(),
+                source,
+            })
+    }
+
     /// Open (creating dirs as needed) the session database. The pool is
     /// created once and shared — concurrent pools on one SQLite file contend
     /// for the write lock (`database is locked`).
@@ -2189,19 +2200,7 @@ impl Application {
             }
             return Ok(db.clone());
         }
-        std::fs::create_dir_all(&self.layout.state_dir).map_err(|source| AppError::Io {
-            path: self.layout.state_dir.display().to_string(),
-            source,
-        })?;
-        // The state directory holds the session database and permission
-        // rules. Keep it owner-only; the database file itself is restricted
-        // at the storage boundary as well.
-        leveler_core::private_fs::restrict_dir(&self.layout.state_dir).map_err(|source| {
-            AppError::Io {
-                path: self.layout.state_dir.display().to_string(),
-                source,
-            }
-        })?;
+        Self::prepare_session_state_dir(&self.layout.state_dir)?;
         let connect_started = std::time::Instant::now();
         let db = Database::connect(&self.layout.database_path()).await?;
         tracing::info!(

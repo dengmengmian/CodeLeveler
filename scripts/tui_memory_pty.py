@@ -168,10 +168,14 @@ idle_secs = 3600
     return temp, env, workspace, vault, global_rel, project_key, bot_rel
 
 
-def boot(env: dict[str, str], workspace: Path, cols: int, rows: int) -> dog.Pty:
-    argv = [BIN, "--repo", str(workspace), "tui", "--auto-approve", "--in-process", "--permission", "full-access"]
+def boot(env: dict[str, str], workspace: Path, cols: int, rows: int, *, binary: str | None = None) -> dog.Pty:
+    # The externally recorded journey uses the candidate's normal permission
+    # policy. Keep the existing isolated keyboard fixture's settings intact.
+    argv = [binary or BIN, "--repo", str(workspace), "tui", "--in-process"]
+    if binary is None:
+        argv += ["--auto-approve", "--permission", "full-access"]
     pty = dog.Pty(argv, env, cols, rows)
-    if not (pty.wait_for("leveler", timeout=60) or pty.wait_stable(1.0, 60)):
+    if not (pty.wait_for("leveler", timeout=60 if binary is None else 8) or pty.wait_stable(1.0, 60)):
         pty.close()
         raise RuntimeError("the TUI never painted a frame")
     return pty

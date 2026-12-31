@@ -177,6 +177,8 @@ impl crate::Application {
             }
         };
         if !behavior.memory_capture {
+            #[cfg(feature = "test-crash-barrier")]
+            leveler_memory::test_barrier::hit("K27");
             return;
         }
         // MSM: one extraction authority. MindSpace Vault Markdown is the only
@@ -304,7 +306,11 @@ impl crate::Application {
         let now = leveler_core::now().timestamp();
         let scanned = tokio::task::spawn_blocking(move || {
             CaptureStore::open_with_layout(layout, MemoryScope::Workspace)
-                .and_then(|store| store.sessions_with_claimable_jobs(now, RECOVERY_SESSION_LIMIT))
+                .and_then(|store| {
+                    // Adopt a complete orphan response before dispatching retries.
+                    store.reconcile()?;
+                    store.sessions_with_claimable_jobs(now, RECOVERY_SESSION_LIMIT)
+                })
                 .map_err(|error| error.to_string())
         })
         .await;
@@ -1195,6 +1201,11 @@ async fn run_capture_worker(
         );
         batch_wait_since = None;
         let range = lease.job.range;
+        #[cfg(feature = "test-crash-barrier")]
+        {
+            leveler_memory::test_barrier::hit("K11");
+            leveler_memory::test_barrier::hit("K26");
+        }
         let outcome = extract_range(
             runtime,
             &runtime.config,
@@ -1213,6 +1224,8 @@ async fn run_capture_worker(
                 // paraphrase of a registered value (or a value it read from a
                 // historical row) out of the long-lived observation store.
                 let outcome = sanitize_capture_outcome(session_id.as_str(), outcome);
+                #[cfg(feature = "test-crash-barrier")]
+                leveler_memory::test_barrier::hit("K13");
                 let is_observations = matches!(outcome, CaptureOutcomeDraft::Observations(_));
                 let observations = match &outcome {
                     CaptureOutcomeDraft::Observations(values) => values.len(),
@@ -1541,6 +1554,7 @@ pub(crate) async fn extract_range(
     request.thinking_disabled = supports_thinking_off;
 
     let estimated_input = crate::observability::estimate_request_tokens(&request);
+    let request_id = request.request_id.clone();
     let started = std::time::Instant::now();
     let mut cancelled = false;
     let outcome = tokio::select! {
@@ -1575,6 +1589,7 @@ pub(crate) async fn extract_range(
         &route.provider,
         &route.model,
         None,
+        request_id.as_str(),
         &outcome,
         latency_ms,
         None,
@@ -1585,6 +1600,8 @@ pub(crate) async fn extract_range(
         detail: format!("could not record the extraction call: {error}"),
         terminal: false,
     })?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K28");
     if cancelled {
         return Err(ExtractionError::Cancelled);
     }

@@ -103,6 +103,18 @@ pub struct RecallResult {
     pub truncated: bool,
 }
 
+#[derive(Clone, Copy)]
+enum TermMatch {
+    All,
+    Any,
+}
+
+struct RankedNotes {
+    items: Vec<(Node, f64)>,
+    drift: usize,
+    truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebuildReport {
     pub space_id: String,
@@ -580,7 +592,14 @@ impl MindSpaceService {
         let _ = self
             .state
             .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation);
-        result
+        // Archiving uses the ordinary note commit path and its own lease.
+        let mut report = result?;
+        if let Err(error) = crate::promotion::recover_source_archives(self) {
+            report
+                .warnings
+                .push(format!("promotion recovery pending: {error}"));
+        }
+        Ok(report)
     }
 
     /// Acquire this Space's scope lease for a file operation that mutates
@@ -772,7 +791,7 @@ impl MindSpaceService {
 
     /// Generic ranked candidate retrieval over readable active/draft notes.
     ///
-    /// Returns nodes ordered by FTS5 BM25 for the query text after checking
+    /// Returns nodes ranked by FTS5 BM25 and inverse term frequencies after checking
     /// each hit against the current state revision and read access policy.
     /// The caller applies scope filtering through `accept`; semantic relation
     /// judgment is never made here.
@@ -785,34 +804,111 @@ impl MindSpaceService {
         if limit == 0 || query.trim().is_empty() {
             return Ok(Vec::new());
         }
+        let pool = limit.saturating_mul(3).min(192);
+        Ok(self
+            .rank_notes(query, pool, TermMatch::Any, accept)?
+            .items
+            .into_iter()
+            .take(limit)
+            .map(|(node, _)| node)
+            .collect())
+    }
+
+    /// Use one snapshot of the caller's policy for both lexical plans. The
+    /// index proposes identities; only current State rows can admit a note.
+    fn rank_notes(
+        &self,
+        query: &str,
+        limit: usize,
+        plan: TermMatch,
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<RankedNotes> {
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
+        let space = &self.space.space_id;
         let statuses = [NodeStatus::Active, NodeStatus::Draft];
-        let hits = index.search_any_terms(
-            &self.space.space_id,
-            query,
-            limit.saturating_mul(3).min(192),
-            &statuses,
-        )?;
-        let mut nodes = Vec::new();
-        for hit in hits {
-            if nodes.len() >= limit {
-                break;
-            }
-            let Some(node) = self.state.get_node(&self.space.space_id, &hit.node_id)? else {
-                continue;
+        let policy = match self.space.default_policy_id.as_deref() {
+            Some(id) => self.state.get_access_policy(id)?,
+            None => None,
+        };
+        let now = now_utc_rfc3339();
+        let mut eligible = HashMap::new();
+        let mut drift = 0;
+        let mut admit = |id: &str, path: &str, hash: &str| -> MindSpaceResult<bool> {
+            let Some(node) = self.state.get_node(space, id)? else {
+                drift += 1;
+                return Ok(false);
             };
-            if node.content_hash != hit.content_hash {
-                continue;
+            if node.path != path || node.content_hash != hash {
+                drift += 1;
+                return Ok(false);
             }
-            if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft) {
-                continue;
+            if !statuses.contains(&node.status)
+                || !node_within_validity(&node, &now)
+                || !policy
+                    .as_ref()
+                    .is_some_and(|p| p.allows(&self.principal_id, "read", Some(path)))
+                || !accept(&node)
+            {
+                return Ok(false);
             }
-            if !self.access_allowed("read", Some(&node.path)) || !accept(&node) {
-                continue;
+            eligible.insert(node.node_id.clone(), node);
+            Ok(true)
+        };
+        let (hits, truncated) = match plan {
+            TermMatch::Any => {
+                let hits =
+                    index.search_any_terms_filtered(space, query, limit, &statuses, admit)?;
+                let truncated = hits.len() == limit;
+                (hits, truncated)
             }
-            nodes.push(node);
-        }
-        Ok(nodes)
+            TermMatch::All => {
+                let page = index.search_filtered(
+                    space,
+                    query,
+                    (limit, 0),
+                    false,
+                    Some(&statuses),
+                    |batch| {
+                        let mut visible = Vec::new();
+                        for hit in batch.drain(..) {
+                            if admit(&hit.node_id, &hit.path, &hit.content_hash)? {
+                                visible.push(hit);
+                            }
+                        }
+                        *batch = visible;
+                        Ok(())
+                    },
+                )?;
+                (page.results, page.truncated)
+            }
+        };
+        let items = hits
+            .into_iter()
+            .filter_map(|hit| eligible.remove(&hit.node_id).map(|node| (node, hit.score)))
+            .collect();
+        Ok(RankedNotes {
+            items,
+            drift,
+            truncated,
+        })
+    }
+
+    /// Backfill within this principal's readable, currently active scopes.
+    pub fn recent_active_nodes(
+        &self,
+        limit: usize,
+        accept: impl Fn(&str) -> bool,
+    ) -> MindSpaceResult<Vec<Node>> {
+        let Some(id) = self.space.default_policy_id.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let Some(policy) = self.state.get_access_policy(id)? else {
+            return Ok(Vec::new());
+        };
+        self.state
+            .recent_active(&self.space.space_id, limit, |path| {
+                policy.allows(&self.principal_id, "read", Some(path)) && accept(path)
+            })
     }
 
     /// Bounded, read-only knowledge recall for a session prompt.
@@ -860,46 +956,68 @@ impl MindSpaceService {
         max_total_bytes: usize,
         accept: &dyn Fn(&Node) -> bool,
     ) -> MindSpaceResult<(RecallResult, usize)> {
+        self.recall_notes(
+            query,
+            limit,
+            max_item_bytes,
+            max_total_bytes,
+            accept,
+            TermMatch::All,
+        )
+    }
+
+    /// Natural-language fallback for a turn with no strict matches. Rank
+    /// whole notes jointly instead of truncating each term independently.
+    pub fn recall_any_terms_with_drift(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<(RecallResult, usize)> {
+        self.recall_notes(
+            query,
+            limit,
+            max_item_bytes,
+            max_total_bytes,
+            accept,
+            TermMatch::Any,
+        )
+    }
+
+    fn recall_notes(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        accept: &dyn Fn(&Node) -> bool,
+        plan: TermMatch,
+    ) -> MindSpaceResult<(RecallResult, usize)> {
         let mut result = RecallResult {
             query: query.to_owned(),
             items: Vec::new(),
             total_bytes: 0,
             truncated: false,
         };
-        let mut drift = 0usize;
         if limit == 0 || max_item_bytes == 0 || max_total_bytes == 0 {
-            return Ok((result, drift));
+            return Ok((result, 0));
         }
-        let index = SearchIndex::open_existing(&self.config.index_db_path())?;
-        let statuses = [NodeStatus::Active, NodeStatus::Draft];
-        let now = now_utc_rfc3339();
-        let search = index.search(
-            &self.space.space_id,
-            query,
-            limit.saturating_mul(2).min(64),
-            0,
-            false,
-            Some(&statuses),
-        )?;
-        for hit in search.results {
+        let capacity = match plan {
+            TermMatch::Any => limit.saturating_mul(6).min(96),
+            TermMatch::All => limit.saturating_mul(2).min(64),
+        };
+        let RankedNotes {
+            items,
+            mut drift,
+            truncated,
+        } = self.rank_notes(query, capacity, plan, accept)?;
+        result.truncated = truncated;
+        for (node, score) in items {
             if result.items.len() >= limit {
                 result.truncated = true;
                 break;
-            }
-            let Some(node) = self.state.get_node(&self.space.space_id, &hit.node_id)? else {
-                drift += 1;
-                continue;
-            };
-            if node.content_hash != hit.content_hash {
-                drift += 1;
-                continue;
-            }
-            if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
-                || !self.access_allowed("read", Some(&node.path))
-                || !accept(&node)
-                || !node_within_validity(&node, &now)
-            {
-                continue;
             }
             let Ok((bytes, hash)) = self.vault.read_node_file(&node.path) else {
                 drift += 1;
@@ -918,7 +1036,7 @@ impl MindSpaceService {
                 continue;
             };
             let body = document.body.trim();
-            let excerpt = bounded_excerpt(body, max_item_bytes);
+            let excerpt = matching_excerpt(body, query, max_item_bytes);
             if result.total_bytes + excerpt.len() > max_total_bytes {
                 result.truncated = true;
                 break;
@@ -945,13 +1063,10 @@ impl MindSpaceService {
                 content_hash: node.content_hash,
                 revision_id: node.current_revision_id,
                 excerpt,
-                score: hit.score,
+                score,
                 source_ids: node.source_ids,
                 sources,
             });
-        }
-        if search.truncated {
-            result.truncated = true;
         }
         Ok((result, drift))
     }
@@ -1269,13 +1384,70 @@ fn node_within_validity(node: &Node, now: &str) -> bool {
     true
 }
 
+/// Find a local match without assigning semantic meaning to the terms. A
+/// Markdown note can span many chunks and only the rendered lines are useful
+/// to the caller. Preserve source order when two lines have equal coverage.
+pub fn best_matching_line<'a>(
+    query: &str,
+    lines: impl Iterator<Item = &'a str>,
+    visible_chars: usize,
+) -> Option<usize> {
+    let terms: std::collections::HashSet<_> = leveler_memory::tokenize_query(query)
+        .into_iter()
+        .take(48)
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    let mut best = None;
+    let mut most = 0;
+    for (i, line) in lines.enumerate() {
+        // A token beyond the rendered part of a row cannot support a hit.
+        let line = line
+            .char_indices()
+            .nth(visible_chars)
+            .map_or(line, |(end, _)| &line[..end]);
+        let matched = leveler_memory::tokenize_search_text(line)
+            .iter()
+            .filter(|term| terms.contains(*term))
+            .count();
+        if matched > most {
+            most = matched;
+            best = Some(i);
+            if most == terms.len() {
+                break;
+            }
+        }
+    }
+    best
+}
+
+fn matching_excerpt(body: &str, query: &str, max_bytes: usize) -> String {
+    let mut start = body;
+    if (body.len() > max_bytes || body.lines().nth(12).is_some())
+        && let Some(index) = best_matching_line(query, body.lines(), max_bytes)
+        && let Some(line) = body.lines().nth(index)
+    {
+        let offset: usize = body.split_inclusive('\n').take(index).map(str::len).sum();
+        if offset + line.len() > max_bytes || index >= 12 {
+            start = &body[offset..];
+        }
+    }
+    bounded_excerpt(start, max_bytes)
+}
+
 fn bounded_excerpt(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
     }
-    let mut end = max_bytes;
+    let marker = if max_bytes >= '…'.len_utf8() {
+        "…"
+    } else {
+        ""
+    };
+    let mut end = max_bytes - marker.len();
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &text[..end])
+    format!("{}{marker}", &text[..end])
 }

@@ -189,6 +189,7 @@ async fn request_plan_once(
     request.temperature = Some(0.0);
     request.thinking_disabled = registry.thinking_off_mode(route).is_some();
     let estimated_input = crate::observability::estimate_request_tokens(&request);
+    let request_id = request.request_id.clone();
     let started = std::time::Instant::now();
     let mut cancelled = false;
     let outcome = tokio::select! {
@@ -217,6 +218,7 @@ async fn request_plan_once(
         &route.provider,
         &route.model,
         None,
+        request_id.as_str(),
         &outcome,
         latency_ms,
         None,

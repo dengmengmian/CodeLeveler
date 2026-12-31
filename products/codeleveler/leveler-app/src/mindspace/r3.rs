@@ -20,7 +20,11 @@ pub(crate) struct OpenedSpace {
 }
 
 pub(crate) fn chat_origin(channel: &str) -> Option<&str> {
-    (channel != leveler_client_protocol::mindspace::WORKSPACE_CHANNEL).then_some(channel)
+    match channel {
+        leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+        | super::memory_dream::MEMORY_DREAM_CLI_SESSION => None,
+        _ => Some(channel),
+    }
 }
 
 impl MindSpaceRuntime {

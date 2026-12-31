@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 description = "Cross-session memory: Markdown topics, observation inbox, capture, Dream, and lexical search."
 
+[features]
+test-crash-barrier = []
+
 [dependencies]
 blake3 = "1"
 chrono = { workspace = true }
