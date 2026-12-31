@@ -11,7 +11,7 @@ use std::time::Duration;
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::bot::{
     BotAttentionKind, BotCreate, BotGroupMode, BotInteractionKind, BotInteractionState, BotRequest,
-    BotResponse, BotRuntimeState, WORKSPACE_CHANNEL,
+    BotResponse, BotRuntimeState, BotSessionPlacement, WORKSPACE_CHANNEL,
 };
 use leveler_client_protocol::bot_work::{
     BotTaskAcceptance, BotTaskCheck, BotTaskCreate, BotTaskEvidence, BotTaskId, BotTaskState,
@@ -20,6 +20,7 @@ use leveler_client_protocol::bot_work::{
 use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
+use leveler_mindspace::{MindSpaceConfig, SpaceKind, StateStore, init_space};
 use leveler_model::{ModelRef, ThinkingLevel};
 use leveler_project::Layout;
 use leveler_storage::{EventStore, ModelRequestStore};
@@ -9413,5 +9414,453 @@ async fn worker_inherits_project_default_when_bot_and_worker_have_no_override() 
     assert!(
         h.main_server.request_bodies().await.is_empty(),
         "Worker must not fall back to the host default model"
+    );
+}
+
+fn capture_observation_response(statement: &str) -> MockResponse {
+    let arguments = serde_json::json!({
+        "outcome": "observations",
+        "observations": [{
+            "type": "project",
+            "category": "decisions",
+            "basis": "stated",
+            "topic_hint": "Delivery",
+            "statement": statement,
+            "keywords": ["worker"],
+            "aliases": [],
+            "body": null
+        }]
+    });
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_capture",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_observations",
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+        })
+        .to_string(),
+    }
+}
+
+fn dream_noop_response() -> MockResponse {
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_dream",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_consolidations",
+                            "arguments": serde_json::json!({"operations": []}).to_string()
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 120, "completion_tokens": 10 }
+        })
+        .to_string(),
+    }
+}
+
+fn memory_notes(home: &Path) -> Vec<(String, String)> {
+    let root = home.join("mindspace/vault/06-Memory");
+    let mut files = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                files.push((
+                    path.strip_prefix(home.join("mindspace/vault"))
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    std::fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[tokio::test]
+async fn multi_role_chain_captures_and_dreams_one_source_once() {
+    let _guard = ENV_LOCK.lock().await;
+    let worker_server = MockServer::start(vec![
+        tool_call_response(
+            "worker-write",
+            "write",
+            serde_json::json!({"path": "deliverable.txt", "content": "worker-output\n"}),
+        ),
+        goal_complete_response("deliverable written"),
+        text_response("Worker wrote deliverable.txt and verified it."),
+    ])
+    .await;
+    let main_server = MockServer::start(vec![]).await;
+    let home = tempfile::tempdir().unwrap();
+    // MindSpace capture refuses ephemeral workspaces; keep the project under
+    // the target tmpdir like the other MSM tests.
+    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&target_tmp).unwrap();
+    let workspace = tempfile::Builder::new()
+        .prefix("multi-role-chain-")
+        .tempdir_in(&target_tmp)
+        .unwrap();
+    unsafe {
+        std::env::set_var("LEVELER_HOME", home.path());
+        std::env::set_var("DEEPSEEK_API_KEY", "test-bot-work-key");
+        std::env::set_var("LEVELER_MEMORY_TEST_COALESCE_MS", "5000");
+    }
+    write_home(home.path());
+    std::fs::write(
+        home.path().join("config.toml"),
+        r#"
+lang = "en"
+
+[assist]
+prompt_suggestions = false
+away_summary = false
+
+[memory]
+rollout = "active"
+
+[mindspace]
+enabled = true
+vault_path = "mindspace/vault"
+state_path = "mindspace/state"
+auto_capture = true
+auto_dream = false
+dream_min_pending = 99
+idle_secs = 3600
+recall_limit = 5
+recall_max_bytes = 4096
+"#,
+    )
+    .unwrap();
+    let main_model = write_provider_model(home.path(), "mock", "m", &main_server.base_url());
+    write_provider_model(home.path(), "mockw", "m2", &worker_server.base_url());
+    let ms_config = MindSpaceConfig::for_paths(
+        home.path().join("mindspace/vault"),
+        home.path().join("mindspace/state"),
+    );
+    let space = init_space(&ms_config, "Multi role chain", SpaceKind::Personal).unwrap();
+    let workspace_key = format!(
+        "codeleveler:{}",
+        leveler_app::memory::workspace::workspace_dir_name(workspace.path())
+    );
+    StateStore::open_existing(&ms_config.state_db_path())
+        .unwrap()
+        .bind_workspace(&workspace_key, &space.space_id)
+        .unwrap();
+    let layout = Layout::from_parts(
+        workspace.path().to_path_buf(),
+        home.path().join("configs"),
+        home.path().join("state"),
+    );
+    let app = Arc::new(Application::assemble(layout).unwrap());
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        main_model.clone(),
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.install_bot_orchestration();
+    let h = Harness {
+        workspace_path: workspace.path().to_path_buf(),
+        _home: home,
+        _workspace: workspace,
+        app,
+        client,
+        main_model,
+        main_server,
+    };
+
+    // Main conversation and a shared Group conversation for the same Bot.
+    let lead = create_bot(&h, "Chain Lead").await;
+    let peer = create_bot(&h, "Chain Peer").await;
+    let lead_id = lead.id.to_string();
+    let chat = open_chat(&h, &lead_id).await;
+    let group = match ask_bots(
+        &h.client,
+        BotRequest::GroupCreate {
+            request_id: CommandId::generate(),
+            name: "Chain Team".into(),
+            members: vec![lead.id.clone(), peer.id.clone()],
+        },
+    )
+    .await
+    {
+        BotResponse::Group { group } => group,
+        other => panic!("expected Group, got {other:?}"),
+    };
+    let opened = match ask_bots(
+        &h.client,
+        BotRequest::GroupOpen {
+            group_id: group.id.clone(),
+            member: lead.id.clone(),
+            conversation_id: None,
+            placement: Some(BotSessionPlacement::Project {
+                path: h.workspace_path.display().to_string(),
+            }),
+            new_conversation: false,
+        },
+    )
+    .await
+    {
+        BotResponse::Group { group } => group,
+        other => panic!("expected Group, got {other:?}"),
+    };
+    let group_session = opened
+        .sessions
+        .get(&lead.id)
+        .expect("group session")
+        .clone();
+    let db = h.app.open_database().await.unwrap();
+    let repo = leveler_storage::SessionRepository::new(&db);
+    let group_behavior = repo.automatic_behavior(&group_session).await.unwrap();
+    assert!(
+        group_behavior.assists && !group_behavior.memory_capture,
+        "the shared Group conversation must have one capture authority: {group_behavior:?}"
+    );
+    let main_behavior = repo.automatic_behavior(&chat).await.unwrap();
+    assert!(main_behavior.memory_capture, "{main_behavior:?}");
+    drop(db);
+
+    // A real Worker runs its own turn; its result returns to the owner, so its
+    // session must not capture a second copy.
+    let task = expect_task(
+        ask_bots(
+            &h.client,
+            BotRequest::TaskCreate {
+                bot_ref: lead_id.clone(),
+                request_id: Some(CommandId::generate()),
+                create: BotTaskCreate {
+                    title: "Chain deliverable".into(),
+                    description: "Worker produces the deliverable".into(),
+                    acceptance: vec![],
+                    workspace: Some(h.workspace_path.to_string_lossy().into_owned()),
+                    session_id: Some(chat.clone()),
+                },
+            },
+        )
+        .await,
+    );
+    // The host wake delivers the Worker result to the owner session as an
+    // internal event turn; that turn is not an independent capture source.
+    h.main_server
+        .push(text_response("Reviewed worker result."))
+        .await;
+    let worker = expect_worker(
+        create_worker_via_request(
+            &h,
+            &lead_id,
+            &task.id,
+            "Chain worker",
+            "Write deliverable.txt and declare complete.",
+            Some(CommandId::generate()),
+            Some(ModelRef::parse("mockw/m2").unwrap()),
+            BotWorkerWorkspaceRequest::Default,
+            false,
+        )
+        .await,
+    );
+    let completed = wait_worker_state(&h, &lead_id, &worker.id, BotWorkerState::Completed).await;
+    let worker_session = completed.session_id.clone().expect("worker session");
+    let db = h.app.open_database().await.unwrap();
+    let worker_behavior = leveler_storage::SessionRepository::new(&db)
+        .automatic_behavior(&worker_session)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker_behavior,
+        leveler_storage::SessionAutomaticBehavior::disabled()
+    );
+    drop(db);
+    assert!(
+        worker_server
+            .request_bodies()
+            .await
+            .iter()
+            .all(|body| !body.contains("record_memory_observations")),
+        "Worker turn must not call capture"
+    );
+
+    // Let the internal wake turn settle, then a real user turn in the main
+    // conversation summarizes the worker result. Capture runs once from that
+    // settled conversation.
+    let wake_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = h.client.snapshot(&chat).await.ok();
+        if snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .messages
+                .iter()
+                .any(|message| message.text.contains("Reviewed worker result."))
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < wake_deadline,
+            "wake summary turn never settled"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    wait_turn_admission_released(&h.client, &chat).await;
+    // Drop the sticky wake response so the next requests take the new script.
+    h.main_server.clear().await;
+    let statement = "The Worker produced deliverable.txt for the release.";
+    h.main_server
+        .push(text_response(
+            "Summary: Worker wrote deliverable.txt and verified it.",
+        ))
+        .await;
+    h.main_server
+        .push(capture_observation_response(statement))
+        .await;
+    submit_main_turn(&h.client, &chat, "Summarize the Worker deliverable result.").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if memory_notes(h._home.path())
+            .iter()
+            .any(|(_, content)| content.contains(statement))
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let bodies = h.main_server.request_bodies().await;
+            let snapshot = h.client.snapshot(&chat).await.ok();
+            let activity = h.app.memory().activity(chat.as_str());
+            panic!(
+                "capture never materialized: notes={:?} requests={} bodies={:?} messages={:?} activity={activity:?}",
+                memory_notes(h._home.path())
+                    .into_iter()
+                    .map(|note| note.0)
+                    .collect::<Vec<_>>(),
+                bodies.len(),
+                bodies
+                    .iter()
+                    .map(|b| &b[..b.len().min(300)])
+                    .collect::<Vec<_>>(),
+                snapshot.map(|s| s
+                    .messages
+                    .iter()
+                    .map(|m| m.text.chars().take(80).collect::<String>())
+                    .collect::<Vec<_>>()),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let notes = memory_notes(h._home.path());
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|(_, content)| content.contains(statement))
+            .count(),
+        1,
+        "one source must produce one memory: {:?}",
+        notes.iter().map(|note| &note.0).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        h.main_server
+            .request_bodies()
+            .await
+            .iter()
+            .filter(|body| body.contains("record_memory_observations"))
+            .count(),
+        1,
+        "only the main conversation captures the shared source"
+    );
+
+    // Dream touches the new note once (noop consolidation); a second pass with
+    // no new content makes no model request and duplicates nothing.
+    h.main_server.clear().await;
+    h.main_server.push(dream_noop_response()).await;
+    let query_id = CommandId::generate();
+    let mut rx = h.client.subscribe();
+    h.client
+        .send(ClientCommand::RunMemoryDream {
+            session_id: chat.clone(),
+            query_id: Some(query_id.clone()),
+            batch: false,
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(result.ok, "manual Dream failed: {result:?}");
+                break;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("Dream did not settle: {other:?}"),
+        }
+    }
+    let after_dream_requests = h.main_server.request_count();
+    assert_eq!(
+        h.main_server
+            .request_bodies()
+            .await
+            .iter()
+            .filter(|body| body.contains("record_memory_consolidations"))
+            .count(),
+        1,
+        "one incremental Dream pass processes the new note"
+    );
+    assert_eq!(
+        memory_notes(h._home.path())
+            .iter()
+            .filter(|(_, content)| content.contains(statement))
+            .count(),
+        1,
+        "Dream must not duplicate the captured fact"
+    );
+
+    let query_id = CommandId::generate();
+    h.client
+        .send(ClientCommand::RunMemoryDream {
+            session_id: chat,
+            query_id: Some(query_id),
+            batch: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        h.main_server.request_count(),
+        after_dream_requests,
+        "Dream with no new content makes no model request"
+    );
+    assert_eq!(
+        memory_notes(h._home.path())
+            .iter()
+            .filter(|(_, content)| content.contains(statement))
+            .count(),
+        1
     );
 }
