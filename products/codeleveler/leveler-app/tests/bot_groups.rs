@@ -114,6 +114,25 @@ async fn group_replay_and_home_isolation() {
     .await;
     assert_eq!(home_chat["type"], "chat", "{home_chat}");
     assert_ne!(&home_chat["session_id"], session);
+    // One capture authority per shared group conversation: the member session
+    // is stored with memory capture off, while the Bot's own main chat keeps
+    // the generic capture default. Workers/automation are pinned by the
+    // bot_host role-policy unit test.
+    let db = app.open_database().await.unwrap();
+    let sessions = leveler_storage::SessionRepository::new(&db);
+    let group_behavior = sessions
+        .automatic_behavior(&SessionId::new(session.as_str().unwrap()))
+        .await
+        .unwrap();
+    assert!(
+        group_behavior.assists && !group_behavior.memory_capture,
+        "{group_behavior:?}"
+    );
+    let home_behavior = sessions
+        .automatic_behavior(&SessionId::new(home_chat["session_id"].as_str().unwrap()))
+        .await
+        .unwrap();
+    assert!(home_behavior.memory_capture, "{home_behavior:?}");
     let second=query(&client,json!({"type":"group_create","name":"Another","members":&ids[..2],"request_id":CommandId::generate()})).await;
     let second = query(
         &client,
