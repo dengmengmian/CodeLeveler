@@ -269,7 +269,7 @@ impl crate::MindSpaceService {
         let Some(node) = state.get_node_by_path(sid, path)? else {
             return Ok(None);
         };
-        if node.status != NodeStatus::Active
+        if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
             || state.requires_full_reconcile(sid)?
             || state.get_index_health(sid)?.is_none_or(|row| row.dirty)
         {
@@ -290,6 +290,11 @@ impl crate::MindSpaceService {
         if hash == node.content_hash {
             report.unchanged = 1;
             return Ok(Some(report));
+        }
+        // An indexed draft can acknowledge its own write. External edits still
+        // require the full lifecycle and proposal checks.
+        if node.status != NodeStatus::Active {
+            return Ok(None);
         }
         let Ok(text) = std::str::from_utf8(&bytes) else {
             return Ok(None);

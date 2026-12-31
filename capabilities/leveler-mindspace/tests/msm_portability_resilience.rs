@@ -310,3 +310,46 @@ fn watcher_rechecks_latest_bytes_after_a_competing_host_releases_its_lease() {
         2
     );
 }
+
+#[test]
+fn watcher_filters_unchanged_draft_but_checks_external_edits() {
+    use leveler_mindspace::model::{NodeStatus, NodeTrust};
+    let fx = common::fixture();
+    let service = common::service(&fx);
+    let mut draft = MemoryNoteDraft::new(
+        MemoryScope::Global,
+        MemoryCategory::Profile,
+        "Candidate",
+        "First version",
+    );
+    draft.status = NodeStatus::Draft;
+    draft.trust = NodeTrust::Claimed;
+    let outcome = create_memory_note(
+        &service,
+        draft,
+        &MemoryActor::user(),
+        &now_utc_rfc3339(),
+        false,
+    )
+    .unwrap();
+    let node = service.get_node(&outcome.node_id.unwrap()).unwrap();
+    assert_eq!(node.status, NodeStatus::Draft);
+    service.rebuild_index().unwrap();
+    let report = service
+        .try_reconcile_changed_path(&node.path)
+        .unwrap()
+        .expect("a committed, indexed draft should not trigger a full reconcile");
+    assert_eq!((report.scanned_files, report.unchanged), (1, 1));
+    let path = fx.config.vault_path.join(&node.path);
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{before}\nEdited outside the app.\n")).unwrap();
+    assert!(
+        service
+            .try_reconcile_changed_path(&node.path)
+            .unwrap()
+            .is_none()
+    );
+    let after = service.get_node(&node.node_id).unwrap();
+    assert_eq!(after.current_revision_id, node.current_revision_id);
+    assert_eq!(after.status, NodeStatus::Draft);
+}
