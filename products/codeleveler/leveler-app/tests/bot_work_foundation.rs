@@ -9163,6 +9163,16 @@ async fn worker_snapshots_bot_thinking_and_rejects_incompatible_model_override()
     let completed = wait_worker_state(&h, &bot_id, &worker.id, BotWorkerState::Completed).await;
     let session = completed.session_id.clone().expect("worker session");
     let db = h.app.open_database().await.unwrap();
+    // Worker result returns to the owner turn; it must not run a second
+    // automatic capture/Dream pass (one capture authority per source).
+    let worker_behavior = leveler_storage::SessionRepository::new(&db)
+        .automatic_behavior(&session)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker_behavior,
+        leveler_storage::SessionAutomaticBehavior::disabled()
+    );
     let settings = leveler_storage::SessionRepository::new(&db)
         .settings_snapshot(&session)
         .await
