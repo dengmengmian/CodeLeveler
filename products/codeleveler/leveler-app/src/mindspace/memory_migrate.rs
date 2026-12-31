@@ -651,7 +651,10 @@ fn rollback_with_binding(binding: &ResolvedBinding) -> Result<LegacyMigrationRol
             Err(_) => already_removed += 1,
         }
     }
-    journal.rolled_back = errors.is_empty();
+    // A user-edited note stays in the Vault; keep the journal open so a
+    // repeated rollback still reports it as skipped instead of counting it
+    // among the entries already removed.
+    journal.rolled_back = errors.is_empty() && skipped_edited == 0;
     write_journal(&jpath, &journal)?;
     Ok(LegacyMigrationRollback {
         removed,
