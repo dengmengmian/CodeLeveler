@@ -68,6 +68,40 @@ export function acceptanceReady(task) {
     workers.every(w => currentResult(w)?.verification?.status === 'verified');
 }
 
+/**
+ * Keep only the handoff attribution fields. A handoff is attributable only
+ * when its sender, task, Worker and recipient are all present.
+ * @param {any} item
+ * @returns {{sender:string,task_id:string,worker_id:string,recipient:string}|null}
+ */
+export function handoffHint(item) {
+  if (!item || typeof item !== 'object') return null;
+  const { sender, task_id, worker_id, recipient } = item;
+  return [sender, task_id, worker_id, recipient].every(value => typeof value === 'string' && value)
+    ? { sender, task_id, worker_id, recipient } : null;
+}
+
+/** Build the manager task route while preserving the selected handoff identity. */
+export function managerTaskRoute(route = {}) {
+  return { ...route, handoff: handoffHint(route.handoff) };
+}
+
+/**
+ * Resolve the recipient attributed to one Worker. Group handoffs and route
+ * hints must match the current sender, task and Worker; a mismatched explicit
+ * handoff never falls back to a stale bare recipient.
+ */
+export function handoffRecipient({ handoffs, route, sender, taskId, workerId }) {
+  const matches = item => !!item && item.sender === sender && item.task_id === taskId &&
+    item.worker_id === workerId && typeof item.recipient === 'string' && item.recipient !== '';
+  const recorded = Array.isArray(handoffs) ? handoffs.find(matches) : null;
+  if (recorded) return recorded.recipient;
+  const hint = handoffHint(route?.handoff);
+  if (hint) return matches(hint) ? hint.recipient : null;
+  if (route?.recipient && route.selectedBot === sender && route.taskId === taskId && route.workerId === workerId) return route.recipient;
+  return null;
+}
+
 export function createBotTasks(ctx) {
   const ui = (zh, en) => ctx.locale() === 'en' ? en : zh;
   const pendingLabels = {
@@ -198,9 +232,14 @@ export function createBotTasks(ctx) {
     if (panel?.visible()) void panel.load();
   }
   function open({ selectedBot, taskId, workerId, groupId, handoff, recipient, source }) {
+    const hint = handoffHint(handoff);
     ctx.openTab('bot-tasks', {
       title: ui('任务', 'Tasks'),
-      taskRoute: { selectedBot, taskId, workerId, groupId, source, recipient: handoff?.recipient || recipient },
+      taskRoute: {
+        selectedBot, taskId, workerId, groupId, source,
+        recipient: hint ? hint.recipient : recipient,
+        ...(hint ? { handoff: hint } : {}),
+      },
     });
   }
   function view(tab) {
@@ -433,8 +472,13 @@ export function createBotTasks(ctx) {
       return buttons.join('');
     }
     function handoff(w) {
-      const item = scope.group?.handoffs?.find(h => h.worker_id === w.id && h.task_id === task.id && h.sender === bot.id);
-      const recipient = item?.recipient || (route.workerId === w.id && route.recipient);
+      const recipient = handoffRecipient({
+        handoffs: currentScope().group?.handoffs,
+        route,
+        sender: bot.id,
+        taskId: task.id,
+        workerId: w.id,
+      });
       return recipient ? memberName(bot.id) + ' → ' + memberName(recipient) : '';
     }
     function pendingFor(target = worker) {
@@ -609,6 +653,7 @@ export function createBotTasks(ctx) {
       if (previous !== taskId || workerId !== route.workerId) {
         delete draft.workerContinue;
         delete route.recipient;
+        delete route.handoff;
       }
       Object.assign(route, { taskId, workerId, selectedBot });
       (options.persist || ctx.persist)();

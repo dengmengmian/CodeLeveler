@@ -8,8 +8,8 @@ import { MEMORY_ACTION_SETTLE_MS } from './memory-action.mjs';
 export function createMemoryModule(deps) {
 /* ------------------------------------------------------- cross-session memory */
 
-const MEMORY_SCOPE_LABELS = { global: '全局', workspace: '工作区' };
-const MEMORY_KIND_LABELS = { manifest: '索引', topic: '主题', observation: '观察', archive: '归档', other: '文件' };
+const MEMORY_SCOPE_LABELS = { global: '全局', workspace: '项目与 Bot' };
+const MEMORY_KIND_LABELS = { manifest: '索引', topic: '记忆', observation: '待确认', archive: '归档', other: '文件' };
 const MEMORY_ACTIVITY_LABELS = { idle: '空闲', capturing: '正在捕获', dreaming: '正在整理', failed: '上次记忆任务失败' };
 /** The runtime answers a memory query immediately; a missed answer is unknown. */
 const MEMORY_STATUS_TIMEOUT_MS = 15000;
@@ -65,9 +65,10 @@ function openMemoryDialog() {
   if (deps.memoryView.dialog) { requestMemoryStatus({ silent: true }); return; }
   const dialog = el('dialog', 'modal memory-dialog');
   dialog.id = 'memory-dialog';
+  dialog.setAttribute('aria-label', '记忆');
   const card = el('div', 'modal-card');
   const head = el('div', 'modal-head');
-  head.append(el('h2', undefined, '跨会话记忆'));
+  head.append(el('h2', undefined, '记忆（MindSpace Markdown）'));
   const close = iconButton('close', '关闭记忆', { size: 16, tooltip: '关闭' });
   head.append(close);
   const body = el('div', 'memory-body');
@@ -268,7 +269,7 @@ function toggleMemorySession() {
   const status = deps.memoryView.status;
   if (!status) return;
   if (status.rollout === 'off') {
-    deps.memoryView.error = `记忆已被配置关闭（rollout = "off"）。配置文件：${status.config_path}`;
+    deps.memoryView.error = `记忆已被配置关闭（发布策略：关闭）。配置文件：${status.config_path}`;
     paintMemoryDialog();
     return;
   }
@@ -325,6 +326,34 @@ function forgetMemoryFile() {
       content_hash: preview.content_hash,
     }, '遗忘');
   })();
+}
+
+const MEMORY_ROLLOUT_LABELS = { off: '关闭', on: '开启', auto: '自动', shadow: '仅观察', observe: '仅观察', enforce: '强制执行' };
+
+function memoryRolloutLabel(rollout) {
+  const value = String(rollout ?? '');
+  return MEMORY_ROLLOUT_LABELS[value] ?? (value || '未知');
+}
+
+function memorySection(className, label, title) {
+  const section = el('section', `memory-section ${className}`);
+  section.setAttribute('aria-label', label);
+  section.append(el('h3', 'memory-section-title', title));
+  return section;
+}
+
+function memoryCopyButton(label, text) {
+  const button = iconButton('copy', `复制${label}`, { size: 13, className: 'icon-button memory-copy', tooltip: `复制${label}` });
+  button.addEventListener('click', () => { void copyText(deps.api, text, { quiet: true, showFailure: true }); });
+  return button;
+}
+
+function memoryPathRow(className, text, copyValue, copyLabel) {
+  const row = el('div', 'memory-path-row');
+  const pathText = el('span', className, text);
+  pathText.title = copyValue;
+  row.append(pathText, memoryCopyButton(copyLabel, copyValue));
+  return row;
 }
 
 function memoryButton(label, onClick, { disabled = false, title } = {}) {
@@ -387,14 +416,16 @@ function paintMemoryDialog({ force = false } = {}) {
   const status = deps.memoryView.status;
   body.replaceChildren();
   actions.replaceChildren();
+  actions.setAttribute('role', 'group');
+  actions.setAttribute('aria-label', '记忆操作');
 
   if (!status) {
     body.append(el('div', 'memory-empty', deps.memoryView.loading ? '正在读取记忆…' : '尚未取得运行时记忆状态。'));
   } else {
+    const overview = memorySection('memory-section-summary', '记忆概览', '概览');
     const summary = el('div', 'memory-summary');
-    summary.append(el('span', 'memory-rollout', `rollout: ${status.rollout}`));
     summary.append(el('span', 'memory-state', status.enabled ? '本会话已开启' : (status.rollout === 'off' ? '配置已关闭' : '本会话已暂停')));
-    summary.append(el('span', 'memory-note', `捕获 ${status.capture_enabled ? '开' : '关'} · 自动整理 ${status.automatic_dream_enabled ? '开' : '关'} · 手动整理 ${status.manual_dream_enabled ? '开' : '关'} · 批量整理 ${status.batch_dream_enabled ? '开' : '关'}`));
+    summary.append(el('span', 'memory-rollout', `发布策略：${memoryRolloutLabel(status.rollout)}`));
     if (status.activity?.active) {
       summary.append(el('span', 'memory-activity', MEMORY_ACTIVITY_LABELS[status.activity.kind] ?? status.activity.kind));
     }
@@ -402,22 +433,37 @@ function paintMemoryDialog({ force = false } = {}) {
       summary.append(el('span', 'memory-error', `上次记忆任务失败：${status.activity.last_error}`));
     }
     if (status.workspace_ephemeral) summary.append(el('span', 'memory-note', '临时工作目录不保存工作区记忆。'));
+    overview.append(summary);
+
+    // Configuration switches, session counters and the config path stay
+    // available on demand; the summary above keeps only the current state.
+    const details = el('details', 'memory-details');
+    details.append(el('summary', undefined, '配置与统计详情'));
+    details.append(el('div', 'memory-note', `捕获 ${status.capture_enabled ? '开' : '关'} · 自动整理 ${status.automatic_dream_enabled ? '开' : '关'} · 手动整理 ${status.manual_dream_enabled ? '开' : '关'} · 批量整理 ${status.batch_dream_enabled ? '开' : '关'}`));
     if (status.session) {
-      summary.append(el('span', 'memory-note', `本会话：已捕获 ${status.session.captured} · 待处理 ${status.session.pending} · 失败 ${status.session.failed}`));
+      details.append(el('div', 'memory-note', `本会话：已捕获 ${status.session.captured} · 待处理 ${status.session.pending} · 失败 ${status.session.failed}`));
     }
-    body.append(summary);
+    if (status.config_path) details.append(memoryPathRow('memory-path', `配置文件：${status.config_path}`, status.config_path, '配置文件路径'));
+    overview.append(details);
+    body.append(overview);
 
     const panes = el('div', 'memory-panes');
     const list = el('div', 'memory-list');
+    list.setAttribute('role', 'region');
+    list.setAttribute('aria-label', '记忆作用域与文件');
+    list.append(el('h3', 'memory-section-title', '作用域'));
     for (const scope of [status.global, status.workspace]) {
-      const group = el('div', 'memory-scope');
+      const scopeName = MEMORY_SCOPE_LABELS[scope.scope] ?? scope.scope;
+      const group = el('section', 'memory-scope');
+      group.setAttribute('aria-label', `${scopeName}作用域`);
       const heading = el('div', 'memory-scope-head');
-      heading.append(
-        el('span', undefined, MEMORY_SCOPE_LABELS[scope.scope] ?? scope.scope),
-        el('span', 'memory-scope-root', scope.root),
-      );
+      heading.append(el('span', 'memory-scope-name', scopeName));
       group.append(heading);
-      group.append(el('div', 'memory-counters', memoryScopesText(scope)));
+      if (scope.root) group.append(memoryPathRow('memory-scope-root', scope.root, scope.root, `${scopeName}作用域路径`));
+      const scopeDetails = el('details', 'memory-scope-details');
+      scopeDetails.append(el('summary', undefined, '统计详情'));
+      scopeDetails.append(el('div', 'memory-counters', memoryScopesText(scope)));
+      group.append(scopeDetails);
       if (scope.error) {
         group.append(el('div', 'memory-scope-error', `无法读取该作用域：${scope.error}`));
       } else if (!scope.files.length) {
@@ -443,7 +489,9 @@ function paintMemoryDialog({ force = false } = {}) {
       }
       list.append(group);
     }
-    const previewPane = el('div', 'memory-preview');
+    const previewPane = el('section', 'memory-preview');
+    previewPane.setAttribute('aria-label', '记忆正文');
+    previewPane.append(el('h3', 'memory-section-title', '正文'));
     paintMemoryPreview(previewPane);
     panes.append(list, previewPane);
     body.append(panes);
@@ -481,11 +529,15 @@ function paintMemoryDialog({ force = false } = {}) {
 
 function paintMemoryPreview(host) {
   const selected = deps.memoryView.selected;
-  host.append(el('div', 'memory-preview-head', selected ? `${MEMORY_SCOPE_LABELS[selected.scope] ?? selected.scope} · ${selected.path}` : '记忆内容'));
   if (!selected) {
-    host.append(el('div', 'memory-empty', '选择一个记忆查看内容。记忆文件是普通 Markdown；运行时只读取当前作用域内的文件。'));
+    host.append(el('div', 'memory-empty', '选择左侧的记忆查看正文。记忆文件是普通 Markdown；运行时只读取当前作用域内的文件。'));
     return;
   }
+  const pathRow = el('div', 'memory-preview-head-row');
+  const head = el('div', 'memory-preview-head', `${MEMORY_SCOPE_LABELS[selected.scope] ?? selected.scope} · ${selected.path}`);
+  head.title = selected.path;
+  pathRow.append(head, memoryCopyButton('当前记忆文件路径', selected.path));
+  host.append(pathRow);
   if (deps.memoryView.previewLoading) {
     host.append(el('div', 'memory-empty', '正在读取…'));
     return;
@@ -563,7 +615,7 @@ function userShellNode(shell) {
   const running = ['running', 'background'].includes(shell.status);
   const head = el('div', 'user-shell-head');
   head.append(iconNode('terminal', { size: 14 }),
-    el('span', 'user-shell-label', 'Ran (user)'),
+    el('span', 'user-shell-label', '已运行（用户）'),
     el('code', 'user-shell-command', shell.command || '（空命令）'));
   const labels = { running: '运行中', background: '后台运行', success: '成功', failed: '失败', cancelled: '已取消', unknown: '未知' };
   head.append(el('span', 'user-shell-status', labels[shell.status] ?? shell.status ?? 'unknown'));
@@ -619,6 +671,8 @@ function hideTurnRail() {
   }
   const question = rail.querySelector('.turn-rail-preview-question');
   const reply = rail.querySelector('.turn-rail-preview-reply');
+  const preview = rail.querySelector('.turn-rail-preview');
+  if (preview?.dataset) delete preview.dataset.turnIndex;
   if (question) question.textContent = '';
   if (reply) {
     reply.textContent = '';
@@ -642,6 +696,28 @@ function turnPreviewExcerpt(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 180);
+}
+
+function turnPreviewReply(entry) {
+  return turnPreviewExcerpt(entry?.finalText || entry?.narrationText);
+}
+
+/** Refresh only the turn whose narration changed during streaming. The full
+ *  renderTurnRail path stays unchanged for ordinary renders. */
+function syncTurnRailPreview(turnEntry) {
+  if (!turnEntry || typeof turnEntry.blockKey !== 'string' || !turnEntry.blockKey) return;
+  const index = turnRailTurns.findIndex(turn => turn.blockKey === turnEntry.blockKey);
+  if (index < 0) return;
+  const reply = turnPreviewReply(turnEntry);
+  const turn = turnRailTurns[index];
+  if (turn.reply === reply) return;
+  turn.reply = reply;
+  const preview = deps.$('turn-rail')?.querySelector('.turn-rail-preview');
+  if (!preview || preview.dataset?.turnIndex !== String(index)) return;
+  const node = preview.querySelector('.turn-rail-preview-reply');
+  if (!node) return;
+  node.textContent = reply;
+  node.hidden = !reply;
 }
 
 function setActiveTurnRail(index) {
@@ -739,6 +815,7 @@ function showTurnRailPreview(index, button) {
     reply.textContent = turn.reply || '';
     reply.hidden = !turn.reply;
   }
+  if (preview.dataset) preview.dataset.turnIndex = String(index);
   positionTurnRailPreview(button);
 }
 
@@ -931,7 +1008,7 @@ function renderTurnRail(turnEntries = []) {
       blockKey: entry.blockKey,
       blockIndex: win ? win.indexOf(entry.blockKey) : -1,
       question: turnPreviewQuestion(entry.question),
-      reply: turnPreviewExcerpt(entry.finalText || entry.narrationText),
+      reply: turnPreviewReply(entry),
     });
   }
   if (turns.length < 2) { hideTurnRail(); return; }
@@ -987,6 +1064,7 @@ const scrollBottomObserver = typeof ResizeObserver === 'function' ? new ResizeOb
     installTurnRailDelegation,
     installConversationDelegation,
     renderTurnRail,
+    syncTurnRailPreview,
     updateScrollBottom,
     updateConversationScrollChrome,
     get scrollBottomObserver() { return scrollBottomObserver; },

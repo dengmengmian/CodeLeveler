@@ -8,10 +8,12 @@ import { cacheHitReading, formatTokenCount, telemetryProjection } from './teleme
 import {
   toolLabel, toolTarget, toolSummary, toolPresentationKind, safeToolText, safeToolPatch, safeToolArguments, messageKind, composerCommandSpan,
   contractToolStatus, displayPreview, commandProgressToolId, confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusParts,
-  elapsedLabel, conversationPlan, recapDetail, outputMayBeTruncated, canViewFullOutput, turnDelivery, receiptMarker,
+  elapsedLabel, conversationPlan, recapDetail, outputMayBeTruncated, canViewFullOutput, turnDelivery, receiptMarker, failureCardIsCurrent,
+  failureRetryDraft,
 } from './presentation.mjs';
 import { TranscriptWindowStore, transcriptOwnerKey, anchorScrollDelta, centerScrollDelta, visibleRectBounds } from './transcript-window.mjs';
-import { terminalEvents } from './state.mjs';
+import { mcpToolAuxTitle } from './tool-presentation.mjs';
+import { terminalEvents, sessionModelState, sameModel } from './state.mjs';
 import { fileIcon } from './icons.mjs';
 import { triggerLabel } from './schedules.mjs';
 import { el, iconNode, iconButton, toast, openMenu, confirmDialog, copyText, openDialog, closeDialog, wireTabs } from './ui.mjs';
@@ -666,16 +668,19 @@ function toolNode(existing, tool) {
     row.dataset.toolId = tool.id;
     const summary = el('summary', 'tool-summary');
     const lead = el('span', 'tool-status');
-    summary.append(lead, el('span', 'tool-label'), el('span', 'tool-target'), el('span', 'tool-state'), el('span', 'tool-extras'), iconNode('chevronRight', { size: 13, className: 'tool-chevron' }), el('span', 'tool-duration'));
+    summary.append(lead, el('span', 'tool-label'), el('span', 'tool-aux-title'), el('span', 'tool-target'), el('span', 'tool-state'), el('span', 'tool-extras'), iconNode('chevronRight', { size: 13, className: 'tool-chevron' }), el('span', 'tool-duration'));
     row.append(summary);
     row.open = deps.openTools.has(tool.id);
   }
   const callId = tool.callId ?? tool.id;
   const waiting = tool.status === 'running' && deps.activeTranscriptState()?.approvals.some(item => item.call_id === callId);
   const status = waiting ? 'waiting' : contractToolStatus(tool.status);
-  if (renderedTools.get(row) === tool && row.dataset.status === status) return row;
+  // Auxiliary MCP label from the live catalog: display only, never identity.
+  const auxTitle = mcpToolAuxTitle(tool.name, deps.currentSource ?? null);
+  if (renderedTools.get(row) === tool && row.dataset.status === status && row.dataset.auxTitle === auxTitle) return row;
   renderedTools.set(row, tool);
   row.dataset.status = status;
+  row.dataset.auxTitle = auxTitle;
   row.dataset.kind = toolPresentationKind(tool.name);
   // The structured model-facing name, for a client that must identity a tool
   // by server + remote name rather than by its display label.
@@ -685,6 +690,11 @@ function toolNode(existing, tool) {
   const state = status === 'failed' ? reason : ['waiting', 'cancelled', 'unknown'].includes(status) ? toolStatusLabels[status] : '';
   summary.querySelector('.tool-status').replaceChildren(toolStatusIcon(status));
   summary.querySelector('.tool-label').textContent = status === 'running' ? '正在' + label : label;
+  const aux = summary.querySelector('.tool-aux-title');
+  if (aux) {
+    aux.textContent = auxTitle;
+    aux.hidden = !auxTitle;
+  }
   summary.querySelector('.tool-target').textContent = target;
   summary.querySelector('.tool-state').textContent = state;
   summary.setAttribute('aria-expanded', String(row.open));
@@ -708,7 +718,7 @@ function toolNode(existing, tool) {
     badge.title = '展开查看工具返回的图片';
     extras.append(badge);
   }
-  summary.setAttribute('aria-label', [label, target, toolStatusLabels[status], state !== toolStatusLabels[status] && state, extras.textContent].filter(Boolean).join('，'));
+  summary.setAttribute('aria-label', [label, auxTitle, target, toolStatusLabels[status], state !== toolStatusLabels[status] && state, extras.textContent].filter(Boolean).join('，'));
   setToolDuration(row.querySelector('.tool-duration'), status === 'running' ? callId : null,
     tool.durationMs && !waiting ? `${(tool.durationMs / 1000).toFixed(tool.durationMs < 10000 ? 1 : 0)}s` : '');
   if (typeof tool.name === 'string' && tool.name.startsWith('browser_')) {
@@ -720,6 +730,25 @@ function toolNode(existing, tool) {
   }
   if (row.open) renderToolDetails(row, tool.id);
   return row;
+}
+
+/** Recompute the live catalog title for every mounted tool row. Clearing or
+ *  refreshing the MCP catalog must update mounted aria-labels immediately, not
+ *  wait for a full transcript render. */
+function refreshMountedToolTitles() {
+  const list = deps.$('conversation');
+  if (!list) return;
+  const state = deps.activeTranscriptState?.();
+  if (!state) return;
+  const existing = new Map();
+  for (const row of list.querySelectorAll('.tool-row[data-key]')) {
+    if (row?.dataset?.key) existing.set(row.dataset.key, row);
+  }
+  if (!existing.size) return;
+  for (const tool of state.tools ?? []) {
+    if (!existing.has(`tool:${tool.id}`)) continue;
+    toolNode(existing, tool);
+  }
 }
 
 function toolFilePath(tool) {
@@ -1513,6 +1542,8 @@ function transcriptBlockKeyForItem(item, index) {
   if (item.kind === 'tool') return `tool:${item.tool?.id}`;
   if (item.kind === 'turn_receipt') return `receipt:${item.seq}`;
   if (item.kind === 'turn_error') return `error:${item.error?.id ?? item.seq}`;
+  if (item.kind === 'compaction') return `compaction:${item.message?.id ?? item.seq}`;
+  if (item.kind === 'reopen_hint') return 'reopen-hint';
   if (item.kind === 'clarification_answer') return `clarification:${item.toolId}`;
   if (item.kind === 'review') return `review:${item.review?.id ?? item.seq}`;
   if (item.message?.id != null) return `message:${item.message.id}`;
@@ -1535,7 +1566,11 @@ function estimateTranscriptBlock(block) {
     } else if (part.kind === 'turn_receipt') {
       px += part.item.terminal?.hidden ? 0 : 30;
     } else if (part.kind === 'turn_error') {
-      px += 64;
+      px += part.item.error?.actions?.length ? 96 : 64;
+    } else if (part.kind === 'compaction') {
+      px += part.item?.summary ? 58 : 30;
+    } else if (part.kind === 'reopen_hint') {
+      px += 44;
     } else if (part.kind === 'notice' || part.kind === 'summary' || part.kind === 'child_readonly' || part.kind === 'max_tokens') {
       px += 44;
     } else if (part.kind === 'review') {
@@ -1565,8 +1600,10 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
   const blocks = [];
   const blockByKey = new Map();
   const entries = [];
+  const entryByKey = new Map();
   const messageBlock = new Map();
   const turnEntries = [];
+  const turnEntryByKey = new Map();
   let currentBlock = null;
   let hasLiveTool = false;
   let hasInlineToolStatus = false;
@@ -1583,10 +1620,12 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
   const addEntry = (block, key, text, format = 'plain', breaks = false, filePaths = null) => {
     if (typeof key !== 'string' || !key) return;
     const value = typeof text === 'string' ? text : '';
-    entries.push({
+    const entry = {
       key, blockKey: block.key, text: value, format, breaks,
       filePaths: Array.isArray(filePaths) ? [...filePaths] : null,
-    });
+    };
+    entries.push(entry);
+    entryByKey.set(key, entry);
     block.chars += value.length;
   };
 
@@ -1624,13 +1663,15 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
     if (binding && item.message) appendPeers(Date.parse(messageTime(item.message)) || Infinity);
     if (item.kind === 'user') {
       const block = createBlock(`turn:${item.message?.id ?? item.seq ?? index}`);
-      turnEntries.push({
+      const turnEntry = {
         id: String(item.message.id ?? ''),
         question: String(item.message.text ?? ''),
         finalText: '',
         narrationText: '',
         blockKey: block.key,
-      });
+      };
+      turnEntries.push(turnEntry);
+      turnEntryByKey.set(block.key, turnEntry);
       addPart(block, { kind: 'user', item });
       const userText = String(item.message.text ?? '');
       const userSpan = composerCommandSpan(userText, deps.commandCatalog());
@@ -1694,6 +1735,12 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
       if (!drilldown) addPart(block, { kind: 'turn_receipt', item });
     } else if (item.kind === 'turn_error') {
       addPart(block, { kind: 'turn_error', item });
+    } else if (item.kind === 'compaction') {
+      addPart(block, { kind: 'compaction', item });
+      addEntry(block, `compaction:${item.message?.id ?? item.seq}`, [item.label ?? '', compactionBody(item)].filter(Boolean).join(' '));
+    } else if (item.kind === 'reopen_hint') {
+      addPart(block, { kind: 'reopen_hint', item });
+      addEntry(block, 'reopen-hint', item.text ?? '');
     }
   }
   appendPeers(Infinity);
@@ -1730,7 +1777,7 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
 
   for (const block of blocks) block.estimate = estimateTranscriptBlock(block);
   return {
-    blocks, blockByKey, entries, messageBlock, turnEntries, binding, drilldown,
+    blocks, blockByKey, entries, entryByKey, messageBlock, turnEntries, turnEntryByKey, binding, drilldown,
     running, active, clockNeeded: running || (active && hasLiveTool),
     showRunningRow, showThoughtElapsed, activity,
   };
@@ -1789,6 +1836,10 @@ function buildTranscriptBlock(block, existing, plan) {
       built.push(turnReceiptNode(existing, part.item));
     } else if (part.kind === 'turn_error') {
       built.push(turnErrorNode(existing, part.item.error));
+    } else if (part.kind === 'compaction') {
+      built.push(compactionMarkerNode(existing, part.item));
+    } else if (part.kind === 'reopen_hint') {
+      built.push(reopenHintNode(existing, part.item));
     } else if (part.kind === 'peer') {
       if (!part.fromUser) built.push(transcriptSpeakerNode(existing, `speaker:${part.key}`, part.label));
       let node = existing.get(part.key);
@@ -2410,6 +2461,7 @@ function renderConversation() {
   const plan = buildTranscriptPlan(state, drilldown, items, trailing);
   plan.owner = owner;
   plan.version = ++transcriptPlanVersion;
+  plan.onTurnEntryUpdated = deps.syncTurnRailPreview ?? null;
   transcriptPlan = plan;
   transcriptFindCache = null;
   win.setBlocks(plan.blocks);
@@ -2449,6 +2501,145 @@ function maxTokensNode() {
   return row;
 }
 
+function messageTimeText(time) {
+  if (typeof time !== 'string' || !time) return '';
+  const date = new Date(time);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+/** Bounded text for the structured compaction counts. Numbers and short
+ *  strings only; this never parses model prose or notice text. */
+function compactionValueText(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value !== 'string') return '';
+  const text = safeToolText(value).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const chars = Array.from(text);
+  return chars.length > 24 ? chars.slice(0, 24).join('') + '…' : text;
+}
+
+/** Marker body: the runtime's structured from/to counts when present, so the
+ *  pill label is not repeated by the notice sentence; otherwise the notice
+ *  text itself. The runtime notice is data, never model prose. */
+function compactionBody(item) {
+  const from = compactionValueText(item?.from);
+  const to = compactionValueText(item?.to);
+  if (from && to) return `${from} → ${to} 条`;
+  return typeof item?.text === 'string' ? item.text : '';
+}
+
+function compactionMarkerNode(existing, item) {
+  const key = `compaction:${item.message?.id ?? item.seq}`;
+  let row = existing.get(key);
+  if (!row) {
+    row = el('section', 'compaction-marker');
+    row.dataset.key = key;
+    row.dataset.messageId = item.message?.id ?? '';
+    const label = el('span', 'compaction-pill');
+    const text = el('span', 'compaction-text');
+    const time = el('time', 'compaction-time');
+    const details = el('details', 'compaction-summary');
+    details.append(el('summary', undefined, '摘要'), el('pre', 'compaction-summary-body'));
+    row.append(label, text, time, details);
+  }
+  const label = row.querySelector('.compaction-pill');
+  const labelText = item.label || '上下文压缩';
+  if (label.textContent !== labelText) label.textContent = labelText;
+  const text = row.querySelector('.compaction-text');
+  const bodyText = compactionBody(item);
+  if (text.textContent !== bodyText) text.textContent = bodyText;
+  text.hidden = !bodyText;
+  const time = row.querySelector('.compaction-time');
+  const timeText = messageTimeText(item.time);
+  if (time.textContent !== timeText) time.textContent = timeText;
+  time.hidden = !timeText;
+  if (timeText) time.dateTime = item.time;
+  const details = row.querySelector('.compaction-summary');
+  const summary = typeof item.summary === 'string' && item.summary ? item.summary : '';
+  details.hidden = !summary;
+  if (summary) {
+    const body = details.querySelector('.compaction-summary-body');
+    if (body.textContent !== summary) body.textContent = summary;
+  }
+  return row;
+}
+
+function reopenHintNode(existing, item) {
+  const key = 'reopen-hint';
+  let row = existing.get(key);
+  if (!row) {
+    row = el('section', 'message notice reopen-hint');
+    row.dataset.key = key;
+    row.setAttribute('role', 'status');
+    row.append(el('span', 'notice-pill'), el('span', 'notice-text'));
+  }
+  const pill = row.querySelector('.notice-pill');
+  const label = item.label || '重开提示';
+  if (pill.textContent !== label) pill.textContent = label;
+  const text = row.querySelector('.notice-text');
+  if (text.textContent !== (item.text ?? '')) text.textContent = item.text ?? '';
+  return row;
+}
+
+function errorCardOwnerMatches(row) {
+  if (!deps.current) return false;
+  if (String(deps.current.session?.id ?? '') !== String(row.dataset.sessionId ?? '')) return false;
+  return String(deps.currentSource ?? '') === String(row.dataset.source ?? '');
+}
+
+function failureActionTargetValid(error, row) {
+  return errorCardOwnerMatches(row) && failureCardIsCurrent(error, deps.current);
+}
+
+/** Restore the failed turn's prompt to an EMPTY draft for explicit user
+ * confirmation. It never overwrites a draft, never sends, and never replays
+ * tool calls or side effects. */
+function restoreFailureDraft(error, row) {
+  if (!failureActionTargetValid(error, row)) return;
+  const input = deps.$('message');
+  if (!input) return;
+  const decision = failureRetryDraft(error, deps.current, { draft: input.value ?? '' });
+  if (decision.action === 'ignore') return;
+  if (decision.action === 'blocked') {
+    toast('当前草稿不为空，未覆盖已输入内容；请先保留或清空草稿后再试。', { tone: 'warning', holdMs: 4200 });
+    return;
+  }
+  input.value = decision.text;
+  // Let the existing composer input listener sync, scan and persist the draft.
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus?.();
+  toast('已将原输入还原到草稿，请确认后手动发送；不会自动重发，也不会重放工具。', { tone: 'info', holdMs: 4200 });
+}
+
+function openFailureModelMenu(anchor, error, row) {
+  if (!failureActionTargetValid(error, row)) return;
+  const sessionId = error.sessionId;
+  const models = Array.isArray(deps.current.session.available_models) ? deps.current.session.available_models : [];
+  if (!models.length) {
+    toast('当前会话没有可用模型，请先在设置中配置模型。', { tone: 'warning', holdMs: 3600 });
+    return;
+  }
+  const configured = sessionModelState(deps.current.session).configured;
+  openMenu({
+    anchor, width: 280, side: 'top', align: 'end',
+    items: models.map(model => ({
+      label: String(model?.model ?? '模型'),
+      badge: model?.provider,
+      checked: sameModel(configured, model),
+      onSelect: () => deps.action(async () => {
+        if (!deps.current || deps.current.session?.id !== sessionId || !failureActionTargetValid(error, row)) return;
+        await deps.deliver({ type: 'select_model', session_id: sessionId, model });
+        await deps.refreshMetadata();
+        if (!deps.current || deps.current.session?.id !== sessionId) return;
+        const selected = sessionModelState(deps.current.session);
+        if (!sameModel(selected.configured, model)) throw new Error('Runtime 尚未确认模型切换');
+        toast(`已切换模型：${model?.model ?? ''}`, { tone: 'info', holdMs: 1800 });
+      }),
+    })),
+  });
+}
+
 function turnErrorNode(existing, error) {
   const key = `turn-error:${error.id}`;
   let row = existing.get(key);
@@ -2457,20 +2648,60 @@ function turnErrorNode(existing, error) {
     row.dataset.key = key;
     const copy = el('div', 'turn-error-copy');
     const heading = el('div', 'turn-error-heading');
-    if (error.live) heading.setAttribute('role', 'alert');
-    heading.append(el('span', 'turn-error-title', '本轮执行失败'), el('span', 'turn-error-text'));
-    copy.append(heading);
+    heading.append(el('span', 'turn-error-title'), el('span', 'turn-error-text'));
+    copy.append(heading, el('p', 'turn-error-guidance'), el('div', 'turn-error-actions'));
     row.append(iconNode('alert', { size: 14, className: 'turn-error-dot' }), copy);
   }
-  if (!error.live) row.querySelector('.turn-error-heading').removeAttribute('role');
+  row.dataset.sessionId = String(error.sessionId ?? '');
+  row.dataset.source = String(deps.currentSource ?? '');
+  row.dataset.errorId = String(error.id ?? '');
+  if (error.live) row.querySelector('.turn-error-heading').setAttribute('role', 'alert');
+  else row.querySelector('.turn-error-heading').removeAttribute('role');
+  const title = row.querySelector('.turn-error-title');
+  const titleText = error.title || '本轮执行失败';
+  if (title.textContent !== titleText) title.textContent = titleText;
   const text = row.querySelector('.turn-error-text');
-  if (text.textContent !== error.text) text.textContent = error.text;
+  if (text.textContent !== (error.text ?? '')) text.textContent = error.text ?? '';
   text.hidden = !error.text;
+  const guidance = row.querySelector('.turn-error-guidance');
+  const guidanceText = typeof error.guidance === 'string' ? error.guidance : '';
+  if (guidance.textContent !== guidanceText) guidance.textContent = guidanceText;
+  guidance.hidden = !guidanceText;
+  const actionsNode = row.querySelector('.turn-error-actions');
+  const actions = Array.isArray(error.actions) ? error.actions : [];
+  const actionsSignature = JSON.stringify([error.id, error.sessionId ?? '', row.dataset.source, actions, error.retry?.prompt ?? '']);
+  if (actionsNode.dataset.signature !== actionsSignature) {
+    actionsNode.dataset.signature = actionsSignature;
+    actionsNode.replaceChildren();
+    for (const action of actions) {
+      if (action === 'retry') {
+        const button = el('button', 'button secondary small turn-error-action', '重试');
+        button.type = 'button';
+        button.title = '将原输入还原到空草稿，由你确认后发送；不会自动重发或重放工具';
+        button.addEventListener('click', () => restoreFailureDraft(error, row));
+        actionsNode.append(button);
+      } else if (action === 'switch-model') {
+        const button = el('button', 'button secondary small turn-error-action', '切换模型');
+        button.type = 'button';
+        button.addEventListener('click', event => openFailureModelMenu(event.currentTarget, error, row));
+        actionsNode.append(button);
+      } else if (action === 'reconnect') {
+        const button = el('button', 'button secondary small turn-error-action', '重新连接');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          if (!failureActionTargetValid(error, row)) return;
+          deps.action(() => deps.api.reconnect());
+        });
+        actionsNode.append(button);
+      }
+    }
+  }
+  actionsNode.hidden = actions.length === 0;
   let details = row.querySelector('.turn-error-details');
   if (error.detail) {
     if (!details) {
       details = el('details', 'turn-error-details');
-      details.append(el('summary', 'turn-error-toggle', '查看详情'), el('pre', 'turn-error-diagnostic'));
+      details.append(el('summary', 'turn-error-toggle', '查看脱敏详情'), el('pre', 'turn-error-diagnostic'));
       row.querySelector('.turn-error-copy').append(details);
     }
     const diagnostic = details.querySelector('.turn-error-diagnostic');
@@ -2901,5 +3132,6 @@ async function openRecoveryDialog() {
     openDiagnosticsDialog,
     openCheckpointDialog,
     openRecoveryDialog,
+    refreshMountedToolTitles,
   };
 }

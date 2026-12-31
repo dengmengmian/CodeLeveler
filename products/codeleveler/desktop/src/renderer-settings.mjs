@@ -6,6 +6,8 @@ import { botSessionTitle } from './bots.mjs';
 import { productVersionLabel } from './presentation.mjs';
 import { formatDateTime } from './schedules.mjs';
 import { el, iconNode, iconButton, toast, openMenu, confirmDialog, openDialog, closeDialog } from './ui.mjs';
+import { shortcutRows, SHORTCUT_HELP_NOTE } from './shortcuts.mjs';
+import { PREFERENCES_CHANGED_EVENT } from './renderer-preferences.mjs';
 export function createSettingsModule(deps) {
 /* --------------------------------------------------------------- settings */
 
@@ -43,6 +45,26 @@ function closeSettings() {
   closeDialog(deps.$('settings-dialog'));
 }
 
+// Controls register an in-place painter so external preference updates refresh
+// the open page without rebuilding DOM nodes (focus and unsaved drafts stay).
+let preferenceBindings = [];
+
+function bindPreference(paint) {
+  if (typeof paint === 'function') preferenceBindings.push(paint);
+}
+
+function syncOpenPreferences() {
+  const dialog = deps.$('settings-dialog');
+  if (!dialog?.open || deps.settingsSection !== 'general') return;
+  const content = deps.$('settings-content');
+  if (!content || content.dataset.section !== 'general') return;
+  for (const paint of preferenceBindings) paint();
+}
+
+if (globalThis.window?.addEventListener) {
+  globalThis.window.addEventListener(PREFERENCES_CHANGED_EVENT, syncOpenPreferences);
+}
+
 function settingRow(label, desc, control, extra = null) {
   const row = el('div', 'setting-row');
   const copy = el('div', 'setting-copy');
@@ -56,7 +78,7 @@ function settingRow(label, desc, control, extra = null) {
   return row;
 }
 
-function menuControl(value, options, onChange, { disabled = false, label = '' } = {}) {
+function menuControl(value, options, onChange, { disabled = false, label = '', read = null } = {}) {
   const button = el('button', 'select-button');
   button.type = 'button';
   button.disabled = disabled;
@@ -65,6 +87,14 @@ function menuControl(value, options, onChange, { disabled = false, label = '' } 
   const currentOption = options.find(option => option.value === value) ?? options[0];
   const displayValue = el('span', undefined, currentOption?.label ?? '');
   button.append(displayValue, iconNode('chevronDown', { size: 14, className: 'select-chevron' }));
+  const paint = () => {
+    if (typeof read !== 'function') return;
+    const option = options.find(item => item.value === read()) ?? options[0];
+    if (!option) return;
+    value = option.value;
+    if (displayValue.textContent !== option.label) displayValue.textContent = option.label;
+  };
+  bindPreference(paint);
   button.addEventListener('click', () => openMenu({
     anchor: button, align: 'end', width: 260,
     items: options.map(option => ({
@@ -82,13 +112,19 @@ function menuControl(value, options, onChange, { disabled = false, label = '' } 
   return button;
 }
 
-function switchControl(checked, onChange, { disabled = false, label = '' } = {}) {
+function switchControl(checked, onChange, { disabled = false, label = '', read = null } = {}) {
   const wrap = el('label', 'switch');
   const input = el('input');
   input.type = 'checkbox';
   input.checked = checked;
   input.disabled = disabled;
   if (label) input.setAttribute('aria-label', label);
+  const paint = () => {
+    if (typeof read !== 'function') return;
+    const next = !!read();
+    if (input.checked !== next) input.checked = next;
+  };
+  bindPreference(paint);
   input.addEventListener('change', () => {
     onChange(input.checked);
     if (!input.isConnected && label) {
@@ -111,7 +147,7 @@ function settingsNav() {
   }
   for (const [id, label, icon] of [
     ['general', '通用设置', 'settings'], ['models', '模型与 Provider', 'layers'],
-    ['search', '搜索', 'search'],
+    ['search', '网页搜索', 'search'],
     ['budget', '资源预算', 'sliders'],
     ['storage', '存储管理', 'archive'],
     ['mcp', 'MCP 服务', 'plugins'],
@@ -148,6 +184,7 @@ function renderSettings() {
   const content = deps.$('settings-content');
   const sameSection = content.dataset.section === deps.settingsSection;
   const priorScroll = content.scrollTop;
+  preferenceBindings = [];
   content.replaceChildren();
   content.dataset.section = deps.settingsSection;
   if (deps.settingsSection === 'general') renderGeneralSettings(content);
@@ -164,6 +201,15 @@ function themeCards() {
   const group = el('div', 'theme-cards');
   group.setAttribute('role', 'radiogroup');
   group.setAttribute('aria-label', '外观');
+  const entries = [];
+  const paint = () => {
+    const selected = deps.settings.theme;
+    for (const { value, button } of entries) {
+      const checked = value === selected;
+      button.setAttribute('aria-checked', String(checked));
+      button.tabIndex = checked ? 0 : -1;
+    }
+  };
   for (const [value, label, icon] of [['light', '浅色', 'sun'], ['dark', '深色', 'moon'], ['system', '跟随系统', 'monitor']]) {
     const button = el('button', 'theme-card');
     button.type = 'button';
@@ -171,17 +217,16 @@ function themeCards() {
     button.setAttribute('aria-checked', String(deps.settings.theme === value));
     button.tabIndex = deps.settings.theme === value ? 0 : -1;
     button.append(iconNode(icon, { size: 16 }), el('span', undefined, label));
+    entries.push({ value, button });
     button.addEventListener('click', () => {
       deps.settings.theme = value;
       deps.saveSettings();
       deps.applyTheme();
-      for (const choice of group.children) {
-        choice.setAttribute('aria-checked', String(choice === button));
-        choice.tabIndex = choice === button ? 0 : -1;
-      }
+      paint();
     });
     group.append(button);
   }
+  bindPreference(paint);
   group.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     const choices = [...group.children];
@@ -196,7 +241,7 @@ function themeCards() {
   return group;
 }
 
-function fontSizeControl(value, min, max, onChange, { expander = false } = {}) {
+function fontSizeControl(value, min, max, onChange, { expander = false, read = null } = {}) {
   const wrap = el('div', 'font-size-control');
   const stepper = el('div', 'font-stepper');
   const displayValue = el('span', 'font-stepper-value', String(value));
@@ -212,6 +257,23 @@ function fontSizeControl(value, min, max, onChange, { expander = false } = {}) {
   down.setAttribute('aria-label', '减小字号');
   down.disabled = value <= min;
   down.append(iconNode('chevronDown', { size: 9 }));
+  const paint = () => {
+    if (typeof read !== 'function') return;
+    const parsed = Number(read());
+    if (!Number.isFinite(parsed)) return;
+    const next = Math.max(min, Math.min(max, parsed));
+    if (next === value) return;
+    const active = document.activeElement;
+    value = next;
+    displayValue.textContent = String(value);
+    up.disabled = value >= max;
+    down.disabled = value <= min;
+    // Disabling a focused arrow would drop focus to the body; keep focus in
+    // the same stepper by moving it to the sibling arrow.
+    if (active === up && up.disabled) down.focus({ preventScroll: true });
+    else if (active === down && down.disabled) up.focus({ preventScroll: true });
+  };
+  bindPreference(paint);
   const adjust = (delta, source, other) => {
     value = Math.min(max, Math.max(min, value + delta));
     displayValue.textContent = String(value);
@@ -240,7 +302,7 @@ function fontSizeControl(value, min, max, onChange, { expander = false } = {}) {
   return wrap;
 }
 
-function fontFamilyControl(value, onChange, label) {
+function fontFamilyControl(value, onChange, label, read = null) {
   const input = el('input', 'settings-input');
   input.value = value ?? '';
   input.placeholder = '默认';
@@ -252,11 +314,22 @@ function fontFamilyControl(value, onChange, label) {
     committed = input.value;
     onChange(input.value);
   };
+  const paint = () => {
+    if (typeof read !== 'function') return;
+    const nextValue = read();
+    const next = typeof nextValue === 'string' ? nextValue : '';
+    // Never replace text the person is still editing (not blurred/committed).
+    if (input.value !== committed) return;
+    if (next === committed) return;
+    committed = next;
+    input.value = next;
+  };
   input.addEventListener('change', commit);
-  input.addEventListener('blur', commit);
+  input.addEventListener('blur', () => { commit(); paint(); });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); commit(); input.blur(); }
   });
+  bindPreference(paint);
   return input;
 }
 
@@ -834,23 +907,23 @@ function renderGeneralSettings(content) {
   appearance.append(themeCards());
   appearance.append(settingRow('字号大小', '仅影响会话内容的字号', fontSizeControl(deps.settings.fontSize, 10, 22, value => {
     deps.settings.fontSize = value; deps.saveSettings(); deps.applyContentFont();
-  }, { expander: true })));
+  }, { expander: true, read: () => deps.settings.fontSize })));
   if (deps.fontSettingsOpen) {
     appearance.append(settingRow('文本字体', '用逗号分隔多个字体；留空使用默认字体', fontFamilyControl(deps.settings.textFontFamily, value => {
       deps.settings.textFontFamily = value; deps.saveSettings(); deps.applyContentFont();
-    }, '文本字体')));
+    }, '文本字体', () => deps.settings.textFontFamily)));
     appearance.append(settingRow('代码字体', '用于代码块、行内代码和工具输出', fontFamilyControl(deps.settings.codeFontFamily, value => {
       deps.settings.codeFontFamily = value; deps.saveSettings(); deps.applyContentFont();
-    }, '代码字体')));
+    }, '代码字体', () => deps.settings.codeFontFamily)));
     appearance.append(settingRow('代码字号', '仅影响代码块、行内代码和工具输出', fontSizeControl(deps.settings.codeFontSize, 10, 16, value => {
       deps.settings.codeFontSize = value; deps.saveSettings(); deps.applyContentFont();
-    })));
+    }, { read: () => deps.settings.codeFontSize })));
     appearance.append(settingRow('终端字体', '用于侧边栏终端', fontFamilyControl(deps.settings.terminalFontFamily, value => {
       deps.settings.terminalFontFamily = value; deps.saveSettings(); deps.applyContentFont();
-    }, '终端字体')));
+    }, '终端字体', () => deps.settings.terminalFontFamily)));
     appearance.append(settingRow('终端字号', '仅影响侧边栏终端', fontSizeControl(deps.settings.terminalFontSize, 10, 20, value => {
       deps.settings.terminalFontSize = value; deps.saveSettings(); deps.applyContentFont();
-    })));
+    }, { read: () => deps.settings.terminalFontSize })));
   }
 
   const session = settingsBlock('会话');
@@ -858,16 +931,23 @@ function renderGeneralSettings(content) {
     deps.settings.defaultPermission = value; deps.saveSettings();
     if (!deps.current) deps.renderComposerMeta();
     toast('默认权限已更新', { tone: 'success', holdMs: 1600 });
-  }, { label: '权限' })));
+  }, { label: '权限', read: () => deps.settings.defaultPermission })));
+  const memoryOpen = el('button', 'button secondary', '打开记忆');
+  memoryOpen.type = 'button';
+  memoryOpen.disabled = !deps.current;
+  memoryOpen.title = deps.current ? '查看本会话的长期记忆' : '打开会话后可用';
+  memoryOpen.setAttribute('aria-label', deps.current ? '打开长期记忆' : '打开长期记忆（打开会话后可用）');
+  memoryOpen.addEventListener('click', () => { if (deps.current) deps.openMemoryDialog(); });
+  session.append(settingRow('长期记忆', '查看、整理或遗忘 Markdown 记忆笔记（全局、项目与 Bot）', memoryOpen));
   session.append(settingRow('网页链接默认打开方式', '对话里的链接在哪里打开', menuControl(deps.settings.linkOpen, [
     { value: 'side', label: '应用内侧边栏' }, { value: 'system', label: '默认浏览器' },
-  ], value => { deps.settings.linkOpen = value; deps.saveSettings(); }, { label: '网页链接默认打开方式' })));
+  ], value => { deps.settings.linkOpen = value; deps.saveSettings(); }, { label: '网页链接默认打开方式', read: () => deps.settings.linkOpen })));
   session.append(settingRow('繁忙时的发送行为', '运行中 Enter 的行为。⌘↩ 用另一种。', menuControl(deps.settings.busySend, [
     { value: 'queue', label: '排队发送' }, { value: 'steer', label: '插话发送' },
-  ], value => { deps.settings.busySend = value; deps.saveSettings(); deps.renderComposerMeta(); deps.controls(); }, { label: '繁忙时的发送行为' })));
+  ], value => { deps.settings.busySend = value; deps.saveSettings(); deps.renderComposerMeta(); deps.controls(); }, { label: '繁忙时的发送行为', read: () => deps.settings.busySend })));
   session.append(settingRow('性能与用量', '用量信息的详细程度', menuControl(deps.settings.performance, [
     { value: 'detailed', label: '详细' }, { value: 'compact', label: '简洁' },
-  ], value => { deps.settings.performance = value; deps.saveSettings(); deps.renderConversation(); deps.renderContextMeter(); }, { label: '性能与用量' })));
+  ], value => { deps.settings.performance = value; deps.saveSettings(); deps.renderConversation(); deps.renderContextMeter(); }, { label: '性能与用量', read: () => deps.settings.performance })));
 
   const system = settingsBlock('系统');
   const shortcuts = el('button', 'settings-shortcut-button', '查看快捷键');
@@ -1111,27 +1191,17 @@ function renderBudgetSettings(content) {
 
 function showShortcuts() {
   const list = el('dl', 'shortcut-list');
-  for (const [label, keys] of [
-    ['新建会话', '⌘ N'],
-    ['打开设置', '⌘ ,'],
-    ['搜索当前对话', '⌘ F'],
-    ['快捷键列表', '⌘ /'],
-    ['切换右侧边栏', '⌥ ⌘ B'],
-    ['切换侧边栏', '⌘ B'],
-    ['工作区文件', '⌘ P'],
-    ['新建终端', '⌃ `'],
-    ['新建浏览器标签', '⌘ T'],
-    ['关闭标签页', '⌘ W'],
-    ['用本地应用打开', '⌥ ⌘ O'],
-    ['发送', 'Enter'],
-    ['换行', 'Shift Enter'],
-    ['命令菜单', '/'],
-  ]) {
+  for (const row of shortcutRows(document.documentElement.dataset.platform)) {
+    const term = el('dt', undefined, row.label);
+    term.title = row.title;
+    term.setAttribute('aria-label', row.ariaLabel);
     const binding = el('dd');
-    binding.append(el('kbd', undefined, keys));
-    list.append(el('dt', undefined, label), binding);
+    binding.title = row.title;
+    binding.append(el('kbd', undefined, row.keys));
+    list.append(term, binding);
   }
-  deps.showHelpDialog('shortcuts-dialog', '快捷键', '关闭快捷键', [list]);
+  const note = el('p', 'shortcut-note', SHORTCUT_HELP_NOTE);
+  deps.showHelpDialog('shortcuts-dialog', '快捷键', '关闭快捷键', [note, list]);
 }
   return {
     openSettings,

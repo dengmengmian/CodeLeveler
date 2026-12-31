@@ -40,8 +40,8 @@ test('summaries use exact tool IDs, never a shell command or tool-name substring
     ['schedule_manage', {action:'create'}, '创建定时任务', ''],
     ['worker_inspect', {action:'wait'}, '等待子任务', ''],
     ['mcp__a.b_server__read_file', {command:'private'}, 'MCP · a.b_server / read_file', ''],
-    ['external_command_preview', {path:'private'}, 'external_command_preview', ''],
-    ['自定义工具', {}, '自定义工具', ''],
+    ['external_command_preview', {path:'private'}, '工具调用', ''],
+    ['自定义工具', {}, '工具调用', ''],
   ]) {
     const result = summary(name, args);
     assert.deepEqual([result.label,result.target], [label,target], name);

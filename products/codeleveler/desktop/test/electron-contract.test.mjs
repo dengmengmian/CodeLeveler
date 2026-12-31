@@ -465,4 +465,22 @@ describe('application menu', () => {
     assert.ok(!main.includes("role:'viewMenu'"));
     assert.ok(!main.includes('toggleDevTools'));
   });
+
+  test('Main installs the product application menu synchronously before the first window is created', () => {
+    const main = readSrc('main.cjs');
+    const callbackStart = main.indexOf('app.whenReady().then(async()=>{');
+    assert.ok(callbackStart > -1, 'whenReady callback must be present');
+    const callbackEnd = main.indexOf('}).catch(error=>', callbackStart);
+    assert.ok(callbackEnd > callbackStart, 'whenReady callback must close before the error handler');
+    const body = main.slice(callbackStart, callbackEnd);
+    const buildAt = body.indexOf('buildMenuTemplate({isPackaged:app.isPackaged,platform:process.platform,actions:{');
+    const installAt = body.indexOf('Menu.setApplicationMenu(Menu.buildFromTemplate(');
+    const firstWindowAt = body.indexOf('openChatWindow()');
+    assert.ok(buildAt > -1, 'product menu template must be built in whenReady');
+    assert.ok(installAt > buildAt, 'product menu must be installed from the shared template');
+    assert.ok(firstWindowAt > -1, 'first chat window must be opened from whenReady');
+    assert.ok(installAt < firstWindowAt, 'product application menu must be installed before the first window is created');
+    const beforeInstall = body.slice(0, installAt);
+    assert.ok(!/\n  await\b/.test(beforeInstall), 'product application menu must be installed synchronously before any awaited work');
+  });
 });

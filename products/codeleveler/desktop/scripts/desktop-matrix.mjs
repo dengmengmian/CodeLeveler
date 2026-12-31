@@ -8,7 +8,7 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { desktopLaunchOptions } from './desktop-launch.mjs';
 import { shortcut } from './shortcut.mjs';
@@ -18,6 +18,9 @@ import os from 'node:os';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const binary = process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../../test-output/desktop');
+// An explicit operator pause skips only the MindSpace entry step. It is
+// recorded as paused and unverified, never as a pass.
+const skipMindspace = process.env.LEVELER_SKIP_MINDSPACE === '1';
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-matrix-'));
 const home = path.join(temporary, 'home');
 const userHome = path.join(temporary, 'user-home');
@@ -37,6 +40,8 @@ const HEIGHT = 900;
 const THEMES = ['light', 'dark'];
 const ZOOMS = [1, 1.5, 2];
 const CELL_MIN_TARGET = 24;
+// The product accessible name of the composer send button (#send aria-label).
+const SEND_ACCESSIBLE_NAME = '发送消息';
 
 const LONG_ANSWER = [
   '# Matrix 长内容',
@@ -114,6 +119,7 @@ const evidence = {
   cells: [],
   uncovered: [],
   failures: [],
+  composer_admission_jitter: [],
 };
 const smoke = {
   scope: 'read-only business entry smoke: real UI entry visibility, keyboard reachability and reached-page screenshots; no external actions and no screen capture',
@@ -261,12 +267,126 @@ const setTheme = async mode => {
   });
   return { label, focused_card: focusedCard, activation, applied, dialog_rect: dialogRect, escape_closed: escapeClosed, focus_after: focusAfter };
 };
+const readComposerState = () => page.evaluate(() => {
+  const node = id => document.getElementById(id);
+  const active = document.activeElement;
+  return {
+    focus: active?.id || active?.tagName || '',
+    status: node('conversation-status')?.textContent ?? '',
+    message_value: node('message')?.value ?? '',
+    message_disabled: !!node('message')?.disabled,
+    attachment_disabled: !!node('attachment-add')?.disabled,
+    send_disabled: !!node('send')?.disabled,
+    send_name: (node('send')?.getAttribute('aria-label') || node('send')?.innerText || '').trim(),
+    stop_visible: !!node('stop') && !node('stop').hidden && node('stop').getClientRects().length > 0,
+    running_row: !!document.querySelector('.running-row'),
+    composer_error: (() => { const error = node('composer-error'); return error && !error.hidden ? error.textContent : null; })(),
+  };
+});
+
+// A page evaluate has no built-in timeout; bound every sample so a wedged
+// renderer still fails within the admission deadline instead of hanging.
+const evaluateWithDeadline = (fn, arg, deadline, label) => new Promise((resolve, reject) => {
+  const remaining = Math.max(1000, deadline - Date.now());
+  const timer = setTimeout(() => reject(new Error(`page sample timed out (${label})`)), remaining);
+  page.evaluate(fn, arg).then(
+    value => { clearTimeout(timer); resolve(value); },
+    error => { clearTimeout(timer); reject(error); },
+  );
+});
+
+// The composer admits a new turn only after the previous runtime turn has
+// really settled: the action lock (attachment/history work) released, the
+// stop control hidden, no running row, and the terminal status painted. A
+// snapshot refresh briefly re-locks the composer, so stay within the same
+// total deadline until consecutive animation-frame samples agree and are all
+// admitted. Jitter is recorded as diagnostics; a persistently unstable
+// composer still fails hard.
+const awaitComposerAdmission = async (label, timeout = 25000) => {
+  const started = Date.now();
+  const deadline = started + timeout;
+  const REQUIRED_STABLE_SAMPLES = 2;
+  let frames = 0;
+  let jitterCount = 0;
+  const jitter = [];
+  let previous = null;
+  let stable = 0;
+  for (;;) {
+    const sample = await evaluateWithDeadline(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const node = id => document.getElementById(id);
+      const stop = node('stop');
+      const attach = node('attachment-add');
+      const message = node('message');
+      const status = node('conversation-status')?.textContent?.trim() ?? '';
+      const state = {
+        nodes_present: !!stop && !!attach && !!message,
+        status,
+        message_disabled: !!message?.disabled,
+        attachment_disabled: !!attach?.disabled,
+        stop_visible: !!stop && !stop.hidden && stop.getClientRects().length > 0,
+        running_row: !!document.querySelector('.running-row'),
+      };
+      const reasons = [];
+      if (!state.nodes_present) reasons.push('missing composer nodes');
+      if (state.message_disabled) reasons.push('message disabled');
+      if (state.attachment_disabled) reasons.push('attachment disabled');
+      if (state.stop_visible) reasons.push('stop visible');
+      if (state.running_row) reasons.push('running row');
+      if (!['已回答', '已完成'].includes(state.status)) reasons.push(`status=${state.status}`);
+      return { state, admitted: reasons.length === 0, reasons };
+    }, undefined, deadline, label);
+    frames += 1;
+    if (previous === null) {
+      stable = sample.admitted ? 1 : 0;
+      if (!sample.admitted) {
+        jitterCount += 1;
+        jitter.push({ frame: frames, elapsed_ms: Date.now() - started, reasons: sample.reasons, state: sample.state });
+      }
+    } else if (sample.admitted && previous.admitted && JSON.stringify(previous.state) === JSON.stringify(sample.state)) {
+      stable += 1;
+    } else {
+      stable = sample.admitted ? 1 : 0;
+      jitterCount += 1;
+      if (jitter.length < 12) {
+        jitter.push({
+          frame: frames,
+          elapsed_ms: Date.now() - started,
+          from: previous.state,
+          to: sample.state,
+          reasons: sample.reasons,
+        });
+      }
+    }
+    previous = sample;
+    if (stable >= REQUIRED_STABLE_SAMPLES) {
+      const result = { admitted: true, frames, jitter_count: jitterCount, jitter, state: sample.state };
+      if (jitterCount > 0) evidence.composer_admission_jitter.push({ label, frames, jitter_count: jitterCount, jitter });
+      return result;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`composer admission was not stable (${label}): ${JSON.stringify({ frames, jitter_count: jitterCount, jitter, last: sample, state: await readComposerState() })}`);
+    }
+  }
+};
+
 const keyboardSend = async token => {
+  // The previous cell's turn must have settled before this cell can type;
+  // the message box stays empty and focus lands on it only after admission.
+  const admissionBefore = await awaitComposerAdmission(`before ${token}`);
   await page.locator('#message').focus();
   await page.locator('#message').fill('');
   await page.keyboard.type(token);
   const focusAfterType = await page.evaluate(() => document.activeElement?.id ?? '');
   const inputValue = await page.locator('#message').inputValue();
+  // The send action must be enabled for this exact text and stay enabled
+  // while the keyboard walks to it.
+  await page.waitForFunction(expected => {
+    const message = document.getElementById('message');
+    const send = document.getElementById('send');
+    const attach = document.getElementById('attachment-add');
+    return message?.value === expected && !!send && !send.disabled && !!attach && !attach.disabled;
+  }, token, { timeout: 15000 });
   const tabTrace = [];
   let reachedSend = false;
   for (let index = 0; index < 14; index += 1) {
@@ -280,6 +400,7 @@ const keyboardSend = async token => {
         tag: node.tagName,
         id: node.id || '',
         name: (node.getAttribute('aria-label') || node.innerText || '').trim().slice(0, 40),
+        disabled: !!node.disabled,
         visible: rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
           && rect.right > 0 && rect.left < innerWidth && rect.bottom > 0 && rect.top < innerHeight,
       };
@@ -287,10 +408,46 @@ const keyboardSend = async token => {
     tabTrace.push(focused);
     if (focused?.id === 'send') { reachedSend = true; break; }
   }
-  const activeBeforeSend = await page.evaluate(() => document.activeElement?.id ?? '');
-  if (!reachedSend) await page.locator('#send').focus();
+  // Check the focus and enabled state at the moment of activation: after two
+  // animation frames the real active element must still be the enabled send
+  // button for this exact draft. A focus that drifted away is reported as a
+  // failure instead of pressing Enter or re-sending blindly.
+  const activation = await page.evaluate(async expected => {
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await settle();
+    const send = document.getElementById('send');
+    const active = document.activeElement;
+    const name = (send?.getAttribute('aria-label') || send?.innerText || '').trim();
+    return {
+      focused_id: active?.id ?? '',
+      focused_is_send: !!send && active === send,
+      send_disabled: !!send?.disabled,
+      send_visible: !!send && send.getClientRects().length > 0,
+      send_name: name,
+      name_matches: name === expected,
+      input_value: document.getElementById('message')?.value ?? '',
+      stop_hidden: !!document.getElementById('stop')?.hidden,
+    };
+  }, SEND_ACCESSIBLE_NAME);
+  const activeBeforeSend = activation.focused_id;
+  if (!reachedSend || !activation.focused_is_send || activation.send_disabled || !activation.send_visible) {
+    throw new Error(`send button was not the stable, enabled keyboard focus before Enter: ${JSON.stringify({ reachedSend, activation, state: await readComposerState(), tabTrace })}`);
+  }
+  if (activation.input_value !== token) {
+    throw new Error(`message draft changed before activation: ${JSON.stringify({ token, activation })}`);
+  }
   await page.keyboard.press('Enter');
-  return { focusAfterType, inputValue, tabTrace, reachedSend, activeBeforeSend, activation: 'Enter on the focused send button' };
+  // Verify the activation really sent this draft: the user message appears in
+  // the transcript. No blind retry is attempted on failure.
+  try {
+    await page.waitForFunction(expected => {
+      const users = [...document.querySelectorAll('.message.user')];
+      return users.some(node => (node.textContent ?? '').includes(expected));
+    }, token, { timeout: 15000 });
+  } catch (error) {
+    throw new Error(`Enter on the focused send button did not send the message: ${JSON.stringify({ token, state: await readComposerState() })}`, { cause: error });
+  }
+  return { focusAfterType, inputValue, tabTrace, reachedSend, activeBeforeSend, activation, admission_before: admissionBefore, activation_key: 'Enter on the focused send button' };
 };
 
 const awaitCellReply = async (token, timeout = 30000) => {
@@ -303,6 +460,9 @@ const awaitCellReply = async (token, timeout = 30000) => {
     const snapshot = await window.desktop.snapshot(id);
     return !['running', 'waiting_user'].includes(snapshot.task_status);
   }, null, { timeout: 60000 });
+  // The reply must also reach the composer: wait for the real admission
+  // state before the next cell starts typing.
+  return await awaitComposerAdmission(`after ${token}`);
 };
 
 const measureOverflow = () => page.evaluate(() => {
@@ -602,7 +762,11 @@ try {
             if (keyboard.inputValue !== cellToken) failures.push('keyboard typing did not reach the message input');
             if (!keyboard.reachedSend) failures.push('keyboard Tab did not reach the send button');
             if (keyboard.tabTrace.some(item => !item?.visible)) failures.push('keyboard Tab reached an invisible element');
-            await awaitCellReply(cellToken);
+            if (!keyboard.activation?.focused_is_send || keyboard.activeBeforeSend !== 'send') {
+              failures.push(`send button did not really own focus at activation: "${keyboard.activeBeforeSend}"`);
+            }
+            if (keyboard.activation?.send_disabled) failures.push('send button was disabled at activation');
+            record.checks.admission_after = await awaitCellReply(cellToken);
             const chat = await page.evaluate(({ token, before }) => {
               const replies = [...document.querySelectorAll('.message.assistant .markdown')].map(node => node.textContent);
               const composerError = document.querySelector('#composer-error');
@@ -656,7 +820,7 @@ try {
             if (!messageTarget?.visible) failures.push('composer message target missing');
             if (!sendTarget?.visible) failures.push('composer send target missing');
             else {
-              if (sendTarget.name !== '发送') failures.push(`send accessible name is "${sendTarget.name}"`);
+              if (sendTarget.name !== SEND_ACCESSIBLE_NAME) failures.push(`send accessible name is "${sendTarget.name}" (expected "${SEND_ACCESSIBLE_NAME}")`);
               if (sendTarget.width < CELL_MIN_TARGET - 0.5 || sendTarget.height < CELL_MIN_TARGET - 0.5) {
                 failures.push(`send target ${sendTarget.width}x${sendTarget.height} below ${CELL_MIN_TARGET}px`);
               }
@@ -763,6 +927,32 @@ try {
       if (trace.length > 1 && startId && info.id === startId) break;
     }
     return trace;
+  };
+
+  // Natural keyboard reach from a nearby control: focus the start control,
+  // then press Tab (or Shift+Tab) until the target id owns focus. The trace
+  // is the real focus path, not a programmatic focus of the target.
+  const keyboardReach = async (startSelector, targetId, { shift = false, limit = 8 } = {}) => {
+    await page.evaluate(selector => { document.querySelector(selector)?.focus(); }, startSelector);
+    const trace = [];
+    for (let index = 0; index < limit; index += 1) {
+      await page.keyboard.press(shift ? 'Shift+Tab' : 'Tab');
+      const info = await page.evaluate(() => {
+        const node = document.activeElement;
+        if (!node || node === document.body) return null;
+        const rect = node.getBoundingClientRect();
+        return {
+          id: node.id || '',
+          tag: node.tagName,
+          label: (node.getAttribute('aria-label') || node.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40),
+          visible: rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth && rect.bottom > 0 && rect.top < innerHeight,
+        };
+      });
+      if (!info) break;
+      trace.push(info);
+      if (info.id === targetId) return { reached: true, start: startSelector, shift, steps: trace.length, trace };
+    }
+    return { reached: false, start: startSelector, shift, steps: trace.length, trace };
   };
 
   const expandSidebar = async () => {
@@ -896,8 +1086,17 @@ try {
     assert.ok(info.present && info.visible, 'Review entry must be visible');
     assert.equal(info.accessible_name, '发起审查');
     assert.equal(info.tabbable, true, 'Review entry must be keyboard focusable');
-    entry.keyboard_reached = tabOrder.some(item => item.id === 'review-entry');
-    assert.equal(entry.keyboard_reached, true, 'Review entry must be reachable with Tab');
+    // The 60-step walk from #new-session ends inside the transcript (message
+    // branch actions) before reaching the composer. Reach the review entry
+    // with natural Tab / Shift+Tab from the nearby composer controls.
+    const forward = await keyboardReach('#message', 'review-entry', { limit: 8 });
+    const backward = await keyboardReach('#model-picker', 'review-entry', { shift: true, limit: 4 });
+    entry.keyboard_reach = { forward, backward };
+    assert.equal(forward.reached, true, `review entry must be reachable with Tab from #message: ${JSON.stringify(forward.trace)}`);
+    assert.equal(backward.reached, true, `review entry must be reachable with Shift+Tab from #model-picker: ${JSON.stringify(backward.trace)}`);
+    assert.ok(forward.trace.every(item => item.visible), 'the Tab path to the review entry stays visible');
+    assert.ok(backward.trace.every(item => item.visible), 'the Shift+Tab path to the review entry stays visible');
+    entry.keyboard_reached = forward.reached && backward.reached;
     await page.locator('#review-entry').click();
     await page.waitForSelector('#review-dialog', { timeout: 10000 });
     entry.dialog_title = await page.locator('#review-dialog h2').first().innerText();
@@ -956,14 +1155,65 @@ try {
     await page.waitForSelector('#settings-content[data-section="presets"]', { timeout: 10000 });
     await page.waitForTimeout(400);
     entry.tabs = await page.locator('#settings-content [role="tab"]').allInnerTexts();
-    const skillsTab = page.getByRole('tab', { name: '技能', exact: true });
-    await skillsTab.waitFor({ state: 'visible', timeout: 10000 });
-    entry.skills_tab = await skillsTab.evaluate(node => ({
-      accessible_name: (node.getAttribute('aria-label') || node.innerText || '').trim(),
-      tabbable: !node.disabled && node.tabIndex >= 0,
-    }));
-    assert.equal(entry.skills_tab.tabbable, true);
-    await skillsTab.click();
+    const readTabFocus = () => page.evaluate(() => {
+      const node = document.activeElement;
+      return {
+        text: (node?.innerText || '').trim().replace(/\s+/g, ' '),
+        role: node?.getAttribute?.('role') || '',
+        selected: node?.getAttribute?.('aria-selected') === 'true',
+        tabIndex: node?.tabIndex ?? null,
+      };
+    });
+    // Roving tabindex: only the selected tab is in the tab sequence; an
+    // unselected tab (including 技能 until it is activated) is -1 by design.
+    const roving = await page.evaluate(() => [...document.querySelectorAll('#settings-content [role="tab"]')].map(node => ({
+      text: (node.innerText || '').trim().replace(/\s+/g, ' '),
+      selected: node.getAttribute('aria-selected') === 'true',
+      tabIndex: node.tabIndex,
+    })));
+    entry.roving = roving;
+    const selectedTabs = roving.filter(item => item.selected);
+    assert.equal(selectedTabs.length, 1, `exactly one tab is selected: ${JSON.stringify(roving)}`);
+    assert.equal(selectedTabs[0].tabIndex, 0, 'the selected tab is the single tab stop');
+    assert.ok(roving.every(item => item.selected ? item.tabIndex === 0 : item.tabIndex === -1),
+      `unselected tabs must use roving tabindex -1: ${JSON.stringify(roving)}`);
+    const skillsIndex = roving.findIndex(item => item.text === '技能');
+    assert.ok(skillsIndex >= 0, `Skills tab missing from ${JSON.stringify(roving)}`);
+    entry.skills_tab = { accessible_name: roving[skillsIndex].text, tabIndex: roving[skillsIndex].tabIndex, selected: roving[skillsIndex].selected };
+    // Activate 技能 with the arrow keys from the currently active tab and
+    // verify both activation and focus.
+    await page.locator('#settings-content [role="tab"][aria-selected="true"]').first().focus();
+    const startIndex = roving.findIndex(item => item.selected);
+    const presses = (skillsIndex - startIndex + roving.length) % roving.length;
+    const arrowTrace = [];
+    if (presses === 0) {
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(180);
+      arrowTrace.push(await readTabFocus());
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForTimeout(180);
+      arrowTrace.push(await readTabFocus());
+    } else {
+      for (let step = 0; step < presses; step += 1) {
+        await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(180);
+        arrowTrace.push(await readTabFocus());
+      }
+    }
+    entry.arrow_trace = arrowTrace;
+    const focusedSkills = await readTabFocus();
+    assert.equal(focusedSkills.text, '技能', `arrow keys must focus the Skills tab: ${JSON.stringify(arrowTrace)}`);
+    assert.equal(focusedSkills.role, 'tab', 'the Skills tab owns keyboard focus');
+    assert.equal(focusedSkills.selected, true, 'arrow keys must activate the focused Skills tab');
+    assert.equal(focusedSkills.tabIndex, 0, 'the activated tab becomes the single roving tab stop');
+    const afterRoving = await page.evaluate(() => [...document.querySelectorAll('#settings-content [role="tab"]')].map(node => ({
+      text: (node.innerText || '').trim().replace(/\s+/g, ' '),
+      selected: node.getAttribute('aria-selected') === 'true',
+      tabIndex: node.tabIndex,
+    })));
+    entry.after_roving = afterRoving;
+    assert.ok(afterRoving.every(item => item.selected ? item.tabIndex === 0 : item.tabIndex === -1),
+      `roving tabindex must follow the activated Skills tab: ${JSON.stringify(afterRoving)}`);
     await page.waitForFunction(() => document.querySelector('#settings-content')?.innerText.includes('技能'), null, { timeout: 10000 });
     await page.waitForTimeout(900);
     entry.skill_cards = await page.locator('.skill-card').count();
@@ -972,111 +1222,196 @@ try {
   });
 
   await smokeStep('computer_use', async entry => {
-    await ensureSettingsOpen();
-    const clickPresets = async () => {
-      const presetsButton = page.locator('#settings-nav-list button').filter({ hasText: 'Agent 与技能' });
-      if (await presetsButton.count()) {
-        await presetsButton.click();
-        await page.waitForSelector('#settings-content[data-section="presets"]', { timeout: 10000 });
-        await page.waitForTimeout(400);
-      }
-    };
-    await clickPresets();
-    const findComputerControl = () => page.evaluate(() => {
-      const matcher = /computer\s*use|计算机使用|电脑使用|computer|计算机|电脑/i;
-      const describe = node => {
-        const rect = node.getBoundingClientRect();
-        const style = getComputedStyle(node);
-        return {
-          tag: node.tagName,
-          role: node.getAttribute('role') || '',
-          text: (node.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80),
-          aria: (node.getAttribute('aria-label') || '').trim(),
-          visible: !node.closest('[hidden]') && !node.hidden && style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 1 && rect.height > 1,
-          tabbable: !node.disabled && node.tabIndex >= 0,
-        };
-      };
-      const nodes = [...document.querySelectorAll('#settings-dialog [role="tab"], #settings-nav-list button, #settings-content button, #settings-content [role="button"], #settings-content a[href]')];
-      return nodes
-        .map(describe)
-        .filter(item => item.visible && matcher.test(`${item.text} ${item.aria}`));
-    });
-    const known = await page.evaluate(() => ({
-      nav: [...document.querySelectorAll('#settings-nav-list button')].map(node => (node.innerText || '').trim().replace(/\s+/g, ' ')),
-      tabs: [...document.querySelectorAll('#settings-content [role="tab"]')].map(node => (node.innerText || '').trim().replace(/\s+/g, ' ')),
-      buttons: [...document.querySelectorAll('#settings-content button')].map(node => (node.getAttribute('aria-label') || node.innerText || '').trim().replace(/\s+/g, ' ')).filter(Boolean).slice(0, 30),
+    // Presentation acceptance only. Computer Use has no separate settings
+    // page, so no entry is invented there. An isolated, targeted Electron
+    // fixture (synthetic JSONL bridge, like conversation-architecture)
+    // projects one computer_observe availability tool result into the real
+    // renderer; the tool card and inspector are exercised with the keyboard.
+    // The fixture never asks the OS for accessibility, screen recording,
+    // personal apps or the user's screen, and no real interface changes.
+    // Real Computer Use operation stays with E20.
+    entry.scope = 'presentation acceptance of a projected computer_observe availability tool result in the real renderer through an isolated synthetic JSONL fixture; no OS control permissions, personal apps or screen content were requested; E20 real computer operation is separate';
+    entry.presentation_only = true;
+    entry.e20_real_operation = false;
+    await dismissOverlays();
+    const bridgeDir = path.join(temporary, 'computer-use-bridge');
+    const bridgeProfile = path.join(temporary, 'computer-use-profile');
+    const bridgeHome = path.join(temporary, 'computer-use-home');
+    await mkdir(bridgeDir, { recursive: true });
+    await mkdir(bridgeProfile, { recursive: true });
+    await mkdir(bridgeHome, { recursive: true });
+    const wrapper = path.join(bridgeDir, 'bridge');
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(root, 'test/fixtures/computer-use-availability.cjs'))}\n`);
+    await chmod(wrapper, 0o700);
+    const cuApp = await electron.launch(desktopLaunchOptions({
+      root,
+      profile: bridgeProfile,
+      env: {
+        ...process.env,
+        HOME: userHome,
+        USERPROFILE: userHome,
+        LEVELER_HOME: bridgeHome,
+        LEVELER_CONFIG_DIR: undefined,
+        LEVELER_BINARY: wrapper,
+        LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
+        ELECTRON_RUN_AS_NODE: undefined,
+      },
     }));
-    entry.known_controls = known;
-    let candidates = await findComputerControl();
-    for (const sectionLabel of ['搜索', '资源预算', '存储管理']) {
-      if (candidates.length) break;
-      const button = page.locator('#settings-nav-list button').filter({ hasText: sectionLabel });
-      if (await button.count()) {
-        await button.click();
-        await page.waitForTimeout(700);
-        candidates = await findComputerControl();
+    try {
+      const cuPage = await cuApp.firstWindow();
+      cuPage.setDefaultTimeout(20000);
+      const cuErrors = [];
+      cuPage.on('pageerror', error => cuErrors.push(error.message));
+      await cuPage.waitForFunction(() => window.desktop && !!document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
+      await cuPage.waitForFunction(async () => (await window.desktop.connectionStatus())?.state === 'connected', null, { timeout: 60000 });
+      await cuApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240, 900));
+      await cuPage.waitForFunction(() => document.querySelector('.session-row[data-session-id="computer-use-availability"]'));
+      await cuPage.locator('.session-row[data-session-id="computer-use-availability"]').click();
+      const row = cuPage.locator('.tool-row[data-tool-id="cu-observe-1"]');
+      const groupSummary = cuPage.locator('.execution-group .execution-summary').first();
+      await cuPage.waitForFunction(() => {
+        return !!document.querySelector('.tool-row[data-tool-id="cu-observe-1"]')
+          || !!document.querySelector('.execution-group .execution-summary');
+      }, null, { timeout: 15000 });
+      if (!(await row.isVisible().catch(() => false)) && await groupSummary.count()) {
+        await groupSummary.focus();
+        await cuPage.keyboard.press('Enter');
       }
-    }
-    if (!candidates.length) {
-      await clickPresets();
-      candidates = await findComputerControl();
-    }
-    entry.candidate = candidates[0] ?? null;
-    assert.ok(candidates.length > 0, `Computer Use entry not found; settings nav=${JSON.stringify(known.nav)} tabs=${JSON.stringify(known.tabs)}`);
-    assert.equal(candidates[0].tabbable, true, 'Computer Use entry must be keyboard focusable');
-    const matcher = /computer\s*use|计算机使用|电脑使用|computer|计算机|电脑/i;
-    let clicked = false;
-    for (const roleName of ['tab', 'button']) {
-      const locator = page.getByRole(roleName, { name: matcher });
-      const count = await locator.count();
-      for (let index = 0; index < count; index += 1) {
-        const item = locator.nth(index);
-        if (await item.isVisible()) {
-          await item.click();
-          clicked = true;
-          break;
+      await row.waitFor({ state: 'visible', timeout: 15000 });
+      const summary = row.locator('summary.tool-summary');
+      const details = row.locator('.tool-details');
+      await summary.waitFor({ state: 'visible', timeout: 10000 });
+      const summaryInfo = await summary.evaluate(node => ({
+        text: (node.innerText || '').trim().replace(/\s+/g, ' '),
+        aria: (node.getAttribute('aria-label') || '').trim(),
+        height: +node.getBoundingClientRect().height.toFixed(1),
+        clips: node.scrollWidth <= node.clientWidth + 1,
+      }));
+      entry.tool_summary = summaryInfo;
+      assert.ok(summaryInfo.text.includes('检查电脑操作权限'), `computer_observe availability label missing: ${JSON.stringify(summaryInfo)}`);
+      assert.equal(summaryInfo.clips, true, 'the tool summary clips its text without horizontal overflow');
+      await summary.focus();
+      assert.equal(await summary.evaluate(node => document.activeElement === node), true, 'the tool summary takes keyboard focus');
+      await cuPage.keyboard.press('Enter');
+      await details.waitFor({ state: 'visible', timeout: 5000 });
+      entry.keyboard_expand = await row.evaluate(node => ({
+        open: node.open,
+        expanded: node.querySelector('summary.tool-summary')?.getAttribute('aria-expanded') ?? null,
+        focus_stays: document.activeElement === node.querySelector('summary.tool-summary'),
+      }));
+      assert.equal(entry.keyboard_expand.open, true, 'Enter on the tool summary expands its details');
+      const detailText = (await details.innerText()).replace(/\s+/g, ' ');
+      entry.detail_text = detailText.slice(0, 300);
+      assert.ok(!detailText.includes('COMPUTER_OBSERVE_AVAILABILITY_FIXTURE'), 'the non-JSON result must stay out of the inline tool details');
+      const inspect = details.locator('.tool-inspect');
+      await inspect.waitFor({ state: 'visible', timeout: 5000 });
+      const inspectButton = await inspect.evaluate(node => {
+        const aria = (node.getAttribute('aria-label') || '').trim();
+        const title = (node.getAttribute('title') || '').trim();
+        const text = (node.innerText || '').trim().replace(/\s+/g, ' ');
+        return { tag: node.tagName.toLowerCase(), text, aria, title, name: aria || text || title };
+      });
+      entry.inspect_button = inspectButton;
+      assert.equal(inspectButton.tag, 'button', 'viewing the output is offered by a real button');
+      assert.ok(inspectButton.name.includes('查看输出与详情'), `the output/details button needs its visible name: ${JSON.stringify(inspectButton)}`);
+      await inspect.focus();
+      assert.equal(await inspect.evaluate(node => document.activeElement === node), true, 'the output/details button takes keyboard focus');
+      await cuPage.keyboard.press('Enter');
+      const inspector = cuPage.locator('dialog.tool-inspector');
+      await inspector.waitFor({ state: 'visible', timeout: 5000 });
+      entry.inspector = await inspector.evaluate(node => {
+        const text = (node.innerText || '').replace(/\s+/g, ' ');
+        let label = (node.getAttribute('aria-label') || '').trim();
+        if (!label) {
+          label = (node.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+            .map(id => document.getElementById(id)?.textContent?.trim() || '').filter(Boolean).join(' ');
         }
-      }
-      if (clicked) break;
+        if (!label) label = (node.querySelector('h1,h2,h3,h4')?.textContent || '').trim();
+        return {
+          tag: node.tagName.toLowerCase(),
+          role: node.getAttribute('role') || (node.tagName.toLowerCase() === 'dialog' ? 'dialog' : ''),
+          open: node.hasAttribute('open'),
+          label: label.replace(/\s+/g, ' '),
+          independent: !node.closest('details.tool-row'),
+          focused_inside: node.contains(document.activeElement),
+          text: text.slice(0, 600),
+          has_tool_identity: text.includes('computer_observe'),
+          has_call_id: text.includes('cu-observe-1'),
+          has_action: text.includes('"action"') && text.includes('availability'),
+          has_fixture_marker: text.includes('COMPUTER_OBSERVE_AVAILABILITY_FIXTURE'),
+        };
+      });
+      assert.equal(entry.inspector.tag, 'dialog', 'the tool inspector is a dialog element');
+      assert.equal(entry.inspector.role, 'dialog', 'the tool inspector exposes dialog semantics');
+      assert.equal(entry.inspector.open, true, 'the tool inspector dialog is open');
+      assert.ok(entry.inspector.label.length > 0, 'the tool inspector dialog has an accessible name');
+      assert.equal(entry.inspector.independent, true, 'the tool inspector is an independent dialog');
+      assert.equal(entry.inspector.focused_inside, true, 'the inspector dialog takes keyboard focus');
+      assert.equal(entry.inspector.has_tool_identity, true, 'the inspector identifies the computer_observe tool');
+      assert.equal(entry.inspector.has_call_id, true, 'the inspector keeps the real call ID cu-observe-1');
+      assert.equal(entry.inspector.has_action, true, 'the inspector shows the computer_observe availability arguments');
+      assert.equal(entry.inspector.has_fixture_marker, true, 'the inspector shows the projected availability result');
+      const shot = path.join(smokeDir, 'computer-use-presentation.png');
+      await cuPage.screenshot({ path: shot });
+      entry.screenshot = path.relative(output, shot);
+      await cuPage.keyboard.press('Escape');
+      await inspector.waitFor({ state: 'hidden', timeout: 5000 });
+      assert.equal(await inspect.evaluate(node => document.activeElement === node), true, 'Escape from the inspector returns focus to its trigger');
+      await summary.focus();
+      await cuPage.keyboard.press('Enter');
+      entry.keyboard_collapse = await row.evaluate(node => ({
+        open: node.open,
+        expanded: node.querySelector('summary.tool-summary')?.getAttribute('aria-expanded') ?? null,
+      }));
+      assert.equal(entry.keyboard_collapse.open, false, 'Enter on the tool summary collapses its details again');
+      entry.page_errors = cuErrors;
+      assert.deepEqual(cuErrors, []);
+    } finally {
+      await Promise.race([
+        cuApp.evaluate(({ app: desktop }) => desktop.exit(0)).catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 5000)),
+      ]);
+      await cuApp.close().catch(() => {});
     }
-    assert.equal(clicked, true, 'Computer Use entry was found but could not be activated');
-    await page.waitForTimeout(900);
-    entry.section_text = (await page.locator('#settings-content').innerText()).replace(/\s+/g, ' ').slice(0, 300);
-    entry.screenshot = await captureMain(path.join(smokeDir, 'computer-use.png'));
   });
 
   await dismissOverlays();
-  await smokeStep('mindspace', async entry => {
-    if (await page.locator('#settings-dialog[open]').count()) {
-      await page.locator('#settings-close').click();
-      await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'), null, { timeout: 5000 });
-    }
-    await expandSidebar();
-    const nav = await elementInfo('#nav-knowledge');
-    entry.entry = nav;
-    assert.ok(nav.present && nav.visible, 'MindSpace entry must be visible');
-    assert.ok(nav.accessible_name, 'MindSpace entry needs an accessible name');
-    assert.equal(nav.tabbable, true, 'MindSpace entry must be keyboard focusable');
-    entry.keyboard_reached = tabOrder.some(item => item.id === 'nav-knowledge');
-    assert.equal(entry.keyboard_reached, true, 'MindSpace entry must be reachable with Tab');
-    const opened = app.waitForEvent('window');
-    opened.catch(() => {});
-    await page.locator('#nav-knowledge').click();
-    const mindspace = await opened;
-    mindspace.setDefaultTimeout(15000);
-    mindspace.on('pageerror', error => errors.push(`mindspace: ${error.message}`));
-    await mindspace.waitForSelector('.ms-shell', { timeout: 15000 });
-    await mindspace.waitForTimeout(600);
-    entry.page_title = await mindspace.title();
-    entry.page_state = await mindspace.evaluate(() => ({
-      setup: !!document.querySelector('.ms-setup'),
-      space_name: document.querySelector('.ms-space-name')?.textContent?.trim() ?? null,
-      crumb: document.querySelector('.ms-crumb')?.textContent?.trim() ?? null,
-    }));
-    await mindspace.screenshot({ path: path.join(smokeDir, 'mindspace.png'), scale: 'css' });
-    entry.screenshot = path.relative(output, path.join(smokeDir, 'mindspace.png'));
-    await mindspace.close().catch(() => {});
-  });
+  if (skipMindspace) {
+    smoke.entries.mindspace = { paused: true, verified: false, reason: 'LEVELER_SKIP_MINDSPACE=1' };
+  } else {
+    await smokeStep('mindspace', async entry => {
+      if (await page.locator('#settings-dialog[open]').count()) {
+        await page.locator('#settings-close').click();
+        await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'), null, { timeout: 5000 });
+      }
+      await expandSidebar();
+      const nav = await elementInfo('#nav-knowledge');
+      entry.entry = nav;
+      assert.ok(nav.present && nav.visible, 'MindSpace entry must be visible');
+      assert.ok(nav.accessible_name, 'MindSpace entry needs an accessible name');
+      assert.equal(nav.tabbable, true, 'MindSpace entry must be keyboard focusable');
+      entry.keyboard_reached = tabOrder.some(item => item.id === 'nav-knowledge');
+      assert.equal(entry.keyboard_reached, true, 'MindSpace entry must be reachable with Tab');
+      const opened = app.waitForEvent('window');
+      opened.catch(() => {});
+      await page.locator('#nav-knowledge').click();
+      const mindspace = await opened;
+      mindspace.setDefaultTimeout(15000);
+      mindspace.on('pageerror', error => errors.push(`mindspace: ${error.message}`));
+      await mindspace.waitForSelector('.ms-shell', { timeout: 15000 });
+      await mindspace.waitForTimeout(600);
+      entry.page_title = await mindspace.title();
+      entry.page_state = await mindspace.evaluate(() => ({
+        setup: !!document.querySelector('.ms-setup'),
+        space_name: document.querySelector('.ms-space-name')?.textContent?.trim() ?? null,
+        crumb: document.querySelector('.ms-crumb')?.textContent?.trim() ?? null,
+      }));
+      await mindspace.screenshot({ path: path.join(smokeDir, 'mindspace.png'), scale: 'css' });
+      entry.screenshot = path.relative(output, path.join(smokeDir, 'mindspace.png'));
+      await mindspace.close().catch(() => {});
+    });
+  }
 } catch (error) {
   fatal = error.stack ?? String(error);
 } finally {
@@ -1102,7 +1437,8 @@ evidence.summary = {
   provider_calls: providerCalls,
   page_errors: errors.length,
   fatal: fatal ? String(fatal).split('\n')[0] : null,
-  passed: !fatal && failedCells === 0 && evidence.uncovered.length === 0 && smoke.failures.length === 0 && !smoke.setup_error && errors.length === 0,
+  partial: skipMindspace,
+  passed: !fatal && failedCells === 0 && evidence.uncovered.length === 0 && smoke.failures.length === 0 && !smoke.setup_error && errors.length === 0 && !skipMindspace,
 };
 evidence.smoke = smoke;
 evidence.page_errors = errors;

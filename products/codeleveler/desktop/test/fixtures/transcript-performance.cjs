@@ -25,6 +25,17 @@ function buildHistory(turns, toolsTotal) {
   return { entries, tools: toolSeq };
 }
 const datasets = { big: buildHistory(500, 300), huge: buildHistory(2500, 1000), mid: buildHistory(100, 50) };
+// Deterministic live turn for the 5000-message huge session. The acceptance
+// script mirrors these constants and asserts the exact concatenated answer.
+const hugeStream = {
+  userId: 'u-huge-live-1',
+  messageId: 'a-huge-live-1',
+  userText: '第 2501 轮请求：继续检查大会话流式输出。',
+  count: 120,
+  intervalMs: 100,
+  delta: index => `流式片段${String(index).padStart(3, '0')}：继续检查进度；`,
+};
+hugeStream.fullText = Array.from({ length: hugeStream.count }, (_, index) => hugeStream.delta(index)).join('');
 const snapshots = {
   big: { id: 'big', title: '1000 条消息', goal: 'large transcript', repository: null, task_status: 'answered', last_sequence: datasets.big.entries.length, messages: [], pending_interactions: [], active_tools: [] },
   huge: { id: 'huge', title: '5000 条消息', goal: 'huge transcript', repository: null, task_status: 'answered', last_sequence: datasets.huge.entries.length, messages: [], pending_interactions: [], active_tools: [] },
@@ -50,11 +61,28 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const data = datasets[session] ?? datasets.mid;
       setImmediate(() => send({ event: 'runtime', session_id: session, data: { type: 'session_history_loaded', query_id: command.query_id, session_id: session, entries: data.entries, omitted_turns: 0 } }));
     } else if (command.type === 'submit_message') {
-      let tick = 0;
-      const timer = setInterval(() => {
-        send({ event: 'runtime', session_id: session, data: { type: 'assistant_text_delta', message_id: 'a99', delta: ` streaming ${tick}` } });
-        if (++tick === 100) clearInterval(timer);
-      }, 20);
+      if (session === 'huge') {
+        // A genuinely new turn: new user row, new assistant id, many deltas,
+        // then completion, delivery commit and the answered terminal.
+        send({ event: 'runtime', session_id: session, data: { type: 'user_message_added', message: { id: hugeStream.userId, role: 'user', text: hugeStream.userText } } });
+        send({ event: 'runtime', session_id: session, data: { type: 'assistant_message_started', message_id: hugeStream.messageId } });
+        let index = 0;
+        const timer = setInterval(() => {
+          send({ event: 'runtime', session_id: session, data: { type: 'assistant_text_delta', message_id: hugeStream.messageId, delta: hugeStream.delta(index) } });
+          index += 1;
+          if (index < hugeStream.count) return;
+          clearInterval(timer);
+          send({ event: 'runtime', session_id: session, data: { type: 'assistant_message_completed', message_id: hugeStream.messageId } });
+          send({ event: 'runtime', session_id: session, data: { type: 'delivery_committed', text: hugeStream.fullText } });
+          send({ event: 'runtime', session_id: session, data: { type: 'turn_answered' } });
+        }, hugeStream.intervalMs);
+      } else {
+        let tick = 0;
+        const timer = setInterval(() => {
+          send({ event: 'runtime', session_id: session, data: { type: 'assistant_text_delta', message_id: 'a99', delta: ` streaming ${tick}` } });
+          if (++tick === 100) clearInterval(timer);
+        }, 20);
+      }
     }
     return;
   }

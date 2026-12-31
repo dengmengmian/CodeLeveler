@@ -4,6 +4,7 @@
 import { connectionDetails, connectionProblem, connectionUsable, runtimeOf, snapshotFailureRetryable } from './connection-state.mjs';
 import { sessionWorkspaceRoot } from './presentation.mjs';
 import { el, toast } from './ui.mjs';
+import { unknownRuntimeEventCount } from './renderer-events.mjs';
 export function createAppStateModule(deps) {
 /* --------------------------------------------------------------- app state */
 
@@ -210,6 +211,8 @@ function applyConnection(frame) {
       banner.replaceChildren(el('span', 'connection-text', problem.text));
       if (problem.tone === 'error') {
         const details = connectionDetails(deps.connectionState, deps.$('brand-version').textContent);
+        const unknownCount = unknownRuntimeEventCount(deps.api, deps.current?.session?.id);
+        if (unknownCount > 0) details.push(['未知 Runtime 事件', String(unknownCount)]);
         if (details.length) {
           const box = el('details', 'connection-details');
           box.append(el('summary', undefined, '诊断信息'));

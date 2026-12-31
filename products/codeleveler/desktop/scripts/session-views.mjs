@@ -80,11 +80,15 @@ try {
   })), ['no-drag', 'no-drag']);
   await page.locator('[data-view="trajectory"]').click();
   check('click_trajectory', await selected(), 'trajectory');
-  check('chat_hidden_in_trajectory', await page.locator('#conversation-scroll').evaluate(node => node.hidden), true);
+  // The hidden ancestor is #conversation-viewport; check effective visibility
+  // of the transcript rather than the inner scroller's own hidden flag.
+  check('chat_hidden_in_trajectory', await page.locator('#conversation-scroll').isVisible(), false);
+  check('conversation_viewport_hidden_in_trajectory', await page.locator('#conversation-viewport').isVisible(), false);
   check('trajectory_visible', await page.locator('#trajectory-root').isVisible(), true);
   await page.locator('[data-view="chat"]').click();
   check('click_chat', await selected(), 'chat');
   check('transcript_visible_in_chat', await page.locator('#conversation-scroll').isVisible(), true);
+  check('conversation_viewport_visible_in_chat', await page.locator('#conversation-viewport').isVisible(), true);
   check('trajectory_hidden_in_chat', await page.locator('#trajectory-root').isVisible(), false);
   await page.keyboard.press('ArrowRight');
   check('keyboard_trajectory', await selected(), 'trajectory');
@@ -101,7 +105,9 @@ try {
   await launch();
   await openHistory(id);
   check('history_after_restart_with_old_preference', await selected(), 'chat');
-  check('transcript_visible_after_restart', await page.locator('#conversation-scroll').evaluate(node => !node.hidden), true);
+  check('transcript_visible_after_restart', await page.locator('#conversation-scroll').isVisible(), true);
+  check('conversation_viewport_visible_after_restart', await page.locator('#conversation-viewport').isVisible(), true);
+  check('trajectory_hidden_after_restart', await page.locator('#trajectory-root').isVisible(), false);
   check('page_errors', errors, []);
   assert.deepEqual(failures, []);
 } catch (error) {

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, realpath, rm, stat, appendFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { desktopLaunchOptions } from './desktop-launch.mjs';
 import os from 'node:os';
@@ -277,7 +278,7 @@ async function shot(fixture, name) {
 
 async function openAssetBySearch(fixture, term) {
   const page = fixture.page;
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="知识空间工作区"]').click();
   await page.waitForSelector('.ms-explorer-search');
   await page.locator('.ms-explorer-search').fill(term);
   await page.waitForFunction(text => [...document.querySelectorAll('.ms-search-row')].some(row => row.textContent.includes(text)), term, { timeout: 20000 });
@@ -386,14 +387,74 @@ async function deliverTyped(fixture, command) {
   }, { spaceId: fixture.spaceId, payload: command });
 }
 
-async function bridgePid() {
-  const out = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' });
-  const lines = out.stdout.split('\n').filter(line => line.includes(binary) && line.includes('desktop-bridge'));
-  assert.equal(lines.length, 1, `expected one shared bridge, found ${lines.length}`);
-  return Number(lines[0].trim().split(/\s+/)[0]);
+const expectedBridgeExecutable = (() => {
+  try { return realpathSync(binary); } catch { return path.resolve(binary); }
+})();
+
+function processRecord(pid) {
+  const meta = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 5000 });
+  if (meta.status !== 0) return null;
+  const match = /^(\d+)\s+(\d+)\s+(.+)$/.exec(meta.stdout.trim());
+  if (!match) return null;
+  const args = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'args='], { encoding: 'utf8', timeout: 5000 });
+  if (args.status !== 0) return null;
+  return { pid: Number(match[1]), parent: Number(match[2]), executable: match[3].trim(), args: args.stdout.trim() };
+}
+
+function isSharedBridge(record) {
+  if (!record) return false;
+  const tokens = record.args.split(/\s+/).filter(Boolean);
+  if (!tokens.includes('desktop-bridge')) return false;
+  const resolve = value => {
+    let resolved = value.replace(/ \(deleted\)$/, '');
+    try { resolved = realpathSync(resolved); } catch { resolved = path.resolve(resolved); }
+    return resolved;
+  };
+  const executables = [record.executable, tokens[0]].filter(Boolean).map(resolve);
+  return executables.length > 0 && executables.every(value => value === expectedBridgeExecutable);
+}
+
+function directChildren(pid) {
+  const out = spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8', timeout: 5000 });
+  if (out.status !== 0 && out.status !== 1) throw new Error(`cannot list children of Electron pid ${pid}: ${out.stderr.trim()}`);
+  return out.stdout.split('\n').map(line => line.trim()).filter(Boolean).map(Number);
+}
+
+// Resolve only a direct shared bridge whose parent is this fixture's Electron
+// process, whose executable is the configured Leveler binary and whose argv
+// carries the desktop-bridge command. Never fall back to a global process scan.
+async function ownedBridgePid(fixture, expectedParent, expectedPid = null) {
+  const appPid = fixture.app?.process?.()?.pid;
+  assert.ok(Number.isInteger(appPid) && appPid > 0, 'this fixture Electron process has no PID');
+  assert.equal(appPid, expectedParent, 'the Electron process changed; bridge ownership cannot be confirmed');
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const matches = [];
+      for (const pid of directChildren(appPid)) {
+        const record = processRecord(pid);
+        if (!record) throw new Error(`cannot inspect direct child ${pid} of Electron pid ${appPid}`);
+        assert.equal(record.parent, appPid, `process ${pid} is not a direct child of Electron pid ${appPid}`);
+        if (isSharedBridge(record)) matches.push(record);
+      }
+      if (matches.length !== 1) {
+        throw new Error(`expected one direct shared bridge under Electron pid ${appPid}, found ${matches.length}${matches.length ? `: ${matches.map(item => item.pid).join(',')}` : ''}`);
+      }
+      const [record] = matches;
+      if (expectedPid != null && record.pid !== expectedPid) {
+        throw new Error(`direct shared bridge changed from ${expectedPid} to ${record.pid}; refusing to signal`);
+      }
+      return record.pid;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await sleep(100);
+    }
+  }
+  throw lastError;
 }
 
 let fixture = null;
+let pausedBridge = null;
 try {
   evidence.runtime_head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).stdout.trim();
   evidence.binary_version = spawnSync(binary, ['--version'], { encoding: 'utf8' }).stdout.trim();
@@ -442,7 +503,7 @@ try {
   await selectRow(fixture, 'ATTENTION_CONFLICT_REASON', '已暂缓');
   const afterReload = cliIssueShow(fixture, conflictIssue.issue_id);
   record('attention_defer_persists_reload', afterReload.status === 'deferred' && (await page.locator('.ms-review-detail').innerText()).includes('已暂缓'), { status: afterReload.status });
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="MindSpace 工作区"]').click();
+  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="知识空间工作区"]').click();
 
   await openIssues(fixture, 'deferred');
   await selectRow(fixture, 'ATTENTION_CONFLICT_REASON', '已暂缓');
@@ -574,17 +635,20 @@ try {
   await proposeFromAsset(fixture, 'prop-unknown.txt');
   await openProposals(fixture, 'pending');
   await selectRow(fixture, 'attention-unknown-未知结果提案', '待确认');
-  const bridgeBefore = await bridgePid();
+  const bridgeAppPid = fixture.app.process().pid;
+  const bridgeBefore = await ownedBridgePid(fixture, bridgeAppPid);
   process.kill(bridgeBefore, 'SIGSTOP');
+  pausedBridge = bridgeBefore;
   await clickReviewButton(fixture, '批准');
   await waitBanner(fixture, '结果未知', 40000);
   const timeoutBanner = await page.locator('.ms-banner').innerText();
   record('attention_unknown_timeout_state', timeoutBanner.includes('结果未知') && timeoutBanner.includes('不会自动重放'), timeoutBanner);
   await shot(fixture, 'attention-unknown-timeout-light-1280');
-  process.kill(bridgeBefore, 'SIGKILL');
+  assert.equal(await ownedBridgePid(fixture, bridgeAppPid, bridgeBefore), bridgeBefore, 'the paused bridge is still the direct child of this Electron process');
+  try { process.kill(bridgeBefore, 'SIGKILL'); } finally { pausedBridge = null; }
   await page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 未连接'), null, { timeout: 10000 });
   await page.waitForFunction(() => document.querySelector('.ms-chrome-right')?.innerText.includes('Runtime 已连接'), null, { timeout: 30000 });
-  const bridgeAfter = await bridgePid();
+  const bridgeAfter = await ownedBridgePid(fixture, bridgeAppPid);
   assert.notEqual(bridgeAfter, bridgeBefore);
   await page.waitForFunction(() => document.querySelector('.ms-review-detail')?.innerText.includes('待确认'), null, { timeout: 20000 });
   const unknownProposal = cliProposals(fixture, 'pending').find(item => JSON.stringify(item).includes('attention-unknown-未知结果提案'));
@@ -625,6 +689,22 @@ try {
   }
   process.exitCode = 1;
 } finally {
+  if (pausedBridge != null) {
+    try {
+      const appPid = fixture?.app?.process?.()?.pid;
+      const record = processRecord(pausedBridge);
+      if (!record || record.parent !== appPid || !isSharedBridge(record)) {
+        throw new Error(`cannot confirm ownership of paused bridge ${pausedBridge}; leaving it untouched`);
+      }
+      process.kill(pausedBridge, 'SIGCONT');
+      evidence.paused_bridge_restored = pausedBridge;
+    } catch (error) {
+      evidence.paused_bridge_restore_error = error?.message || String(error);
+      evidence.passed = false;
+      process.exitCode = 1;
+      console.error(`[attention-complete] paused bridge restore failed: ${evidence.paused_bridge_restore_error}`);
+    }
+  }
   await writeFile(path.join(outDir, 'attention-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   if (fixture) await cleanupFixture(fixture);
   server.closeAllConnections?.();

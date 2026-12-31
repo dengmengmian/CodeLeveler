@@ -1,5 +1,22 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const srcDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+// The isolated test copy may omit shared modules; side-chat only consumes
+// messageKind from presentation.mjs, so provide that classifier locally.
+if (!existsSync(join(srcDir, 'presentation.mjs'))) {
+  writeFileSync(join(srcDir, 'presentation.mjs'), [
+    'export function messageKind(message) {',
+    "  if (!message || typeof message !== 'object') return '';",
+    "  if (typeof message.kind === 'string' && message.kind) return message.kind;",
+    "  return typeof message.role === 'string' ? message.role : '';",
+    '}',
+    '',
+  ].join('\n'));
+}
 
 class ClassList {
   constructor(node) { this.node = node; }
@@ -12,6 +29,27 @@ class ClassList {
     if (on) this._set().add(name); else this._set().delete(name);
     return on;
   }
+}
+
+function frameWindowStub(host) {
+  const listeners = new Map();
+  return {
+    parent: host,
+    top: host,
+    addEventListener(type, fn) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== fn));
+    },
+    dispatchEvent(event) {
+      const detail = { type: String(event?.type ?? event), preventDefault() {}, stopPropagation() {}, ...event };
+      for (const fn of [...(listeners.get(detail.type) ?? [])]) fn(detail);
+      return true;
+    },
+  };
 }
 
 class FakeNode {
@@ -37,7 +75,7 @@ class FakeNode {
     this._rect = { left: 0, top: 0, width: 0, height: 0 };
     if (this.tagName === 'IFRAME') {
       const host = globalThis.window;
-      this.contentWindow = { parent: host, top: host };
+      this.contentWindow = frameWindowStub(host);
     }
   }
   get className() { return [...this.classList._set()].join(' '); }
@@ -552,6 +590,277 @@ test('adapter events are filtered to the bound side and session, and connectionS
   chats.dispose();
 });
 
+test('iframe reload drops stale event callbacks and stale cleanup cannot clear the new subscription', async () => {
+  const opened = await boundTab();
+  const { adapter, emit, frame, chats } = opened;
+  const payload = delta => ({
+    sideId: 's1', parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'runtime', session_id: 'session-s1', data: { type: 'assistant_text_delta', delta, message_id: 'a1' } },
+  });
+  const seen = [];
+  const sharedCallback = value => seen.push(value.data?.delta);
+  const staleUnsubscribe = adapter.onEvent(sharedCallback);
+  emit(payload('old'));
+  assert.deepEqual(seen, ['old']);
+
+  // A reload binds the same frame from the new document and subscribes again.
+  const reloadedAdapter = globalThis.window.bindSideChat(frame.contentWindow);
+  assert.equal(reloadedAdapter, adapter, 'one frame keeps one adapter across reloads');
+  const freshEvents = [];
+  reloadedAdapter.onEvent(value => freshEvents.push(value));
+  emit(payload('fresh'));
+  assert.deepEqual(seen, ['old'], 'the previous document callback is dropped on reload');
+  assert.equal(freshEvents.length, 1);
+  assert.equal(freshEvents[0].data.delta, 'fresh');
+
+  staleUnsubscribe();
+  emit(payload('after-stale-cleanup'));
+  assert.equal(freshEvents.length, 2, 'a stale unsubscribe cannot remove the new subscription');
+
+  // Reusing the exact same callback function across documents must still keep
+  // the new subscription distinct from the stale output.
+  const reused = [];
+  const oldUnsubscribe = adapter.onEvent(value => reused.push(value.data?.delta));
+  const thirdAdapter = globalThis.window.bindSideChat(frame.contentWindow);
+  const freshUnsubscribe = thirdAdapter.onEvent(value => reused.push(`new:${value.data?.delta}`));
+  oldUnsubscribe();
+  emit(payload('reuse'));
+  assert.deepEqual(reused, ['new:reuse'], 'stale cleanup removes only its own subscription entry');
+  freshUnsubscribe();
+  emit(payload('after-unsubscribe'));
+  assert.deepEqual(reused, ['new:reuse']);
+  chats.dispose();
+});
+
+test('pagehide unbinds frame subscriptions and pageshow restores them without stale frames clearing new ones', async () => {
+  const opened = await boundTab();
+  const { adapter, emit, frame, chats } = opened;
+  const payload = delta => ({
+    sideId: 's1', parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'runtime', session_id: 'session-s1', data: { type: 'assistant_text_delta', delta, message_id: 'a1' } },
+  });
+  const events = [];
+  adapter.onEvent(value => events.push(value.data.delta));
+  emit(payload('one'));
+  assert.deepEqual(events, ['one']);
+
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  emit(payload('hidden'));
+  assert.deepEqual(events, ['one'], 'pagehide unbinds the frame subscriptions');
+
+  frame.contentWindow.dispatchEvent({ type: 'pageshow', persisted: true });
+  emit(payload('two'));
+  assert.deepEqual(events, ['one', 'two'], 'pageshow restores the suspended subscriptions');
+
+  const oldWindow = frame.contentWindow;
+  const staleEvents = [];
+  const staleUnsubscribe = adapter.onEvent(value => staleEvents.push(value.data.delta));
+  frame.contentWindow = frameWindowStub(globalThis.window);
+  const reloadedAdapter = globalThis.window.bindSideChat(frame.contentWindow);
+  const freshEvents = [];
+  reloadedAdapter.onEvent(value => freshEvents.push(value.data.delta));
+  oldWindow.dispatchEvent({ type: 'pagehide' });
+  emit(payload('new-document'));
+  assert.deepEqual(freshEvents, ['new-document'], 'a stale frame pagehide cannot clear the new subscription');
+  assert.deepEqual(staleEvents, [], 'the replaced document callback is gone');
+  staleUnsubscribe();
+  emit(payload('after-stale-unsubscribe'));
+  assert.deepEqual(freshEvents, ['new-document', 'after-stale-unsubscribe']);
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  emit(payload('new-hidden'));
+  assert.equal(freshEvents.length, 2, 'the new document still honors its own pagehide');
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  emit(payload('new-shown'));
+  assert.equal(freshEvents.length, 3, 'the new document restores on pageshow');
+  chats.dispose();
+});
+
+test('parallel side chats keep independent reload and pagehide lifecycle state', async () => {
+  let created = 0;
+  let finalASession = null;
+  const harness = setup({ api: { handler: async payload => {
+    if (payload.action === 'create') {
+      created += 1;
+      return sideResult(`side-${created}`, { requestId: payload.requestId });
+    }
+    if (payload.action === 'open') return sideResult(payload.sideId);
+    if (payload.action === 'snapshot') {
+      if (payload.sideId === 'side-1' && finalASession) return { source_id: 'main', session: finalASession };
+      return { source_id: 'main', session: sideResult(payload.sideId).session };
+    }
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  } } });
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(harness.ctx);
+  const tabA = { id: 'ta', parentId: 'parent-1', sourceId: 'main', title: '旁问 A' };
+  const tabB = { id: 'tb', parentId: 'parent-1', sourceId: 'main', title: '旁问 B' };
+  const frameA = frameFrom(chats.view(tabA));
+  const frameB = frameFrom(chats.view(tabB));
+  const adapterA = globalThis.window.bindSideChat(frameA.contentWindow);
+  const adapterB = globalThis.window.bindSideChat(frameB.contentWindow);
+  const bootA = await adapterA.sideBootstrap();
+  const bootB = await adapterB.sideBootstrap();
+  const sideIdA = 'side-1';
+  const sideIdB = 'side-2';
+  const sessionA = bootA.session.id;
+  const sessionB = bootB.session.id;
+  assert.notEqual(sessionA, sessionB);
+  assert.equal(sessionA, 'session-side-1');
+  assert.equal(sessionB, 'session-side-2');
+  const seenA = [];
+  const snapshotsA = [];
+  const seenB = [];
+  const staleB = [];
+  adapterA.onEvent(frame => {
+    if (frame.event === 'snapshot') snapshotsA.push(frame);
+    else seenA.push(frame.data?.delta);
+  });
+  adapterB.onEvent(frame => seenB.push(frame.data?.delta));
+  const oldBUnsubscribe = adapterB.onEvent(frame => staleB.push(frame.data?.delta));
+  const emitSide = (sideId, sessionId, delta) => harness.emit({
+    sideId, parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'runtime', session_id: sessionId, data: { type: 'assistant_text_delta', delta, message_id: 'a1' } },
+  });
+  emitSide(sideIdA, sessionA, 'a1');
+  emitSide(sideIdB, sessionB, 'b1');
+  assert.deepEqual(seenA, ['a1']);
+  assert.deepEqual(seenB, ['b1']);
+  assert.deepEqual(staleB, ['b1']);
+
+  const snapshotCallsBefore = harness.calls.filter(call => call.action === 'snapshot').length;
+  frameA.contentWindow.dispatchEvent({ type: 'pagehide' });
+  // The turn settles while A is hidden. Only the terminal session state is
+  // broadcast, so A misses it entirely and no later event will arrive.
+  finalASession = {
+    ...sideResult(sideIdA).session,
+    last_sequence: 5,
+    task_status: 'completed',
+    pending_interactions: [],
+  };
+  harness.emit({
+    sideId: sideIdA, parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'session_updated', session_id: sessionA, session: finalASession },
+  });
+  emitSide(sideIdB, sessionB, 'b2');
+  assert.deepEqual(seenA, ['a1'], 'pagehide only suspends its own side chat');
+  assert.deepEqual(snapshotsA, [], 'nothing is delivered while hidden');
+  assert.deepEqual(seenB, ['b1', 'b2'], 'the parallel side chat keeps receiving events');
+  frameA.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(snapshotsA.length, 1, 'pageshow re-reads the latest authoritative session once');
+  assert.equal(snapshotsA[0].event, 'snapshot');
+  assert.equal(snapshotsA[0].session_id, sessionA);
+  assert.equal(snapshotsA[0].data.id, sessionA);
+  assert.equal(snapshotsA[0].data.last_sequence, 5);
+  assert.equal(snapshotsA[0].data.task_status, 'completed');
+  const snapshotCalls = harness.calls.slice(snapshotCallsBefore).filter(call => call.action === 'snapshot');
+  assert.deepEqual(snapshotCalls, [{ action: 'snapshot', parentId: 'parent-1', sourceId: 'main', sideId: sideIdA }]);
+  assert.equal(harness.calls.some(call => call.action === 'deliver'), false, 'catch-up never replays actions or approvals');
+  emitSide(sideIdA, sessionA, 'a2');
+  assert.deepEqual(seenA, ['a1', 'a2']);
+
+  const reloadedB = globalThis.window.bindSideChat(frameB.contentWindow);
+  const freshB = [];
+  reloadedB.onEvent(frame => freshB.push(frame.data?.delta));
+  oldBUnsubscribe();
+  emitSide(sideIdB, sessionB, 'b3');
+  assert.deepEqual(freshB, ['b3'], 'reloading one side chat leaves its fresh subscription intact');
+  assert.deepEqual(seenB, ['b1', 'b2'], 'reloading one side chat drops only its old document callbacks');
+  assert.deepEqual(staleB, ['b1', 'b2'], 'the previous document callback stays gone even without calling its unsubscribe');
+  assert.deepEqual(seenA, ['a1', 'a2'], 'the other side chat stays subscribed and untouched');
+  chats.dispose();
+});
+
+test('pageshow catch-up ignores stale frames and never replays actions or approvals', async () => {
+  let snapshotGate = null;
+  const snapshots = [];
+  const harness = setup({ api: { handler: async payload => {
+    if (payload.action === 'create') return sideResult('s1', { requestId: payload.requestId });
+    if (payload.action === 'open') return sideResult(payload.sideId);
+    if (payload.action === 'snapshot') {
+      snapshots.push(payload);
+      if (snapshotGate) return snapshotGate();
+      return { source_id: 'main', session: finalSession ?? sideResult('s1').session };
+    }
+    if (payload.action === 'deliver') return { ok: true };
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  } } });
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(harness.ctx);
+  const tab = { id: 't1', parentId: 'parent-1', sourceId: 'main', title: '旁问' };
+  const frame = frameFrom(chats.view(tab));
+  const oldWindow = frame.contentWindow;
+  const adapter = globalThis.window.bindSideChat(oldWindow);
+  const boot = await adapter.sideBootstrap();
+  assert.equal(boot.session.id, 'session-s1');
+  const finalSession = {
+    ...sideResult('s1').session,
+    last_sequence: 7,
+    task_status: 'completed',
+    pending_interactions: [{ id: 'approval-1', kind: 'approval' }],
+  };
+  let resolveSnapshot;
+  snapshotGate = () => new Promise(resolve => {
+    resolveSnapshot = () => resolve({ source_id: 'main', session: finalSession });
+  });
+  const oldEvents = [];
+  const freshEvents = [];
+  adapter.onEvent(frame => oldEvents.push(frame));
+
+  oldWindow.dispatchEvent({ type: 'pagehide' });
+  harness.emit({
+    sideId: 's1', parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'session_updated', session_id: 'session-s1', session: finalSession },
+  });
+  oldWindow.dispatchEvent({ type: 'pageshow' });
+  await settle(2);
+  assert.deepEqual(snapshots, [{ action: 'snapshot', parentId: 'parent-1', sourceId: 'main', sideId: 's1' }]);
+
+  // A new document binds before the old snapshot answers. The late answer
+  // must not reach either the old or the new subscription.
+  frame.contentWindow = frameWindowStub(globalThis.window);
+  const freshAdapter = globalThis.window.bindSideChat(frame.contentWindow);
+  assert.equal(freshAdapter, adapter, 'one frame keeps one adapter across reloads');
+  freshAdapter.onEvent(frame => freshEvents.push(frame));
+  resolveSnapshot();
+  await settle();
+  assert.equal(oldEvents.some(frame => frame.event === 'snapshot'), false);
+  assert.equal(freshEvents.some(frame => frame.event === 'snapshot'), false, 'a stale snapshot cannot override the new subscription');
+
+  harness.emit({
+    sideId: 's1', parentId: 'parent-1', sourceId: 'main',
+    frame: { event: 'runtime', session_id: 'session-s1', data: { type: 'assistant_text_delta', delta: 'fresh', message_id: 'a1' } },
+  });
+  assert.deepEqual(freshEvents.map(frame => frame.data?.delta ?? frame.event), ['fresh']);
+
+  // The new document's own restore reads the authoritative terminal state.
+  snapshotGate = null;
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(snapshots.length, 2);
+  assert.deepEqual(freshEvents.at(-1), { event: 'snapshot', session_id: 'session-s1', data: finalSession });
+  assert.equal(harness.calls.some(call => call.action === 'deliver'), false, 'catch-up never replays actions or answers approvals');
+  assert.deepEqual(freshEvents.map(frame => frame.event), ['runtime', 'snapshot']);
+
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(snapshots.length, 2, 'a pageshow without a preceding pagehide does not refetch');
+  chats.dispose();
+});
+
+test('main window keeps its direct desktop event subscription path', () => {
+  const renderer = readFileSync(join(srcDir, 'renderer.mjs'), 'utf8');
+  const events = readFileSync(join(srcDir, 'renderer-events.mjs'), 'utf8');
+  assert.match(renderer, /const api = sideMode \? window\.parent\.bindSideChat\(window\) : window\.desktop;/);
+  assert.ok(renderer.includes("window.addEventListener('pagehide', () => runtimeApi.sideChats?.dispose())"),
+    'main window disposal on pagehide stays unchanged');
+  assert.match(events, /deps\.api\.onEvent\(/);
+  assert.ok(!events.includes('window.parent.bindSideChat'), 'renderer-events must consume only the injected api');
+});
+
 test('side bootstrap installs the authoritative bridge snapshot and keeps later connection updates ordered', async () => {
   const { createSideChats } = await import('../src/side-chat.mjs');
   const snapshot = { event: 'connection', state: 'connected', runtime: { state: 'ready' }, seq: 3 };
@@ -940,4 +1249,202 @@ test('displaySideMessage strips only the added quote/context blocks', async () =
   assert.equal(displaySideMessage('普通消息'), '普通消息');
   assert.equal(displaySideMessage(''), '');
   assert.equal(displaySideMessage(undefined), '');
+});
+
+test('pageshow catch-up syncs the connection state cached while hidden with subscribers', async () => {
+  let snapshotConnection = null;
+  const harness = setup({ api: { handler: async payload => {
+    if (payload.action === 'create') {
+      return sideResult('s1', {
+        requestId: payload.requestId,
+        connection: { event: 'connection', state: 'connected', runtime: { state: 'ready' }, seq: 3 },
+      });
+    }
+    if (payload.action === 'open') return sideResult(payload.sideId);
+    if (payload.action === 'snapshot') {
+      const result = { source_id: 'main', session: { ...sideResult('s1').session, last_sequence: 6 } };
+      if (snapshotConnection) result.connection = snapshotConnection;
+      return result;
+    }
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  } } });
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(harness.ctx);
+  const tab = { id: 't1', parentId: 'parent-1', sourceId: 'main', title: '旁问' };
+  const frame = frameFrom(chats.view(tab));
+  const adapter = globalThis.window.bindSideChat(frame.contentWindow);
+  const events = [];
+  adapter.onEvent(event => events.push(event));
+  await adapter.sideBootstrap();
+  const connected = { event: 'connection', state: 'connected', runtime: { state: 'ready' }, seq: 3 };
+  assert.deepEqual(events, [connected]);
+  const connectionEvents = () => events.filter(event => event.event === 'connection');
+
+  // A disconnect arrives while the frame is hidden: the cache is updated, but
+  // the suspended subscriber never sees it.
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  const disconnected = { event: 'connection', state: 'disconnected', runtime: { state: 'down' }, seq: 4 };
+  harness.emit({ sideId: 's1', parentId: 'parent-1', sourceId: 'main', frame: disconnected });
+  assert.deepEqual(await adapter.connectionStatus(), disconnected);
+  assert.equal(connectionEvents().length, 1, 'nothing is delivered while hidden');
+
+  // No later event arrives; the restore snapshot restores subscribers to the
+  // same authoritative connection state the cache reports.
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.deepEqual(connectionEvents().at(-1), disconnected);
+  assert.deepEqual(connectionEvents().at(-1), await adapter.connectionStatus());
+  assert.equal(events.at(-2).event, 'connection');
+  assert.equal(events.at(-1).event, 'snapshot');
+
+  // An unchanged connection is not re-published on the next restore.
+  const connectionCount = connectionEvents().length;
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(connectionEvents().length, connectionCount, 'an unchanged connection is not re-dispatched');
+
+  // A stale connection in the snapshot cannot replace the newer cached one.
+  snapshotConnection = { event: 'connection', state: 'reconnecting', attempt: 1, runtime: { state: 'handshaking' }, seq: 2 };
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(connectionEvents().length, connectionCount, 'a stale snapshot connection is ignored');
+  assert.deepEqual(await adapter.connectionStatus(), disconnected);
+
+  // A newer valid snapshot connection is adopted and published once.
+  const reconnecting = { event: 'connection', state: 'reconnecting', attempt: 2, runtime: { state: 'handshaking' }, seq: 5 };
+  snapshotConnection = reconnecting;
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.deepEqual(connectionEvents().at(-1), reconnecting);
+  assert.deepEqual(await adapter.connectionStatus(), reconnecting);
+  assert.equal(connectionEvents().length, connectionCount + 1);
+
+  // A snapshot without a connection keeps the cached state and never fabricates one.
+  snapshotConnection = null;
+  const beforeNoConnection = events.length;
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.deepEqual(events.slice(beforeNoConnection).map(event => event.event), ['snapshot']);
+  assert.deepEqual(await adapter.connectionStatus(), reconnecting);
+  assert.equal(harness.calls.some(call => call.action === 'deliver'), false, 'catch-up only reads; it never wakes or replays');
+  chats.dispose();
+});
+
+test('pageshow connection sync stays per side chat and never fabricates a missing connection', async () => {
+  let created = 0;
+  const harness = setup({ api: { handler: async payload => {
+    if (payload.action === 'create') {
+      created += 1;
+      return sideResult(`side-${created}`, {
+        requestId: payload.requestId,
+        connection: created === 1 ? undefined : { event: 'connection', state: 'connected', runtime: { state: 'ready' }, seq: 1 },
+      });
+    }
+    if (payload.action === 'open') return sideResult(payload.sideId);
+    if (payload.action === 'snapshot') return { source_id: 'main', session: sideResult(payload.sideId).session };
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  } } });
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(harness.ctx);
+  const tabA = { id: 'ta', parentId: 'parent-1', sourceId: 'main', title: 'A' };
+  const tabB = { id: 'tb', parentId: 'parent-1', sourceId: 'main', title: 'B' };
+  const frameA = frameFrom(chats.view(tabA));
+  const frameB = frameFrom(chats.view(tabB));
+  const adapterA = globalThis.window.bindSideChat(frameA.contentWindow);
+  const adapterB = globalThis.window.bindSideChat(frameB.contentWindow);
+  await adapterA.sideBootstrap();
+  await adapterB.sideBootstrap();
+  const eventsA = [];
+  const eventsB = [];
+  adapterA.onEvent(event => eventsA.push(event));
+  adapterB.onEvent(event => eventsB.push(event));
+
+  // Side A never had a connection state: restoring it must not invent one.
+  frameA.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frameA.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.deepEqual(eventsA.map(event => event.event), ['snapshot']);
+  assert.equal(eventsA.some(event => event.event === 'connection'), false, 'no connection state is fabricated');
+
+  // Only the restored side chat publishes its cached connection change.
+  frameB.contentWindow.dispatchEvent({ type: 'pagehide' });
+  harness.emit({ sideId: 'side-2', parentId: 'parent-1', sourceId: 'main', frame: { event: 'connection', state: 'disconnected', seq: 2 } });
+  frameA.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frameA.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(eventsA.some(event => event.event === 'connection'), false);
+  assert.equal(eventsB.filter(event => event.event === 'connection').length, 0, 'the hidden side chat stays suspended');
+
+  frameB.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.deepEqual(eventsB.filter(event => event.event === 'connection').map(event => event.state), ['disconnected']);
+  assert.deepEqual(eventsA.filter(event => event.event === 'connection'), [], 'restoring one side chat never touches another');
+  chats.dispose();
+});
+
+test('a late snapshot rejection from an earlier hide/show cycle cannot report into the restored view', async () => {
+  const pendingSnapshots = [];
+  const harness = setup({ api: { handler: async payload => {
+    if (payload.action === 'create') return sideResult('s1', { requestId: payload.requestId });
+    if (payload.action === 'open') return sideResult(payload.sideId);
+    if (payload.action === 'snapshot') return new Promise((resolve, reject) => pendingSnapshots.push({ resolve, reject }));
+    if (payload.action === 'close') return { ok: true };
+    throw new Error(`unexpected ${payload.action}`);
+  } } });
+  const { createSideChats } = await import('../src/side-chat.mjs');
+  const chats = createSideChats(harness.ctx);
+  const tab = { id: 't1', parentId: 'parent-1', sourceId: 'main', title: '旁问' };
+  const frame = frameFrom(chats.view(tab));
+  const adapter = globalThis.window.bindSideChat(frame.contentWindow);
+  const events = [];
+  adapter.onEvent(event => events.push(event));
+  await adapter.sideBootstrap();
+  const sessionAt = lastSequence => ({ ...sideResult('s1').session, last_sequence: lastSequence });
+
+  // Cycle 1: the request stays pending.
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(pendingSnapshots.length, 1);
+
+  // Cycle 2: a fresh request succeeds and reaches the restored subscriber.
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(pendingSnapshots.length, 2);
+  pendingSnapshots[1].resolve({ source_id: 'main', session: sessionAt(8) });
+  await settle();
+  assert.deepEqual(events.at(-1), { event: 'snapshot', session_id: 'session-s1', data: sessionAt(8) });
+
+  // The first cycle's late failure belongs to a replaced request and must
+  // neither be reported nor touch the restored view.
+  pendingSnapshots[0].reject(new Error('迟到的旁问快照失败'));
+  await settle();
+  assert.equal(harness.reported.some(error => error.message.includes('迟到的旁问快照失败')), false, 'a stale rejection is ignored');
+  assert.deepEqual(events.at(-1), { event: 'snapshot', session_id: 'session-s1', data: sessionAt(8) });
+
+  // A rejection that arrives after the frame was hidden again is also stale.
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(pendingSnapshots.length, 3);
+  frame.contentWindow.dispatchEvent({ type: 'pagehide' });
+  pendingSnapshots[2].reject(new Error('隐藏后的旁问快照失败'));
+  await settle();
+  assert.equal(harness.reported.some(error => error.message.includes('隐藏后的旁问快照失败')), false, 'a rejection while hidden is ignored');
+
+  // A real failure of the current visible request is still reported.
+  frame.contentWindow.dispatchEvent({ type: 'pageshow' });
+  await settle();
+  assert.equal(pendingSnapshots.length, 4);
+  pendingSnapshots[3].reject(new Error('当前旁问快照失败'));
+  await settle();
+  assert.deepEqual(harness.reported.map(error => error.message), ['当前旁问快照失败']);
+  chats.dispose();
 });

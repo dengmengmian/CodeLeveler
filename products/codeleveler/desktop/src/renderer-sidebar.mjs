@@ -301,9 +301,52 @@ function appendPinnedGroup(list, tasks) {
   list.append(section);
 }
 
+// A repaint replaces every row node, so keyboard focus on a session action
+// would fall back to the document body. Remember only focus that was on a
+// session row inside the sidebar list, and restore it on the rebuilt row.
+function captureSidebarFocus(list) {
+  if (document.querySelector('.sidebar-rename-input')) return null;
+  const active = document.activeElement;
+  if (!active || !list.contains(active)) return null;
+  if (active.matches('input, textarea, select, [contenteditable="true"]')) return null;
+  const row = active.closest('.session-row');
+  if (!row || !list.contains(row) || !row.dataset.sessionId || !row.dataset.sourceId) return null;
+  let control;
+  if (active === row) control = null;
+  else if (active.classList.contains('session-more')) control = '.session-more';
+  else if (active.classList.contains('session-pin')) control = '.session-pin';
+  else if (active.matches('.session-row-actions .session-action')) control = '.session-row-actions .session-action:not(.session-pin)';
+  else return null;
+  return { sessionId: row.dataset.sessionId, sourceId: row.dataset.sourceId, control };
+}
+
+function restoreSidebarFocus(list, focus) {
+  if (!focus || document.querySelector('.sidebar-rename-input')) return;
+  // Never pull focus from another control, dialog or input that took it.
+  const current = document.activeElement;
+  if (current && current !== document.body && current.isConnected) return;
+  const rows = list.querySelectorAll(`.session-row[data-session-id="${CSS.escape(focus.sessionId)}"][data-source-id="${CSS.escape(focus.sourceId)}"]`);
+  // Missing, ambiguous or cross-source rows never receive focus.
+  if (rows.length !== 1) return;
+  const row = rows[0];
+  row.focus({ preventScroll: true });
+  if (!focus.control) return;
+  // The pin and archive controls are display:none until the row has focus.
+  row.querySelector(focus.control)?.focus({ preventScroll: true });
+}
+
 function renderSidebar() {
   if (deps.sideMode) return;
   const list = deps.$('workspace-list');
+  const focus = captureSidebarFocus(list);
+  try {
+    renderSidebarList(list);
+  } finally {
+    restoreSidebarFocus(list, focus);
+  }
+}
+
+function renderSidebarList(list) {
   list.replaceChildren();
   hideHoverCard();
   deps.$('create-workspace').hidden = !!deps.sidebarQuery;
@@ -656,6 +699,7 @@ function sessionRow(task, group = null) {
   const row = el('div', 'session-row');
   row.setAttribute('role', 'treeitem');
   row.dataset.sessionId = task.id;
+  row.dataset.sourceId = task.source_id ?? '';
   const unconfirmed = !selectedTask(task) && task.status_confirmed === false;
   const status = selectedTask(task) ? displayedTaskStatus() : unconfirmed ? 'unknown' : task.status ?? 'unknown';
   row.dataset.status = status;
@@ -1019,8 +1063,8 @@ function openSidebarSearch() {
   const label = head.querySelector('.section-label');
   const input = el('input', 'sidebar-search-input');
   input.type = 'search';
-  input.placeholder = deps.botText('搜索项目、会话、Bot、群组或任务', 'Search projects, chats, Bots, groups or tasks');
-  input.setAttribute('aria-label', '搜索会话名称');
+  input.placeholder = deps.botText('筛选侧栏：项目、会话、Bot、群组或任务', 'Filter sidebar: projects, chats, Bots, groups or tasks');
+  input.setAttribute('aria-label', '筛选侧栏会话');
   label.replaceWith(input);
   input.focus();
   input.addEventListener('input', () => {

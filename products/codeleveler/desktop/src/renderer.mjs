@@ -49,6 +49,7 @@ import { createMemoryActionTracker } from './memory-action.mjs';
 import { emptyMcpView } from './mcp-settings.mjs';
 import { skillSlashState, skillDeliveryNotice } from './skills-settings.mjs';
 import { reviewDimensionLabel, reviewCountsText } from './review.mjs';
+import { matchShortcut, isStopEscape, shortcutDisplay } from './shortcuts.mjs';
 // Cross-module live bindings. Feature code runs inside its factory closure;
 // every shared read/write goes through these explicit accessors.
 const coreApi = {
@@ -284,6 +285,8 @@ function publishMindspaceSession() {
 const root = document.documentElement;
 if (sideMode) document.documentElement.dataset.sideChat = 'true';
 root.dataset.platform = api.platform === 'darwin' ? 'darwin' : api.platform === 'win32' ? 'win32' : 'linux';
+const newSessionShortcut = document.querySelector('.new-session-shortcut');
+if (newSessionShortcut) newSessionShortcut.replaceChildren(...shortcutDisplay(root.dataset.platform, 'new-session').split(' ').map(key => el('kbd', undefined, key)));
 const defaultFonts = {
   text: getComputedStyle(root).getPropertyValue('--font-text').trim(),
   code: getComputedStyle(root).getPropertyValue('--font-code').trim(),
@@ -489,7 +492,7 @@ const conversationModule = createConversationModule(moduleDeps([
   'pendingReturnScroll', 'persistRightbar', 'refreshContextUsage', 'refreshMetadata', 'reloadHistory', 'rememberDisclosure', 'renderContextMeter',
   'renderRightbar', 'renderTurnRail', 'renderedSources', 'requestedRevokes', 'restoreVisibleSelection', 'reviewCardNode', 'rightbarFloats',
   'rightbarOpen', 'rightbarPanes', 'rightbarSessionKey', 'rightbarTabs', 'runClockTimer', 'runStartedAt', 'selectedTask', 'sideMode', 'stateSyncing',
-  'updateConversationScrollChrome', 'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'userShellNode',
+  'syncTurnRailPreview', 'updateConversationScrollChrome', 'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'userShellNode',
 ]));
 for (const name of [
   'activityPill', 'assistantTextNode', 'currentTranscriptOwner', 'diagnosticRequests', 'displayedConversationPlan', 'estimateTranscriptBlock',
@@ -497,7 +500,7 @@ for (const name of [
   'observeLiveToolClock', 'onConversationScroll', 'onTranscriptSelectionChange', 'openCheckpointDialog', 'openConfirmedChanges',
   'openDiagnosticsDialog', 'openImageLightbox', 'openRecoveryDialog', 'openSideParentPreview', 'openTokenStats', 'openTurnUsage', 'paintTokenStats',
   'renderConversation', 'renderConversationPlan', 'renderToolDetails', 'requestDiagnostics', 'resetTranscriptSurface',
-  'restoreTranscriptScrollPosition', 'revealTranscriptMessage', 'scheduleTranscriptWindowPaint', 'scrollTranscriptRowIntoCenter', 'tokenStatsRows',
+  'refreshMountedToolTitles', 'restoreTranscriptScrollPosition', 'revealTranscriptMessage', 'scheduleTranscriptWindowPaint', 'scrollTranscriptRowIntoCenter', 'tokenStatsRows',
   'toolContextMenu', 'transcriptFindCache', 'transcriptFollowSmooth', 'transcriptPlan', 'transcriptPlanVersion', 'transcriptProgrammaticScrollTop',
   'transcriptWindow', 'turnDeliveryPanel', 'usagePill', 'visiblePlanDetail',
 ]) moduleOwners[name] = conversationModule;
@@ -511,7 +514,7 @@ const memoryModule = createMemoryModule(moduleDeps([
 for (const name of [
   'confirmPermissionContract', 'consumeMemoryEvent', 'hideTurnRail', 'installConversationDelegation', 'installTurnRailDelegation',
   'openMemoryDialog', 'paintMemoryDialog', 'renderBtw', 'renderTurnRail', 'requestMemoryStatus', 'resetMemoryForSessionChange',
-  'scrollBottomObserver', 'sendMemoryAction', 'updateConversationScrollChrome', 'updateScrollBottom', 'updateTurnRailActive', 'userShellNode',
+  'scrollBottomObserver', 'sendMemoryAction', 'syncTurnRailPreview', 'updateConversationScrollChrome', 'updateScrollBottom', 'updateTurnRailActive', 'userShellNode',
 ]) moduleOwners[name] = memoryModule;
 const trajectoryModule = createTrajectoryModule(moduleDeps([
   '$', 'activeView', 'agentDrilldown', 'current', 'history', 'isHome', 'lastEventSeq', 'liveTrajectory', 'liveTurnClosed', 'liveTurnStartAt',
@@ -629,7 +632,7 @@ for (const name of ['closeNarrowSidebar', 'layout']) moduleOwners[name] = layout
 const settingsModule = createSettingsModule(moduleDeps([
   '$', 'PERMISSION_MODES', 'action', 'agentOptionsForm', 'agentOptionsNote', 'api', 'applyContentFont', 'applyTheme', 'budgetCostText',
   'budgetDurationText', 'budgetTokenText', 'connectionState', 'controls', 'current', 'expandedProviders', 'fontSettingsOpen', 'loading',
-  'openMcpPage', 'openingTask', 'refreshAgentOptions', 'refreshBrowserSettings', 'refreshBudget', 'refreshProviders', 'refreshSearchSettings',
+  'openMcpPage', 'openMemoryDialog', 'openingTask', 'refreshAgentOptions', 'refreshBrowserSettings', 'refreshBudget', 'refreshProviders', 'refreshSearchSettings',
   'refreshTasks', 'refreshThinkingSettings', 'removeStoredTask', 'renderComposerMeta', 'renderContextMeter', 'renderConversation',
   'renderMcpSettings', 'renderModelSettings', 'renderPresetSettings', 'renderSearchSettings', 'requestSkills', 'saveSettings',
   'scheduleBrowserSurface', 'searchForm', 'searchSaveNote', 'settings', 'settingsSection', 'showHelpDialog', 'sideMode', 'stopMcpPolling',
@@ -675,8 +678,8 @@ for (const name of [
   'stopSchedulePolling',
 ]) moduleOwners[name] = automationModule;
 const mcpModule = createMcpModule(moduleDeps([
-  '$', 'api', 'closeSettings', 'connectionState', 'current', 'editorField', 'editorSelect', 'mcpBoard', 'mcpMutation', 'mcpPending', 'mcpPollTimer',
-  'mcpRowsSignature', 'providerEditorDialog', 'renderSettings', 'settingsSection', 'switchControl',
+  '$', 'api', 'closeSettings', 'connectionState', 'current', 'currentSource', 'editorField', 'editorSelect', 'mcpBoard', 'mcpMutation', 'mcpPending',
+  'mcpPollTimer', 'mcpRowsSignature', 'providerEditorDialog', 'refreshMountedToolTitles', 'renderSettings', 'settingsSection', 'switchControl',
 ]));
 for (const name of ['consumeMcpEvent', 'mcpTransportLost', 'openMcpPage', 'refreshMcp', 'renderMcpSettings', 'resetMcpForSessionChange', 'stopMcpPolling']) moduleOwners[name] = mcpModule;
 const eventsModule = createEventsModule(moduleDeps([
@@ -700,7 +703,7 @@ const eventsModule = createEventsModule(moduleDeps([
   'transcriptPlan', 'transcriptPlanVersion', 'transcriptProgrammaticScrollTop', 'transcriptWindow', 'uncertain', 'updateBackgroundOutput',
   'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'uploadingKey', 'visiblePlanDetail',
 ]));
-for (const name of ['scheduleConversation']) moduleOwners[name] = eventsModule;
+for (const name of ['scheduleConversation', 'unknownEvents']) moduleOwners[name] = eventsModule;
 for (const name of [
   'settings', 'applyTheme', 'applyContentFont', 'sessionFileRoot', 'attachments', 'draftKeyFor', 'draftKey', 'uploadPending', 'stashDraft',
   'controls', 'applyConnection', 'action', 'showError', 'composerError', 'workspacePreference', 'workspaceDisplayName', 'editWorkspace',
@@ -1494,40 +1497,22 @@ function boot() {
       if (!$('find-bar').hidden) runtimeApi.closeFind();
       if (document.body.classList.contains('sidebar-open')) { document.body.classList.remove('sidebar-open'); runtimeApi.layout(); }
     }
-    if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 'o' && current?.session.repository) {
-      event.preventDefault();
-      const apps = openInAppState.apps ?? [];
-      const preferred = apps.find(app => app.id === openInAppState.preferred) ?? apps[0];
-      if (preferred) runtimeApi.openInApp(current.session.repository, preferred.id, { remember: true });
-      else toast('本地打开应用尚未就绪', { tone: 'info', holdMs: 2400 });
-    }
-    if (event.ctrlKey && event.code === 'Backquote') {
-      event.preventDefault();
-      runtimeApi.ensureRightbarSession();
-      const existing = Object.values(runtimeApi.rightbarTabs).find(tab => tab.kind === 'terminal');
-      if (existing) {
-        const pane = runtimeApi.rightbarPanes.find(item => item.tabs.includes(existing.id));
-        if (pane) { pane.activeId = existing.id; runtimeApi.rightbarActivePane = pane.id; }
-        runtimeApi.openRightbar();
-      } else runtimeApi.openRightbarTab('terminal');
-      return;
-    }
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); runtimeApi.newSession(); }
-    if ((event.metaKey || event.ctrlKey) && event.key === '/') { event.preventDefault(); runtimeApi.showShortcuts(); }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') {
-      event.preventDefault();
-      if (runtimeApi.rightbarOpen) {
-        const pane = runtimeApi.activePane();
-        if (pane.activeId) runtimeApi.closeTab(pane, pane.activeId); else runtimeApi.closeRightbar();
-      } else window.close();
-    }
-    if ((event.metaKey || event.ctrlKey) && event.key === ',') { event.preventDefault(); runtimeApi.openSettings('general'); }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && current) { event.preventDefault(); runtimeApi.openFind(); }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p' && current) { event.preventDefault(); runtimeApi.openRightbarTab('files'); }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't' && !event.altKey) { event.preventDefault(); runtimeApi.openRightbarTab('browser'); }
-    if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); runtimeApi.rightbarOpen ? runtimeApi.closeRightbar() : runtimeApi.openRightbar(); }
-    if ((event.metaKey || event.ctrlKey) && event.altKey && event.key.toLowerCase() === 's') { event.preventDefault(); runtimeApi.toggleSummary(); }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); toggleSidebar(); }
+    const shortcut = matchShortcut(event, {
+      platform: root.dataset.platform,
+      context: {
+        composing: event.isComposing || event.keyCode === 229 || runtimeApi.composingCommand,
+        dialogOpen: !!document.querySelector('dialog[open]'),
+        menuOpen: !!document.querySelector('.menu, .header-popover'),
+        editable: !!event.target?.closest?.('input, textarea, select, [contenteditable="true"]'),
+        // The document dispatcher never claims the message box's own keys:
+        // Enter/Shift+Enter// stay with the focused composer listener, so an
+        // unfocused Enter can never become an approval or a send shortcut.
+        composer: false,
+        hasSession: !!current,
+        hasRepository: !!current?.session.repository,
+      },
+    });
+    if (shortcut?.allowed) { event.preventDefault(); runShortcut(shortcut.id); return; }
     if (event.key === 'Escape' && runtimeApi.summaryMode === 'float' && !document.querySelector('dialog[open], .menu')) {
       event.preventDefault();
       runtimeApi.closeTemporarySummary();
@@ -1538,7 +1523,7 @@ function boot() {
     if (event.key === 'Escape' && current && ['running', 'waiting_user'].includes(current.status)
       && !document.querySelector('dialog[open], .menu')) {
       const now = Date.now();
-      if (now - lastEscapeAt < 450) { lastEscapeAt = 0; $('stop').click(); }
+      if (isStopEscape(now, lastEscapeAt)) { lastEscapeAt = 0; $('stop').click(); }
       else lastEscapeAt = now;
     }
     if (event.key === 'Tab' && document.body.classList.contains('rightbar-overlay') && runtimeApi.rightbarOpen) trapTab($('rightbar'), event);
@@ -1582,6 +1567,38 @@ function toggleSidebar() {
   if (document.body.classList.contains('sidebar-open')) runtimeApi.rightbarOpen && runtimeApi.closeRightbar();
   runtimeApi.layout();
   if ($('sidebar').inert && $('sidebar').contains(document.activeElement)) $('leading-toggle').focus();
+}
+
+/** The only action table for global shortcuts; the catalog decides what fires. */
+function runShortcut(id) {
+  if (id === 'new-session') runtimeApi.newSession();
+  else if (id === 'settings') runtimeApi.openSettings('general');
+  else if (id === 'shortcuts') runtimeApi.showShortcuts();
+  else if (id === 'find') runtimeApi.openFind();
+  else if (id === 'files') runtimeApi.openRightbarTab('files');
+  else if (id === 'browser') runtimeApi.openRightbarTab('browser');
+  else if (id === 'rightbar') { if (runtimeApi.rightbarOpen) runtimeApi.closeRightbar(); else runtimeApi.openRightbar(); }
+  else if (id === 'sidebar') toggleSidebar();
+  else if (id === 'summary') runtimeApi.toggleSummary();
+  else if (id === 'terminal') {
+    runtimeApi.ensureRightbarSession();
+    const existing = Object.values(runtimeApi.rightbarTabs).find(tab => tab.kind === 'terminal');
+    if (existing) {
+      const pane = runtimeApi.rightbarPanes.find(item => item.tabs.includes(existing.id));
+      if (pane) { pane.activeId = existing.id; runtimeApi.rightbarActivePane = pane.id; }
+      runtimeApi.openRightbar();
+    } else runtimeApi.openRightbarTab('terminal');
+  } else if (id === 'close-tab') {
+    if (runtimeApi.rightbarOpen) {
+      const pane = runtimeApi.activePane();
+      if (pane?.activeId) runtimeApi.closeTab(pane, pane.activeId); else runtimeApi.closeRightbar();
+    } else window.close();
+  } else if (id === 'open-in-app') {
+    const apps = openInAppState.apps ?? [];
+    const preferred = apps.find(app => app.id === openInAppState.preferred) ?? apps[0];
+    if (preferred) runtimeApi.openInApp(current.session.repository, preferred.id, { remember: true });
+    else toast('本地打开应用尚未就绪', { tone: 'info', holdMs: 2400 });
+  }
 }
 
 function applyComposerEdit(command, selection) {

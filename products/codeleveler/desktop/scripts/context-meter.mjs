@@ -12,7 +12,53 @@ const temp = await mkdtemp(path.join(os.tmpdir(), 'context-meter-'));
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const wrapper = path.join(temp, 'peer');
 await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(root, 'test/fixtures/context-meter.cjs'))} "$@"\n`, {mode:0o700});
+const waitForExit = (child, timeoutMs) => {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { child.off('exit', onExit); resolve(false); }, timeoutMs);
+    const onExit = () => { clearTimeout(timer); resolve(true); };
+    child.once('exit', onExit);
+  });
+};
+const closeApp = async application => {
+  if (!application) return;
+  const child = application.process();
+  const exited = waitForExit(child, 15000);
+  try {
+    await Promise.race([
+      application.evaluate(({ app: electron }) => electron.exit(0)),
+      new Promise(resolve => setTimeout(resolve, 5000)),
+    ]);
+  } catch { /* the process may exit before answering */ }
+  await exited;
+  await Promise.race([
+    Promise.resolve().then(() => application.close()).catch(() => {}),
+    new Promise(resolve => setTimeout(resolve, 5000)),
+  ]);
+  if (child && child.exitCode === null && child.signalCode === null) {
+    throw new Error('Electron process is still running after app.exit(0)');
+  }
+};
+const cleanupTemp = async directory => {
+  const deadline = Date.now() + 10000;
+  let attempts = 0;
+  let lastError;
+  while (Date.now() < deadline) {
+    attempts += 1;
+    try {
+      await rm(directory, { recursive: true, force: true });
+      return attempts;
+    } catch (error) {
+      lastError = error;
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'EBUSY' && error.code !== 'EPERM') throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(25 * attempts, 250)));
+    }
+  }
+  throw lastError ?? new Error('Temporary directory cleanup timed out');
+};
 let app;
+let primaryError;
+let cleanupError;
 try {
   app = await electron.launch(desktopLaunchOptions({root, profile:path.join(temp,'profile'),
     env:{...process.env, ELECTRON_RUN_AS_NODE:undefined, LEVELER_BINARY:wrapper, LEVELER_HOME:temp}}));
@@ -92,7 +138,27 @@ try {
   await page.locator('#add-workspace').click();
   await page.locator('.session-row[data-session-id="late"][aria-selected="false"][data-status="running"]').waitFor();
   assert.deepEqual(errors, []);
+} catch (error) {
+  primaryError = error;
 } finally {
-  if (app) await app.evaluate(({app}) => app.exit(0));
-  await rm(temp, {recursive:true, force:true});
+  const cleanupErrors = [];
+  try {
+    await closeApp(app);
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
+    await cleanupTemp(temp);
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  // Never throw from finally: the primary failure wins, and a cleanup failure
+  // is rethrown after the block only when the run itself succeeded.
+  if (primaryError) {
+    for (const error of cleanupErrors) console.error('CLEANUP_ERROR', error.message);
+  } else if (cleanupErrors.length) {
+    cleanupError = cleanupErrors[0];
+  }
 }
+if (primaryError) throw primaryError;
+if (cleanupError) throw cleanupError;

@@ -143,6 +143,7 @@ export class TranscriptWindow {
     this.fullRender = true;
     this.lastLayout = null;
     this._index = new Map();
+    this._keys = new Set();
     this._heights = [];
     this._tops = [0];
     this._total = 0;
@@ -160,10 +161,25 @@ export class TranscriptWindow {
       next.push(block);
     }
     this.blocks = next;
+    this._keys = seen;
     this.fullRender = this._computeFullRender();
     this._dirty = true;
     if (this.anchor && !seen.has(this.anchor.key)) this.anchor = null;
     return this;
+  }
+
+  /** Refresh one block after a streaming frame updated it in place. The block
+   * list is not rescanned; false means the window no longer owns the key, so
+   * the caller must fall back to a full block sync. */
+  updateBlock(key) {
+    if (typeof key !== 'string' || !key) return false;
+    if (!this._keys.has(key)) return false;
+    // The block's content grew or changed, so any earlier DOM measurement for
+    // it is stale. Drop only this key's measurement; layout re-estimates it now
+    // and a mounted block is measured again on the next paint.
+    this.heights.delete(key);
+    this._dirty = true;
+    return true;
   }
 
   _computeFullRender() {
@@ -653,4 +669,85 @@ export function moveFindMatch(selected, direction, total) {
   const at = Math.max(0, Math.min(Number(selected) || 0, count - 1));
   const step = Number(direction) < 0 ? -1 : 1;
   return (at + step + count) % count;
+}
+
+/** Assistant prose a streaming frame may extend in place. Mirrors the
+ * conversation projection's rule: runtime notices, compaction summaries and
+ * side-question rows are never assistant text. */
+function streamingAssistantMessage(message) {
+  if (!message || message.role !== 'assistant' || typeof message.text !== 'string') return false;
+  if (message.kind === 'runtime_notice' || message.kind === 'compaction_summary') return false;
+  return message.btw === undefined;
+}
+
+/**
+ * Advance the one streaming assistant message inside an already-projected
+ * transcript plan. Only the derived item, its block estimate and its find
+ * entry change; the rest of the history is never reprojected or rescanned.
+ *
+ * Returns the updated item, or null when the frame must fall back to a full
+ * conversation render: missing plan, another source/session owner, a message
+ * not yet projected, a structure mismatch, a non-append text change, or a
+ * window that no longer owns the block. Nothing is mutated when null is
+ * returned.
+ *
+ * @param {{plan:any, owner:string, messageId:string|null|undefined, message:any,
+ *   estimateBlock?:((block:any)=>number)|null,
+ *   window?:{updateBlock?:(key:string)=>boolean}|null}} options
+ */
+export function updateStreamingPlanItem({
+  plan, owner, messageId, message, estimateBlock = null, window: win = null,
+} = {}) {
+  if (!plan || typeof plan !== 'object' || plan.owner !== owner) return null;
+  if (messageId == null || messageId === '' || !streamingAssistantMessage(message)) return null;
+  const blockKey = plan.messageBlock?.get(String(messageId));
+  if (!blockKey) return null;
+  const block = plan.blockByKey?.get(blockKey);
+  if (!block || !Array.isArray(block.parts)) return null;
+  let part = null;
+  for (const candidate of block.parts) {
+    if (candidate.kind !== 'assistant' || candidate.item?.message?.id !== messageId) continue;
+    if (part) return null;
+    part = candidate;
+  }
+  if (!part || !part.item || part.item.kind !== 'narration' || part.item.terminal) return null;
+  const previous = part.item;
+  const previousMessage = previous.message;
+  if (!streamingAssistantMessage(previousMessage) || previousMessage.id !== message.id) return null;
+  if (typeof previous.text !== 'string') return null;
+  if (typeof message.seq === 'number' && typeof previousMessage.seq === 'number'
+    && message.seq !== previousMessage.seq) return null;
+  // A delta only appends to the same text. A reset or replacement changes the
+  // shape the full projection must reclassify.
+  if (!message.text.startsWith(previous.text)) return null;
+  const key = `message:${messageId}`;
+  const entry = plan.entryByKey?.get(key);
+  if (!entry || entry.blockKey !== blockKey) return null;
+  // Resolve the owning turn preview by its base turn key (continuation chunks
+  // carry the turn's base key), but never scan the turn list per frame.
+  let turnEntry = null;
+  if (Array.isArray(plan.turnEntries) && plan.turnEntries.length > 0) {
+    if (!(plan.turnEntryByKey instanceof Map)) return null;
+    const turnKey = typeof block.turnKey === 'string' && block.turnKey ? block.turnKey : block.key;
+    turnEntry = plan.turnEntryByKey.get(turnKey) ?? null;
+    if (turnEntry) {
+      if (turnEntry.blockKey !== turnKey || typeof turnEntry.narrationText !== 'string') return null;
+    } else if (block.turnKey !== block.key || turnKey.startsWith('turn:')) {
+      return null;
+    }
+  }
+  if (win) {
+    if (typeof win.updateBlock !== 'function') return null;
+    if (!win.updateBlock(block.key)) return null;
+  }
+  const item = { ...previous, message, streaming: true, text: message.text };
+  part.item = item;
+  if (typeof estimateBlock === 'function') block.estimate = estimateBlock(block);
+  entry.text = String(item.text ?? '');
+  if (Array.isArray(item.filePaths)) entry.filePaths = [...item.filePaths];
+  if (turnEntry) {
+    turnEntry.narrationText = String(item.text ?? '');
+    if (typeof plan.onTurnEntryUpdated === 'function') plan.onTurnEntryUpdated(turnEntry);
+  }
+  return item;
 }

@@ -221,7 +221,7 @@ function searchNumberInput(value, min, max, label, onChange) {
 
 function renderSearchSettings(content) {
   const head = el('div', 'settings-page-head');
-  head.append(el('h2', undefined, '搜索'));
+  head.append(el('h2', undefined, '网页搜索'));
   content.append(head);
   content.append(el(
     'p',

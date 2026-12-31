@@ -96,8 +96,13 @@ async function launch() {
 async function openSearchSettings() {
   await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
-  await page.locator('#settings-nav-list button').filter({ hasText: '搜索' }).click();
+  const navButton = page.locator('#settings-nav-list button[data-section="search"]');
+  await navButton.click();
   await page.waitForSelector('input[aria-label="搜索 API Key"]');
+  const navLabel = (await navButton.innerText()).trim();
+  const heading = (await page.locator('#settings-content .settings-page-head h2').innerText()).trim();
+  assert.equal(navLabel, '网页搜索');
+  assert.equal(heading, navLabel, 'the web search page h2 must match its visible nav label');
 }
 try {
   await launch();

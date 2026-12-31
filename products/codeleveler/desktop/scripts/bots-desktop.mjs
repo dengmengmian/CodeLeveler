@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createWorkProbe } from './bots-work.mjs';
+import { createWorkProbe, saveRuleAndCapture } from './bots-work.mjs';
 import { shortcut } from './shortcut.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, realpath, rm } from 'node:fs/promises';
@@ -23,13 +23,22 @@ const workspace = path.join(dir, 'workspace');
 const out = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../../docs/dev/bot-system-r4-abc/r4-b');
 for (const folder of [home, workspace, out]) await mkdir(folder, { recursive: true });
 const evidence = { binary, workspace, modelRequests: 0, checks: [], pageErrors: [] };
-const scripted = process.argv.includes('--git') ? 'git' : process.argv.includes('--work') ? 'work' : process.argv.includes('--runs') ? 'runs' : null;
+const unboundTest = process.argv.includes('--unbound');
+const scripted = unboundTest ? 'unbound' : process.argv.includes('--git') ? 'git' : process.argv.includes('--work') ? 'work' : process.argv.includes('--runs') ? 'runs' : null;
 const probe = scripted ? createWorkProbe(evidence, scripted) : null;
 const groupTest = process.argv.includes('--groups');
 const groupCalls = [];
 let nonStreamingCalls = 0;
 let delegation;
 const groupStreams = [];
+const reviewBrief = 'Check the assignment as an independent read-only reviewer.';
+// The Worker attempt envelope identifies the specialist request independently
+// of its tool list; the brief pins the delegated assignment under review.
+const isReviewWorkerRequest = request => (request.messages ?? []).some(message => {
+  const content = JSON.stringify(message.content ?? '');
+  const identity = /\[worker-attempt:bworker_[0-9a-f-]+-a\d+\]|Worker assignment \(attempt \d+\)/.test(content);
+  return identity && content.includes(reviewBrief);
+});
 
 const guard = createServer(async (req, res) => {
   if (groupTest) {
@@ -44,7 +53,8 @@ const guard = createServer(async (req, res) => {
     groupCalls.push(request);
     let tool;
     if (delegation) {
-      const parent = request.tools?.some(t => t.function.name === 'worker_create');
+      const workerRequest = isReviewWorkerRequest(request);
+      const parent = !workerRequest;
       groupStreams.push({ parent, result: request.messages.filter(m => m.role === 'tool').at(-1)?.content?.slice(0, 130) });
       if (!parent && !delegation.reviewed) {
         delegation.reviewed = true;
@@ -65,7 +75,7 @@ const guard = createServer(async (req, res) => {
       } else if (parent && delegation.queue.length) {
         const member = delegation.queue.shift();
         tool = { index: 0, id: 'group-' + groupCalls.length, type: 'function', function: {
-          name: 'worker_create', arguments: JSON.stringify({ task_id: delegation.task_id, title: 'Acceptance', brief: 'Check the assignment.', group_member_id: member }),
+          name: 'worker_create', arguments: JSON.stringify({ task_id: delegation.task_id, title: 'Acceptance', brief: reviewBrief, group_member_id: member, read_only: true }),
         } };
       }
     }
@@ -89,6 +99,28 @@ const reconnect = process.argv.includes('--reconnect');
 const screenshot = name => page.screenshot({ scale: 'css', path: path.join(out, (scripted ? scripted + '-' : '') + name + '.png') });
 const record = name => { evidence.checks.push(name); console.log(name); };
 async function exercise() {
+  const env = {
+    HOME: dir, PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: process.env.LANG || 'en_US.UTF-8',
+    LEVELER_HOME: home, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
+  };
+  // Rule creation verifies the MindSpace access policy. Configure a real
+  // isolated vault only for scenarios that exercise automation rules; the
+  // unbound negative and non-rule scenarios keep the default uninitialized state.
+  const usesRules = !groupTest && !reconnect && (scripted === 'runs' || (scripted === null && !unboundTest));
+  let mindspace = '';
+  if (usesRules) {
+    const vault = path.join(home, 'mindspace/vault'), state = path.join(home, 'mindspace/state');
+    const init = await promisify(execFile)(binary, ['mindspace', 'init', '--vault', vault, '--state', state, '--name', 'Local', '--json'], { env, cwd: dir, timeout: 30000 });
+    mindspace = `
+[mindspace]
+enabled=true
+vault_path="mindspace/vault"
+state_path="mindspace/state"
+space_id="${JSON.parse(init.stdout).space_id}"
+auto_capture=false
+auto_dream=false
+`;
+  }
   await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"
 [retry]
 max_retries=0
@@ -103,11 +135,7 @@ api_key="test-only"
 provider="fixture"
 model_id="m"
 context_window=131072
-`, { mode: 0o600 });
-  const env = {
-    HOME: dir, PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: process.env.LANG || 'en_US.UTF-8',
-    LEVELER_HOME: home, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
-  };
+` + mindspace, { mode: 0o600 });
   async function launch() {
     app = await electron.launch({
       args: [root, '--user-data-dir=' + path.join(dir, 'profile')],
@@ -327,10 +355,15 @@ context_window=131072
     assert.equal(aggregate.handoffs, 1);
     assert.ok(aggregate.usage.requests > 0);
     assert.ok(groupStreams.some(s => !s.parent), 'specialist did not run');
-    const worker = groupCalls.slice(3).find(c => !c.tools.some(t => t.function.name === 'worker_create'));
+    const workerRequests = groupCalls.slice(3).filter(isReviewWorkerRequest);
+    assert.ok(workerRequests.length > 0, 'read-only specialist Worker request missing');
+    for (const call of workerRequests) {
+      assert.ok(!(call.tools ?? []).some(t => ['write', 'command', 'worker_create'].includes(t.function.name)),
+        'read-only review Worker must not receive write, command or worker_create');
+      assert.ok(!JSON.stringify(call.messages).includes('PRIVATE_INPUT'), 'another session leaked into the Worker');
+    }
+    const worker = workerRequests[0];
     assert.ok(JSON.stringify(worker.messages).includes('CHECK_RELEASE'));
-    assert.ok(!JSON.stringify(worker.messages).includes('PRIVATE_INPUT'));
-    assert.ok(!worker.tools.some(t => ['write', 'command', 'worker_create'].includes(t.function.name)));
     await page.locator('.group-handoff').filter({ hasText: '已执行' }).waitFor();
     await page.locator('.group-handoff small').filter({ hasText: '/22 次请求' }).waitFor();
     record('Leader scoped dispatch denied another group and executed one specialist via the Worker runtime.');
@@ -364,13 +397,39 @@ context_window=131072
       assert.equal((await query({ type: 'create', create: { name, workspace } })).type, 'bot');
     }
     await page.locator('#nav-bots').filter({ hasText: '8' }).waitFor();
-    await page.locator('#nav-bots').click();
+    const navBots = page.locator('#nav-bots');
+    await navBots.click();
     const directory = page.locator('#bot-directory');
-    await directory.locator('input').fill('CHECK_RELEASE');
+    const directorySearch = directory.locator('input[type=search]');
+    await directorySearch.fill('CHECK_RELEASE');
     assert.deepEqual(await directory.locator('.bot-quick-name').allTextContents(), ['研发组']);
+    assert.ok(await directorySearch.evaluate(node => node === document.activeElement), 'directory search keeps focus after filtering');
+    // An open inner menu owns the first Escape; the non-empty search and its
+    // directory must survive that key press.
+    await directory.getByRole('button', { name: /^(?:新建|New)$/ }).click();
+    await page.getByRole('menu').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+    await directory.waitFor({ state: 'visible' });
+    assert.equal(await directorySearch.inputValue(), 'CHECK_RELEASE');
+    await directorySearch.click();
+    assert.ok(await directorySearch.evaluate(node => node === document.activeElement), 'search refocuses before the close check');
     await page.keyboard.press('Escape');
     await directory.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'one Escape with a non-empty search closes the directory');
+    assert.ok(await navBots.evaluate(node => node === document.activeElement), 'closing the directory restores focus to its trigger');
     assert.equal(await quick.locator('.bot-quick-row').count(), 6);
+    // Reopening starts empty, shows every entry and focuses search; Escape on
+    // the empty field closes through the same dialog session and restores focus.
+    await navBots.click();
+    await directory.waitFor({ state: 'visible' });
+    assert.equal(await directorySearch.inputValue(), '');
+    assert.equal(await directory.locator('.bot-quick-row').count(), 8);
+    assert.ok(await directorySearch.evaluate(node => node === document.activeElement), 'reopened directory focuses its search field');
+    await page.keyboard.press('Escape');
+    await directory.waitFor({ state: 'hidden' });
+    assert.ok(await navBots.evaluate(node => node === document.activeElement), 'reopen Escape also restores trigger focus');
+    record('Directory Escape with a non-empty search closes once, restores focus, and reopens empty with all eight entries.');
     assert.equal(await page.locator('#bot-shortcuts .bot-quick-name').first().innerText(), '研发组');
     await page.locator('#bot-fold').click();
     await page.locator('#bot-shortcuts').waitFor({ state: 'hidden' });
@@ -474,16 +533,37 @@ context_window=131072
       await launch();
       const otherWorkspace = path.join(dir, 'other');
       await mkdir(otherWorkspace);
+      assert.notEqual(otherWorkspace, workspace);
       await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, otherWorkspace);
       await page.evaluate(async () => window.desktop.connectBotProject((await window.desktop.chooseFolder()).id));
+      // Bots are global identities: the directory and management stay available
+      // from another connected project, while rule and run targets stay fixed.
       await page.locator('#nav-bots').click();
-      await page.locator('#bot-directory').getByText(bot.name, {exact: true}).waitFor();
-      assert.equal(await action('new-rule').count(), 0);
-      assert.equal(await action('open-rule').count(), 0);
-      const directory = await query({type:'list'});
-      assert.equal(directory.bots.find(item => item.id === bot.id)?.accessible_here, false);
-      await screenshot('restricted');
-      record('D07 unrelated workspace cannot manage the automation');
+      const directory = page.locator('#bot-directory');
+      await directory.getByText(bot.name, { exact: true }).waitFor();
+      await directory.locator('.bot-quick').filter({ hasText: bot.name }).first().click();
+      await page.locator('#bot-edit').waitFor();
+      await page.locator('#bot-edit').click();
+      const manager = page.locator('dialog.bot-manager-dialog');
+      await manager.waitFor();
+      await manager.locator('[data-bot-act="manager-tab"][data-tab="automations"]').click();
+      await page.locator('.bot-rule-main').filter({ hasText: 'Manual cancellation' }).waitFor();
+      assert.ok(await action('new-rule').isVisible(), 'global Bot management keeps creating automations available');
+      const managedRule = (await query({ type: 'automation_list', bot_ref: bot.id })).automations.find(item => item.name === 'Manual cancellation');
+      assert.ok(managedRule, 'the rule remains manageable from another project');
+      assert.equal(managedRule.target.kind, 'project');
+      assert.equal(managedRule.target.path, workspace);
+      const listedRuns = (await query({ type: 'automation_runs', bot_ref: bot.id, limit: 10 })).runs;
+      const backgroundRun = listedRuns.find(item => item.id === runId);
+      assert.ok(backgroundRun, 'the completed run remains visible from another project');
+      assert.equal(backgroundRun.target.kind, 'project');
+      assert.equal(backgroundRun.target.path, workspace);
+      assert.equal(backgroundRun.state, 'completed');
+      await page.locator('.bot-rule-main').filter({ hasText: 'Manual cancellation' }).click();
+      const scope = await manager.locator('.bot-scope').innerText();
+      assert.ok(scope.includes('执行目标') && scope.includes(workspace), 'the fixed execution target stays on the original project');
+      await screenshot('global-management');
+      record('D07 a globally managed Bot kept its rule and fixed run target while another project was connected');
       await page.keyboard.press('Escape');
       await openProject();
       await view('automations');
@@ -660,7 +740,7 @@ context_window=131072
   await field('ruleGrant').check();
   await field('ruleExternal').check();
   record('D04 a concurrent permission change cleared both grants and kept the schedule draft');
-  await action('create-rule').click();
+  await saveRuleAndCapture(page, action, 'Release reminder');
   await action('edit-rule').waitFor();
   const rule = (await query({ type: 'automation_list', bot_ref: bot.id })).automations[0];
   assert.equal(rule.grant_valid, true);

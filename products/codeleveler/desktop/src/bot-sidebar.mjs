@@ -657,6 +657,17 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
         ? ui('暂时无法读取全部事项。', 'Some items are unavailable.') : ui('没有匹配项', 'No matches');
     };
     search.oninput = filter.onchange = listRender;
+    // A native search input consumes Escape to clear its own value, which
+    // would leave the directory open. Close through closeDialog instead so the
+    // dialog session cleanup and focus restoration match the close button.
+    search.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      // An open menu or an earlier handler already owns this key press.
+      if (event.defaultPrevented || !dialog.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDialog(dialog, 'cancel');
+    });
     listRender();
     openSheet(dialog, { initialFocus: search });
   }

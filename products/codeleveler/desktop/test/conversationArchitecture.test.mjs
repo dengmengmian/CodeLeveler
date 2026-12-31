@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
 import {
   confirmedChangeFiles, conversationItems, executionStatusLabel, executionView, receiptMarker,
-  recapDetail, recapStopLabel,
+  recapDetail, recapStopLabel, turnDelivery,
 } from '../src/presentation.mjs';
 import { projectTrajectory } from '../src/trajectory.mjs';
 
@@ -310,14 +310,17 @@ test('live and replay preserve one goal recap without reinserting progress or bl
   const live = events.reduce(applyEvent, projectSnapshot(snapshot));
   for (const projected of [live, restored, mergeRestoredConversation(restored, live)]) {
     const items = conversationItems(projected);
-    assert.deepEqual(kinds(items), ['user', 'notice', 'turn_receipt']);
-    assert.equal(items[1].message.noticeKind, 'goal_recap');
-    assert.equal(items[1].text, 'First stage done');
+    assert.deepEqual(kinds(items), ['user', 'compaction', 'notice', 'turn_receipt']);
+    assert.equal(items[1].text, '上下文已压缩 100 → 40 条');
+    assert.equal(items[1].label, '上下文压缩');
+    assert.equal(items[1].message.noticeKind, 'compaction');
+    assert.equal(items[2].message.noticeKind, 'goal_recap');
+    assert.equal(items[2].text, 'First stage done');
     // The full projection travels with the row, not just the summary: a
     // renderer that only saw the text could not show the recap's own facts.
-    assert.equal(items[1].message.recap.checkpoint_id, 'c1');
-    assert.equal(items[2].terminal.status, 'blocked');
-    assert.equal(items[2].terminal.detail, null);
+    assert.equal(items[2].message.recap.checkpoint_id, 'c1');
+    assert.equal(items[3].terminal.status, 'blocked');
+    assert.equal(items[3].terminal.detail, null);
   }
 });
 
@@ -362,6 +365,22 @@ test('the runtime compaction prefix marks a replacement message, not a user turn
   const items = conversationItems({ messages: [summary], tools: [], turnTerminals: [] });
   assert.deepEqual(kinds(items), ['summary']);
   assert.equal(items[0].text, '前面聊过解析器。');
+});
+
+test('runtime compaction markers project counts, summary and time even for equal counts', () => {
+  const history = [
+    { event: { type: 'context_compacted', from: 5, to: 2, id: 'c1', summary: '摘要一' }, at: '2026-12-30T01:00:00Z' },
+    { event: { type: 'context_compacted', from: 5, to: 2, id: 'c2', summary: '摘要二' }, at: '2026-12-30T02:00:00Z' },
+  ];
+  const items = conversationItems(projectSnapshot({ id: 's', messages: [], task_status: 'idle' }, history));
+  const markers = items.filter(item => item.kind === 'compaction');
+  assert.equal(markers.length, 2);
+  assert.deepEqual(markers.map(item => item.text), ['上下文已压缩 5 → 2 条', '上下文已压缩 5 → 2 条']);
+  assert.deepEqual(markers.map(item => item.from), [5, 5]);
+  assert.deepEqual(markers.map(item => item.to), [2, 2]);
+  assert.deepEqual(markers.map(item => item.summary), ['摘要一', '摘要二']);
+  assert.deepEqual(markers.map(item => item.time), ['2026-12-30T01:00:00.000Z', '2026-12-30T02:00:00.000Z']);
+  assert.ok(markers.every(item => item.label === '上下文压缩'));
 });
 
 test('multiple historical turns never bleed work, files or receipts into each other', () => {
@@ -775,4 +794,100 @@ test('a budget stop or provider failure cannot promote a partial response', () =
     assert.equal(stopped.messages.at(-1).final, undefined, type);
     assert.ok(!conversationItems(stopped).some(item => item.kind === 'final'), type);
   }
+});
+
+const EXECUTABLE_VERIFICATION_TEMPLATE = 'goal completed without executable verification (no executable check recorded); insufficient evidence';
+const EXECUTABLE_VERIFICATION_CHINESE = '目标已完成，但未做可执行验证（no executable check recorded）；证据不足';
+
+test('a Goal warning without executable verification is localized on the receipt and delivery', () => {
+  let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '完成目标' } });
+  s = assistant(s, 'm1', '已完成。');
+  s = send(s, 'turn_completed_with_warnings', { reason: EXECUTABLE_VERIFICATION_TEMPLATE });
+  const receipt = conversationItems(s).find(item => item.kind === 'turn_receipt');
+  assert.equal(receipt.terminal.status, 'completed_with_warnings');
+  assert.equal(receipt.terminal.tone, 'warning');
+  assert.equal(receipt.terminal.label, '已完成，但有警告');
+  assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
+  assert.equal(s.turnTerminals.at(-1).detail, EXECUTABLE_VERIFICATION_TEMPLATE, 'the reducer terminal keeps the runtime detail verbatim');
+  const delivery = turnDelivery(s);
+  assert.equal(delivery.terminal.status, 'completed_with_warnings');
+  assert.equal(delivery.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
+  assert.equal(s.turnTerminals.at(-1).detail, EXECUTABLE_VERIFICATION_TEMPLATE, 'the delivery projection never mutates the terminal');
+});
+
+test('a replayed Goal warning without executable verification keeps the same Chinese detail', () => {
+  const events = [
+    { type: 'user_message_added', message: { id: 'u1', role: 'user', text: '完成目标' } },
+    { type: 'assistant_message_started', message_id: 'm1' },
+    { type: 'assistant_text_delta', message_id: 'm1', delta: '已完成。' },
+    { type: 'assistant_message_completed', message_id: 'm1' },
+    { type: 'turn_completed_with_warnings', reason: EXECUTABLE_VERIFICATION_TEMPLATE },
+  ];
+  const s = projectSnapshot({ id: 's1', messages: [], task_status: 'idle' }, events.map(event => ({ event })));
+  const receipt = conversationItems(s).find(item => item.kind === 'turn_receipt');
+  assert.equal(receipt.terminal.status, 'completed_with_warnings');
+  assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
+  assert.equal(s.turnTerminals.at(-1).detail, EXECUTABLE_VERIFICATION_TEMPLATE);
+  assert.equal(turnDelivery(s).terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
+});
+
+test('the localized Goal warning keeps parentheses and multiline reasons verbatim', () => {
+  const reason = 'required check (npm test)\nfailed with exit 1';
+  const raw = `goal completed without executable verification (${reason}); insufficient evidence`;
+  let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '完成目标' } });
+  s = send(s, 'turn_completed_with_warnings', { reason: raw });
+  const receipt = conversationItems(s).find(item => item.kind === 'turn_receipt');
+  assert.equal(receipt.terminal.detail, `目标已完成，但未做可执行验证（${reason}）；证据不足`);
+  assert.equal(turnDelivery(s).terminal.detail, receipt.terminal.detail);
+});
+
+test('unknown warnings and partial template matches stay verbatim', () => {
+  for (const reason of [
+    'goal completed without executable verification; insufficient evidence',
+    'goal completed without executable verification (missing suffix)',
+    'goal completed without executable verification (reason); insufficient evidence (extra)',
+    'Goal completed without executable verification (reason); insufficient evidence',
+    'some other warning (reason); insufficient evidence',
+  ]) {
+    let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '完成目标' } });
+    s = send(s, 'turn_completed_with_warnings', { reason });
+    const receipt = conversationItems(s).find(item => item.kind === 'turn_receipt');
+    assert.equal(receipt.terminal.status, 'completed_with_warnings');
+    assert.equal(receipt.terminal.tone, 'warning');
+    assert.equal(receipt.terminal.detail, reason);
+    assert.equal(turnDelivery(s).terminal.detail, reason);
+    assert.equal(s.turnTerminals.at(-1).detail, reason);
+  }
+});
+
+test('the same template on a non-target terminal status stays verbatim with its own status', () => {
+  let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '完成' } });
+  s = assistant(s, 'm1', '答');
+  s = send(s, 'turn_answered', { reason: EXECUTABLE_VERIFICATION_TEMPLATE });
+  const receipt = conversationItems(s).find(item => item.kind === 'turn_receipt');
+  assert.equal(receipt.terminal.status, 'answered');
+  assert.equal(receipt.terminal.tone, 'success');
+  assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_TEMPLATE);
+  assert.equal(turnDelivery(s).terminal.detail, EXECUTABLE_VERIFICATION_TEMPLATE);
+
+  let truncated = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '完成' } });
+  truncated = send(truncated, 'turn_truncated', { error: EXECUTABLE_VERIFICATION_TEMPLATE });
+  const truncatedReceipt = conversationItems(truncated).find(item => item.kind === 'turn_receipt');
+  assert.equal(truncatedReceipt.terminal.status, 'truncated');
+  assert.equal(truncatedReceipt.terminal.tone, 'warning');
+  assert.equal(truncatedReceipt.terminal.detail, EXECUTABLE_VERIFICATION_TEMPLATE);
+  assert.equal(turnDelivery(truncated).terminal.detail, EXECUTABLE_VERIFICATION_TEMPLATE);
+});
+
+test('localizing the Goal warning never translates user text or tool output', () => {
+  let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: EXECUTABLE_VERIFICATION_TEMPLATE } });
+  s = tool(s, 't1', 'run_command', { args: '{"cmd":"true"}', preview: EXECUTABLE_VERIFICATION_TEMPLATE });
+  s = assistant(s, 'm1', EXECUTABLE_VERIFICATION_TEMPLATE);
+  s = send(s, 'turn_completed_with_warnings', { reason: EXECUTABLE_VERIFICATION_TEMPLATE });
+  const items = conversationItems(s);
+  assert.equal(items.find(item => item.kind === 'user').message.text, EXECUTABLE_VERIFICATION_TEMPLATE);
+  assert.equal(items.find(item => item.kind === 'final').text, EXECUTABLE_VERIFICATION_TEMPLATE);
+  assert.equal(s.tools.find(t => t.id === 't1').preview, EXECUTABLE_VERIFICATION_TEMPLATE);
+  const receipt = items.find(item => item.kind === 'turn_receipt');
+  assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
 });

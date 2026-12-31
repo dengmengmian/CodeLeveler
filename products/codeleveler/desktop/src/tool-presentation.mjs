@@ -127,6 +127,97 @@ export function parseMcpToolName(name) {
   return Object.freeze({ server: match[1] ?? '', tool: match[2] ?? '' });
 }
 
+// The MCP page module owns the one live catalog projection for this window.
+// Lookups read it fresh on every call; nothing here caches a title by name.
+/** @type {(() => unknown) | null} */
+let mcpCatalogAccessor = null;
+
+/** Register the live catalog accessor used for MCP auxiliary titles.
+ * @param {(() => unknown) | null} accessor */
+export function setMcpCatalogAccessor(accessor) {
+  mcpCatalogAccessor = typeof accessor === 'function' ? accessor : null;
+}
+
+const MAX_MCP_TITLE_LENGTH = 48;
+// Control characters, line/paragraph separators, bidi controls, zero-width
+// marks and BOM never belong in a display title.
+const MCP_TITLE_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/u;
+
+/** Validate an MCP tool's `input_schema.title` for use as an auxiliary label.
+ *  It is display data only: never an identifier and never an HTML fragment.
+ * @param {unknown} schema
+ * @returns {string}
+ */
+export function mcpSchemaTitle(schema) {
+  const record = asRecord(schema);
+  if (!record || record['x-leveler-truncated'] === true) return '';
+  if (typeof record.title !== 'string') return '';
+  const text = record.title.trim();
+  if (!text) return '';
+  if (Array.from(text).length > MAX_MCP_TITLE_LENGTH) return '';
+  if (MCP_TITLE_FORBIDDEN.test(text)) return '';
+  // If the credential masker would rewrite any part, show nothing rather than
+  // a partially masked title; the server/tool fallback stays authoritative.
+  if (safeToolText(text) !== text) return '';
+  return text;
+}
+
+/**
+ * Resolve one MCP tool's auxiliary title from a catalog projection. The
+ * projection must be loaded for the current session and fresh; the entry must
+ * come from a connected server of the same name, match the exposed name
+ * exactly, be non-truncated and unambiguous across the catalog.
+ * @param {unknown} projection
+ * @param {unknown} exposedName
+ * @param {string|null} [source]
+ * @returns {string}
+ */
+export function mcpCatalogTitle(projection, exposedName, source = null) {
+  const view = asRecord(projection);
+  if (!view || view.loaded !== true || view.error) return '';
+  if (typeof exposedName !== 'string') return '';
+  const mcp = parseMcpToolName(exposedName);
+  if (!mcp) return '';
+  const sessionId = typeof view.sessionId === 'string' && view.sessionId ? view.sessionId : '';
+  const currentSessionId = typeof view.currentSessionId === 'string' && view.currentSessionId ? view.currentSessionId : '';
+  if (!sessionId || sessionId !== currentSessionId) return '';
+  // A catalog needs one bound source and the same live source; a missing source
+  // (null) is never treated as a match and falls back to the plain label.
+  const sourceId = typeof view.source === 'string' && view.source ? view.source : '';
+  const currentSource = typeof view.currentSource === 'string' && view.currentSource ? view.currentSource : '';
+  if (!sourceId || !currentSource || sourceId !== currentSource) return '';
+  if (source != null && source !== '' && (typeof source !== 'string' || sourceId !== source)) return '';
+  if (!Array.isArray(view.servers)) return '';
+  /** @type {Record<string, unknown>[]} */
+  const entries = [];
+  for (const item of view.servers) {
+    const server = asRecord(item);
+    if (!server || server.name !== mcp.server) continue;
+    if (server.enabled === false || server.state !== 'connected') continue;
+    if (!Array.isArray(server.tools)) continue;
+    for (const candidate of server.tools) {
+      const tool = asRecord(candidate);
+      if (!tool || tool.exposed_name !== exposedName) continue;
+      entries.push(tool);
+    }
+  }
+  if (entries.length !== 1) return '';
+  const entry = entries[0];
+  if (!entry || entry.truncated === true) return '';
+  return mcpSchemaTitle(entry.input_schema);
+}
+
+/** Auxiliary title for a chat tool card, read from the live catalog.
+ *  Returns '' whenever the projection is absent, stale or ambiguous.
+ * @param {unknown} exposedName
+ * @param {string|null} [source]
+ * @returns {string}
+ */
+export function mcpToolAuxTitle(exposedName, source = null) {
+  if (!mcpCatalogAccessor) return '';
+  return mcpCatalogTitle(mcpCatalogAccessor(), exposedName, source);
+}
+
 /**
  * Chinese display name for a tool. Dynamic MCP tools use the protocol's
  * bounded server / tool fallback; no unsourced title field is trusted.
@@ -248,9 +339,9 @@ export function toolPresentation(tool) {
     standalone: isStandaloneTool(name),
     clarification: isClarificationTool(name),
     mcp,
-    // The protocol carries no trusted display title for MCP tools; the
-    // label above is the only supported fallback.
-    title: '',
+    // Auxiliary label only: a validated catalog schema title when the live
+    // projection proves one, otherwise ''. The label above stays the identity.
+    title: mcp ? mcpToolAuxTitle(name) : '',
   });
 }
 

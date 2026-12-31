@@ -151,14 +151,47 @@ try {
   assert.ok(wide.compact.width > 0, 'wide composer shows the compact context reading');
   assert.ok(wide.modelLabel.scrollWidth <= wide.modelLabel.clientWidth + 1, 'wide composer shows the full model name');
   assertNoOverflow(wide, 'wide');
-  // Same window, right pane open: only the composer container narrows.
+  // Same window, right pane open with the default adaptive width: the docked
+  // pane keeps the conversation column at 584px (1200px window, 280px sidebar
+  // and 16px sheet margins => 320px pane) instead of collapsing it to 400px.
   await page.locator('#header-right-toggle:visible').click();
   await page.waitForFunction(() => document.body.classList.contains('rightbar-open'));
+  await page.waitForFunction(() => {
+    const main = document.querySelector('.main')?.clientWidth ?? 0;
+    const bar = document.querySelector('#rightbar')?.getBoundingClientRect().width ?? 0;
+    return main >= 580 && main <= 588 && bar >= 316 && bar <= 324;
+  }, null, { timeout: 10000 });
+  await page.waitForTimeout(250);
+  const adaptive = await measure();
+  assert.equal(adaptive.innerWidth, wide.innerWidth, 'the window width must not change between the two layouts');
+  assert.ok(Math.abs(adaptive.main.width - 584) <= 2, `default adaptive right pane keeps the 584px main column: ${adaptive.main.width}`);
+  assert.ok(adaptive.card.width > 476, `default adaptive width keeps the composer above its compact breakpoint: ${adaptive.card.width}`);
+  assert.notEqual(adaptive.permissionLabel.display, 'none', 'default adaptive width keeps the permission mode name');
+  assert.ok(adaptive.permissionLabel.height <= 21, `adaptive permission label must stay on one line: ${adaptive.permissionLabel.height}`);
+  assert.ok(adaptive.modelLabel.scrollWidth <= adaptive.modelLabel.clientWidth + 1, 'adaptive composer shows the full model name');
+  assertNoOverflow(adaptive, 'adaptive');
+  // Drag the real separator handle left: an explicit resize may compress the
+  // main column to 400px, the original compact-composer condition.
+  const handle = page.locator('#right-resize');
+  await handle.scrollIntoViewIfNeeded();
+  const handleBox = await handle.boundingBox();
+  assert.ok(handleBox && handleBox.width > 0 && handleBox.height > 0, 'right pane resize handle must be visible');
+  const dragY = handleBox.y + handleBox.height / 2;
+  const dragStartX = handleBox.x + handleBox.width / 2;
+  await page.mouse.move(dragStartX, dragY);
+  await page.mouse.down();
+  const dragTargetX = Math.max(12, dragStartX - 420);
+  for (let step = 1; step <= 12; step += 1) {
+    await page.mouse.move(dragStartX + (dragTargetX - dragStartX) * step / 12, dragY);
+    await page.waitForTimeout(25);
+  }
+  await page.mouse.up();
   await page.waitForFunction(() => document.querySelector('.main')?.clientWidth <= 400, null, { timeout: 10000 });
   await page.waitForTimeout(250);
   const narrow = await measure();
   assert.equal(narrow.innerWidth, wide.innerWidth, 'the window width must not change between the two layouts');
   assert.ok(narrow.main.width <= 400, `the right pane must compress the conversation: ${narrow.main.width}`);
+  assert.ok(narrow.main.width >= 398, `an explicit resize must stop at the 400px main column floor: ${narrow.main.width}`);
   assert.ok(narrow.card.width < 576, `the composer must be in its narrow container mode: ${narrow.card.width}`);
   assert.equal(narrow.permissionLabel.display, 'none', 'narrow composer collapses the permission mode to its icon');
   assert.ok(narrow.permission.width <= 48, `permission trigger must be icon-only: ${narrow.permission.width}`);
@@ -253,6 +286,86 @@ try {
   evidence.context_detail = { popover_and_slash: true, ...geometry };
   await page.keyboard.press('Escape');
   await stats.waitFor({ state: 'detached' });
+  // Summary linkage: at the compressed main column the summary floats beside
+  // the docked pane and its offset tracks the same computed right width.
+  const summaryMainBefore = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? null);
+  await page.locator('#header-summary-toggle').click();
+  await page.waitForSelector('#summary-panel:not([hidden])', { timeout: 5000 });
+  await page.waitForTimeout(150);
+  const summaryLink = await page.evaluate(() => {
+    const panel = document.querySelector('#summary-panel');
+    const bar = document.querySelector('#rightbar');
+    const rect = panel.getBoundingClientRect();
+    return {
+      mode: panel.classList.contains('summary-float') ? 'float' : panel.classList.contains('summary-dock') ? 'dock' : 'none',
+      right: +rect.right.toFixed(1),
+      rightbar_left: +bar.getBoundingClientRect().left.toFixed(1),
+      main: document.querySelector('.main')?.clientWidth ?? null,
+      right_width: getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim(),
+    };
+  });
+  assert.equal(summaryLink.mode, 'float', 'the summary floats when the docked pane leaves no room to dock it');
+  assert.ok(summaryLink.main <= summaryMainBefore + 1, 'the floating summary must not compress the main column further');
+  assert.ok(Math.abs(summaryLink.right - (summaryLink.rightbar_left - 12)) <= 1.5,
+    `the floating summary must follow the computed right width: ${JSON.stringify(summaryLink)}`);
+  await page.locator('#summary-panel .summary-head button').click();
+  await page.waitForFunction(() => document.querySelector('#summary-panel')?.hidden === true, null, { timeout: 5000 });
+  // Drag the handle to a mid width so keyboard steps have headroom in both
+  // directions (about a 450px pane, leaving the main column near 454px).
+  const midBox = await handle.boundingBox();
+  assert.ok(midBox && midBox.width > 0 && midBox.height > 0, 'right pane resize handle must stay visible');
+  const midY = midBox.y + midBox.height / 2;
+  const midStartX = midBox.x + midBox.width / 2;
+  await page.mouse.move(midStartX, midY);
+  await page.mouse.down();
+  let midPointerX = midStartX;
+  let midMain = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? 0);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const delta = 454 - midMain;
+    if (Math.abs(delta) <= 2) break;
+    midPointerX += Math.max(-80, Math.min(80, delta));
+    await page.mouse.move(midPointerX, midY);
+    await page.waitForTimeout(70);
+    midMain = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? 0);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  midMain = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? 0);
+  assert.ok(Math.abs(midMain - 454) <= 3, `dragging the handle to a mid width sets the shared width: ${midMain}`);
+  // Keyboard resize on the separator feeds the same width computation: one
+  // arrow step moves the shared width and the opposite key restores it, then
+  // narrowing the pane restores the default adaptive 584px main column.
+  await page.locator('#right-resize').focus();
+  const keyboardBefore = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? null);
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(150);
+  const afterLeft = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? null);
+  await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(150);
+  const afterRight = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? null);
+  assert.notEqual(afterLeft, keyboardBefore, 'an arrow key on the separator must move the shared width');
+  assert.ok(Math.abs(afterRight - keyboardBefore) <= 1.5, `keyboard resize must be reversible: ${keyboardBefore} -> ${afterLeft} -> ${afterRight}`);
+  const growMainKey = afterLeft > keyboardBefore ? 'ArrowLeft' : 'ArrowRight';
+  for (let press = 0; press < 80; press += 1) {
+    const width = await page.evaluate(() => document.querySelector('.main')?.clientWidth ?? 0);
+    if (width >= 580) break;
+    await page.keyboard.press(growMainKey);
+    await page.waitForTimeout(55);
+  }
+  await page.waitForTimeout(200);
+  const restoredWidth = await measure();
+  assert.ok(Math.abs(restoredWidth.main.width - 584) <= 2, `keyboard resizing restores the 584px main column: ${restoredWidth.main.width}`);
+  assert.ok(Math.abs(restoredWidth.card.width - adaptive.card.width) <= 1, `restored width restores the composer geometry: ${restoredWidth.card.width} vs ${adaptive.card.width}`);
+  assert.notEqual(restoredWidth.permissionLabel.display, 'none', 'restored width keeps the permission mode name');
+  assertNoOverflow(restoredWidth, 'restored width');
+  evidence.width_linkage = {
+    adaptive: { main: adaptive.main.width, card: adaptive.card.width },
+    drag: { main: narrow.main.width, card: narrow.card.width },
+    mid: midMain,
+    summary: summaryLink,
+    keyboard: { before: keyboardBefore, after_left: afterLeft, after_right: afterRight, grow_key: growMainKey, restored_main: restoredWidth.main.width },
+    restored: { main: restoredWidth.main.width, card: restoredWidth.card.width },
+  };
   // Back to the same window with the pane closed: the full layout returns.
   await page.locator('#header-right-toggle:visible').click();
   await page.waitForFunction(() => !document.body.classList.contains('rightbar-open'));
@@ -283,7 +396,7 @@ try {
   assert.match(latestRequest, /推理（计入输出）\s+未上报/);
   evidence.usage_detail = { click_and_slash: true, omitted_reasoning: true };
   await page.keyboard.press('Escape');
-  Object.assign(evidence, { window_width: wide.innerWidth, wide, narrow, restored, page_errors: pageErrors, provider_requests: requests.length, passed: pageErrors.length === 0 });
+  Object.assign(evidence, { window_width: wide.innerWidth, wide, adaptive, narrow, restored, page_errors: pageErrors, provider_requests: requests.length, passed: pageErrors.length === 0 });
   assert.deepEqual(pageErrors, []);
 } catch (error) {
   evidence.error = error.message;
@@ -294,7 +407,7 @@ try {
   throw error;
 } finally {
   await writeFile(path.join(output, 'composer-narrow-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
-  console.log(JSON.stringify({ passed: evidence.passed, context: evidence.context, wide: evidence.wide && { main: evidence.wide.main.width, card: evidence.wide.card.width, permission_label: evidence.wide.permissionLabel.display, usage: evidence.wide.usage.display }, narrow: evidence.narrow && { main: evidence.narrow.main.width, card: evidence.narrow.card.width, permission_label: evidence.narrow.permissionLabel.display, model: evidence.narrow.model.width, compact: evidence.narrow.compact.text, heights: evidence.narrow.heights }, restored: evidence.restored && { card: evidence.restored.card.width, label: evidence.restored.permissionLabel.display }, error: evidence.error }, null, 2));
+  console.log(JSON.stringify({ passed: evidence.passed, context: evidence.context, wide: evidence.wide && { main: evidence.wide.main.width, card: evidence.wide.card.width, permission_label: evidence.wide.permissionLabel.display, usage: evidence.wide.usage.display }, adaptive: evidence.adaptive && { main: evidence.adaptive.main.width, card: evidence.adaptive.card.width, permission_label: evidence.adaptive.permissionLabel.display }, width_linkage: evidence.width_linkage ?? null, narrow: evidence.narrow && { main: evidence.narrow.main.width, card: evidence.narrow.card.width, permission_label: evidence.narrow.permissionLabel.display, model: evidence.narrow.model.width, compact: evidence.narrow.compact.text, heights: evidence.narrow.heights }, restored: evidence.restored && { card: evidence.restored.card.width, label: evidence.restored.permissionLabel.display }, error: evidence.error }, null, 2));
   if (app) await app.close();
   await new Promise(resolve => server.close(resolve));
 }

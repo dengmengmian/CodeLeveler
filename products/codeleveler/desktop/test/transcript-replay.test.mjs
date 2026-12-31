@@ -248,6 +248,48 @@ test('duplicate compaction and goal recap notices dedupe by runtime identity', (
   assert.deepEqual(state.messages[1].recap, recap);
 });
 
+test('compaction markers keep meaning, summary, time and distinct event identities', () => {
+  const history = [
+    { event: { type: 'context_compacted', from: 5, to: 2, id: 'c1', summary: '第一次摘要' }, at: DATE },
+    { event: { type: 'context_compacted', from: 5, to: 2, id: 'c2', summary: '第二次摘要' }, at: '2026-12-30T02:00:00Z' },
+    // A duplicate delivery of the same identity is still the same marker.
+    { event: { type: 'context_compacted', from: 5, to: 2, id: 'c1', summary: '第一次摘要' }, at: DATE },
+  ];
+  const state = projectSnapshot(snapshotFor('s', 'compaction identity', history), history);
+  const markers = state.messages.filter(message => message.noticeKind === 'compaction');
+  assert.equal(markers.length, 2, 'different event identities stay distinct even with the same from/to');
+  assert.equal(new Set(markers.map(message => message.id)).size, 2);
+  assert.ok(markers.every(message => message.text === '上下文已压缩 5 → 2 条'));
+  assert.deepEqual(markers.map(message => message.summary), ['第一次摘要', '第二次摘要']);
+  assert.deepEqual(markers.map(message => message.time), [ISO_DATE, '2026-12-30T02:00:00.000Z']);
+  assert.equal(markers[0].from, 5);
+  assert.equal(markers[0].to, 2);
+});
+
+test('compaction sequence identities stay distinct while live repeat keeps its own marker', () => {
+  const history = [
+    { event: { type: 'context_compacted', from: 7, to: 3, seq: 10 }, at: DATE },
+    { event: { type: 'context_compacted', from: 7, to: 3, seq: 11 }, at: '2026-12-30T03:00:00Z' },
+  ];
+  const restored = projectSnapshot(snapshotFor('s', 'compaction seq', history), history);
+  const markers = restored.messages.filter(message => message.noticeKind === 'compaction');
+  assert.equal(markers.length, 2);
+  assert.deepEqual(markers.map(message => message.time), [ISO_DATE, '2026-12-30T03:00:00.000Z']);
+
+  let live = projectSnapshot(snapshotFor('s', 'compaction live', []), []);
+  live = applyEvent(live, { type: 'context_compacted', from: 7, to: 3 });
+  live = applyEvent(live, { type: 'context_compacted', from: 7, to: 3 });
+  const liveMarkers = live.messages.filter(message => message.noticeKind === 'compaction');
+  assert.equal(liveMarkers.length, 2, 'two distinct live compactions with the same from/to are both kept');
+  assert.equal(new Set(liveMarkers.map(message => message.id)).size, 2);
+
+  let duplicate = projectSnapshot(snapshotFor('s', 'compaction duplicate', []), []);
+  duplicate = applyEvent(duplicate, { type: 'context_compacted', from: 7, to: 3, seq: 20 });
+  duplicate = applyEvent(duplicate, { type: 'context_compacted', from: 7, to: 3, seq: 20 });
+  assert.equal(duplicate.messages.filter(message => message.noticeKind === 'compaction').length, 1,
+    'the same live event identity dedupes');
+});
+
 test('reasoning segments fold into thoughts and unfinished reasoning is interrupted by action or terminal', () => {
   const history = [
     { event: { type: 'reasoning_started' } },
@@ -435,29 +477,100 @@ test('replay does not mutate frozen input, returns fresh transcript rows, and li
 });
 
 test('exported applyEvent keeps its two-argument contract so reduce cannot inject replay state', () => {
-  assert.equal(applyEvent.length, 2, 'applyEvent must not expose the private replay context as a parameter');
-  const base = projectSnapshot({
-    id: 'arity', messages: [], task_status: 'running', pending_interactions: [], active_tools: [],
-  });
-  const original = structuredClone(base);
-  const events = [
-    { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'hello' } },
-    { type: 'assistant_message_started', message_id: 'a1' },
-    { type: 'assistant_text_delta', message_id: 'a1', delta: 'hi' },
+  // Both reduce runs apply the same events through applyEvent, whose turn
+  // clock reads Date.now(). A fixed clock keeps that comparison about the
+  // public two-argument contract rather than the wall-clock millisecond.
+  const realNow = Date.now;
+  const fixedNow = 1767000000000;
+  Date.now = () => fixedNow;
+  try {
+    assert.equal(applyEvent.length, 2, 'applyEvent must not expose the private replay context as a parameter');
+    const base = projectSnapshot({
+      id: 'arity', messages: [], task_status: 'running', pending_interactions: [], active_tools: [],
+    });
+    const original = structuredClone(base);
+    const events = [
+      { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'hello' } },
+      { type: 'assistant_message_started', message_id: 'a1' },
+      { type: 'assistant_text_delta', message_id: 'a1', delta: 'hi' },
+    ];
+    deepFreeze(base);
+    // Array.prototype.reduce passes (accumulator, element, index, array); the
+    // three-argument export treated index 0/1 as a replay context and mutated
+    // or crashed on the caller's immutable state.
+    const reduced = events.reduce(applyEvent, base);
+    const sequential = events.reduce((state, event) => applyEvent(state, event), base);
+    assert.deepEqual(reduced, sequential);
+    assert.deepEqual(base, original, 'reduce must not mutate the initial projection');
+    assert.deepEqual(reduced.messages.map(message => message.id), ['u1', 'a1']);
+    assert.equal(reduced.messages[1].text, 'hi');
+    assert.equal(reduced.turnStartedAt, fixedNow, 'the turn clock still reads the injected clock');
+    // An explicit third argument is ignored by the public two-argument function.
+    const withExtra = applyEvent(base, events[0], { messageIndex: new Map(), toolIndex: new Map(), toolIds: new Set() });
+    assert.deepEqual(base, original);
+    assert.deepEqual(withExtra.messages.map(message => message.id), ['u1']);
+    assert.notEqual(withExtra.messages, base.messages);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('history replay skips local wall-clock receipts while live terminals keep them', () => {
+  const history = [
+    { event: { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'question' } }, turn_start: true, at: DATE },
+    { event: { type: 'assistant_message_started', message_id: 'a1' } },
+    { event: { type: 'assistant_text_delta', message_id: 'a1', delta: 'answer' } },
+    { event: { type: 'turn_answered' }, turn_elapsed_ms: 4321 },
   ];
-  deepFreeze(base);
-  // Array.prototype.reduce passes (accumulator, element, index, array); the
-  // three-argument export treated index 0/1 as a replay context and mutated
-  // or crashed on the caller's immutable state.
-  const reduced = events.reduce(applyEvent, base);
-  const sequential = events.reduce((state, event) => applyEvent(state, event), base);
-  assert.deepEqual(reduced, sequential);
-  assert.deepEqual(base, original, 'reduce must not mutate the initial projection');
-  assert.deepEqual(reduced.messages.map(message => message.id), ['u1', 'a1']);
-  assert.equal(reduced.messages[1].text, 'hi');
-  // An explicit third argument is ignored by the public two-argument function.
-  const withExtra = applyEvent(base, events[0], { messageIndex: new Map(), toolIndex: new Map(), toolIds: new Set() });
-  assert.deepEqual(base, original);
-  assert.deepEqual(withExtra.messages.map(message => message.id), ['u1']);
-  assert.notEqual(withExtra.messages, base.messages);
+  const originalLocale = Date.prototype.toLocaleTimeString;
+  let localeCalls = 0;
+  Date.prototype.toLocaleTimeString = function (...args) {
+    localeCalls += 1;
+    return originalLocale.apply(this, args);
+  };
+  let projected;
+  try {
+    projected = projectSnapshot(snapshotFor('s', 'clock replay', history), history);
+  } finally {
+    Date.prototype.toLocaleTimeString = originalLocale;
+  }
+  assert.equal(localeCalls, 0, 'replay owns no local wall clock and must not format a time per historical turn');
+  assert.equal(projected.turnTerminals.length, 1);
+  assert.equal(projected.turnTerminals[0].status, 'answered');
+  assert.equal(projected.turnTerminals[0].at, null, 'the discarded local start stamp is never synthesized in replay');
+  assert.equal(projected.turnTerminals[0].endedHm, null, 'the discarded local end time is never synthesized in replay');
+  assert.equal(projected.turnTerminals[0].elapsedMs, 4321, 'the runtime turn_elapsed_ms is preserved');
+  assert.equal(projected.turnStartedAt, null);
+
+  // A live terminal still records the local receipt from the injected clock.
+  const realNow = Date.now;
+  const fixedNow = 1767000000000;
+  Date.now = () => fixedNow;
+  try {
+    let live = projectSnapshot(snapshotFor('live', 'live clock', []), []);
+    live = applyEvent(live, { type: 'user_message_added', message: { id: 'u2', role: 'user', text: 'question' } });
+    live = applyEvent(live, { type: 'turn_answered' });
+    assert.equal(live.turnTerminals.length, 1);
+    assert.equal(live.turnTerminals[0].at, fixedNow);
+    assert.equal(typeof live.turnTerminals[0].endedHm, 'string');
+    assert.ok(live.turnTerminals[0].endedHm.length > 0);
+    assert.equal(live.turnTerminals[0].elapsedMs, 0);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('public applyEvent copies the terminal receipt list instead of appending to the prior state', () => {
+  let state = projectSnapshot(snapshotFor('s', 'copied receipts', []), []);
+  state = applyEvent(state, { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'question' } });
+  state = applyEvent(state, { type: 'turn_answered' });
+  const priorArray = state.turnTerminals;
+  const frozen = Object.freeze([...priorArray]);
+  const priorState = { ...state, turnTerminals: frozen };
+  const next = applyEvent(priorState, { type: 'turn_answered' });
+  assert.notEqual(next.turnTerminals, frozen, 'public applyEvent must return a fresh receipt array');
+  assert.equal(frozen.length, 1, 'the prior receipt array is never mutated');
+  assert.equal(priorArray.length, 1);
+  assert.equal(next.turnTerminals.length, 2);
+  assert.equal(next.turnTerminals[0], frozen[0], 'existing receipts keep their identity');
 });

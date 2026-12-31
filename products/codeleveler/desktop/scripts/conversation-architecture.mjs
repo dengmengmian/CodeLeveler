@@ -89,7 +89,7 @@ try {
   const traceNotice = page.locator('#trajectory-root .trajectory-row[data-kind="context"]').filter({ hasText: '后台工作已记录' });
   assert.equal(await traceNotice.count(), 1);
   await shot('architecture-trajectory');
-  await page.getByRole('tab', { name: '对话' }).click();
+  await page.getByRole('tab', { name: '消息视图' }).click();
 
   // ── 2. Narration, exploration, commands, failure and a real edit. ───────
   await send('调查配置和测试');
@@ -215,7 +215,7 @@ try {
   await page.getByRole('tab', { name: '轨迹' }).click();
   const commandProgress = page.locator('#trajectory-root .trajectory-row[data-kind="progress"]').filter({ hasText: '命令进度' });
   assert.match(await commandProgress.innerText(), /sleep 2/);
-  await page.getByRole('tab', { name: '对话' }).click();
+  await page.getByRole('tab', { name: '消息视图' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('命令执行完成')), null, { timeout: 30000 });
   await settled();
   await page.waitForFunction(() => !document.querySelector('.running-row'));

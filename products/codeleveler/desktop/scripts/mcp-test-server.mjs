@@ -23,6 +23,7 @@ const tools = () => [
     name: 'echo',
     description: 'Return the provided text unchanged. Use this to prove a real round trip.',
     inputSchema: {
+      title: '回声验证',
       type: 'object',
       properties: { text: { type: 'string', description: 'Text to return' } },
       required: ['text'],
@@ -33,6 +34,8 @@ const tools = () => [
     name: 'add',
     description: 'Add two numbers and return the sum.',
     inputSchema: {
+      // Markup stays data: the Desktop renders this into a text node.
+      title: '<img src=x onerror=alert(1)> 相加',
       type: 'object',
       properties: { a: { type: 'number' }, b: { type: 'number' } },
       required: ['a', 'b'],
@@ -53,6 +56,8 @@ const tools = () => [
     name: 'big',
     description: 'Return a large deterministic text so the full-output path can be proven.',
     inputSchema: {
+      // Control, bidi and credential text must never be displayed.
+      title: '长输出\u0007\u202e sk-abcdefghijklmnop',
       type: 'object',
       properties: { lines: { type: 'integer', minimum: 1, maximum: 20000 } },
       additionalProperties: false,
