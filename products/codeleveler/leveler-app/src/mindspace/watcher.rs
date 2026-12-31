@@ -167,19 +167,6 @@ fn record_status<F: FnOnce(&mut WatcherStatus)>(status: &Arc<Mutex<WatcherStatus
     update(&mut guard);
 }
 
-fn report_changed(report: &ReconcileReport) -> bool {
-    report.adopted
-        + report.adopted_existing_identity
-        + report.external_edits
-        + report.moves
-        + report.renames
-        + report.deleted
-        + report.revived
-        + report.identity_conflicts
-        + report.pending_adoptions
-        > 0
-}
-
 async fn reconcile_with_busy_retry(
     runtime: MindSpaceRuntime,
     binding: ResolvedBinding,
@@ -203,9 +190,12 @@ async fn reconcile_with_busy_retry(
                 record_status(&status, |status| {
                     status.record_reconcile(full_scan, overflow, &report, elapsed, now)
                 });
-                if report_changed(&report) {
-                    runtime.notify_space_changed(&binding.space_id);
-                }
+                // Every reconciled batch started from a real Vault filesystem
+                // event. Even a report with no remaining edits means another
+                // process (CLI) or our own commit already updated state (for
+                // example token-bound forget removes state and file before the
+                // watcher runs); attached clients still need the boundary.
+                runtime.notify_space_changed(&binding.space_id);
                 return;
             }
             Ok(Err(leveler_mindspace::MindSpaceError::Busy(message))) => {

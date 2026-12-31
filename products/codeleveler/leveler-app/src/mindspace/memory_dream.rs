@@ -1042,6 +1042,7 @@ impl MindSpaceRuntime {
         state
             .set_meta(&pause_key(&binding.space_id), "1")
             .map_err(|error| error.to_string())?;
+        self.notify_space_changed(&binding.space_id);
         Ok(!was_paused)
     }
 
@@ -1053,6 +1054,7 @@ impl MindSpaceRuntime {
         state
             .set_meta(&pause_key(&binding.space_id), "")
             .map_err(|error| error.to_string())?;
+        self.notify_space_changed(&binding.space_id);
         Ok(was_paused)
     }
 
@@ -1078,6 +1080,7 @@ impl MindSpaceRuntime {
                 &leveler_core::now().timestamp().to_string(),
             )
             .map_err(|error| error.to_string())?;
+        self.notify_space_changed(&binding.space_id);
         if let Some(token) = worker_token {
             token.cancel();
         }

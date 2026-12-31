@@ -8,7 +8,7 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -397,6 +397,37 @@ recall_max_bytes = 4096
   const cliListed = JSON.parse(requireCli(['memory', 'list', '--json']));
   check('J01 Desktop create is visible to CLI memory list', cliListed.some(entry => entry.path === rememberedNotes[0]?.relative
     && String(entry.title ?? '').includes(UI_TOKEN)), cliListed.map(entry => entry.path));
+  const cliSearch = JSON.parse(requireCli(['memory', 'search', UI_TOKEN, '--json']));
+  check('J01 Desktop create is searchable from the CLI', cliSearch.some(entry => entry.path === rememberedNotes[0]?.relative), cliSearch.map(entry => entry.path));
+  {
+    const beforeInspect = JSON.parse(requireCli(['memory', 'inspect', rememberedNotes[0].relative, '--json']));
+    const notePath = path.join(vault, rememberedNotes[0].relative);
+    const externalTitle = `EXTERNAL_EDIT_${stamp} ${UI_TOKEN} 外部标题`;
+    const original = await readFile(notePath, 'utf8');
+    const edited = original
+      .replace(/^mkp_title: .*$/mu, `mkp_title: ${externalTitle}`)
+      .replace(/^# .*$/mu, `# ${externalTitle}`);
+    const staging = `${notePath}.external.tmp`;
+    await writeFile(staging, edited, 'utf8');
+    await rename(staging, notePath);
+    const externalEditStarted = Date.now();
+    try {
+      await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')]
+        .some(row => (row.innerText ?? '').includes(token)), `EXTERNAL_EDIT_${stamp}`, { timeout: 15000 });
+    } catch (error) {
+      const debug = await page.evaluate(() => ({
+        hidden: document.hidden, visibility: document.visibilityState,
+        rows: [...document.querySelectorAll('.ms-memory-row')].map(row => (row.innerText ?? '').slice(0, 80)),
+        summary: document.querySelector('.ms-memory-summary')?.textContent,
+      }));
+      throw new Error(`J04 external edit did not refresh: ${JSON.stringify(debug)}`);
+    }
+    const externalEditElapsedMs = Date.now() - externalEditStarted;
+    const afterInspect = JSON.parse(requireCli(['memory', 'inspect', rememberedNotes[0].relative, '--json']));
+    check('J04 external Markdown edit updates the Desktop memory row via the watcher',
+      externalEditElapsedMs < 5000 && afterInspect.node_id === beforeInspect.node_id,
+      { externalEditElapsedMs, before: beforeInspect.node_id, after: afterInspect.node_id });
+  }
 
   await chat.locator('#message').fill('MEMORY_UI_RECALL_PROBE');
   await chat.locator('#send').click();
@@ -532,12 +563,22 @@ recall_max_bytes = 4096
 
   const externalToken = `MSPACE_EXTERNAL_${stamp}`;
   const externalStarted = Date.now();
-  requireCli(['memory', 'remember', `${externalToken} 另一个客户端写入的记忆。`]);
+  const externalSaved = requireCli(['memory', 'remember', `${externalToken} 另一个客户端写入的记忆。`]).trim();
+  const externalRelative = externalSaved.replace(/^Saved to memory:\s*/, '');
   await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), externalToken, { timeout: 12000 });
   const externalElapsedMs = Date.now() - externalStarted;
   // Event-driven: the Runtime publishes mind_space_changed from the watcher /
   // commit boundary, so the row appears without waiting for the old 5 s poll.
   check('memory page picks up a note written by another client/window through the runtime projection', externalElapsedMs < 5000, { externalElapsedMs });
+
+  // J10: CLI forget while the Desktop memory page is open removes the row by
+  // the same change event (no reload, no poll wait).
+  const externalShown = JSON.parse(requireCli(['memory', 'show', externalRelative, '--json']));
+  const cliForgetStarted = Date.now();
+  requireCli(['memory', 'forget', externalRelative, '--hash', externalShown.content_hash]);
+  await page.waitForFunction(token => ![...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), externalToken, { timeout: 12000 });
+  const cliForgetElapsedMs = Date.now() - cliForgetStarted;
+  check('J10 CLI forget removes the row from the open Desktop memory page via event', cliForgetElapsedMs < 5000, { cliForgetElapsedMs });
 
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);
