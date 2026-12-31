@@ -541,6 +541,49 @@ recall_max_bytes = 4096
   }, govToken, { timeout: 30000 });
   check('promotion creates a knowledge note and archives the source memory', knowledgeFiles.length === 1 && knowledgeFiles[0].startsWith('03-Knowledge/'), knowledgeFiles);
 
+  // J14: Desktop opens a fact-correction dialog; an external Markdown editor
+  // changes the same fact before the user submits. The Host must refuse the
+  // stale correction and keep the external bytes, not overwrite them.
+  const j14Token = `MSPACE_J14_${stamp}`;
+  const j14Old = `${j14Token} 第一条事实：原值。`;
+  const j14New = `${j14Token} 第一条事实：桌面新值。`;
+  const j14External = `${j14Token} 第一条事实：外部改值。`;
+  await page.locator('.ms-memory-actions').getByRole('button', { name: '新增记忆' }).click();
+  const j14Dialog = page.locator('dialog.ms-memory-dialog[open]');
+  await j14Dialog.waitFor({ timeout: 15000 });
+  await j14Dialog.locator('textarea').fill(`${j14Old}
+${j14Token} 第二条事实：保持不变。`);
+  await j14Dialog.getByRole('button', { name: '保存记忆' }).click();
+  await dialogGone();
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), j14Token, { timeout: 30000 });
+  const j14Notes = await notesWithToken(j14Token);
+  check('J14 concurrency fixture note exists in Vault Markdown', j14Notes.length === 1, j14Notes.map(note => note.relative));
+  await rowMenu(j14Token, '事实级纠正');
+  const j14Correct = page.locator('dialog.ms-memory-dialog[open]');
+  await j14Correct.waitFor({ timeout: 15000 });
+  await j14Correct.locator('textarea').nth(0).fill(j14Old);
+  await j14Correct.locator('textarea').nth(1).fill(j14New);
+  const j14Path = path.join(vault, j14Notes[0].relative);
+  const j14Before = await readFile(j14Path, 'utf8');
+  const j14Edited = j14Before.replace(j14Old, j14External);
+  assert.notEqual(j14Edited, j14Before, 'external edit must change the fixture');
+  const j14Staging = `${j14Path}.external.tmp`;
+  await writeFile(j14Staging, j14Edited, 'utf8');
+  await rename(j14Staging, j14Path);
+  await j14Correct.getByRole('button', { name: '纠正事实' }).click();
+  await page.waitForFunction(() => {
+    const line = document.querySelector('dialog.ms-memory-dialog[open] .ms-error-line');
+    return line && !line.hidden && (line.textContent ?? '').trim().length > 0;
+  }, null, { timeout: 15000 });
+  const j14Error = await j14Correct.locator('.ms-error-line').innerText();
+  const j14After = await readFile(j14Path, 'utf8');
+  check('J14 external concurrent edit is not overwritten by a stale Desktop correction',
+    j14After.includes(j14External) && !j14After.includes(j14New)
+    && j14After.includes('第二条事实：保持不变。') && j14Error.trim().length > 0,
+    { error: j14Error.slice(0, 200), after: j14After.slice(-240) });
+  await j14Correct.getByRole('button', { name: '取消' }).click();
+  await dialogGone();
+
   // ------------------------------------------------ Dream controls and index
   await page.waitForFunction(() => (document.querySelector('.ms-memory-dream-state')?.textContent ?? '').includes('空闲'), null, { timeout: 15000 });
   check('dream bar reads the structured idle state from the runtime', (await page.locator('.ms-memory-dream-state').innerText()).includes('空闲'));
