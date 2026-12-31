@@ -247,6 +247,19 @@ impl MindSpaceState {
 
 pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
     match event {
+        RuntimeEvent::MindSpaceChanged { .. } => {
+            // Another client, process (CLI), watcher reconcile, capture or
+            // Dream changed the Vault/state. Drop list freshness so the next
+            // tick re-reads from the authority instead of waiting for the
+            // periodic fallback; existing selection/scroll stay until the
+            // refreshed page arrives.
+            state.mindspace.nodes_loaded = false;
+            state.mindspace.proposals_loaded = false;
+            state.mindspace.issues_loaded = false;
+            if state.mindspace.tab == MindSpaceTab::Memory {
+                state.mindspace.memory_dream = None;
+            }
+        }
         RuntimeEvent::MindSpaceLoaded { query_id, status } => {
             if state.mindspace.status_query != query_id {
                 return;
@@ -4693,6 +4706,39 @@ mod tests {
         assert!(state.mindspace.nodes.is_empty() && state.mindspace.preview.is_none());
         assert!(state.mindspace.proposals.is_empty() && state.mindspace.issues.is_empty());
         assert!(!state.mindspace.nodes_loaded);
+    }
+
+    #[test]
+    fn mindspace_changed_event_invalidates_lists_and_refreshes_memory_dream_state() {
+        let mut state = active_state();
+        state.mindspace.nodes_loaded = true;
+        state.mindspace.proposals_loaded = true;
+        state.mindspace.issues_loaded = true;
+        state.mindspace.tab = MindSpaceTab::Memory;
+        state.mindspace.memory_dream = Some(UiMemoryDreamState::default());
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceChanged {
+                space_id: "sp_other".to_owned(),
+                version: 7,
+            },
+        );
+        assert!(!state.mindspace.nodes_loaded);
+        assert!(!state.mindspace.proposals_loaded);
+        assert!(!state.mindspace.issues_loaded);
+        assert!(state.mindspace.memory_dream.is_none());
+        // A knowledge tab keeps its Dream slot; only the list freshness drops.
+        state.mindspace.tab = MindSpaceTab::Notes;
+        state.mindspace.memory_dream = Some(UiMemoryDreamState::default());
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceChanged {
+                space_id: "sp_other".to_owned(),
+                version: 8,
+            },
+        );
+        assert!(!state.mindspace.nodes_loaded);
+        assert!(state.mindspace.memory_dream.is_some());
     }
 
     #[test]

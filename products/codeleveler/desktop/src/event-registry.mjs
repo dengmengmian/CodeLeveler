@@ -188,6 +188,7 @@ export const RUNTIME_EVENT_REGISTRY = Object.freeze({
   session_history_loaded: consumed('state.mjs', 'projectSnapshot / mergeRestoredConversation'),
   tool_output_loaded: consumed('renderer-events.mjs', 'onEvent: tool output detail query answer'),
   // MindSpace: the main window forwards these to the independent MindSpace window.
+  mind_space_changed: consumed('mindspace-window.mjs', 'onEvent: workspace consumeEvent — mind_space change boundary triggers debounced memory refresh'),
   mind_space_loaded: consumed('mindspace-window.mjs', 'onEvent: knowledge/workspace consumeEvent — mind_space status answer'),
   mind_space_nodes_loaded: consumed('mindspace-window.mjs', 'onEvent: knowledge/workspace consumeEvent — mind_space node list answer'),
   mind_space_node_loaded: consumed('mindspace-window.mjs', 'onEvent: knowledge/workspace consumeEvent — mind_space node detail answer'),

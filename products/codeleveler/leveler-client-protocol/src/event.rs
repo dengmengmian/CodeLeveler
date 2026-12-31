@@ -1439,6 +1439,12 @@ pub enum RuntimeEvent {
         session_id: leveler_core::SessionId,
         output: crate::UiToolOutput,
     },
+    /// Structured notification that the bound MindSpace Vault changed (an
+    /// external edit, another client/process commit, capture materialization
+    /// or Dream). Clients refresh the projection they show from the authority
+    /// instead of waiting for a blind poll; `version` is monotonic per runtime
+    /// and identifies only a change boundary, never content or permission.
+    MindSpaceChanged { space_id: String, version: u64 },
     /// Result of [`crate::ClientCommand::QueryMindSpace`].
     MindSpaceLoaded {
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5481,6 +5481,17 @@
               "$ref": "#/definitions/PermissionProfile"
             }
           ]
+        },
+        "thinking": {
+          "description": "Explicit Thinking Level for new Bot sessions; `None` inherits the effective model/global default. Explicit `auto` (no reasoning override) and `off` (disable thinking) are distinct from inheritance.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThinkingLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -5531,6 +5542,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "thinking": {
+          "description": "Explicit Thinking Level for new Bot sessions; `None` inherits.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThinkingLevel"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -7818,6 +7840,10 @@
         "name"
       ],
       "properties": {
+        "clear_thinking": {
+          "description": "Explicitly clear a stored Thinking override so new sessions inherit again. `false` is omitted on the wire so older clients keep the stored value when their config payload carries no Thinking field.",
+          "type": "boolean"
+        },
         "config": {
           "description": "Complete replacement of the non-default-project configuration. The embedded `default_workspace` is ignored; `default_workspace_change` below is the only authority for changing or clearing it.",
           "allOf": [

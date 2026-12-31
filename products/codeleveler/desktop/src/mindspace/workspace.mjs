@@ -35,6 +35,11 @@ import {
 } from './store.mjs';
 
 const POLL_MS = 5000;
+// Bounded fallback when a change event was missed (watcher down, dropped
+// frame): the memory page still re-reads from the authority at this cadence.
+const MEMORY_FALLBACK_POLL_MS = 60000;
+// Coalesce bursts of vault writes (multi-file saves, Dream batches).
+const MEMORY_EVENT_DEBOUNCE_MS = 80;
 const QUERY_TIMEOUT_MS = 15000;
 const MEMORY_PAGE_LIMIT = 200;
 const MEMORY_AUTO_PAGES = 10;
@@ -105,6 +110,7 @@ function emptyMemoryState() {
     filters: { scope: 'all', status: 'all', category: 'all', query: '' },
     searchQuery: null, searchText: '', searchLoading: false, searchError: null, searchHits: null, searchTruncated: false,
     dream: null, dreamError: null,
+    loadedAt: 0, lastEventAt: 0, eventTimer: null, stale: false, refreshAfter: false,
   };
 }
 
@@ -463,6 +469,9 @@ export function createMindspaceWorkspace(ctx) {
       if (state.action?.queryId === data.query_id) settleAction(data);
     }
     switch (type) {
+      case 'mind_space_changed':
+        onMindSpaceChanged(data);
+        break;
       case 'mind_space_visual_analysis_updated':
         handleVisualUpdated(data);
         break;
@@ -484,6 +493,36 @@ export function createMindspaceWorkspace(ctx) {
     // The status callback already paints changes and leaves idle polls alone.
     if (type !== 'mind_space_loaded' && type !== 'memory_action_finished' && type !== 'memory_file_loaded' && type !== 'memory_loaded') schedulePaint();
     return true;
+  }
+
+  function scheduleMemoryRefresh() {
+    const mem = state.memory;
+    mem.stale = true;
+    if (activeTab()?.type !== 'memory') return;
+    if (mem.query || mem.searchLoading) { mem.refreshAfter = true; return; }
+    if (mem.eventTimer) return;
+    mem.eventTimer = setTimeout(() => {
+      mem.eventTimer = null;
+      if (!state.open || document.hidden || activeTab()?.type !== 'memory') return;
+      if (state.memory.query || state.memory.searchLoading) { state.memory.refreshAfter = true; return; }
+      state.memory.stale = false;
+      refreshMemoryList();
+      if (state.memory.searchText) memorySearch(state.memory.searchText);
+      refreshMemoryDreamStatus();
+      const active = activeTab();
+      if (active?.type === 'note') {
+        const note = state.notes[active.id];
+        if (note?.detail && !hasPendingDraft(note)) reloadNote(active.id);
+      }
+    }, MEMORY_EVENT_DEBOUNCE_MS);
+  }
+
+  function onMindSpaceChanged() {
+    // Structured change boundary from the Runtime (watcher reconcile, CLI or
+    // another window commit, capture, Dream): refresh the memory projection
+    // from the authority instead of polling it every 5 seconds.
+    state.memory.lastEventAt = Date.now();
+    scheduleMemoryRefresh();
   }
 
   function handleVisualUpdated(data) {
@@ -2648,6 +2687,14 @@ export function createMindspaceWorkspace(ctx) {
         mem.loadedAt = Date.now();
       }
       repaintMemoryView();
+      if (error && mem.stale) {
+        // A change arrived while the failed read was in flight; retry on the
+        // next event/activation rather than spinning here.
+        mem.refreshAfter = true;
+      } else if (mem.refreshAfter) {
+        mem.refreshAfter = false;
+        if (!error) scheduleMemoryRefresh();
+      }
     };
     const step = offsetValue => {
       fetchMemoryPage(offsetValue, (error, page) => {
@@ -6244,11 +6291,12 @@ export function createMindspaceWorkspace(ctx) {
       if (state.reviews.mode === 'proposals') refreshProposals();
       else refreshIssues();
     }
-    if (active?.type === 'memory' && !state.memory.query && !state.memory.searchLoading) {
-      // Other windows and clients (chat overlay, CLI, Obsidian edits) can
-      // change `06-Memory`; the memory page re-projects from the runtime so
-      // the list stays authoritative without local state.
+    if (active?.type === 'memory' && !state.memory.query && !state.memory.searchLoading
+      && Date.now() - (state.memory.loadedAt ?? 0) >= MEMORY_FALLBACK_POLL_MS) {
+      // Normal path is the Runtime's structured `mind_space_changed` event; this
+      // is only the bounded fallback for a missed event (watcher unavailable).
       refreshMemoryList();
+      refreshMemoryDreamStatus();
     }
   }
 
@@ -6260,6 +6308,12 @@ export function createMindspaceWorkspace(ctx) {
     if (!ctx.knowledge?.focused?.() && !ctx.knowledge?.isOpen?.()) ctx.knowledge?.open?.();
     refreshStatus();
     if (!state.pollTimer) state.pollTimer = setInterval(poll, POLL_MS);
+    if (!state.visibilityHandler && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      state.visibilityHandler = () => {
+        if (!document.hidden && state.memory.stale) scheduleMemoryRefresh();
+      };
+      document.addEventListener('visibilitychange', state.visibilityHandler);
+    }
   }
 
   function close() {
@@ -6268,6 +6322,11 @@ export function createMindspaceWorkspace(ctx) {
     if (state.resizeHandler) { window.removeEventListener('resize', state.resizeHandler); state.resizeHandler = null; }
     if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     if (state.paintTimer) { clearTimeout(state.paintTimer); state.paintTimer = null; }
+    if (state.memory.eventTimer) { clearTimeout(state.memory.eventTimer); state.memory.eventTimer = null; }
+    if (state.visibilityHandler) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') document.removeEventListener('visibilitychange', state.visibilityHandler);
+      state.visibilityHandler = null;
+    }
     if (state.persistTimer) { clearTimeout(state.persistTimer); state.persistTimer = null; }
     if (state.explorer.searchTimer) { clearTimeout(state.explorer.searchTimer); state.explorer.searchTimer = null; }
     cleanupMounted();

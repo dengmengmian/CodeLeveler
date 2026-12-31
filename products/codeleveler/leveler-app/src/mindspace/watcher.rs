@@ -167,7 +167,21 @@ fn record_status<F: FnOnce(&mut WatcherStatus)>(status: &Arc<Mutex<WatcherStatus
     update(&mut guard);
 }
 
+fn report_changed(report: &ReconcileReport) -> bool {
+    report.adopted
+        + report.adopted_existing_identity
+        + report.external_edits
+        + report.moves
+        + report.renames
+        + report.deleted
+        + report.revived
+        + report.identity_conflicts
+        + report.pending_adoptions
+        > 0
+}
+
 async fn reconcile_with_busy_retry(
+    runtime: MindSpaceRuntime,
     binding: ResolvedBinding,
     cancel: CancellationToken,
     status: Arc<Mutex<WatcherStatus>>,
@@ -189,6 +203,9 @@ async fn reconcile_with_busy_retry(
                 record_status(&status, |status| {
                     status.record_reconcile(full_scan, overflow, &report, elapsed, now)
                 });
+                if report_changed(&report) {
+                    runtime.notify_space_changed(&binding.space_id);
+                }
                 return;
             }
             Ok(Err(leveler_mindspace::MindSpaceError::Busy(message))) => {
@@ -260,7 +277,15 @@ pub(crate) async fn run_watcher(
         runtime.finish_watcher();
         return;
     }
-    reconcile_with_busy_retry(binding.clone(), cancel.clone(), status.clone(), true, false).await;
+    reconcile_with_busy_retry(
+        runtime.clone(),
+        binding.clone(),
+        cancel.clone(),
+        status.clone(),
+        true,
+        false,
+    )
+    .await;
 
     let mut pending = PendingBatch::default();
     let mut retry_pending = false;
@@ -342,10 +367,15 @@ pub(crate) async fn run_watcher(
                 record_status(&status, |status| {
                     status.self_writes_ignored += 1;
                 });
+                // The state/Vault pair is already current, but another client,
+                // process (CLI) or our own commit changed it: publish the
+                // change boundary so attached clients refresh without polling.
+                runtime.notify_space_changed(&binding.space_id);
                 continue;
             }
         }
         reconcile_with_busy_retry(
+            runtime.clone(),
             binding.clone(),
             cancel.clone(),
             status.clone(),

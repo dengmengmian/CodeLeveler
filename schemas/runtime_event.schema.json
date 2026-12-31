@@ -3753,6 +3753,31 @@
       }
     },
     {
+      "description": "Structured notification that the bound MindSpace Vault changed (an external edit, another client/process commit, capture materialization or Dream). Clients refresh the projection they show from the authority instead of waiting for a blind poll; `version` is monotonic per runtime and identifies only a change boundary, never content or permission.",
+      "type": "object",
+      "required": [
+        "space_id",
+        "type",
+        "version"
+      ],
+      "properties": {
+        "space_id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "mind_space_changed"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    {
       "description": "Result of [`crate::ClientCommand::QueryMindSpace`].",
       "type": "object",
       "required": [
@@ -5808,6 +5833,17 @@
           "allOf": [
             {
               "$ref": "#/definitions/PermissionProfile"
+            }
+          ]
+        },
+        "thinking": {
+          "description": "Explicit Thinking Level for new Bot sessions; `None` inherits the effective model/global default. Explicit `auto` (no reasoning override) and `off` (disable thinking) are distinct from inheritance.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThinkingLevel"
+            },
+            {
+              "type": "null"
             }
           ]
         }
@@ -13641,6 +13677,31 @@
               "enum": [
                 "tool_output_loaded"
               ]
+            }
+          }
+        },
+        {
+          "description": "Structured notification that the bound MindSpace Vault changed (an external edit, another client/process commit, capture materialization or Dream). Clients refresh the projection they show from the authority instead of waiting for a blind poll; `version` is monotonic per runtime and identifies only a change boundary, never content or permission.",
+          "type": "object",
+          "required": [
+            "space_id",
+            "type",
+            "version"
+          ],
+          "properties": {
+            "space_id": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "mind_space_changed"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
             }
           }
         },
@@ -22957,6 +23018,28 @@
         }
       ]
     },
+    "UiModelThinking": {
+      "description": "Thinking capability projection for one configured model, keyed by the resolved [`ModelRef`]. The state is `None` when this environment has no profile for the model; clients must not invent options for an unknown model.",
+      "type": "object",
+      "required": [
+        "model"
+      ],
+      "properties": {
+        "model": {
+          "$ref": "#/definitions/ModelRef"
+        },
+        "ui_thinking_state": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiThinkingState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "UiModelUsage": {
       "description": "One provider/model's share of a report. Requests are grouped by the provider key and the model id actually sent on the wire, so switching models mid-session splits here instead of blending.",
       "type": "object",
@@ -25256,6 +25339,13 @@
             "string",
             "null"
           ]
+        },
+        "thinking_by_model": {
+          "description": "Thinking capability per configured model, keyed by [`ModelRef`], in stable model order. Older runtimes omit it; it decodes as empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/UiModelThinking"
+          }
         },
         "thinking_default": {
           "description": "The global Thinking Level configured for this environment.",

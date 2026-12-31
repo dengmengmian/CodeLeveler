@@ -6,11 +6,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use leveler_app::Application;
+use leveler_app::{Application, InProcessRuntimeClient};
+use leveler_client_protocol::{InteractiveRuntimeClient as _, RuntimeEvent};
+use leveler_mindspace::memory::{
+    MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryScope, create_memory_note,
+};
 use leveler_mindspace::model::now_utc_rfc3339;
 use leveler_mindspace::proposal::CommitOutcome;
 use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
 use leveler_project::Layout;
+
+// LEVELER_HOME is process-global; the two real-watcher tests must not overlap
+// their temporary homes or they resolve each other's Space binding.
+static WATCHER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fixture_root() -> tempfile::TempDir {
     let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -135,6 +143,7 @@ impl Fixture {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watcher_reconciles_external_edits_debounces_and_ignores_self_writes() {
+    let _guard = WATCHER_TEST_LOCK.lock().await;
     let fixture = fixture().await;
     assert!(fixture.app.start_mindspace_watcher().await.unwrap());
     wait_until("watcher running and initial full reconcile", || {
@@ -365,4 +374,87 @@ async fn watcher_reconciles_external_edits_debounces_and_ignores_self_writes() {
         "no duplicate identity was created by watcher/reconcile cycles"
     );
     fixture.app.stop_mindspace_watcher().await;
+}
+
+async fn next_mindspace_change(
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    expected_space: &str,
+) -> u64 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "no MindSpaceChanged event arrived");
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(RuntimeEvent::MindSpaceChanged { space_id, version })) => {
+                assert_eq!(space_id, expected_space);
+                return version;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                panic!("event stream closed")
+            }
+            Err(_) => panic!("no MindSpaceChanged event arrived"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_publishes_structured_change_events_for_external_and_other_client_writes() {
+    let _guard = WATCHER_TEST_LOCK.lock().await;
+    let fixture = fixture().await;
+    let model = leveler_model::ModelRef::parse("mock/m").unwrap();
+    let client = Arc::new(InProcessRuntimeClient::new(
+        fixture.app.clone(),
+        model,
+        leveler_execution::PermissionProfile::Assisted,
+        false,
+    ));
+    client.spawn_mindspace_change_bridge();
+    let mut events = client.subscribe();
+    assert!(fixture.app.start_mindspace_watcher().await.unwrap());
+    wait_until("watcher running and initial full reconcile", || {
+        let status = fixture.status();
+        status["running"] == true && status["full_scans"].as_u64().unwrap_or(0) >= 1
+    })
+    .await;
+
+    // 1. External editor creates a file under 06-Memory: reconcile adopts it
+    // and publishes one structured change boundary.
+    let external = fixture.vault_file("06-Memory/Preferences/watch-event.md");
+    std::fs::create_dir_all(external.parent().unwrap()).unwrap();
+    std::fs::write(&external, "# Watch Event\n\nExternal memory body.\n").unwrap();
+    let first = next_mindspace_change(&mut events, &fixture.space_id).await;
+    assert!(first >= 1, "version must be monotonic and non-zero");
+
+    // 2. Another client/process (CLI-style) writes state + Vault directly. The
+    // watcher sees a state-consistent write and still publishes a change
+    // boundary so attached UIs refresh without waiting for a poll.
+    let service = fixture.service();
+    let created = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Preferences,
+            "other client memory",
+            "otherclientmarker is a fact saved by another process.",
+        ),
+        &MemoryActor::user(),
+        "2026-12-31T00:00:00Z",
+        false,
+    )
+    .unwrap();
+    let second = next_mindspace_change(&mut events, &fixture.space_id).await;
+    assert!(
+        second > first,
+        "change versions must increase: first={first} second={second}"
+    );
+    let node = fixture
+        .service()
+        .state()
+        .get_node_by_path(&fixture.space_id, &created.path)
+        .unwrap();
+    assert!(
+        node.is_some(),
+        "other-client memory note was not visible in state"
+    );
 }

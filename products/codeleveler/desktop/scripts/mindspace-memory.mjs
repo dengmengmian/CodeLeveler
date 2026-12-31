@@ -9,6 +9,7 @@ import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -87,7 +88,11 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
-const temporary = await mkdtemp(path.join(os.homedir(), '.leveler-mindspace-memory-'));
+// A non-ephemeral workspace path: project-scope memory is deliberately unavailable
+// under TMPDIR. On macOS /Users/Shared is outside the real HOME and TMPDIR; the
+// fixture removes it in `finally`.
+const sandboxBase = process.platform === 'darwin' && existsSync('/Users/Shared') ? '/Users/Shared' : os.tmpdir();
+const temporary = await mkdtemp(path.join(sandboxBase, 'leveler-v32-mindspace-memory-'));
 const userHome = path.join(temporary, 'user-home');
 const levelerHome = path.join(temporary, 'leveler-home');
 const workspace = path.join(temporary, 'workspace');
@@ -526,9 +531,13 @@ recall_max_bytes = 4096
   check('reindex rebuilds the derived index through the Host', true);
 
   const externalToken = `MSPACE_EXTERNAL_${stamp}`;
+  const externalStarted = Date.now();
   requireCli(['memory', 'remember', `${externalToken} 另一个客户端写入的记忆。`]);
   await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), externalToken, { timeout: 12000 });
-  check('memory page picks up a note written by another client/window through the runtime projection', true);
+  const externalElapsedMs = Date.now() - externalStarted;
+  // Event-driven: the Runtime publishes mind_space_changed from the watcher /
+  // commit boundary, so the row appears without waiting for the old 5 s poll.
+  check('memory page picks up a note written by another client/window through the runtime projection', externalElapsedMs < 5000, { externalElapsedMs });
 
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);
   check('isolated run never creates the default Vault under HOME', defaultVaultExists === false, defaultVault);

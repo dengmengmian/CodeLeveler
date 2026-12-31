@@ -1768,6 +1768,7 @@ pub(crate) async fn cmd_tui(
     app.start_config_watcher();
     app.spawn_capability_refresh();
     in_process_client.spawn_config_bridge();
+    in_process_client.spawn_mindspace_change_bridge();
     in_process_client.spawn_session_wakeups();
     in_process_client.install_bot_orchestration();
     // Recovery is real background work with out-of-process waits. Bind this
@@ -1913,6 +1914,7 @@ pub(crate) async fn cmd_serve(
     app.start_config_watcher();
     app.spawn_capability_refresh();
     runtime.spawn_config_bridge();
+    runtime.spawn_mindspace_change_bridge();
     runtime.spawn_session_wakeups();
     // The host establishes exclusive ownership before recovery and publishes
     // readiness only after the application finishes its existing recovery.

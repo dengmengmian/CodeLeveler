@@ -31,7 +31,7 @@ mod watcher;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -189,6 +189,14 @@ impl MindSpaceActivity {
     }
 }
 
+/// One structured MindSpace change boundary. `version` increases per runtime;
+/// clients use it only to coalesce/order refresh work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MindSpaceChange {
+    pub space_id: String,
+    pub version: u64,
+}
+
 /// Per-process MindSpace owner. Cheap to clone; every clone shares worker
 /// slots, activity and the scheduler token.
 #[derive(Clone)]
@@ -212,6 +220,10 @@ pub(crate) struct MindSpaceRuntime {
     last_activity_at: Arc<Mutex<i64>>,
     /// Stable-prefix core memory block cache: session key -> (signature, text).
     memory_context_cache: Arc<Mutex<HashMap<String, (String, Arc<str>)>>>,
+    /// Broadcast change boundaries so attached clients refresh projections
+    /// (memory page, TUI memory tab) on real changes instead of polling.
+    mindspace_changes: tokio::sync::broadcast::Sender<MindSpaceChange>,
+    mindspace_change_seq: Arc<AtomicU64>,
 }
 
 impl MindSpaceRuntime {
@@ -255,7 +267,23 @@ impl MindSpaceRuntime {
             activity: Arc::new(Mutex::new(HashMap::new())),
             last_activity_at: Arc::new(Mutex::new(leveler_core::now().timestamp())),
             memory_context_cache: Arc::new(Mutex::new(HashMap::new())),
+            mindspace_changes: tokio::sync::broadcast::channel(64).0,
+            mindspace_change_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Subscribe to structured MindSpace change boundaries.
+    pub(crate) fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<MindSpaceChange> {
+        self.mindspace_changes.subscribe()
+    }
+
+    /// Publish one structured change boundary for `space_id`.
+    pub(crate) fn notify_space_changed(&self, space_id: &str) {
+        let version = self.mindspace_change_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.mindspace_changes.send(MindSpaceChange {
+            space_id: space_id.to_owned(),
+            version,
+        });
     }
 
     pub(crate) fn try_claim_visual_task(&self, key: &str) -> bool {

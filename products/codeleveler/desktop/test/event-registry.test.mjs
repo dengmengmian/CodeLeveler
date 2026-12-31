@@ -138,7 +138,7 @@ test('registry covers the authoritative RuntimeEvent variants exactly (drift gua
   const protocol = protocolEventTypes();
   // Pinned protocol snapshot: an added or removed Rust variant changes this
   // number and the set comparison below until the registry is updated.
-  assert.equal(protocol.length, 163, 'RuntimeEvent variant count drifted from the audited 163');
+  assert.equal(protocol.length, 164, 'RuntimeEvent variant count drifted from the audited 164');
   const registered = Object.keys(RUNTIME_EVENT_REGISTRY);
   const missing = protocol.filter(type => !Object.hasOwn(RUNTIME_EVENT_REGISTRY, type));
   const extra = registered.filter(type => !protocol.includes(type));
@@ -691,7 +691,7 @@ test('replay matrix covers every transcript-owned event with a scenario (drift g
   }
 });
 
-test('all 163 RuntimeEvents replay: transcript events change projection, every other event is a no-op', () => {
+test('all 164 RuntimeEvents replay: transcript events change projection, every other event is a no-op', () => {
   const base = matrixBase();
   const before = structuredClone(base);
   let covered = 0;
@@ -710,7 +710,7 @@ test('all 163 RuntimeEvents replay: transcript events change projection, every o
     }
     covered += 1;
   }
-  assert.equal(covered, 163);
+  assert.equal(covered, 164);
   assert.deepEqual(base, before, 'replaying the matrix must never mutate the frozen base state');
 });
 

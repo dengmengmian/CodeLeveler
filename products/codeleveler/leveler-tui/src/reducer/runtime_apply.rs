@@ -2164,7 +2164,8 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 message: text,
             });
         }
-        event @ (RuntimeEvent::MindSpaceLoaded { .. }
+        event @ (RuntimeEvent::MindSpaceChanged { .. }
+        | RuntimeEvent::MindSpaceLoaded { .. }
         | RuntimeEvent::MindSpaceNodesLoaded { .. }
         | RuntimeEvent::MindSpaceNodeLoaded { .. }
         | RuntimeEvent::MindSpaceRevisionLoaded { .. }

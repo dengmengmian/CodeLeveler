@@ -2643,6 +2643,38 @@ impl InProcessRuntimeClient {
         }
     }
 
+    /// Relay structured MindSpace change boundaries (external edits, other
+    /// clients/processes, capture, Dream) to every attached client stream so
+    /// memory/knowledge views refresh on real changes instead of polling.
+    /// Called by the composition roots that also start the watcher.
+    pub fn spawn_mindspace_change_bridge(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut changes = self.app.mindspace().subscribe_changes();
+        let weak = Arc::downgrade(self);
+        handle.spawn(async move {
+            loop {
+                match changes.recv().await {
+                    Ok(change) => {
+                        let Some(client) = weak.upgrade() else {
+                            break;
+                        };
+                        client.broadcast_event(RuntimeEvent::MindSpaceChanged {
+                            space_id: change.space_id,
+                            version: change.version,
+                        });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "MindSpace change stream lagged");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     /// Relay automatically applied configuration generations to every attached
     /// client: one event, one refreshed snapshot per open session. Called by
     /// the composition roots that also start the watcher.
