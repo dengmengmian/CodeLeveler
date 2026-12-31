@@ -984,3 +984,81 @@ fn legacy_migration_reapply_repairs_a_journal_missing_after_interrupt() {
         "only the bootstrap note remains"
     );
 }
+
+#[test]
+fn legacy_migration_sigkill_reapply_recovers_and_rollback_removes_all() {
+    let root = scratch("migrate-sigkill");
+    let legacy = root.join("home/leveler/memory");
+    let topics = legacy.join("global/topics");
+    std::fs::create_dir_all(&topics).unwrap();
+    const COUNT: usize = 800;
+    for index in 0..COUNT {
+        std::fs::write(
+            topics.join(format!("topic-{index:04}.md")),
+            format!("# Migrated topic {index:04}\n\nDurable fact body {index:04}.\n"),
+        )
+        .unwrap();
+    }
+    assert!(
+        leveler(&root, &["memory", "remember", "Bootstrap sigkill note"])
+            .status
+            .success()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_leveler"))
+        .args(["memory", "migrate", "--apply", "--json"])
+        .current_dir(root.join("repo"))
+        .env("HOME", root.join("home"))
+        .env("LEVELER_HOME", root.join("home/leveler"))
+        .env("LEVELER_LANG", "en")
+        .env("NO_COLOR", "1")
+        .env_remove("LEVELER_CONFIG_DIR")
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("LEVELER_API_KEY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("apply finished before SIGKILL could land: {status}");
+        }
+        if walk_memory_files(&vault_root(&root)).len() >= 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "apply never created a migrated note"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    child.kill().expect("SIGKILL migrate apply");
+    let status = child.wait().unwrap();
+    assert!(!status.success(), "{status}");
+    let after_kill = walk_memory_files(&vault_root(&root)).len();
+    assert!(
+        (2..=COUNT).contains(&after_kill),
+        "expected a partial migration, got {after_kill} notes"
+    );
+
+    // Re-running apply repairs the journal from already-migrated identities and
+    // finishes the remaining notes without duplicating the interrupted ones.
+    let repaired = json(&leveler(&root, &["memory", "migrate", "--apply", "--json"]));
+    assert_eq!(repaired["errors"].as_array().map(Vec::len), Some(0), "{repaired}");
+    assert_eq!(
+        walk_memory_files(&vault_root(&root)).len(),
+        COUNT + 1,
+        "bootstrap + one note per legacy topic"
+    );
+    let rolled = json(&leveler(
+        &root,
+        &["memory", "migrate", "--rollback", "--json"],
+    ));
+    assert_eq!(rolled["skipped_edited"], 0, "{rolled}");
+    assert_eq!(rolled["removed"], COUNT, "{rolled}");
+    assert_eq!(
+        walk_memory_files(&vault_root(&root)).len(),
+        1,
+        "only the bootstrap note remains after rollback"
+    );
+}
