@@ -30,11 +30,19 @@ const report = {
   page_errors: errors, passed: false,
 };
 let application, page, cdp;
-let clipboardCaptured = false;
-let clipboardTouched = false;
 let currentStage = 'setup';
 
 const COPY_NEEDLE = '第 1250 轮请求：检查并继续。';
+// Mirrors the synthetic bridge's deterministic huge-session live turn.
+const HUGE_STREAM = Object.freeze({
+  userId: 'u-huge-live-1',
+  messageId: 'a-huge-live-1',
+  userText: '第 2501 轮请求：继续检查大会话流式输出。',
+  count: 120,
+  intervalMs: 100,
+  delta: index => `流式片段${String(index).padStart(3, '0')}：继续检查进度；`,
+});
+const HUGE_STREAM_FULL_TEXT = Array.from({ length: HUGE_STREAM.count }, (_, index) => HUGE_STREAM.delta(index)).join('');
 const READ_INSPECTOR_SELECTOR = '.tool-read-pre .tool-read-text';
 const READ_CARD_SELECTOR = '.tool-details .tool-read-card';
 const READ_FILE = 'file-0.ts';
@@ -218,6 +226,65 @@ async function sampleFrameTimes(frames = 8) {
     }
     return times;
   }, frames);
+}
+
+function frameTiming(times) {
+  const sorted = [...times].sort((a, b) => a - b);
+  return {
+    samples: sorted.length,
+    p50: sorted.length ? sorted[Math.floor(sorted.length * 0.5)] : null,
+    p95: sorted.length ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null,
+    max: sorted.length ? sorted[sorted.length - 1] : null,
+  };
+}
+
+function hugeStreamQuery() {
+  return page.evaluate(({ userId, messageId }) => {
+    const list = document.querySelector('#conversation-scroll');
+    const box = list?.getBoundingClientRect() ?? null;
+    const node = document.querySelector(`[data-message-id="${messageId}"]`);
+    const markdown = node?.querySelector('.markdown') ?? null;
+    const rect = node?.getBoundingClientRect() ?? null;
+    const user = document.querySelector(`[data-message-id="${userId}"]`);
+    const userRect = user?.getBoundingClientRect() ?? null;
+    const visible = value => !!value && value.width > 0 && value.height > 0
+      && !!box && value.bottom > box.top + 1 && value.top < box.bottom - 1;
+    return {
+      mounted: !!node,
+      userMounted: !!user,
+      visible: visible(rect),
+      userVisible: visible(userRect),
+      className: node ? node.className : null,
+      text: markdown ? (markdown.textContent ?? '') : '',
+      length: markdown ? (markdown.textContent ?? '').length : 0,
+      userText: user ? (user.textContent ?? '').trim() : null,
+      atBottom: !!list && list.scrollTop + list.clientHeight >= list.scrollHeight - 2,
+      scrollTop: list ? Math.round(list.scrollTop) : null,
+      scrollHeight: list ? list.scrollHeight : null,
+      clientHeight: list ? list.clientHeight : null,
+    };
+  }, { userId: HUGE_STREAM.userId, messageId: HUGE_STREAM.messageId });
+}
+
+function waitHugeStreamNode(timeout = 5000) {
+  return page.waitForFunction(({ messageId }) => {
+    const list = document.querySelector('#conversation-scroll');
+    const box = list?.getBoundingClientRect();
+    if (!box) return false;
+    const node = document.querySelector(`[data-message-id="${messageId}"]`);
+    const markdown = node?.querySelector('.markdown');
+    const rect = node?.getBoundingClientRect();
+    if (!markdown || !rect || !(rect.width > 0 && rect.height > 0)) return false;
+    if (!(rect.bottom > box.top + 1 && rect.top < box.bottom - 1)) return false;
+    return (markdown.textContent ?? '').length > 0;
+  }, { messageId: HUGE_STREAM.messageId }, { timeout, polling: 'raf' });
+}
+
+function waitHugeStreamUnmounted(timeout = 4000) {
+  return page.waitForFunction(({ userId, messageId }) => (
+    !document.querySelector(`[data-message-id="${messageId}"]`)
+    && !document.querySelector(`[data-message-id="${userId}"]`)
+  ), { userId: HUGE_STREAM.userId, messageId: HUGE_STREAM.messageId }, { timeout, polling: 'raf' });
 }
 
 async function findSnapshot() {
@@ -629,26 +696,79 @@ try {
       const dragSelection = await page.evaluate(() => (window.getSelection()?.toString() ?? '').trim());
       assert.ok(dragSelection.includes(COPY_NEEDLE), `Playwright drag selection did not cover the message body: ${JSON.stringify(dragSelection.slice(0, 120))}`);
       perf.selectCopy.selectionAfterDrag = dragSelection;
-      await application.evaluate(async ({ clipboard, ClipboardItem }) => {
-        const saved = [];
-        for (const item of await clipboard.read()) {
-          const data = Object.create(null);
-          for (const type of item.types) data[type] = await item.getType(type);
-          saved.push(new ClipboardItem(data));
+      // Isolated copy seam: a capture-phase `copy` listener records the
+      // selection and prevents the browser from writing the machine clipboard;
+      // a shadowed navigator.clipboard.writeText keeps renderer-side copies in
+      // the same page-local seam as defense in depth.
+      const copySeam = await page.evaluate(() => {
+        const state = { events: [], writes: [], guard: false, prevented: false };
+        state.onCopy = event => {
+          state.events.push(window.getSelection?.()?.toString?.() ?? '');
+          event.preventDefault();
+          state.prevented = true;
+        };
+        document.addEventListener('copy', state.onCopy, true);
+        const clip = navigator.clipboard;
+        if (clip) {
+          try {
+            const original = clip.writeText;
+            state.original = original;
+            state.hadOwnWriteText = Object.prototype.hasOwnProperty.call(clip, 'writeText');
+            Object.defineProperty(clip, 'writeText', {
+              configurable: true,
+              value: text => { state.writes.push(String(text)); return Promise.resolve(); },
+            });
+            state.guard = clip.writeText !== original;
+          } catch {
+            state.guard = false;
+          }
         }
-        globalThis.__transcriptPerfClipboard = saved;
+        window.__transcriptPerfCopySeam = state;
+        return { guard: state.guard };
       });
-      clipboardCaptured = true;
       await page.keyboard.press(shortcut('C'));
-      clipboardTouched = true;
       let copied = '';
       const copyDeadline = Date.now() + 900;
       while (Date.now() < copyDeadline) {
-        copied = await application.evaluate(({ clipboard }) => clipboard.readText());
-        if (typeof copied === 'string' && copied.includes(COPY_NEEDLE)) break;
+        const observed = await page.evaluate(() => ({
+          events: window.__transcriptPerfCopySeam?.events ?? [],
+          writes: window.__transcriptPerfCopySeam?.writes ?? [],
+        }));
+        const candidates = [...observed.events, ...observed.writes];
+        copied = candidates.find(text => typeof text === 'string' && text.includes(COPY_NEEDLE))
+          ?? candidates[candidates.length - 1] ?? '';
+        if (copied.includes(COPY_NEEDLE)) break;
         await page.waitForTimeout(100);
       }
+      const seamResult = await page.evaluate(() => {
+        const state = window.__transcriptPerfCopySeam;
+        if (state?.onCopy) document.removeEventListener('copy', state.onCopy, true);
+        const clip = navigator.clipboard;
+        const restore = { writeTextRestored: false, error: null };
+        if (clip && state?.original) {
+          try {
+            if (state.hadOwnWriteText) {
+              Object.defineProperty(clip, 'writeText', { configurable: true, writable: true, value: state.original });
+            } else {
+              delete clip.writeText;
+            }
+            restore.writeTextRestored = true;
+          } catch (error) {
+            restore.error = error instanceof Error ? error.message : String(error);
+          }
+        }
+        if (state) delete window.__transcriptPerfCopySeam;
+        return {
+          events: state?.events ?? [],
+          writes: state?.writes ?? [],
+          guard: !!state?.guard,
+          prevented: !!state?.prevented,
+          restore,
+        };
+      });
       const matches = typeof copied === 'string' && copied.includes(COPY_NEEDLE);
+      const copyIsolated = (seamResult.events.length > 0 && seamResult.prevented)
+        || (seamResult.writes.length > 0 && seamResult.guard);
       const afterCopy = await findSnapshot();
       Object.assign(perf.selectCopy, {
         afterCopy: {
@@ -658,10 +778,21 @@ try {
           scrollTop: afterCopy.scrollTop,
         },
         clipboardMatched: matches,
+        copySeam: {
+          guard: copySeam.guard && seamResult.guard,
+          events: seamResult.events.length,
+          writes: seamResult.writes.length,
+          prevented: seamResult.prevented,
+          isolated: copyIsolated,
+          restored: seamResult.restore.writeTextRestored,
+          restoreError: seamResult.restore.error,
+        },
       });
       check('select_copy.focus_cleared', focus.cleared, `focus stayed in ${focus.activeElement} before selection`);
       check('select_copy.drag_selection', dragSelection.includes(COPY_NEEDLE), `drag selection did not include the message body (${dragSelection.length} chars)`);
-      check('copy.clipboard', matches, 'clipboard mismatch: copied text does not contain the located test message');
+      check('copy.clipboard', matches, 'copy mismatch: the isolated seam did not capture the located test message');
+      check('copy.isolated_seam', copyIsolated,
+        `copy must stay inside the isolated seam without touching the system clipboard (events=${seamResult.events.length}, prevented=${seamResult.prevented}, writes=${seamResult.writes.length}, guard=${seamResult.guard})`);
     });
   });
 
@@ -806,6 +937,258 @@ try {
     await page.screenshot({ path: path.join(output, 'transcript-performance-streaming.png') });
   });
 
+  // 5000-message transcript: a genuinely new live turn (new user row, new
+  // assistant id, started -> many deltas -> completed + answered) under
+  // windowing. Scroll away so the tail unmounts mid-stream, then return to the
+  // bottom and verify the real renderer reassembles the complete text.
+  await runStage('huge_streaming', async () => {
+    await timed('huge_open_for_streaming', async () => {
+      await openSession('huge');
+      await waitTail('第 2500 轮回答', 3000);
+      await scrollEdge('bottom');
+    });
+    const baselineListeners = await measureListeners('hugeStreamingBaseline', 5000);
+    perf.hugeStreaming = {
+      userId: HUGE_STREAM.userId,
+      messageId: HUGE_STREAM.messageId,
+      userText: HUGE_STREAM.userText,
+      expectedDeltas: HUGE_STREAM.count,
+      expectedIntervalMs: HUGE_STREAM.intervalMs,
+      expectedLength: HUGE_STREAM_FULL_TEXT.length,
+    };
+    const stream = perf.hugeStreaming;
+    await timed('huge_stream_submit', async () => {
+      await page.locator('#message').fill(HUGE_STREAM.userText);
+      await page.locator('#send').click();
+      await scrollEdge('bottom');
+      await waitHugeStreamNode(8000);
+    });
+    const early = await hugeStreamQuery();
+    stream.early = { length: early.length, className: early.className, visible: early.visible, userVisible: early.userVisible, userText: early.userText };
+    check('huge_streaming.new_turn_visible',
+      early.mounted && early.visible && early.userMounted && early.userVisible,
+      `new huge streaming turn is not visible (mounted=${early.mounted}, visible=${early.visible}, userMounted=${early.userMounted}, userVisible=${early.userVisible})`);
+    check('huge_streaming.new_ids',
+      (early.userText ?? '').includes(HUGE_STREAM.userText),
+      `new user row does not carry the new turn text: ${JSON.stringify(early.userText)}`);
+    check('huge_streaming.first_delta_partial',
+      early.length > 0 && early.length < HUGE_STREAM_FULL_TEXT.length,
+      `first streaming delta must render a partial answer (length=${early.length}, expected total=${HUGE_STREAM_FULL_TEXT.length})`);
+    check('huge_streaming.started_before_terminal',
+      !(early.className ?? '').includes('final'),
+      `streaming message must not be final before the terminal (class=${JSON.stringify(early.className)})`);
+
+    const growth = [early.length];
+    for (let sample = 0; sample < 3; sample += 1) {
+      await page.waitForTimeout(160);
+      growth.push((await hugeStreamQuery()).length);
+    }
+    stream.growthSamples = growth;
+    check('huge_streaming.deltas_incremental',
+      growth.every((value, at) => at === 0 || value >= growth[at - 1])
+        && new Set(growth).size >= 2
+        && growth[growth.length - 1] < HUGE_STREAM_FULL_TEXT.length,
+      `streaming deltas must render incrementally before the terminal (samples=${JSON.stringify(growth)}, total=${HUGE_STREAM_FULL_TEXT.length})`);
+
+    const domMid = await page.evaluate(() => document.querySelectorAll('*').length);
+    stream.domNodesMid = domMid;
+    check('huge_streaming.dom_mid', domMid <= thresholds.domNodes, `huge DOM during streaming ${domMid} exceeds ${thresholds.domNodes}`);
+    const framesEarly = await sampleFrameTimes(20);
+
+    await timed('huge_type_while_streaming', async () => {
+      await page.locator('#message').fill('输入响应测试 huge streaming');
+      assert.equal(await page.locator('#message').inputValue(), '输入响应测试 huge streaming');
+    });
+
+    await scrollEdge('top');
+    await waitVisibleText('第 1 轮请求', 3000);
+    await waitHugeStreamUnmounted(4000);
+    const unmounted = await hugeStreamQuery();
+    stream.unmounted = {
+      mounted: unmounted.mounted,
+      userMounted: unmounted.userMounted,
+      scrollTop: unmounted.scrollTop,
+      atBottom: unmounted.atBottom,
+    };
+    check('huge_streaming.tail_unmounted',
+      !unmounted.mounted && !unmounted.userMounted,
+      `streaming tail must unmount when scrolled away from bottom (mounted=${unmounted.mounted}, userMounted=${unmounted.userMounted})`);
+
+    const anchorProbe = () => page.evaluate(() => {
+      const scroller = document.querySelector('#conversation-scroll');
+      const box = scroller?.getBoundingClientRect() ?? null;
+      let first = null;
+      let firstRect = null;
+      // data-block-key lives on the message row itself, not on an ancestor.
+      // Probe the topmost painted row that actually intersects the viewport.
+      for (const row of document.querySelectorAll('#conversation .message[data-block-key]')) {
+        const rect = row.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0)) continue;
+        if (!box || rect.bottom <= box.top + 1 || rect.top >= box.bottom - 1) continue;
+        if (!firstRect || rect.top < firstRect.top) { first = row; firstRect = rect; }
+      }
+      return {
+        scrollTop: scroller ? Math.round(scroller.scrollTop * 10) / 10 : null,
+        firstId: first?.getAttribute('data-message-id') ?? null,
+        firstTop: firstRect ? Math.round(firstRect.top * 10) / 10 : null,
+      };
+    });
+    const anchorBefore = await anchorProbe();
+    await page.waitForTimeout(400);
+    const anchorAfter = await anchorProbe();
+    const anchorTail = await hugeStreamQuery();
+    stream.anchor = { before: anchorBefore, after: anchorAfter, tailStillUnmounted: !anchorTail.mounted };
+    check('huge_streaming.anchor_stable',
+      anchorBefore.firstId !== null && anchorBefore.firstId === anchorAfter.firstId
+        && Math.abs((anchorAfter.scrollTop ?? Infinity) - (anchorBefore.scrollTop ?? -Infinity)) <= 1
+        && Math.abs((anchorAfter.firstTop ?? Infinity) - (anchorBefore.firstTop ?? -Infinity)) <= 1.5
+        && !anchorTail.mounted,
+      `scroll anchor drifted while deltas arrived offscreen (before=${JSON.stringify(anchorBefore)}, after=${JSON.stringify(anchorAfter)}, tailMounted=${anchorTail.mounted})`);
+
+    const selectionBefore = await page.evaluate(() => {
+      const row = document.querySelector('[data-message-id="u0"]');
+      const body = row?.querySelector('.bubble') ?? row?.querySelector('.markdown');
+      if (!body) return null;
+      const range = document.createRange();
+      range.selectNodeContents(body);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return { text: selection.toString().trim(), rangeCount: selection.rangeCount };
+    });
+    await page.waitForTimeout(400);
+    const selectionAfter = await page.evaluate(() => {
+      const selection = window.getSelection();
+      const node = selection?.anchorNode ?? null;
+      const host = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+      const scroll = document.querySelector('#conversation-scroll');
+      const box = scroll?.getBoundingClientRect();
+      const rect = host?.getBoundingClientRect?.();
+      return {
+        text: (selection?.toString() ?? '').trim(),
+        rangeCount: selection?.rangeCount ?? 0,
+        connected: !!host?.isConnected,
+        visible: !!box && !!rect && rect.width > 0 && rect.height > 0 && rect.bottom > box.top + 1 && rect.top < box.bottom - 1,
+      };
+    });
+    stream.selection = { before: selectionBefore, after: selectionAfter };
+    check('huge_streaming.selection_stable',
+      !!selectionBefore && selectionBefore.text.includes('第 1 轮请求')
+        && selectionAfter.rangeCount >= 1 && selectionAfter.connected && selectionAfter.visible
+        && selectionAfter.text.includes('第 1 轮请求'),
+      `text selection did not survive streaming deltas (before=${JSON.stringify(selectionBefore)}, after=${JSON.stringify(selectionAfter)})`);
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
+    const streamToolRow = page.locator('.tool-row[data-tool-id="tool-0"]');
+    await revealToolRow(streamToolRow);
+    let expandedBefore = await readToolState(streamToolRow);
+    if (!expandedBefore.detailsOpen) {
+      await streamToolRow.locator('summary').first().click();
+      expandedBefore = await waitReadDetailsOpen(streamToolRow);
+    }
+    await page.waitForTimeout(400);
+    const expandedAfter = await readToolState(streamToolRow);
+    const expandTail = await hugeStreamQuery();
+    stream.expand = { before: expandedBefore, after: expandedAfter, tailStillUnmounted: !expandTail.mounted };
+    check('huge_streaming.expand_stable',
+      expandedBefore.detailsOpen === true && expandedBefore.cardVisible
+        && expandedAfter.detailsOpen === true && expandedAfter.cardVisible
+        && (expandedAfter.cardText ?? '').includes(READ_FILE),
+      `expanded read tool did not stay expanded while streaming (before=${JSON.stringify(expandedBefore)}, after=${JSON.stringify(expandedAfter)})`);
+
+    await scrollEdge('bottom');
+    await waitHugeStreamNode(5000);
+    const remounted = await hugeStreamQuery();
+    stream.remounted = {
+      mounted: remounted.mounted,
+      visible: remounted.visible,
+      userMounted: remounted.userMounted,
+      length: remounted.length,
+      className: remounted.className,
+      atBottom: remounted.atBottom,
+    };
+    check('huge_streaming.tail_remounted',
+      remounted.mounted && remounted.visible && remounted.userMounted,
+      `streaming tail did not remount at the bottom (mounted=${remounted.mounted}, visible=${remounted.visible}, userMounted=${remounted.userMounted})`);
+    check('huge_streaming.remount_accumulated',
+      remounted.length > early.length
+        && remounted.length < HUGE_STREAM_FULL_TEXT.length
+        && !(remounted.className ?? '').includes('final'),
+      `remount must resume an in-progress stream with accumulated text (early=${early.length}, remounted=${remounted.length}, total=${HUGE_STREAM_FULL_TEXT.length}, class=${JSON.stringify(remounted.className)})`);
+    const framesRemount = await sampleFrameTimes(16);
+
+    await page.waitForFunction(({ messageId, expected }) => {
+      const node = document.querySelector(`[data-message-id="${messageId}"]`);
+      const markdown = node?.querySelector('.markdown');
+      return !!node && !!markdown && (markdown.textContent ?? '').trim() === expected;
+    }, { messageId: HUGE_STREAM.messageId, expected: HUGE_STREAM_FULL_TEXT }, { timeout: 20000, polling: 'raf' });
+    let terminalReached = true;
+    await page.waitForFunction(({ messageId }) => {
+      const node = document.querySelector(`[data-message-id="${messageId}"]`);
+      return !!node && node.classList.contains('final') && !node.classList.contains('streaming');
+    }, { messageId: HUGE_STREAM.messageId }, { timeout: 6000, polling: 'raf' }).catch(error => {
+      terminalReached = false;
+      stream.terminalWaitError = error instanceof Error ? error.message : String(error);
+    });
+    await page.waitForTimeout(150);
+    const finalState = await hugeStreamQuery();
+    stream.final = {
+      length: finalState.length,
+      className: finalState.className,
+      visible: finalState.visible,
+      atBottom: finalState.atBottom,
+      scrollTop: finalState.scrollTop,
+      scrollHeight: finalState.scrollHeight,
+      clientHeight: finalState.clientHeight,
+    };
+    check('huge_streaming.final_text_complete',
+      finalState.text.trim() === HUGE_STREAM_FULL_TEXT,
+      `streamed answer is incomplete or corrupted (rendered ${finalState.text.length} chars, expected ${HUGE_STREAM_FULL_TEXT.length})`);
+    check('huge_streaming.terminal_state',
+      terminalReached && (finalState.className ?? '').includes('final') && !(finalState.className ?? '').includes('streaming'),
+      `answered turn must settle to final without streaming (class=${JSON.stringify(finalState.className)}, waitError=${stream.terminalWaitError ?? 'none'})`);
+    check('huge_streaming.follow_bottom',
+      finalState.atBottom,
+      `streaming tail must stay followed at the bottom (scrollTop=${finalState.scrollTop}, height=${finalState.scrollHeight}, client=${finalState.clientHeight})`);
+
+    const historyTail = await page.evaluate(() => {
+      const markdown = document.querySelector('[data-message-id="a2499"] .markdown');
+      return markdown ? (markdown.textContent ?? '').trim() : null;
+    });
+    stream.historyTail = { messageId: 'a2499', text: historyTail };
+    check('huge_streaming.history_tail_untouched',
+      historyTail === '第 2500 轮回答：已完成检查并继续下一步。',
+      `previous answered turn changed during live streaming: ${JSON.stringify(historyTail)}`);
+
+    const domFinal = await page.evaluate(() => document.querySelectorAll('*').length);
+    stream.domNodesFinal = domFinal;
+    check('huge_streaming.dom_final', domFinal <= thresholds.domNodes, `huge DOM after streaming ${domFinal} exceeds ${thresholds.domNodes}`);
+
+    const frameTimes = [...framesEarly, ...framesRemount];
+    const frameStats = frameTiming(frameTimes);
+    stream.frameTimes = frameTimes;
+    stream.frameStats = frameStats;
+    check('huge_streaming.frame_samples', frameStats.samples >= 24, `streaming frame sample too small: ${frameStats.samples}`);
+    check('huge_streaming.frame_p95',
+      frameStats.p95 !== null && frameStats.p95 <= thresholds.scrollP95Ms,
+      `streaming frame P95 ${frameStats.p95}ms exceeds ${thresholds.scrollP95Ms}ms`);
+
+    const streamListeners = await measureListeners('hugeStreaming', 5000);
+    checkListeners('hugeStreaming', streamListeners);
+    stream.listeners = {
+      baselineAfterGc: baselineListeners.listenersAfterGc,
+      afterGc: streamListeners.listenersAfterGc,
+      beforeGc: streamListeners.listenersBeforeGc,
+      growth: streamListeners.listenersAfterGc - baselineListeners.listenersAfterGc,
+      per1000Messages: streamListeners.per1000MessagesAfterGc,
+    };
+    check('huge_streaming.listener_growth',
+      stream.listeners.growth <= 200,
+      `JSEventListeners grew by ${stream.listeners.growth} across one live turn (baseline ${stream.listeners.baselineAfterGc}, after ${stream.listeners.afterGc})`);
+
+    await page.screenshot({ path: path.join(output, 'transcript-performance-huge-streaming.png') });
+  });
+
   if (errors.length > 0) recordFailure('page_errors', errors.join('; '), 'page_errors');
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error);
@@ -815,63 +1198,62 @@ try {
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(output, 'transcript-performance-failure.png') }).catch(() => {});
 } finally {
   clearTimeout(watchdog);
+  const stageOk = name => report.stages[name]?.passed === true && !failures.some(f => f.stage === name);
+  report.checks = {
+    hugeClickToFirstScreen: typeof perf.hugeOpenMs === 'number' && perf.hugeOpenMs <= thresholds.hugeOpenMs,
+    domWithinLimit: typeof perf.hugeDomNodes === 'number' && typeof perf.bigDomNodes === 'number' && perf.hugeDomNodes <= thresholds.domNodes && perf.bigDomNodes <= thresholds.domNodes,
+    scrollFrameP95: perf.scrollFrames?.p95 !== null && perf.scrollFrames?.p95 !== undefined && perf.scrollFrames.p95 <= thresholds.scrollP95Ms,
+    streamingFrameP95: perf.hugeStreaming?.frameStats?.p95 !== null && perf.hugeStreaming?.frameStats?.p95 !== undefined && perf.hugeStreaming.frameStats.p95 <= thresholds.scrollP95Ms,
+    streamingFinalText: perf.hugeStreaming?.final?.length === perf.hugeStreaming?.expectedLength
+      && perf.hugeStreaming?.final?.className?.includes('final') === true
+      && perf.hugeStreaming?.final?.className?.includes('streaming') === false,
+    listenersPer1000Messages: {
+      huge: perf.hugeListenersPer1000Messages ?? null,
+      big: perf.bigListenersPer1000Messages ?? null,
+      bigAfterCycles: perf.bigAfterCyclesListenersPer1000Messages ?? null,
+      hugeStreaming: perf.hugeStreamingListenersPer1000Messages ?? null,
+    },
+    hugeStreaming: perf.hugeStreaming
+      ? {
+          expectedLength: perf.hugeStreaming.expectedLength ?? null,
+          finalLength: perf.hugeStreaming.final?.length ?? null,
+          frameP95: perf.hugeStreaming.frameStats?.p95 ?? null,
+          domMid: perf.hugeStreaming.domNodesMid ?? null,
+          domFinal: perf.hugeStreaming.domNodesFinal ?? null,
+          listenerGrowth: perf.hugeStreaming.listeners?.growth ?? null,
+        }
+      : null,
+    heapDriftPct: perf.heapDriftPct ?? null,
+    expandRemount: perf.expandRemount ?? null,
+    functional: Object.fromEntries([
+      ['first-screen', 'huge_open'],
+      ['head-tail', 'huge_head_tail'],
+      ['expand-remount', 'expand_remount'],
+      ['scroll-frames', 'scroll_frames'],
+      ['offscreen-find-locate', 'find_locate'],
+      ['select-copy', 'select_copy'],
+      ['switch-restore', 'switch_restore'],
+      ['return-bottom', 'return_bottom'],
+      ['big-open', 'big_open'],
+      ['heap-stability', 'heap_stability'],
+      ['streaming-interaction', 'streaming'],
+      ['huge-streaming-interaction', 'huge_streaming'],
+    ].map(([label, name]) => [label, stageOk(name)])),
+  };
+  report.passed = failures.length === 0 && errors.length === 0;
+  let evidenceWritten = true;
   try {
-    if (application && clipboardCaptured && clipboardTouched) {
-      const restored = await application.evaluate(async ({ clipboard }, needle) => {
-        const saved = globalThis.__transcriptPerfClipboard;
-        const current = clipboard.readText();
-        delete globalThis.__transcriptPerfClipboard;
-        if (!saved || !current.includes(needle)) return { restored: false, reason: 'clipboard no longer holds test text' };
-        if (saved.length) await clipboard.write(saved);
-        else clipboard.clear();
-        return { restored: true };
-      }, COPY_NEEDLE).catch(error => ({ restored: false, reason: error.message }));
-      perf.clipboardRestore = restored;
-    } else {
-      perf.clipboardRestore = { restored: false, reason: clipboardTouched ? 'clipboard was not captured' : 'test did not write clipboard' };
-    }
-  } finally {
-    const stageOk = name => report.stages[name]?.passed === true && !failures.some(f => f.stage === name);
-    report.checks = {
-      hugeClickToFirstScreen: typeof perf.hugeOpenMs === 'number' && perf.hugeOpenMs <= thresholds.hugeOpenMs,
-      domWithinLimit: typeof perf.hugeDomNodes === 'number' && typeof perf.bigDomNodes === 'number' && perf.hugeDomNodes <= thresholds.domNodes && perf.bigDomNodes <= thresholds.domNodes,
-      scrollFrameP95: perf.scrollFrames?.p95 !== null && perf.scrollFrames?.p95 !== undefined && perf.scrollFrames.p95 <= thresholds.scrollP95Ms,
-      listenersPer1000Messages: {
-        huge: perf.hugeListenersPer1000Messages ?? null,
-        big: perf.bigListenersPer1000Messages ?? null,
-        bigAfterCycles: perf.bigAfterCyclesListenersPer1000Messages ?? null,
-      },
-      heapDriftPct: perf.heapDriftPct ?? null,
-      expandRemount: perf.expandRemount ?? null,
-      functional: Object.fromEntries([
-        ['first-screen', 'huge_open'],
-        ['head-tail', 'huge_head_tail'],
-        ['expand-remount', 'expand_remount'],
-        ['scroll-frames', 'scroll_frames'],
-        ['offscreen-find-locate', 'find_locate'],
-        ['select-copy', 'select_copy'],
-        ['switch-restore', 'switch_restore'],
-        ['return-bottom', 'return_bottom'],
-        ['big-open', 'big_open'],
-        ['heap-stability', 'heap_stability'],
-        ['streaming-interaction', 'streaming'],
-      ].map(([label, name]) => [label, stageOk(name)])),
-    };
-    report.passed = failures.length === 0 && errors.length === 0;
-    let evidenceWritten = true;
-    try {
-      await writeFile(path.join(output, 'transcript-performance-evidence.json'), JSON.stringify(report, null, 2) + '\n');
-    } catch (error) {
-      evidenceWritten = false;
-      console.error(`failed to write evidence: ${error.message}`);
-    }
-    if (!evidenceWritten) report.passed = false;
-    if (application) await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
-    if (!report.passed) {
-      console.error(`transcript-performance failed with ${failures.length} recorded failure(s)`);
-      process.exitCode = 1;
-    } else {
-      console.log(JSON.stringify({ passed: true, perf, timings_ms: timings, thresholds }, null, 2));
-    }
+    await writeFile(path.join(output, 'transcript-performance-evidence.json'), JSON.stringify(report, null, 2) + '\n');
+  } catch (error) {
+    evidenceWritten = false;
+    console.error(`failed to write evidence: ${error.message}`);
+  }
+  if (!evidenceWritten) report.passed = false;
+  if (application) await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  if (!report.passed) {
+    console.error(`transcript-performance failed with ${failures.length} recorded failure(s)`);
+    process.exitCode = 1;
+  } else {
+    console.log(JSON.stringify({ passed: true, perf, timings_ms: timings, thresholds }, null, 2));
   }
 }

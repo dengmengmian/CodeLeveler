@@ -929,6 +929,26 @@ fn dispatcher(
         .with_lease(DISPATCH_LEASE)
 }
 
+/// Whether `current` is the user's real CodeLeveler home, derived from a
+/// non-empty `HOME` (or `USERPROFILE`) rather than a `LEVELER_HOME`/`--home`
+/// override. Only an exactly equal path, or two paths that both canonicalize
+/// to the same directory, may auto-register a persistent OS wakeup.
+fn is_user_default_home(environment: &leveler_core::EnvSnapshot, current: &Path) -> bool {
+    let user_default_home = environment
+        .var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| environment.var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(".leveler"));
+    user_default_home.is_some_and(|root| {
+        root == current
+            || std::fs::canonicalize(&root)
+                .ok()
+                .zip(std::fs::canonicalize(current).ok())
+                .is_some_and(|(root, current)| root == current)
+    })
+}
+
 /// Register or clear the OS notification for a reminder. Other kinds have no
 /// notification plan. A missing helper is stored as not accepted; the command
 /// still keeps the definition.
@@ -944,10 +964,8 @@ async fn ensure_wakeup(
         return;
     }
     // Only the user's real home owns a persistent OS registration. A test or
-    // alternate `--home` stays completely unregistered.
-    let default_home = leveler_core::LevelerHome::resolve_optional(leveler_core::environment())
-        .is_some_and(|home| home.root() == layout.home().root());
-    if !default_home {
+    // alternate `--home`/`LEVELER_HOME` stays completely unregistered.
+    if !is_user_default_home(leveler_core::environment(), layout.home().root()) {
         return;
     }
     let executable = match leveler_schedule::wakeup::preferred_executable() {
@@ -2104,6 +2122,145 @@ fn print_json(value: &serde_json::Value) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use leveler_schedule::{ActionKind, UnattendedGrant};
+    use std::ffi::OsString;
+
+    fn environment_with(
+        pairs: impl IntoIterator<Item = (&'static str, OsString)>,
+    ) -> leveler_core::EnvSnapshot {
+        leveler_core::EnvSnapshot::new(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (OsString::from(key), value)),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/tmp"),
+        )
+    }
+
+    fn home_env(home: &Path) -> leveler_core::EnvSnapshot {
+        environment_with([("HOME", home.as_os_str().to_owned())])
+    }
+
+    fn make_default_home(home: &Path) -> PathBuf {
+        let default = home.join(".leveler");
+        std::fs::create_dir_all(&default).unwrap();
+        default
+    }
+
+    #[test]
+    fn the_user_default_home_auto_registers_for_home_and_userprofile() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("user");
+        let default = make_default_home(&home);
+
+        assert!(is_user_default_home(&home_env(&home), &default));
+        assert!(is_user_default_home(
+            &environment_with([("USERPROFILE", home.as_os_str().to_owned())]),
+            &default
+        ));
+        // An empty HOME is skipped so USERPROFILE remains the user home.
+        assert!(is_user_default_home(
+            &environment_with([
+                ("HOME", OsString::new()),
+                ("USERPROFILE", home.as_os_str().to_owned()),
+            ]),
+            &default
+        ));
+    }
+
+    #[test]
+    fn userprofile_does_not_win_over_a_non_empty_home() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let profile = root.path().join("profile");
+        let home_default = make_default_home(&home);
+        let profile_default = make_default_home(&profile);
+
+        let env = environment_with([
+            ("HOME", home.as_os_str().to_owned()),
+            ("USERPROFILE", profile.as_os_str().to_owned()),
+        ]);
+        assert!(is_user_default_home(&env, &home_default));
+        assert!(!is_user_default_home(&env, &profile_default));
+    }
+
+    #[test]
+    fn overridden_and_missing_homes_never_auto_register() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let default = make_default_home(&home);
+        let override_home = root.path().join("override");
+        std::fs::create_dir_all(&override_home).unwrap();
+
+        // --home / LEVELER_HOME moves the effective home away from HOME/.leveler.
+        assert!(!is_user_default_home(
+            &environment_with([
+                ("HOME", home.as_os_str().to_owned()),
+                ("LEVELER_HOME", override_home.as_os_str().to_owned()),
+            ]),
+            &override_home
+        ));
+        // A bare LEVELER_HOME with no HOME/USERPROFILE is not a user default,
+        // even though it resolves to the effective home.
+        let override_env =
+            environment_with([("LEVELER_HOME", override_home.as_os_str().to_owned())]);
+        assert_eq!(
+            leveler_core::LevelerHome::resolve_optional(&override_env)
+                .expect("LEVELER_HOME resolves")
+                .root(),
+            override_home.as_path()
+        );
+        assert!(!is_user_default_home(&override_env, &override_home));
+        // Without any HOME/USERPROFILE there is no user default.
+        assert!(!is_user_default_home(
+            &environment_with(std::iter::empty()),
+            &default
+        ));
+        // An unrelated directory is not the default home.
+        assert!(!is_user_default_home(&home_env(&home), &override_home));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_same_directory_alias_of_the_default_home_auto_registers() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let default = make_default_home(&home);
+
+        let alias = root.path().join("alias");
+        symlink(&default, &alias).unwrap();
+        assert!(is_user_default_home(&home_env(&home), &alias));
+
+        let home_alias = root.path().join("home-alias");
+        symlink(&home, &home_alias).unwrap();
+        assert!(is_user_default_home(&home_env(&home_alias), &default));
+    }
+
+    #[test]
+    fn a_different_path_only_matches_when_both_sides_canonicalize() {
+        let root = tempfile::tempdir().unwrap();
+        let missing_home = root.path().join("missing-home");
+        let missing_default = missing_home.join(".leveler");
+        let other = root.path().join("other");
+
+        // Identical paths match without touching the filesystem.
+        assert!(is_user_default_home(
+            &home_env(&missing_home),
+            &missing_default
+        ));
+        // Different paths that cannot both canonicalize are not the same home.
+        assert!(!is_user_default_home(&home_env(&missing_home), &other));
+
+        let existing_home = root.path().join("existing-home");
+        let existing_default = make_default_home(&existing_home);
+        let missing = root.path().join("missing");
+        assert!(!is_user_default_home(&home_env(&existing_home), &missing));
+        assert!(is_user_default_home(
+            &home_env(&existing_home),
+            &existing_default
+        ));
+    }
 
     #[test]
     fn a_registration_without_an_environment_map_does_not_fail_doctor() {

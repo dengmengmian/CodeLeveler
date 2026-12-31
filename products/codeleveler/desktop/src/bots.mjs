@@ -2,7 +2,7 @@
 // Desktop Bots page. Projection over the trusted-local `ManageBots` command;
 // no Bot business state is stored here beyond view selection and form drafts.
 import { el, iconNode, toast, trapTab, openDialog, closeDialog, wireTabs } from './ui.mjs';
-import { createBotTasks } from './bot-tasks.mjs';
+import { createBotTasks, managerTaskRoute } from './bot-tasks.mjs';
 
 import { attentionIndex, botConnectionBlocked } from './bot-sidebar.mjs';
 import { esc, field, select, botDisplay } from './bot-display.mjs';
@@ -279,6 +279,9 @@ function paint(silent = false) {
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', modal.querySelector('h3').textContent);
+    // The once trigger stores second precision; the default 60s step would
+    // reject values produced by the date picker.
+    for (const node of modal.querySelectorAll('input[type="datetime-local"]')) node.step = '1';
     for (const node of modal.querySelectorAll('[data-bot-field]')) {
       const key = node.dataset.botField;
       if (!Object.hasOwn(state.modal.draft || {}, key)) continue;
@@ -703,6 +706,7 @@ function modalHtml() {
   if (m.type === 'new-bot') return createBotDialog(m, ui, !!state.transfer?.workspace);
   if (m.type === 'new-rule' && selectedBot()?.id !== m.botId) return '';
   if (m.type === 'new-rule') return `<div class="bot-modal-backdrop"><div class="bot-modal wide"><div class="bot-modal-head"><h3>${esc(m.rule ? ui('编辑自动化', 'Edit automation') : ui('新建自动化', 'New automation'))}</h3><button class="button secondary small" data-bot-act="close-modal">${esc(ui('取消', 'Cancel'))}</button></div>
+    ${m.error ? `<p class="bot-error" role="alert" data-bot-error>${esc(m.error)}</p>` : ''}
     <div class="bot-field"><label>${esc(ui('名称', 'Name'))}</label><input data-bot-field="ruleName" value="${esc(m.name || '')}" autofocus></div>
     <div class="bot-field"><label>${esc(ui('任务指令', 'Instruction'))}</label><textarea rows="3" data-bot-field="rulePrompt">${esc(m.prompt || '')}</textarea></div>
     <strong>${esc(entryName(selectedBot()))}</strong>
@@ -724,7 +728,56 @@ function modalHtml() {
     <div class="bot-actions">${!run.cancel_requested && ['queued', 'paused', 'running', 'waiting_approval', 'waiting_clarification', 'waiting_workers'].includes(run.state) ? `<button class="button danger" data-bot-act="run-cancel" data-id="${esc(run.id)}">${esc(ui('取消运行', 'Cancel run'))}</button>` : ''}${run.session_id ? `<button class="button secondary" data-bot-act="open-session" data-session="${esc(run.session_id)}" data-source="${esc(run.session_source || '')}" data-workspace="${esc(run.target?.kind === 'project' ? (run.target.path || '') : '')}" data-kind="${esc(run.target?.kind === 'projectless' ? 'projectless' : 'project')}" data-bot="${esc(selectedBot()?.id || '')}">${esc(ui('查看会话', 'Open conversation'))}</button>` : ''}</div></div></div>`; }
   return '';
 }
-function modalError(error) { toast(error.message || String(error), { tone: 'error', holdMs: 4500 }); }
+// Display-only translations for exact Host errors. Unknown errors keep their
+// original message, and the mapped text never drives execution or grants.
+const hostErrorHints = new Map([
+  ['cannot verify MindSpace access policy', [
+    'MindSpace 知识空间尚未初始化或访问策略无法验证，无法保存自动化。请先在设置中初始化 MindSpace 并配置 vault、state 与 space_id，然后重试。',
+    'MindSpace is not initialized or its access policy cannot be verified, so the automation cannot be saved. Initialize MindSpace in Settings (vault, state and space_id), then try again.',
+  ]],
+  ['cannot verify automation permission rules', [
+    '无法读取项目权限规则，无法保存自动化。请检查项目配置后重试。',
+    'Project permission rules cannot be read, so the automation cannot be saved. Check the project configuration and try again.',
+  ]],
+  ['cannot verify automation Skill preferences', [
+    '无法读取 Skill 偏好设置，无法保存自动化。请检查配置后重试。',
+    'Skill preferences cannot be read, so the automation cannot be saved. Check the configuration and try again.',
+  ]],
+  ['cannot verify automation definitions', [
+    '无法校验自动化使用的定义或 Skill 内容。请检查项目配置与 Skill 包后重试。',
+    'Automation definitions cannot be verified. Check the project configuration and Skill packages, then try again.',
+  ]],
+  ['cannot verify automation Skill scripts', [
+    '无法校验 Skill 脚本，无法保存自动化。请检查或停用相关 Skill 后重试。',
+    'Skill scripts cannot be verified, so the automation cannot be saved. Check or disable the Skill and try again.',
+  ]],
+  ['automation Skill scripts exceed the inspection limit', [
+    'Skill 脚本超出检查限制，无法保存自动化。请精简或停用相关 Skill 后重试。',
+    'Skill scripts exceed the inspection limit, so the automation cannot be saved. Reduce or disable the Skill and try again.',
+  ]],
+  ['cannot verify automation Skill path', [
+    '无法校验 Skill 路径，无法保存自动化。请检查相关 Skill 后重试。',
+    'The Skill path cannot be verified, so the automation cannot be saved. Check the Skill and try again.',
+  ]],
+  ['cannot verify automation Skill name', [
+    '无法校验 Skill 名称，无法保存自动化。请检查相关 Skill 后重试。',
+    'The Skill name cannot be verified, so the automation cannot be saved. Check the Skill and try again.',
+  ]],
+  ['cannot verify project Skill location', [
+    '无法校验项目 Skill 位置，无法保存自动化。请检查相关 Skill 后重试。',
+    'The project Skill location cannot be verified, so the automation cannot be saved. Check the Skill and try again.',
+  ]],
+  ['cannot verify the current MCP catalog', [
+    '无法校验当前 MCP 目录，无法保存自动化。请检查 MCP 配置后重试。',
+    'The current MCP catalog cannot be verified, so the automation cannot be saved. Check the MCP configuration and try again.',
+  ]],
+]);
+function displayError(error) {
+  const message = error?.message ?? String(error ?? '');
+  const hint = hostErrorHints.get(message);
+  return hint ? ui(...hint) : message;
+}
+function modalError(error) { toast(displayError(error), { tone: 'error', holdMs: 4500 }); }
 function closeModal() {
   if (state.modal?.type === 'new-bot' && !state.selectedBot) return ctx.close();
   setState({ modal: null }); paint(false);
@@ -940,6 +993,7 @@ async function act(name, data, anchor) {
     }
     if (name === 'create-rule') {
       const m = state.modal;
+      m.error = null;
       const title = input('ruleName').trim();
       const prompt = input('rulePrompt').trim();
       if (!title || !prompt) throw new Error(ui('请填写名称和任务指令。', 'Enter a name and instruction.'));
@@ -1060,6 +1114,10 @@ async function act(name, data, anchor) {
       await load();
       toast(ui('其他窗口已更新此 Bot。请重新加载后再保存。', 'Another window updated this Bot. Reload before saving.'), { tone: 'error', holdMs: 5000 });
     } else if (error.code === 'conflict') { await load(); toast(ui(`版本冲突（当前 v${error.current_version ?? '?'}），请刷新后重试。`, `Version conflict (current v${error.current_version ?? '?'}); refresh and retry.`), { tone: 'error', holdMs: 5000 });
+    } else if (page === generation && state.modal?.type === 'new-rule') {
+      // Keep the failed attempt visible inside the dialog and preserve the draft.
+      state.modal.error = displayError(error);
+      paint();
     } else modalError(error);
   }
 }
@@ -1209,7 +1267,7 @@ export function createBotsPage(context) {
       const current = ++generation;
       host = targetHost;
       state = { source: ctx.source(), bots: [], selectedBot: null, view: 'history', loading: true, ...route };
-      if (route.view === 'tasks' && route.selectedBot) state.taskRoute = { ...route };
+      if (route.view === 'tasks' && route.selectedBot) state.taskRoute = managerTaskRoute(route);
       host.addEventListener('click', click);
       host.addEventListener('keydown', keyboard);
       host.addEventListener('input', readDraft);

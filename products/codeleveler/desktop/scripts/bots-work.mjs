@@ -5,6 +5,25 @@ import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+export async function saveRuleAndCapture(page, action, name) {
+  await action('create-rule').click();
+  let outcome;
+  try {
+    outcome = await page.waitForFunction(name => {
+      const visible = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+      const error = document.querySelector('.bot-modal [data-bot-error], .toast[data-tone="error"]');
+      if (visible(error)) return { ok: false, error: error.innerText };
+      const detail = document.querySelector('.bot-detail-head h3');
+      if (detail?.textContent.includes(name) && !document.querySelector('.bot-modal')) return { ok: true };
+      return false;
+    }, name, { timeout: 15000 }).then(handle => handle.jsonValue());
+  } catch (error) {
+    const surfaces = await page.locator('.bot-modal [data-bot-error], .bot-modal [role="alert"], .toast[data-tone="error"], .bot-modal').allInnerTexts().catch(() => []);
+    assert.fail(`Automation "${name}" was not saved: ${surfaces.map(text => text.trim()).filter(Boolean).join(' | ') || error.message}`);
+  }
+  assert.equal(outcome.ok, true, `Automation "${name}" was not saved: ${outcome.error}`);
+}
+
 export function createWorkProbe(evidence, scenario) {
   let phase = 'setup';
   let task;
@@ -391,11 +410,13 @@ export function createWorkProbe(evidence, scenario) {
     const due = new Date(Date.now() + 4500);
     const local = new Date(due.getTime() - due.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
     await field('ruleValue').fill(local);
+    assert.equal(await field('ruleValue').evaluate(node => node.validity.stepMismatch), false, 'the once time picker accepts second precision');
+    assert.equal(Date.parse(await field('ruleValue').inputValue()), Date.parse(local));
     await page.locator('.bot-modal summary').click();
     await field('ruleDuration').fill('3');
     await field('ruleGrant').check();
     await field('ruleExternal').check();
-    await action('create-rule').click();
+    await saveRuleAndCapture(page, action, 'Scheduled budget');
     await action('edit-rule').waitFor();
     const rule = (await query({ type: 'automation_list', bot_ref: bot.id })).automations[0];
     assert.equal(rule.grant_valid, true);
@@ -428,7 +449,7 @@ export function createWorkProbe(evidence, scenario) {
     await field('rulePrompt').fill('Wait for user cancellation.');
     await field('ruleKind').selectOption('event');
     await field('ruleEvent').selectOption('worker_terminal');
-    await action('create-rule').click();
+    await saveRuleAndCapture(page, action, 'Manual cancellation');
     await page.locator('.bot-detail-head').filter({ hasText: 'Manual cancellation' }).waitFor();
     await action('rule-trigger').click();
     await page.locator('.bot-modal .bot-badge').filter({ hasText: '运行中' }).waitFor();
@@ -451,5 +472,48 @@ export function createWorkProbe(evidence, scenario) {
     await finishInBackground(last.id, respond);
     record('D06 closed Electron before the response, verified CLI completion while closed and restored the same run and chat');
   }
-  return { respond, exercise: scenario === 'runs' ? runs : scenario === 'git' ? code : exercise };
+
+  // Negative counterpart for rule scenarios: no MindSpace vault is initialized,
+  // so the Host must reject the rule without persisting a rule or a run.
+  async function unbound({ page, action, field, view, query, bot, screenshot, record }) {
+    await view('automations');
+    await action('new-rule').click();
+    await field('ruleName').fill('Unbound schedule');
+    await field('rulePrompt').fill('Must be rejected while MindSpace is uninitialized.');
+    await field('ruleKind').selectOption('once');
+    const local = '2032-03-20T09:15:30';
+    await field('ruleValue').fill(local);
+    assert.equal(await field('ruleValue').evaluate(node => node.validity.stepMismatch), false, 'the once time picker accepts second precision');
+    await page.locator('.bot-modal summary').click();
+    await field('ruleGrant').check();
+    await field('ruleExternal').check();
+    await action('create-rule').click();
+    const alert = page.locator('.bot-modal [data-bot-error][role="alert"]');
+    await alert.waitFor({ state: 'visible', timeout: 15000 });
+    const text = (await alert.innerText()).trim();
+    assert.ok(text.length > 0, 'the rejection is visible inside the dialog');
+    assert.doesNotMatch(text, /cannot verify MindSpace access policy/i, 'the known Host error is shown as a localized prompt');
+    assert.match(text, /[\u4e00-\u9fff]/, 'the prompt is localized');
+    assert.match(text, /MindSpace|知识空间/, 'the prompt names the MindSpace access policy');
+    assert.match(text, /初始化|配置|设置/, 'the prompt gives an actionable next step');
+    assert.equal(await page.locator('.bot-modal').isVisible(), true, 'the dialog stays open for recovery');
+    assert.equal(await field('ruleName').inputValue(), 'Unbound schedule', 'the name draft survives');
+    assert.equal(await field('rulePrompt').inputValue(), 'Must be rejected while MindSpace is uninitialized.', 'the prompt draft survives');
+    assert.equal(await field('ruleValue').inputValue(), local, 'the schedule draft survives');
+    assert.equal(await field('ruleGrant').isChecked(), true, 'the unattended grant draft survives');
+    assert.equal(await field('ruleExternal').isChecked(), true, 'the external side-effect grant draft survives');
+    assert.equal(await page.locator('.bot-detail-head').count(), 0, 'no automation detail is shown');
+    assert.deepEqual((await query({ type: 'automation_list', bot_ref: bot.id })).automations, [], 'no automation rule may be persisted');
+    assert.deepEqual((await query({ type: 'automation_runs', bot_ref: bot.id, limit: 10 })).runs, [], 'no automation run may exist');
+    await screenshot('unbound-rejected');
+    await action('close-modal').click();
+    await page.locator('.bot-modal').waitFor({ state: 'hidden' });
+    assert.ok(await action('new-rule').isVisible(), 'the automations view recovers after dismissing the alert');
+    await action('new-rule').click();
+    await page.locator('.bot-modal').waitFor({ state: 'visible' });
+    await action('close-modal').click();
+    await page.locator('.bot-modal').waitFor({ state: 'hidden' });
+    record('D04 uninitialized MindSpace rejects the schedule with a localized in-dialog alert, preserves the draft and persists neither rule nor run');
+  }
+  return { respond, exercise: scenario === 'runs' ? runs : scenario === 'unbound' ? unbound : scenario === 'git' ? code : exercise };
 }

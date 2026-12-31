@@ -162,7 +162,7 @@ try {
   // Plain command: real output, exit status, zero model requests.
   let row = await run('pwd');
   row = await waitForFinish('pwd');
-  assert.equal(row.label, 'Ran (user)');
+  assert.equal(row.label, '已运行（用户）');
   assert.equal(row.command, 'pwd');
   assert.equal(row.status, 'success');
   assert.equal(row.exit, 'exit 0');

@@ -48,12 +48,19 @@ function stringList(text) {
 function factoryExport(file, source) {
   const factories = [...source.matchAll(/^export\s+function\s+(create\w+Module)\s*\(\s*deps\s*\)\s*\{/gm)];
   assert.equal(factories.length, 1, `${file} must export one module factory taking deps`);
-  const start = source.lastIndexOf('\n  return {\n');
-  assert.ok(start >= 0, `${file} factory must return its exports object`);
-  const endMarker = '\n  };\n}';
-  const end = source.indexOf(endMarker, start + '\n  return {\n'.length);
-  assert.ok(end > start, `${file} exports object must close at the factory end`);
-  const body = source.slice(start + '\n  return {\n'.length, end);
+  const factoryStart = factories[0].index + factories[0][0].length;
+  // The factory's exports object is the module's final `return { ... }; }`.
+  // Match that return only, so a helper's earlier return object (for example
+  // contentFontVariables in renderer-preferences.mjs) is never mistaken for
+  // the factory exports.
+  let returnMatch = null;
+  for (const match of source.matchAll(/^[ \t]*return \{\s*$/gm)) {
+    if (match.index > factoryStart) returnMatch = match;
+  }
+  assert.ok(returnMatch, `${file} factory must return its exports object`);
+  const exportsMatch = /^[ \t]*return \{\s*\n([\s\S]*?)\n[ \t]*\};\s*\n\}\s*$/.exec(source.slice(returnMatch.index));
+  assert.ok(exportsMatch, `${file} factory exports object must close at the factory end`);
+  const body = exportsMatch[1];
   const exported = new Set();
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim();

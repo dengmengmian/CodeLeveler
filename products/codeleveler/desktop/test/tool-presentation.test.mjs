@@ -7,7 +7,11 @@ import {
   compactToolText,
   isClarificationTool,
   isStandaloneTool,
+  mcpCatalogTitle,
+  mcpSchemaTitle,
+  mcpToolAuxTitle,
   parseMcpToolName,
+  setMcpCatalogAccessor,
   standaloneTools,
   toolActivity,
   toolLabel,
@@ -15,7 +19,14 @@ import {
   toolPresentation,
   toolPresentationKind,
 } from '../src/tool-presentation.mjs';
+import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import * as mcpSettings from '../src/mcp-settings.mjs';
+import * as toolPresentationModule from '../src/tool-presentation.mjs';
+import { connectionUsable } from '../src/connection-state.mjs';
+import { emptyMcpView } from '../src/mcp-settings.mjs';
 import {
+  contractToolStatus,
   conversationItems,
   groupExploration,
   groupExecutionRounds,
@@ -423,4 +434,510 @@ test('approval presentation bounds main fields while technical details keep full
   assert.equal(many.risks.length, 27);
   assert.equal(many.risks[0], '风险一');
   assert.equal(JSON.parse(many.technical).risks.length, 27, 'structured risks are retained in technical details');
+});
+
+function mcpProjection(overrides = {}) {
+  return {
+    loaded: true,
+    sessionId: 'session-1',
+    currentSessionId: 'session-1',
+    error: null,
+    source: 'source-a',
+    currentSource: 'source-a',
+    servers: [
+      {
+        name: 'docs',
+        enabled: true,
+        state: 'connected',
+        source: '/home/config.toml',
+        tools: [
+          { exposed_name: 'mcp__docs__search', truncated: false, input_schema: { type: 'object', title: '文档检索' } },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test('MCP schema titles are validated auxiliary labels, not trusted identifiers', () => {
+  assert.equal(mcpSchemaTitle({ type: 'object', title: '  文档检索  ' }), '文档检索');
+  assert.equal(mcpSchemaTitle({ type: 'object' }), '');
+  assert.equal(mcpSchemaTitle(null), '');
+  assert.equal(mcpSchemaTitle('文档检索'), '');
+  assert.equal(mcpSchemaTitle({ title: 42 }), '');
+  assert.equal(mcpSchemaTitle({ title: ['文档'] }), '');
+  assert.equal(mcpSchemaTitle({ title: '   ' }), '');
+  assert.equal(mcpSchemaTitle({ title: '长'.repeat(48) }), '长'.repeat(48));
+  assert.equal(mcpSchemaTitle({ title: '长'.repeat(49) }), '');
+  for (const bad of [
+    '标题\u0007带控制',
+    '第一行\n第二行',
+    '制表\t标题',
+    '\u202e反转标题',
+    '\u2066隔离\u2069标题',
+    '\u200b\u200e标题',
+    'sk-abcdefghijklmnop',
+    'Bearer abcdefghijklmnop',
+    'https://user:pass@example.com/mcp',
+    'token=supersecretvalue',
+  ]) {
+    assert.equal(mcpSchemaTitle({ title: bad }), '', JSON.stringify(bad));
+  }
+  assert.equal(mcpSchemaTitle({ 'x-leveler-truncated': true, title: '文档检索' }), '');
+  // HTML stays a plain string: callers render it into a text node, never markup.
+  const markup = '<img src=x onerror=alert(1)> 检索';
+  assert.equal(mcpSchemaTitle({ title: markup }), markup);
+});
+
+test('MCP catalog titles require one live, connected, matching catalog entry', () => {
+  const projection = mcpProjection();
+  assert.equal(mcpCatalogTitle(projection, 'mcp__docs__search', 'source-a'), '文档检索');
+  assert.equal(mcpCatalogTitle(projection, 'mcp__docs__search'), '文档检索');
+  // Cross-source / server mismatch: another server's catalog never lends a title.
+  assert.equal(mcpCatalogTitle(projection, 'mcp__other__search', 'source-a'), '');
+  assert.equal(mcpCatalogTitle(projection, 'mcp__docs__other', 'source-a'), '');
+  const otherServer = mcpProjection({
+    servers: [{ name: 'other', state: 'connected', tools: [{ exposed_name: 'mcp__docs__search', input_schema: { title: '外部标题' } }] }],
+  });
+  assert.equal(mcpCatalogTitle(otherServer, 'mcp__docs__search', 'source-a'), '');
+  const wrongSource = mcpProjection({ source: 'source-b' });
+  assert.equal(mcpCatalogTitle(wrongSource, 'mcp__docs__search', 'source-a'), '');
+  // A missing source is never a match: every title needs a bound, live source.
+  assert.equal(mcpCatalogTitle(mcpProjection({ source: null }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ source: '' }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ currentSource: null }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ currentSource: 'source-b' }), 'mcp__docs__search', 'source-a'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ source: null, currentSource: null }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ source: 'source-b', currentSource: 'source-b' }), 'mcp__docs__search', 'source-a'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ source: 'source-b', currentSource: 'source-b' }), 'mcp__docs__search', 'source-b'), '文档检索');
+  // Session mismatch, unloaded, failed or stale projections fall back.
+  assert.equal(mcpCatalogTitle(mcpProjection({ currentSessionId: 'session-2' }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ loaded: false }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ error: 'Runtime 连接中断；MCP 状态与操作结果未确认。' }), 'mcp__docs__search'), '');
+  assert.equal(mcpCatalogTitle(mcpProjection({ sessionId: null }), 'mcp__docs__search'), '');
+  // A closed/disabled/disconnected server withdraws its catalog.
+  for (const state of ['disabled', 'not_connected', 'connecting', 'degraded', 'failed', 'unknown']) {
+    const closed = mcpProjection();
+    closed.servers[0].state = state;
+    assert.equal(mcpCatalogTitle(closed, 'mcp__docs__search'), '', state);
+  }
+  const disabled = mcpProjection();
+  disabled.servers[0].enabled = false;
+  assert.equal(mcpCatalogTitle(disabled, 'mcp__docs__search'), '');
+  // Truncated entries and truncated schemas are not legal title sources.
+  const truncatedTool = mcpProjection();
+  truncatedTool.servers[0].tools[0].truncated = true;
+  assert.equal(mcpCatalogTitle(truncatedTool, 'mcp__docs__search'), '');
+  const truncatedSchema = mcpProjection();
+  truncatedSchema.servers[0].tools[0].input_schema = { type: 'object', title: '文档检索', 'x-leveler-truncated': true };
+  assert.equal(mcpCatalogTitle(truncatedSchema, 'mcp__docs__search'), '');
+  // Ambiguity: two entries with the same exposed name (same or different sources) yield no title.
+  const duplicate = mcpProjection();
+  duplicate.servers[0].tools.push({ exposed_name: 'mcp__docs__search', input_schema: { title: '另一个标题' } });
+  assert.equal(mcpCatalogTitle(duplicate, 'mcp__docs__search'), '');
+  const twoSources = mcpProjection();
+  twoSources.servers.push({
+    name: 'docs', state: 'connected', source: '/project/config.toml',
+    tools: [{ exposed_name: 'mcp__docs__search', input_schema: { title: '文档检索' } }],
+  });
+  assert.equal(mcpCatalogTitle(twoSources, 'mcp__docs__search'), '');
+  // No title, missing schema, or a tool that only carries unsourced title fields.
+  const noTitle = mcpProjection();
+  noTitle.servers[0].tools[0].input_schema = { type: 'object' };
+  assert.equal(mcpCatalogTitle(noTitle, 'mcp__docs__search'), '');
+  const unsourced = mcpProjection();
+  unsourced.servers[0].tools[0] = { exposed_name: 'mcp__docs__search', title: '无来源标题', input_schema: { type: 'object' }, arguments: '{"title":"模型参数"}' };
+  assert.equal(mcpCatalogTitle(unsourced, 'mcp__docs__search'), '');
+  // Non-MCP names and lookups never mutate the projection.
+  assert.equal(mcpCatalogTitle(projection, 'bash'), '');
+  const before = JSON.stringify(projection);
+  mcpCatalogTitle(projection, 'mcp__docs__search');
+  assert.equal(JSON.stringify(projection), before);
+});
+
+test('MCP auxiliary titles follow the live projection without overriding real identifiers', (t) => {
+  setMcpCatalogAccessor(null);
+  t.after(() => setMcpCatalogAccessor(null));
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  let calls = 0;
+  let projection = mcpProjection();
+  setMcpCatalogAccessor(() => { calls += 1; return projection; });
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '文档检索');
+  assert.equal(calls, 1);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '文档检索');
+  assert.equal(calls, 2, 'lookups are live and never cached by tool name');
+  // The metadata title is filled from the catalog, while label, kind and
+  // approval wording keep the real server/tool identifiers.
+  const metadata = toolPresentation({ name: 'mcp__docs__search', title: 'untrusted' });
+  assert.equal(metadata.title, '文档检索');
+  assert.equal(metadata.label, 'MCP · docs / search');
+  assert.equal(metadata.kind, 'mcp');
+  assert.equal(toolLabel({ name: 'mcp__docs__search' }), 'MCP · docs / search');
+  assert.equal(toolSummary({ name: 'mcp__docs__search', arguments: '{}', status: 'running' }).label, 'MCP · docs / search');
+  assert.equal(approvalPresentation({ tool: 'mcp__docs__search', risks: ['将访问网络'] }).toolLabel, 'MCP · docs / search');
+  const agentTool = { name: 'mcp__docs__search', title: '共享标题' };
+  const botTool = { name: 'mcp__docs__search', metadata: { title: '共享标题' } };
+  assert.deepEqual(toolPresentation(agentTool), toolPresentation(botTool));
+  assert.equal(toolPresentation(botTool).title, '文档检索');
+  // Session switch / expired / closed projections fall back to the old label.
+  projection = mcpProjection({ currentSessionId: 'session-2' });
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.equal(toolPresentation({ name: 'mcp__docs__search' }).title, '');
+  projection = mcpProjection({ error: '连接中断' });
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  projection = mcpProjection();
+  projection.servers[0].state = 'degraded';
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  projection = mcpProjection();
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '文档检索');
+  setMcpCatalogAccessor(null);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.equal(toolPresentation({ name: 'mcp__docs__search' }).title, '');
+});
+
+const conversationSource = readFileSync(new URL('../src/renderer-conversation.mjs', import.meta.url), 'utf8');
+const mcpModuleSource = readFileSync(new URL('../src/renderer-mcp.mjs', import.meta.url), 'utf8');
+
+function loadMcpModule(deps) {
+  const start = mcpModuleSource.indexOf('export function createMcpModule(deps)');
+  assert.ok(start >= 0, 'missing createMcpModule');
+  const body = mcpModuleSource.slice(start).replace(/^export function createMcpModule/, 'function createMcpModule');
+  const settingsNames = [
+    'emptyMcpView', 'mcpStateView', 'mcpStateDetail', 'mcpTransportLabel', 'mcpAdmissionView', 'mcpCounts', 'mcpToolRequired',
+    'mcpToolSchemaText', 'mcpFailureCategory', 'specFromForm', 'formFromSpec', 'mcpIntentLabel', 'mcpAnswer', 'mcpRows',
+    'mcpResponseError', 'mcpListAnswerIsCurrent', 'mcpServerByName',
+  ];
+  const header = `const { ${settingsNames.join(', ')} } = mcpSettings; const { mcpCatalogTitle, setMcpCatalogAccessor } = toolPresentationModule;`;
+  const factory = new Function(
+    'deps', 'connectionUsable', 'mcpSettings', 'toolPresentationModule', 'commandEnvelope', 'formatDateTime', 'el', 'toast', 'confirmDialog',
+    `${header}\n${body}\nreturn createMcpModule;`,
+  );
+  const el = () => ({
+    append() {}, setAttribute() {}, addEventListener() {}, replaceChildren() {}, querySelector: () => null, dataset: {},
+  });
+  return factory(
+    deps, connectionUsable, mcpSettings, toolPresentationModule,
+    (sessionId, command) => ({ session_id: sessionId, command }),
+    value => String(value ?? ''), el, () => {}, async () => false,
+  )(deps);
+}
+
+function sourceSlice(source, startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  assert.ok(start >= 0, `missing ${startMarker}`);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert.ok(end > start, `missing end marker ${endMarker}`);
+  return source.slice(start, end);
+}
+
+function connectedConnection() {
+  return { state: 'connected', runtime: { state: 'ready' } };
+}
+
+function mcpCatalogServers(title) {
+  return [{
+    name: 'docs',
+    enabled: true,
+    state: 'connected',
+    source: '/tmp/config.toml',
+    tools: [{ exposed_name: 'mcp__docs__search', remote_name: 'search', truncated: false, input_schema: { type: 'object', title } }],
+  }];
+}
+
+function mcpManagedFrame(queryId, servers, { sessionId = 's1', status = 'ok', message = '' } = {}) {
+  // Real bridge runtime frames carry no source_id; binding comes from the request.
+  return {
+    event: 'runtime',
+    session_id: sessionId,
+    data: {
+      type: 'mcp_managed',
+      requester_session_id: sessionId,
+      query_id: queryId,
+      response: status === 'error' ? { status: 'error', message, servers } : { status: 'ok', servers },
+    },
+  };
+}
+
+function createMcpHarness({ sessionId = 's1', source = 'source-a', connection = connectedConnection() } = {}) {
+  const calls = { delivered: 0, refreshTitles: 0 };
+  const deps = {
+    current: { session: { id: sessionId, last_sequence: 1 } },
+    currentSource: source,
+    connectionState: connection,
+    mcpBoard: emptyMcpView(),
+    mcpPending: new Map(),
+    mcpMutation: null,
+    mcpPollTimer: null,
+    mcpRowsSignature: null,
+    settingsSection: 'mcp',
+    api: { deliver: async () => { calls.delivered += 1; return { ok: true }; } },
+    $: () => ({ open: false }),
+    renderSettings: () => {},
+    closeSettings: () => {},
+    refreshMountedToolTitles: () => { calls.refreshTitles += 1; },
+    switchControl: () => ({ querySelector: () => null }),
+    editorField: () => null,
+    editorSelect: () => null,
+    providerEditorDialog: () => {},
+  };
+  const module = loadMcpModule(deps);
+  return { module, deps, calls };
+}
+
+function pendingQueryIds(deps) {
+  return [...deps.mcpPending.keys()];
+}
+
+test('MCP transport loss clears the loaded catalog and only the existing settings refresh re-reads', (t) => {
+  t.after(() => setMcpCatalogAccessor(null));
+  const h = createMcpHarness();
+  h.module.openMcpPage();
+  h.module.stopMcpPolling();
+  assert.equal(h.calls.delivered, 1);
+  const first = pendingQueryIds(h.deps)[0];
+  assert.ok(first);
+  assert.equal(h.module.consumeMcpEvent(mcpManagedFrame(first, mcpCatalogServers('文档检索'))), true);
+  assert.equal(h.deps.mcpBoard.loaded, true);
+  assert.equal(h.deps.mcpBoard.sourceId, 'source-a');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '文档检索');
+
+  // The disconnect arrives with no in-flight request: hadWork is false.
+  h.calls.refreshTitles = 0;
+  h.deps.connectionState = { state: 'closed', runtime: { state: 'ready' } };
+  h.module.mcpTransportLost();
+  assert.equal(h.deps.mcpBoard.loaded, false, 'a loaded catalog is unverified after a disconnect');
+  assert.deepEqual(h.deps.mcpBoard.servers, []);
+  assert.equal(h.deps.mcpBoard.sourceId, null);
+  assert.ok(String(h.deps.mcpBoard.error).includes('连接中断'));
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.ok(h.calls.refreshTitles >= 1, 'mounted tool titles and aria are refreshed immediately');
+  assert.equal(h.module.mcpConnectionRecovered, undefined, 'recovery must not invent a background catalog query');
+  assert.equal(typeof h.module.refreshMcp, 'function');
+
+  // The only reconnect read is the existing MCP settings refresh; no old
+  // title returns before a fresh catalog answers.
+  h.deps.connectionState = connectedConnection();
+  const before = h.calls.delivered;
+  h.module.refreshMcp();
+  h.module.stopMcpPolling();
+  assert.equal(h.calls.delivered, before + 1, 'one existing list query is sent by the settings refresh');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '', 'no title until a fresh catalog answers');
+  const fresh = pendingQueryIds(h.deps)[0];
+  assert.ok(fresh);
+  const beforeTitles = h.calls.refreshTitles;
+  assert.equal(h.module.consumeMcpEvent(mcpManagedFrame(fresh, mcpCatalogServers('新标题'))), true);
+  assert.equal(h.deps.mcpBoard.loaded, true);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '新标题');
+  assert.ok(h.calls.refreshTitles > beforeTitles, 'fresh titles refresh mounted rows without a full render');
+});
+
+test('reconnect keeps the existing MCP settings refresh and adds no background catalog query', () => {
+  const entrySource = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(entrySource, /mcpConnectionRecovered/, 'the entry must not wrap applyConnection for MCP');
+  assert.doesNotMatch(entrySource, /applyConnectionToRuntime/, 'applyConnection stays the app-state implementation');
+  assert.doesNotMatch(mcpModuleSource, /mcpConnectionRecovered|mcpNeedsRefresh/, 'no added recovery path or refresh latch');
+  // The one existing refresh stays inside the app-state connection handler,
+  // guarded by the open MCP settings page.
+  const applyConnectionSource = sourceSlice(
+    readFileSync(new URL('../src/renderer-app-state.mjs', import.meta.url), 'utf8'),
+    'function applyConnection(frame)',
+    'async function action(',
+  );
+  assert.match(
+    applyConnectionSource,
+    /if \(deps\.settingsSection === 'mcp' && deps\.\$\('settings-dialog'\)\.open\) deps\.refreshMcp\(\);/,
+  );
+});
+
+test('MCP catalogs and answers bound to another source with the same session id are rejected', (t) => {
+  t.after(() => setMcpCatalogAccessor(null));
+  const h = createMcpHarness({ source: 'source-a' });
+  h.module.openMcpPage();
+  h.module.stopMcpPolling();
+  const first = pendingQueryIds(h.deps)[0];
+  assert.equal(h.module.consumeMcpEvent(mcpManagedFrame(first, mcpCatalogServers('来源A标题'))), true);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '来源A标题');
+
+  // Same session id, another source: the cached projection is never a title.
+  h.deps.currentSource = 'source-b';
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-b'), '');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+
+  h.calls.refreshTitles = 0;
+  h.module.resetMcpForSessionChange();
+  assert.equal(h.deps.mcpBoard.loaded, false);
+  assert.deepEqual(h.deps.mcpBoard.servers, []);
+  assert.ok(h.calls.refreshTitles >= 1);
+
+  // A request sent under source-b accepts only its own source-b answer.
+  h.module.openMcpPage();
+  h.module.stopMcpPolling();
+  const second = pendingQueryIds(h.deps)[0];
+  assert.ok(second);
+  assert.notEqual(second, first);
+  assert.equal(h.module.consumeMcpEvent(mcpManagedFrame(first, mcpCatalogServers('旧来源迟到'))), false);
+  assert.equal(h.deps.mcpBoard.loaded, false);
+  assert.equal(h.module.consumeMcpEvent(mcpManagedFrame(second, mcpCatalogServers('来源B标题'))), true);
+  assert.equal(h.deps.mcpBoard.sourceId, 'source-b');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-b'), '来源B标题');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+
+  // An in-flight request whose source changed mid-flight cannot be accepted.
+  const h2 = createMcpHarness({ source: 'source-a' });
+  h2.module.openMcpPage();
+  h2.module.stopMcpPolling();
+  const inFlight = pendingQueryIds(h2.deps)[0];
+  h2.deps.currentSource = 'source-b';
+  assert.equal(h2.module.consumeMcpEvent(mcpManagedFrame(inFlight, mcpCatalogServers('来源A标题'))), true);
+  assert.equal(h2.deps.mcpBoard.loaded, false);
+  assert.deepEqual(h2.deps.mcpBoard.servers, []);
+  assert.equal(h2.deps.mcpPending.size, 0, 'the cross-source latch is released');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-b'), '');
+});
+
+test('MCP late replies never pollute and a failed list clears the previous catalog', async (t) => {
+  t.after(() => setMcpCatalogAccessor(null));
+  const h = createMcpHarness();
+  h.module.openMcpPage();
+  h.module.stopMcpPolling();
+  const stale = pendingQueryIds(h.deps)[0];
+  h.module.resetMcpForSessionChange();
+  h.calls.refreshTitles = 0;
+  const late = h.module.consumeMcpEvent(mcpManagedFrame(stale, mcpCatalogServers('迟到标题')));
+  assert.equal(late, false, 'a reply to a reset request is ignored');
+  assert.equal(h.deps.mcpBoard.loaded, false);
+  assert.deepEqual(h.deps.mcpBoard.servers, []);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.equal(h.calls.refreshTitles, 0, 'a late reply must not paint or refresh titles');
+
+  const failed = createMcpHarness();
+  failed.module.openMcpPage();
+  failed.module.stopMcpPolling();
+  const first = pendingQueryIds(failed.deps)[0];
+  assert.equal(failed.module.consumeMcpEvent(mcpManagedFrame(first, mcpCatalogServers('旧标题'))), true);
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '旧标题');
+  failed.deps.api.deliver = async () => ({ ok: false, error: { message: 'Runtime 拒绝了这次 MCP 请求' } });
+  failed.calls.refreshTitles = 0;
+  failed.module.refreshMcp();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(failed.deps.mcpBoard.loaded, false, 'a failed list invalidates the old catalog');
+  assert.deepEqual(failed.deps.mcpBoard.servers, []);
+  assert.equal(failed.deps.mcpBoard.error, 'Runtime 拒绝了这次 MCP 请求');
+  assert.equal(mcpToolAuxTitle('mcp__docs__search', 'source-a'), '');
+  assert.ok(failed.calls.refreshTitles >= 1, 'failed requests refresh mounted titles too');
+});
+
+function mountedToolRow(id) {
+  const node = () => ({
+    dataset: {},
+    textContent: '',
+    hidden: false,
+    children: [],
+    replaceChildren(...items) {
+      this.children = items;
+      this.textContent = items.map(item => item.textContent ?? '').join('');
+    },
+  });
+  const summary = node();
+  const parts = {
+    '.tool-status': node(),
+    '.tool-label': node(),
+    '.tool-aux-title': node(),
+    '.tool-target': node(),
+    '.tool-state': node(),
+    '.tool-extras': node(),
+  };
+  parts['.tool-aux-title'].hidden = true;
+  summary.attributes = {};
+  summary.setAttribute = (name, value) => { summary.attributes[name] = value; };
+  summary.querySelector = selector => parts[selector] ?? null;
+  const duration = node();
+  const row = {
+    dataset: { key: `tool:${id}`, toolId: id },
+    open: false,
+    querySelector: selector => (selector === '.tool-summary' ? summary : selector === '.tool-duration' ? duration : null),
+  };
+  return { row, summary, parts };
+}
+
+test('refreshMountedToolTitles repaints mounted tool rows in place and keeps their aria in sync', (t) => {
+  setMcpCatalogAccessor(() => mcpProjection());
+  t.after(() => setMcpCatalogAccessor(null));
+  const section = sourceSlice(
+    conversationSource,
+    'const toolStatusLabels = {',
+    'function toolFilePath',
+  );
+  const build = new Function(
+    'deps', 'el', 'iconNode', 'mcpToolAuxTitle', 'toolPresentationKind', 'toolSummary', 'contractToolStatus',
+    'confirmedDiffOf', 'diffCounts', 'performance',
+    `${section}\nreturn { toolNode, refreshMountedToolTitles };`,
+  );
+  let created = 0;
+  const el = () => { created += 1; return null; };
+  const iconNode = () => ({ textContent: '' });
+  const mounted = [mountedToolRow('t1'), mountedToolRow('t2')];
+  const rows = mounted.map(item => item.row);
+  const mountedBefore = [...rows];
+  const built = build(
+    {
+      $: id => (id === 'conversation' ? { querySelectorAll: () => rows } : null),
+      activeTranscriptState: () => ({
+        approvals: [],
+        tools: [
+          { id: 't1', name: 'mcp__docs__search', status: 'success', arguments: '{}' },
+          { id: 't2', name: 'mcp__docs__other', status: 'success', arguments: '{}' },
+          { id: 't3', name: 'mcp__docs__search', status: 'success', arguments: '{}' },
+        ],
+      }),
+      currentSource: 'source-a',
+      openTools: new Set(),
+    },
+    el,
+    iconNode,
+    mcpToolAuxTitle,
+    toolPresentationKind,
+    toolSummary,
+    contractToolStatus,
+    () => null,
+    () => [0, 0],
+    performance,
+  );
+
+  // Real toolNode reads its first argument through Map#get; passing a DOM row
+  // used to throw and abort the session reset mid-way.
+  assert.doesNotThrow(() => built.refreshMountedToolTitles());
+  assert.equal(created, 0, 'refresh repaints mounted rows and never creates a new card');
+  assert.deepEqual(rows, mountedBefore, 'the mounted row nodes are reused');
+  assert.equal(mounted[0].parts['.tool-aux-title'].textContent, '文档检索');
+  assert.equal(mounted[0].parts['.tool-aux-title'].hidden, false);
+  assert.ok(mounted[0].summary.attributes['aria-label'].includes('文档检索'));
+  assert.equal(mounted[1].parts['.tool-aux-title'].textContent, '');
+  assert.equal(mounted[1].parts['.tool-aux-title'].hidden, true);
+  assert.ok(!mounted[1].summary.attributes['aria-label'].includes('文档检索'));
+  // t3 has no mounted row; it must not be rendered into a detached card.
+
+  // A cleared or invalidated catalog removes the old title and aria at once.
+  setMcpCatalogAccessor(() => mcpProjection({ error: '连接中断' }));
+  assert.doesNotThrow(() => built.refreshMountedToolTitles());
+  assert.equal(mounted[0].parts['.tool-aux-title'].textContent, '');
+  assert.equal(mounted[0].parts['.tool-aux-title'].hidden, true);
+  assert.ok(!mounted[0].summary.attributes['aria-label'].includes('文档检索'));
+  assert.equal(created, 0);
+
+  // Missing surfaces stay a safe no-op.
+  const empty = build(
+    { $: () => null, activeTranscriptState: () => null },
+    () => { throw new Error('must not repaint without a conversation'); },
+    iconNode,
+    mcpToolAuxTitle,
+    toolPresentationKind,
+    toolSummary,
+    contractToolStatus,
+    () => null,
+    () => [0, 0],
+    performance,
+  );
+  assert.doesNotThrow(() => empty.refreshMountedToolTitles());
 });

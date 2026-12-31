@@ -15,11 +15,14 @@ import {
   runtimeEventEntry,
   isKnownRuntimeEvent,
   createUnknownEventDiagnostics,
+  createScopedUnknownEventDiagnostics,
 } from '../src/event-registry.mjs';
 import * as stateModule from '../src/state.mjs';
 import * as reviewModule from '../src/review.mjs';
 import * as userShellModule from '../src/user-shell.mjs';
 import * as skillsSettingsModule from '../src/skills-settings.mjs';
+import * as mcpSettingsModule from '../src/mcp-settings.mjs';
+import { readdirSync, statSync } from 'node:fs';
 const {
   applyEvent,
   applySessionMetadata,
@@ -28,31 +31,31 @@ const {
   uploadDraft,
 } = stateModule;
 const { skillDetailAnswer, skillListAnswer } = skillsSettingsModule;
+const { mcpAnswer } = mcpSettingsModule;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const protocolEventSource = join(here, '..', '..', 'leveler-client-protocol', 'src', 'event.rs');
 // Modules present in this slice of the Desktop source tree: their handler must
-// be an actual exported function. Renderer/MindSpace live in the full app tree
-// (R0 report 11) and are validated as documented modules whose handler names
-// the `handleEvent` entry point.
+// be an actual exported function. Split renderer modules live in the full app
+// tree; their entries are checked against the event source dispatch and the
+// module wiring in renderer.mjs instead of trusting a hand-written handler name.
 const MODULE_EXPORTS = {
   'state.mjs': stateModule,
   'review.mjs': reviewModule,
   'user-shell.mjs': userShellModule,
   'skills-settings.mjs': skillsSettingsModule,
+  'mcp-settings.mjs': mcpSettingsModule,
 };
-const DOCUMENTED_DESKTOP_MODULES = new Set([
-  'renderer.mjs',
-  'trajectory.mjs',
-  'mindspace-window.mjs',
-  'knowledge.mjs',
-]);
 
-// The 17 events R0 report 11 found unreferenced in Desktop source strings.
+// session_updated is dispatched by renderer-events.mjs and projected by
+// state.mjs applySessionMetadata; its replay case covers that delegated path.
+const DELEGATED_TRANSCRIPT_OWNERS = new Map([['session_updated', 'renderer-events.mjs']]);
+
+// Events that still have no real consuming branch after the renderer split.
+// renderer-trajectory.mjs only lists them in its ignore table, which is not
+// consumption. The Rust bridge consumes the two Bot events instead.
 const AUDITED_UNCONSUMED = [
   'settings_loaded',
-  'bot_projection_changed',
-  'bot_managed',
   'runtime_build_observed',
   'runtime_reconnected',
   'session_resync_failed',
@@ -67,6 +70,16 @@ const AUDITED_UNCONSUMED = [
   'foreign_session_imported',
   'foreign_session_import_failed',
   'context_expanded',
+  'global_tasks_loaded',
+  'runtime_ready',
+  'project_rules_loaded',
+  'session_list',
+  'context_updated',
+  'prompt_suggestion',
+  'turn_finalizing',
+  'observability_loaded',
+  'child_contribution_loaded',
+  'unfinished_goals_loaded',
 ];
 
 function stripLineComment(line) {
@@ -150,14 +163,12 @@ test('every variant has an explicit consumer module or a concrete intentional-ig
       assert.equal(typeof entry.handler, 'string');
       assert.ok(entry.handler.trim().length >= 3, `${type}: handler must name the consuming entry point`);
       assert.ok(!/^(default|unknown|fallback|handler)$/i.test(entry.handler.trim()), `${type}: catch-all handlers are not allowed`);
-      assert.match(entry.owner, /^[a-z0-9-]+\.mjs$/, `${type}: owner must be a Desktop module name`);
+      assert.match(entry.owner, /^[a-z0-9_-]+\.(?:mjs|rs)$/, `${type}: owner must name a Desktop module or the Desktop bridge source`);
+      assert.notEqual(entry.owner, 'renderer.mjs', `${type}: renderer.mjs is only the split entry and has no event handler`);
       const module = MODULE_EXPORTS[entry.owner];
       if (module) {
         const handlerName = entry.handler.trim().split(/[\s(/]/)[0];
         assert.equal(typeof module[handlerName], 'function', `${type}: ${entry.owner} does not export handler ${handlerName}`);
-      } else {
-        assert.ok(DOCUMENTED_DESKTOP_MODULES.has(entry.owner), `${type}: consumer module ${entry.owner} is not a known Desktop module`);
-        assert.match(entry.handler, /^handleEvent\b/, `${type}: ${entry.owner} handler must name the handleEvent entry point`);
       }
       assert.equal(Object.hasOwn(entry, 'ignored'), false);
     } else {
@@ -183,8 +194,90 @@ test('every variant has an explicit consumer module or a concrete intentional-ig
   }
 });
 
-test('the 17 audited unreferenced events are intentionally ignored with distinct reasons', () => {
-  assert.equal(AUDITED_UNCONSUMED.length, 17);
+const bridgeSourcePath = join(here, '..', '..', 'leveler-cli', 'src', 'desktop_bridge.rs');
+const sourceDir = join(here, '..', 'src');
+const readSource = file => {
+  try { return readFileSync(join(sourceDir, file), 'utf8'); } catch { return null; }
+};
+function listSourceModules() {
+  const files = [];
+  const walk = dir => {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (name.endsWith('.mjs')) {
+        const relative = full.slice(sourceDir.length + 1).replaceAll('\\', '/');
+        if (relative !== 'event-registry.mjs') files.push(relative);
+      }
+    }
+  };
+  walk(sourceDir);
+  return files;
+}
+function stripBlockAndLineComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+}
+function withoutIgnoreTables(file, source) {
+  let code = stripBlockAndLineComments(source);
+  // Ignore tables (for example TRAJECTORY_IGNORED_EVENTS) document that a
+  // module drops an event for one view; they are never consumption evidence.
+  code = code.replace(/const\s+\w*IGNORED\w*\s*=\s*new Set\(\[[\s\S]*?\]\)\s*;?/g, '');
+  return code;
+}
+function startsWithPrefixes(code) {
+  return [...code.matchAll(/\.startsWith\(\s*['"]([a-z0-9_]+)['"]\s*\)/g)].map(match => match[1]);
+}
+function quoted(type) {
+  return new RegExp(`['"]${type}['"]`);
+}
+function typeHandledBySource(file, type) {
+  const source = readSource(file);
+  if (source === null) return null;
+  const code = withoutIgnoreTables(file, source);
+  if (quoted(type).test(code)) return true;
+  return startsWithPrefixes(code).some(prefix => type.startsWith(prefix));
+}
+function wiredSplitHandler(owner, handlerName) {
+  const renderer = readSource('renderer.mjs');
+  if (!renderer) return false;
+  const imported = new RegExp(`import\\s*\\{\\s*(create[A-Za-z0-9]+Module)\\s*\\}\\s*from\\s*'\\./${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`).exec(renderer);
+  if (!imported) return false;
+  const factory = imported[1];
+  const variable = `${factory.slice('create'.length, -'Module'.length).replace(/^[A-Z]/, letter => letter.toLowerCase())}Module`;
+  if (!new RegExp(`const\\s+${variable}\\s*=\\s*${factory}\\(`).test(renderer)) return false;
+  const assignment = `]) moduleOwners[name] = ${variable};`;
+  const end = renderer.indexOf(assignment);
+  if (end < 0) return false;
+  const start = renderer.lastIndexOf('for (const name of [', end);
+  if (start < 0) return false;
+  const names = renderer.slice(start, end);
+  if (!new RegExp(`['"]${handlerName}['"]`).test(names)) return false;
+  const eventsStart = renderer.indexOf('const eventsModule = createEventsModule(moduleDeps(');
+  if (eventsStart < 0) return false;
+  const eventsEnd = renderer.indexOf(']));', eventsStart);
+  return new RegExp(`['"]${handlerName}['"]`).test(renderer.slice(eventsStart, eventsEnd));
+}
+function splitModulesImportedByRenderer() {
+  const renderer = readSource('renderer.mjs') ?? '';
+  return new Set([...renderer.matchAll(/from\s*'\.\/([a-z0-9-]+\.mjs)'/g)].map(match => match[1]));
+}
+function variantName(type) {
+  return type.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+}
+function bridgeHandles(type, handlerName) {
+  const source = readFileSync(bridgeSourcePath, 'utf8');
+  const variant = `RuntimeEvent::${variantName(type)}`;
+  const start = source.search(new RegExp(`fn\\s+${handlerName}\\s*\\(`));
+  if (start < 0) return false;
+  const next = source.slice(start + 1).search(/\n\s*(?:async\s+)?fn\s+/);
+  const body = source.slice(start, next < 0 ? undefined : start + 1 + next);
+  return body.includes(variant);
+}
+
+test('audited unrefreshed events are ignored and Bot events are consumed by the bridge', () => {
+  assert.equal(AUDITED_UNCONSUMED.length, 25);
   const reasons = new Set();
   for (const type of AUDITED_UNCONSUMED) {
     const entry = runtimeEventEntry(type);
@@ -192,9 +285,140 @@ test('the 17 audited unreferenced events are intentionally ignored with distinct
     assert.equal(Object.hasOwn(entry, 'ignored'), true, `${type} must carry an intentional-ignore reason`);
     assert.equal(Object.hasOwn(entry, 'owner'), false, `${type} has no Desktop consumer module today`);
     assert.ok(entry.ignored.trim().length >= 40, `${type}: ignore reason too vague`);
+    assert.doesNotMatch(entry.ignored, /renderer-trajectory|ignore table/i, `${type}: the trajectory ignore table is not a consumer`);
     reasons.add(entry.ignored);
   }
-  assert.equal(reasons.size, 17, 'each ignored event needs its own concrete reason');
+  assert.equal(reasons.size, AUDITED_UNCONSUMED.length, 'each ignored event needs its own concrete reason');
+  const ignoredTypes = Object.entries(RUNTIME_EVENT_REGISTRY)
+    .filter(([, entry]) => Object.hasOwn(entry, 'ignored'))
+    .map(([type]) => type)
+    .sort();
+  assert.deepEqual(ignoredTypes, [...AUDITED_UNCONSUMED].sort(), 'ignored registry set must match the audited list');
+
+  for (const type of ['bot_projection_changed', 'bot_managed']) {
+    const entry = runtimeEventEntry(type);
+    assert.equal(Object.hasOwn(entry, 'owner'), true, `${type} is consumed by the Desktop bridge, not ignored`);
+    assert.equal(Object.hasOwn(entry, 'ignored'), false, `${type} must not claim there is no Bot surface`);
+    assert.equal(entry.owner, 'desktop_bridge.rs');
+    const handlerName = entry.handler.trim().split(/[\s:]/)[0];
+    assert.ok(bridgeHandles(type, handlerName), `${type}: desktop_bridge.rs ${handlerName} must handle ${variantName(type)}`);
+  }
+});
+
+test('every registry entry matches an actual handler or ignore path in the split sources', () => {
+  const modules = listSourceModules().map(file => {
+    const source = readSource(file);
+    return { file, code: withoutIgnoreTables(file, source) };
+  });
+  const prefixes = new Set(modules.flatMap(module => startsWithPrefixes(module.code)));
+  const splitModules = splitModulesImportedByRenderer();
+
+  for (const [type, entry] of Object.entries(RUNTIME_EVENT_REGISTRY)) {
+    if (Object.hasOwn(entry, 'ignored')) {
+      const handlers = modules.filter(module => quoted(type).test(module.code));
+      assert.deepEqual(handlers.map(module => module.file), [], `${type}: ignored event is handled in ${handlers.map(module => module.file).join(', ')}`);
+      assert.equal([...prefixes].some(prefix => type.startsWith(prefix)), false, `${type}: ignored event is matched by a startsWith handler`);
+      continue;
+    }
+    const handlerName = entry.handler.trim().split(/[\s(:]/)[0];
+    if (entry.owner === 'desktop_bridge.rs') {
+      assert.ok(bridgeHandles(type, handlerName), `${type}: bridge handler ${handlerName} does not consume the variant`);
+      continue;
+    }
+    if (MODULE_EXPORTS[entry.owner]) {
+      assert.equal(typeof MODULE_EXPORTS[entry.owner][handlerName], 'function', `${type}: ${entry.owner} does not export ${handlerName}`);
+      assert.ok(Object.hasOwn(REPLAY_CASES, type), `${type}: ${entry.owner} consumer needs a replay scenario`);
+      continue;
+    }
+    if (entry.owner === 'mindspace-window.mjs') {
+      assert.match(entry.handler, /^onEvent\b/, `${type}: MindSpace entry must name onEvent`);
+      const source = readSource('mindspace-window.mjs') ?? '';
+      assert.match(source, /api\.onEvent\(frame\s*=>/, `${type}: mindspace-window.mjs has no onEvent entry`);
+      assert.ok(source.includes('knowledge.consumeEvent(frame)') && source.includes('workspace.consumeEvent(frame)'),
+        `${type}: mindspace-window.mjs must dispatch runtime frames to knowledge/workspace`);
+      continue;
+    }
+    const sourceHandled = typeHandledBySource(entry.owner, type);
+    assert.notEqual(sourceHandled, null, `${type}: owner source ${entry.owner} is missing; handler ${handlerName} cannot be verified`);
+    if (sourceHandled !== true) {
+      assert.fail(`${type}: ${entry.owner} source never handles ${type} outside its ignore tables`);
+    }
+    if (entry.owner.startsWith('renderer-') && entry.owner !== 'renderer-events.mjs') {
+      assert.ok(splitModules.has(entry.owner), `${type}: owner ${entry.owner} is not imported by the split entry`);
+    }
+    if (!MODULE_EXPORTS[entry.owner] && entry.owner !== 'mindspace-window.mjs' && !handlerName.startsWith('onEvent')) {
+      const ownerSource = readSource(entry.owner) ?? '';
+      assert.match(ownerSource, new RegExp(`\\bfunction\\s+${handlerName}\\s*\\(`),
+        `${type}: ${entry.owner} does not define handler ${handlerName}`);
+    }
+    if (handlerName.startsWith('consume') && entry.owner !== 'renderer-events.mjs' && !MODULE_EXPORTS[entry.owner]) {
+      assert.ok(wiredSplitHandler(entry.owner, handlerName), `${type}: renderer.mjs does not wire ${handlerName} from ${entry.owner} into renderer-events`);
+    }
+  }
+
+  // The trajectory ignore table alone never justifies consumption.
+  const trajectoryIgnoreSource = readSource('renderer-trajectory.mjs') ?? '';
+  const ignoredByTrajectory = new Set([...trajectoryIgnoreSource.matchAll(/'([a-z][a-z0-9_]+)'/g)]
+    .map(match => match[1])
+    .filter(type => Object.hasOwn(RUNTIME_EVENT_REGISTRY, type)
+      && withoutIgnoreTables('renderer-trajectory.mjs', trajectoryIgnoreSource).includes(`'${type}'`) === false));
+  for (const type of ignoredByTrajectory) {
+    const entry = runtimeEventEntry(type);
+    if (entry.owner === 'renderer-trajectory.mjs') {
+      assert.ok(withoutIgnoreTables('renderer-trajectory.mjs', trajectoryIgnoreSource).includes(`'${type}'`),
+        `${type}: trajectory ignore list cannot be the only consumer`);
+    }
+  }
+});
+
+test('mcp_managed owner mcp-settings.mjs is wired through consumeMcpEvent into renderer-events', () => {
+  const entry = runtimeEventEntry('mcp_managed');
+  assert.equal(entry.owner, 'mcp-settings.mjs');
+  assert.equal(entry.handler.trim().split(/[\s(]/)[0], 'mcpAnswer');
+  const settingsSource = readSource('mcp-settings.mjs');
+  assert.ok(settingsSource, 'mcp-settings.mjs must exist');
+  assert.match(settingsSource, /export function mcpAnswer\(frame, sessionId\) \{\s*if \(frame\?\.event !== 'runtime' \|\| frame\?\.data\?\.type !== 'mcp_managed'\) return null;/);
+  const mcpSource = readSource('renderer-mcp.mjs');
+  assert.ok(mcpSource, 'renderer-mcp.mjs must exist');
+  assert.match(mcpSource, /import\s*\{[^}]*\bmcpAnswer\b[^}]*\}\s*from\s*'\.\/mcp-settings\.mjs'/);
+  assert.match(mcpSource, /function consumeMcpEvent\(frame\) \{\s*const answer = mcpAnswer\(frame, mcpSession\(\)\);/);
+  const eventsSource = readSource('renderer-events.mjs');
+  assert.ok(eventsSource, 'renderer-events.mjs must exist');
+  assert.match(eventsSource, /if \(deps\.consumeMcpEvent\(frame\)\) return;/);
+  assert.ok(wiredSplitHandler('renderer-mcp.mjs', 'consumeMcpEvent'), 'renderer.mjs must wire consumeMcpEvent from renderer-mcp.mjs into renderer-events');
+  const matching = {
+    event: 'runtime', session_id: 'matrix',
+    data: { type: 'mcp_managed', requester_session_id: 'matrix', query_id: 'q9', response: { servers: [] } },
+  };
+  assert.deepEqual(mcpAnswer(matching, 'matrix'), { queryId: 'q9', response: { servers: [] } });
+  assert.equal(mcpAnswer(matching, 'other-session'), null);
+  assert.equal(mcpAnswer({ ...matching, data: { ...matching.data, type: 'other_event' } }, 'matrix'), null);
+});
+
+test('session_updated owner renderer-events.mjs delegates projection to state.mjs applySessionMetadata', () => {
+  const entry = runtimeEventEntry('session_updated');
+  assert.equal(entry.owner, 'renderer-events.mjs');
+  assert.match(entry.handler, /applySessionMetadata/);
+  const eventsSource = readSource('renderer-events.mjs');
+  assert.ok(eventsSource, 'renderer-events.mjs must exist');
+  assert.match(eventsSource, /import\s*\{[^}]*\bapplySessionMetadata\b[^}]*\}\s*from\s*'\.\/state\.mjs'/);
+  assert.match(eventsSource, /if \(event\.type === 'session_updated'\) \{/);
+  assert.match(eventsSource, /applySessionMetadata\(deps\.current, event\.session\)/);
+  assert.equal(typeof stateModule.applySessionMetadata, 'function');
+});
+
+test('renderer-events records unknown runtime frames per session and exposes the count in diagnostics', () => {
+  const events = readSource('renderer-events.mjs') ?? '';
+  assert.ok(events.includes('createScopedUnknownEventDiagnostics'), 'renderer-events must create scoped unknown diagnostics');
+  assert.match(events, /if \(frame\?\.event === 'runtime'\) unknownEvents\.record\(frame\.session_id, frame\.data\?\.type\)/);
+  assert.match(events, /unknownRuntimeEventCount\(api, sessionId\)/);
+  assert.ok(!/console\.(?:warn|error|log)\([^\n]*unknown/i.test(events), 'unknown events must not be logged');
+  assert.ok(!/toast\([^\n]*unknown/i.test(events), 'unknown events must not raise a toast');
+  const appState = readSource('renderer-app-state.mjs') ?? '';
+  assert.match(appState, /unknownRuntimeEventCount\(deps\.api, deps\.current\?\.session\?\.id\)/);
+  assert.ok(appState.includes('未知 Runtime 事件'), 'diagnostics view must expose the safe unknown count');
+  const mainSource = readSource('main.cjs') ?? '';
+  assert.ok(mainSource.includes("'event-registry.mjs'"), 'main.cjs must serve the newly imported event-registry module');
 });
 
 test('unknown events accumulate only a count, stay silent, and never leak payload or cross scopes', () => {
@@ -244,6 +468,31 @@ test('unknown events accumulate only a count, stay silent, and never leak payloa
     console.error = original.error;
     console.log = original.log;
   }
+});
+
+test('scoped unknown diagnostics isolate windows and sessions and store only counts', () => {
+  const windowA = createScopedUnknownEventDiagnostics();
+  const windowB = createScopedUnknownEventDiagnostics();
+  const secretType = 'future_event_token_sk-secret123456';
+  windowA.record('session-a', secretType);
+  windowA.record('session-a', 'another_unknown');
+  windowA.record('session-b', secretType);
+  windowA.record('session-a', 'turn_answered');
+  windowA.record('session-a', 'settings_loaded');
+  windowA.record('session-a', '');
+  windowA.record('session-a', null);
+  windowA.record({ session_id: 'x' }, secretType);
+
+  assert.deepEqual(windowA.snapshot('session-a'), { count: 2 });
+  assert.deepEqual(windowA.snapshot('session-b'), { count: 1 });
+  assert.deepEqual(windowA.snapshot(), { count: 4 });
+  assert.deepEqual(windowA.snapshot(''), { count: 1 });
+  assert.deepEqual(windowA.snapshot('missing'), { count: 0 });
+  assert.deepEqual(windowB.snapshot(), { count: 0 });
+  assert.deepEqual(windowB.snapshot('session-a'), { count: 0 });
+  assert.deepEqual(Object.keys(windowA.snapshot('session-a')), ['count']);
+  assert.equal(JSON.stringify(windowA.snapshot()).includes('future_event'), false);
+  assert.equal(JSON.stringify(windowA.snapshot('session-a')).includes('session-a'), false);
 });
 
 const TRANSCRIPT_OWNERS = new Set(['state.mjs', 'review.mjs', 'user-shell.mjs']);
@@ -375,6 +624,18 @@ const REPLAY_CASES = {
       assert.equal(answer.skill.body, 'content');
     },
   },
+  // mcp-settings.mjs owns this query answer; renderer-mcp.mjs consumes it.
+  mcp_managed: {
+    sample: {
+      type: 'mcp_managed', query_id: 'q1', requester_session_id: 'matrix', response: { servers: [] },
+    },
+    run: (base, event) => mcpAnswer({ event: 'runtime', session_id: 'matrix', data: event }, 'matrix'),
+    check: answer => {
+      assert.ok(answer, 'mcp_managed must be recognized as the owned query answer');
+      assert.equal(answer.queryId, 'q1');
+      assert.deepEqual(answer.response, { servers: [] });
+    },
+  },
 };
 
 function deepFreeze(value) {
@@ -418,7 +679,10 @@ function matrixBase() {
 
 test('replay matrix covers every transcript-owned event with a scenario (drift guard)', () => {
   const expected = Object.entries(RUNTIME_EVENT_REGISTRY)
-    .filter(([, entry]) => TRANSCRIPT_OWNERS.has(entry.owner) || entry.owner === 'skills-settings.mjs')
+    .filter(([type, entry]) => TRANSCRIPT_OWNERS.has(entry.owner)
+      || entry.owner === 'skills-settings.mjs'
+      || entry.owner === 'mcp-settings.mjs'
+      || (DELEGATED_TRANSCRIPT_OWNERS.has(type) && DELEGATED_TRANSCRIPT_OWNERS.get(type) === entry.owner))
     .map(([type]) => type)
     .sort();
   assert.deepEqual(Object.keys(REPLAY_CASES).sort(), expected);

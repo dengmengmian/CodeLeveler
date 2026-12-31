@@ -42,7 +42,7 @@
       <div class="workspace-section-head">
         <span class="section-label">分区</span>
         <div class="section-actions">
-          <button id="session-search" class="icon-button" type="button" aria-label="搜索会话" data-tooltip="搜索会话" data-keys="⌘ F"></button>
+          <button id="session-search" class="icon-button" type="button" aria-label="筛选侧栏会话" data-tooltip="筛选侧栏会话"></button>
           <button id="view-options" class="icon-button" type="button" aria-label="视图选项" data-tooltip="视图选项"></button>
           <button id="add-workspace" class="icon-button" type="button" aria-label="打开项目" data-tooltip="打开本地项目"></button>
           <button id="create-workspace" class="icon-button" type="button" aria-label="新建分区" data-tooltip="新建分区"></button>
@@ -85,8 +85,8 @@
         </div>
       </div>
       <div id="view-tabs" class="view-tabs" role="tablist" aria-label="会话视图" hidden>
-        <button class="view-tab" type="button" role="tab" data-view="chat" aria-selected="true">对话</button>
-        <button class="view-tab" type="button" role="tab" data-view="trajectory" aria-selected="false">轨迹</button>
+        <button class="view-tab" type="button" role="tab" data-view="chat" aria-selected="true" aria-label="消息视图" title="消息视图：按对话顺序查看消息">消息</button>
+        <button class="view-tab" type="button" role="tab" data-view="trajectory" aria-selected="false" aria-label="轨迹视图" title="轨迹视图：查看执行过程">轨迹</button>
       </div>
     </header>
 
@@ -98,7 +98,7 @@
 
     <div id="find-bar" class="find-bar" hidden>
       <span class="find-icon"></span>
-      <input id="find-input" type="search" placeholder="搜索对话内容" aria-label="搜索对话内容" autocomplete="off">
+      <input id="find-input" type="search" placeholder="会话内搜索消息" aria-label="会话内搜索消息" autocomplete="off">
       <span id="find-count" class="find-count" role="status">0 / 0</span>
       <button id="find-prev" class="icon-button" type="button" aria-label="上一个匹配" data-tooltip="上一个匹配" data-keys="⇧ Enter"></button>
       <button id="find-next" class="icon-button" type="button" aria-label="下一个匹配" data-tooltip="下一个匹配" data-keys="Enter"></button>

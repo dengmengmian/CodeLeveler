@@ -2,7 +2,6 @@
 // a narrow per-frame adapter. The child renderer runs the normal chat UI
 // against that adapter; this module owns no conversation state machine or chat
 // DOM of its own.
-import { el } from './ui.mjs';
 import { messageKind } from './presentation.mjs';
 
 const FRAME_SRC = 'index.html?side-chat=1';
@@ -208,8 +207,9 @@ export function createSideChats(ctx) {
 
   function dispatch(record, frame) {
     if (record.closed || disposed) return;
-    for (const listener of [...record.listeners]) {
-      try { listener(frame); } catch (error) { safeCallReport(ctx, error); }
+    for (const entry of [...record.listeners]) {
+      if (!entry?.active) continue;
+      try { entry.callback(frame); } catch (error) { safeCallReport(ctx, error); }
     }
   }
 
@@ -217,6 +217,18 @@ export function createSideChats(ctx) {
     const previous = record.connection;
     if (previous && typeof previous.seq === 'number' && typeof frame.seq === 'number' && frame.seq <= previous.seq) return false;
     return true;
+  }
+
+  function connectionValue(value) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(connectionValue);
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, connectionValue(value[key])]));
+  }
+
+  function sameConnection(left, right) {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return JSON.stringify(connectionValue(left)) === JSON.stringify(connectionValue(right));
   }
 
   function bootstrapConnection(input) {
@@ -239,6 +251,7 @@ export function createSideChats(ctx) {
         if (!acceptConnection(record, frame)) continue;
         record.connection = { ...frame };
         dispatch(record, frame);
+        if (!record.frameHidden) record.syncedConnection = record.connection;
         continue;
       }
       if (frame.event === 'error') {
@@ -315,18 +328,26 @@ export function createSideChats(ctx) {
       initialConsumed: !!tab.sideId,
       includeLatest: false,
       connection: null,
+      syncedConnection: null,
       syncing: false,
       error: '',
       closed: false,
       bridged: false,
       adapter: null,
       boundWindow: null,
+      frameWindow: null,
+      frameListeners: null,
+      frameGeneration: 0,
+      catchUpToken: 0,
+      frameHidden: false,
       listeners: new Set(),
+      suspendedListeners: new Set(),
       panel: null,
       frame: null,
     };
     const anchorName = nextAnchorName();
-    record.panel = el('div', 'side-chat-panel');
+    record.panel = doc.createElement('div');
+    record.panel.className = 'side-chat-panel';
     record.panel.setAttribute('role', 'region');
     record.panel.setAttribute('aria-label', record.title || '旁问');
     record.panel.style.setProperty('anchor-name', anchorName);
@@ -345,14 +366,140 @@ export function createSideChats(ctx) {
     return record.panel;
   }
 
+  function detachFrameLifecycle(record) {
+    const target = record.frameWindow;
+    const handlers = record.frameListeners;
+    record.frameListeners = null;
+    if (!target || !handlers || typeof target.removeEventListener !== 'function') return;
+    try {
+      target.removeEventListener('pagehide', handlers.pagehide);
+      target.removeEventListener('pageshow', handlers.pageshow);
+    } catch { /* frame window is already detached */ }
+  }
+
+  function clearListeners(record) {
+    for (const entry of record.listeners) entry.active = false;
+    for (const entry of record.suspendedListeners) entry.active = false;
+    record.listeners.clear();
+    record.suspendedListeners.clear();
+  }
+
+  // Bind one frame document's lifecycle. A reload calls bindSideChat from the
+  // new document, which replaces the previous document's callbacks; pagehide
+  // suspends this generation's callbacks and pageshow restores them for a
+  // back-forward cache restore. The generation guard keeps a late pagehide from
+  // a stale frame from clearing the new document's subscriptions.
+  function attachFrameLifecycle(record, frameWindow) {
+    detachFrameLifecycle(record);
+    record.frameGeneration += 1;
+    record.catchUpToken += 1;
+    record.frameHidden = false;
+    const generation = record.frameGeneration;
+    record.frameWindow = frameWindow;
+    clearListeners(record);
+    if (!frameWindow || typeof frameWindow.addEventListener !== 'function') return;
+    const pagehide = () => {
+      if (record.closed || disposed || record.frameGeneration !== generation) return;
+      record.frameHidden = true;
+      record.catchUpToken += 1;
+      for (const entry of record.listeners) record.suspendedListeners.add(entry);
+      record.listeners.clear();
+    };
+    const pageshow = () => {
+      if (record.closed || disposed || record.frameGeneration !== generation) return;
+      const wasHidden = record.frameHidden === true;
+      record.frameHidden = false;
+      for (const entry of record.suspendedListeners) {
+        if (entry.active) record.listeners.add(entry);
+      }
+      record.suspendedListeners.clear();
+      if (!wasHidden) return;
+      const token = ++record.catchUpToken;
+      void catchUpAfterShow(record, generation, token);
+    };
+    record.frameListeners = { pagehide, pageshow };
+    try {
+      frameWindow.addEventListener('pagehide', pagehide);
+      frameWindow.addEventListener('pageshow', pageshow);
+    } catch {
+      record.frameListeners = null;
+    }
+  }
+
+  // One validity predicate for both the snapshot answer and its rejection:
+  // the record, frame generation, hide/show token, visibility and bound side
+  // must all still be the ones that issued the request.
+  function catchUpStillValid(record, generation, token, sideId, sessionId) {
+    return !record.closed && !disposed && records.get(record.key) === record
+      && record.frameGeneration === generation && record.catchUpToken === token
+      && record.frameHidden !== true
+      && record.sideId === sideId && record.sessionId === sessionId;
+  }
+
+  // Events delivered while a frame was hidden are dropped, so the terminal
+  // state of a turn can be missed entirely. On restore, read the authoritative
+  // session snapshot once (read-only: no command replay or approval answer)
+  // and hand it to the child renderer through its existing snapshot path.
+  // The generation and visibility token reject answers that belong to a
+  // replaced document or to an earlier hide/show cycle.
+  async function catchUpAfterShow(record, generation, token) {
+    if (record.closed || disposed || record.frameGeneration !== generation) return;
+    const sideId = record.sideId;
+    const sessionId = record.sessionId;
+    if (!sideId || !sessionId || typeof ctx?.api?.sideChat !== 'function') return;
+    const parentId = record.tab.parentId;
+    const sourceId = record.tab.sourceId;
+    let result;
+    try {
+      result = await ctx.api.sideChat({ action: 'snapshot', parentId, sourceId, sideId });
+    } catch (error) {
+      if (!catchUpStillValid(record, generation, token, sideId, sessionId)) return;
+      report(record, error instanceof Error ? error : new Error(errorMessage(error)));
+      return;
+    }
+    if (!catchUpStillValid(record, generation, token, sideId, sessionId)) return;
+    const failure = resultError(result);
+    if (failure) { report(record, failure); return; }
+    const session = result?.session ?? (result?.id ? result : null);
+    const source = result?.source_id ?? result?.sourceId ?? sourceId;
+    if (source !== sourceId || !session || typeof session !== 'object' || !session.id) {
+      report(record, new Error('旁问快照缺少会话'));
+      return;
+    }
+    if (session.id !== sessionId) {
+      report(record, new Error('旁问会话标识不匹配'));
+      return;
+    }
+    if (session.source_id && session.source_id !== sourceId) {
+      report(record, new Error('旁问会话来源不一致'));
+      return;
+    }
+    // A connection update received while hidden is cached but never reached
+    // the suspended subscriber. Adopt a newer valid snapshot connection when
+    // present, then publish the cached state if subscribers have not seen it.
+    const snapshotConnection = bootstrapConnection(result?.connection);
+    if (snapshotConnection && acceptConnection(record, snapshotConnection)) {
+      record.connection = snapshotConnection;
+    }
+    if (record.connection && !sameConnection(record.connection, record.syncedConnection)) {
+      dispatch(record, record.connection);
+      record.syncedConnection = record.connection;
+    }
+    record.session = session;
+    dispatch(record, { event: 'snapshot', session_id: sessionId, data: session });
+  }
+
   function cleanupRecord(record) {
+    detachFrameLifecycle(record);
+    record.frameGeneration += 1;
+    clearListeners(record);
     try { record.frame?.remove?.(); } catch { /* detached */ }
     try { record.panel?.remove?.(); } catch { /* detached */ }
     record.frame = null;
     record.panel = null;
     record.adapter = null;
     record.boundWindow = null;
-    record.listeners.clear();
+    record.frameWindow = null;
   }
 
   function buildAdapter(record) {
@@ -415,6 +562,7 @@ export function createSideChats(ctx) {
       if (connection && acceptConnection(record, connection)) {
         record.connection = connection;
         dispatch(record, connection);
+        if (!record.frameHidden) record.syncedConnection = connection;
       }
       return { session, source_id: result.sourceId ?? record.tab.sourceId };
     }
@@ -600,8 +748,20 @@ export function createSideChats(ctx) {
       onEvent(callback) {
         ensureOpen();
         if (typeof callback !== 'function') throw new Error('无效的事件监听');
-        record.listeners.add(callback);
-        return () => { record.listeners.delete(callback); };
+        let entry = null;
+        for (const candidate of [...record.listeners, ...record.suspendedListeners]) {
+          if (candidate.active && candidate.callback === callback) { entry = candidate; break; }
+        }
+        if (!entry) {
+          entry = { callback, active: true };
+          record.listeners.add(entry);
+        }
+        return () => {
+          if (!entry.active) return;
+          entry.active = false;
+          record.listeners.delete(entry);
+          record.suspendedListeners.delete(entry);
+        };
       },
       async connectionStatus() {
         ensureOpen();
@@ -684,6 +844,7 @@ export function createSideChats(ctx) {
       if (record.frame.contentWindow === frameWindow) { found = record; break; }
     }
     if (!found) throw new Error('该窗口不是由当前旁问创建的');
+    attachFrameLifecycle(found, frameWindow);
     if (found.adapter) return found.adapter;
     found.boundWindow = frameWindow;
     found.adapter = buildAdapter(found);
@@ -740,7 +901,6 @@ export function createSideChats(ctx) {
     disposed = true;
     for (const record of records.values()) {
       record.closed = true;
-      record.listeners.clear();
       cleanupRecord(record);
       const sideId = record.sideId ?? record.tab?.sideId;
       if (sideId) {

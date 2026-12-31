@@ -179,10 +179,169 @@ const waitSend = () => page.waitForFunction(() => {
   return button && !button.disabled && !button.hidden && status !== '连接 Runtime…'
     && !document.querySelector('#model-picker')?.disabled;
 }, null, { timeout: 30000 });
+const selectedSessionId = () => page.evaluate(() => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null);
+// A page evaluate has no built-in timeout; bound every sample so a wedged
+// renderer still fails within the stability deadline instead of hanging.
+const evaluateWithDeadline = (run, deadline, label) => new Promise((resolve, reject) => {
+  const remaining = Math.max(1000, deadline - Date.now());
+  const timer = setTimeout(() => reject(new Error(`page sample timed out (${label})`)), remaining);
+  run().then(
+    value => { clearTimeout(timer); resolve(value); },
+    error => { clearTimeout(timer); reject(error); },
+  );
+});
+// One settled sample of the composer, read after two animation frames. The
+// renderer briefly re-locks the composer during a snapshot refresh, so a
+// single frame is never treated as ready on its own.
+const sampleComposer = expected => page.evaluate(async expected => {
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const node = id => document.getElementById(id);
+  const stop = node('stop');
+  const send = node('send');
+  const message = node('message');
+  const attach = node('attachment-add');
+  const model = node('model-picker');
+  const status = node('conversation-status')?.textContent ?? '';
+  const selected = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null;
+  let taskStatus = null;
+  let snapshotError = null;
+  if (selected) {
+    try {
+      taskStatus = (await window.desktop.snapshot(selected))?.task_status ?? null;
+    } catch (error) {
+      snapshotError = String(error?.message ?? error);
+    }
+  }
+  const state = {
+    session_id: selected,
+    task_status: taskStatus,
+    snapshot_error: snapshotError,
+    status: status.trim(),
+    send_status: (node('composer-send-status')?.textContent ?? '').trim(),
+    nodes_present: !!message && !!send && !!attach && !!stop && !!model,
+    message_disabled: !!message?.disabled,
+    attachment_disabled: !!attach?.disabled,
+    model_disabled: !!model?.disabled,
+    send_disabled: !!send?.disabled,
+    send_visible: !!send && !send.hidden && send.getClientRects().length > 0,
+    stop_visible: !!stop && !stop.hidden && stop.getClientRects().length > 0,
+    running_row: !!document.querySelector('.running-row'),
+    input_length: message?.value?.length ?? 0,
+    input_matches: expected === null ? null : !!message && message.value === expected,
+  };
+  const reasons = [];
+  if (!state.nodes_present) reasons.push('missing composer nodes');
+  if (state.message_disabled) reasons.push('message disabled');
+  if (state.attachment_disabled) reasons.push('attachment disabled');
+  if (state.model_disabled) reasons.push('model picker disabled');
+  if (state.stop_visible) reasons.push('stop visible');
+  if (state.running_row) reasons.push('running row');
+  if (!state.send_visible) reasons.push('send hidden');
+  if (state.send_status.includes('正在发送')) reasons.push('send in flight');
+  if (state.status === '连接 Runtime…') reasons.push('connecting');
+  if (selected && snapshotError) reasons.push('snapshot failed');
+  if (selected && ['running', 'waiting_user'].includes(taskStatus)) reasons.push(`task status=${taskStatus}`);
+  return { state, ready: reasons.length === 0, reasons };
+}, expected);
+
+// Requires two consecutive settled samples to agree and pass `accept`. The
+// total deadline is bounded; transient instability is kept as diagnostics and
+// a persistently unstable composer fails hard.
+const waitComposerStable = async (label, expected, accept, timeout = 25000) => {
+  const started = Date.now();
+  const deadline = started + timeout;
+  let frames = 0;
+  let jitterCount = 0;
+  const jitter = [];
+  let previous = null;
+  let stable = 0;
+  let last = null;
+  for (;;) {
+    const sample = await evaluateWithDeadline(() => sampleComposer(expected), deadline, label);
+    frames += 1;
+    last = sample;
+    const acceptReasons = accept(sample.state);
+    const ok = sample.ready && acceptReasons.length === 0;
+    const reasons = [...sample.reasons, ...acceptReasons];
+    if (previous === null) {
+      stable = ok ? 1 : 0;
+      if (!ok) {
+        jitterCount += 1;
+        jitter.push({ frame: frames, elapsed_ms: Date.now() - started, reasons, state: sample.state });
+      }
+    } else if (ok && previous.ok && JSON.stringify(previous.state) === JSON.stringify(sample.state)) {
+      stable += 1;
+    } else {
+      stable = ok ? 1 : 0;
+      jitterCount += 1;
+      if (jitter.length < 12) jitter.push({ frame: frames, elapsed_ms: Date.now() - started, from: previous.state, to: sample.state, reasons });
+    }
+    previous = { ok, state: sample.state };
+    if (stable >= 2) return { frames, jitter_count: jitterCount, jitter };
+    if (Date.now() >= deadline) {
+      throw new Error(`composer was not stably ready (${label}): ${JSON.stringify({ frames, jitter_count: jitterCount, jitter, last })}`);
+    }
+  }
+};
+
 const submit = async value => {
-  await page.locator('#message').fill(value);
-  await waitSend();
-  await page.locator('#send').click();
+  const target = await selectedSessionId();
+  const targetLabel = target ?? 'new-session';
+  let phase = 'previous-turn-ready';
+  let lastStability = null;
+  try {
+    lastStability = await waitComposerStable(`submit ${phase}`, null, state => {
+      const reasons = [];
+      if (state.session_id !== target) reasons.push(`session mismatch: ${state.session_id ?? 'none'} != ${targetLabel}`);
+      return reasons;
+    });
+    phase = 'fill';
+    await page.locator('#message').fill(value);
+    phase = 'draft-ready';
+    await waitSend();
+    lastStability = await waitComposerStable(`submit ${phase}`, value, state => {
+      const reasons = [];
+      if (state.session_id !== target) reasons.push(`session mismatch: ${state.session_id ?? 'none'} != ${targetLabel}`);
+      if (state.input_matches !== true) reasons.push('input does not match the draft');
+      if (state.send_disabled) reasons.push('send disabled');
+      return reasons;
+    });
+    phase = 'click';
+    await page.locator('#send').click();
+  } catch (error) {
+    // Diagnostics never include the message body: only lengths and flags.
+    const diagnostics = await evaluateWithDeadline(() => page.evaluate(async expected => {
+      const node = id => document.getElementById(id);
+      const stop = node('stop');
+      const send = node('send');
+      const message = node('message');
+      const session = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null;
+      let taskStatus = null;
+      if (session) {
+        try { taskStatus = (await window.desktop.snapshot(session))?.task_status ?? null; } catch (snapshotError) { taskStatus = `error: ${snapshotError?.message ?? snapshotError}`; }
+      }
+      return {
+        selected_session: session,
+        task_status: taskStatus,
+        status: node('conversation-status')?.textContent ?? '',
+        send_status: node('composer-send-status')?.textContent ?? '',
+        message_present: !!message,
+        message_disabled: !!message?.disabled,
+        input_length: message?.value?.length ?? 0,
+        input_matches: !!message && message.value === expected,
+        attachment_disabled: !!node('attachment-add')?.disabled,
+        model_disabled: !!node('model-picker')?.disabled,
+        send_present: !!send,
+        send_disabled: !!send?.disabled,
+        send_visible: !!send && !send.hidden && send.getClientRects().length > 0,
+        stop_visible: !!stop && !stop.hidden && stop.getClientRects().length > 0,
+        running_row: !!document.querySelector('.running-row'),
+        trust_cards: document.querySelectorAll('.definition-trust-card').length,
+        composer_error: (() => { const errorNode = node('composer-error'); return errorNode && !errorNode.hidden ? errorNode.textContent : null; })(),
+      };
+    }, value), Date.now() + 5000, 'submit diagnostics').catch(() => null);
+    throw new Error(`submit failed at ${phase} for target ${targetLabel}: ${JSON.stringify({ message: error.message, stability: lastStability, diagnostics })}`, { cause: error });
+  }
 };
 const userCount = () => page.locator('.message.user').count();
 const waitUserAdded = async before => {

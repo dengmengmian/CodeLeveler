@@ -86,6 +86,127 @@ assert.equal(renamed.title,'Isolated renamed acceptance task');assert.equal(rena
  await page.locator(`.session-row[data-session-id="${id}"]`).waitFor();
  assert.equal((await index()).tasks.some(t=>t.id===id),true);
  assert.equal(fixture.requests.length,0);
+ // Sidebar repaints must keep keyboard focus on the same session's action
+ // control, including the debounced content-search repaint. Readiness comes
+ // from DOM replacement, never a bare sleep.
+ const focusState=sessionId=>page.evaluate(sessionId=>{
+  const row=document.querySelector(`.session-row[data-session-id="${sessionId}"]`);
+  const active=document.activeElement;
+  const activeRow=active?.closest?.('.session-row')??null;
+  const pin=row?.querySelector('.session-pin');
+  return {
+   rowExists:!!row,
+   activeIsMore:!!row&&active===row.querySelector('.session-more'),
+   activeSessionId:activeRow?.dataset.sessionId??null,
+   activeSourceId:activeRow?.dataset.sourceId??null,
+   pinWidth:pin?pin.getBoundingClientRect().width:0,
+  };
+ },sessionId);
+ await page.locator('#session-search').click();
+ const sidebarSearch=page.locator('.sidebar-search-input');
+ await sidebarSearch.waitFor();
+ await sidebarSearch.fill(renamed.title);
+ await page.locator('.sidebar-search-note').filter({hasText:'内容搜索仅覆盖'}).waitFor();
+ await page.locator(`.session-row[data-session-id="${id}"]`).waitFor();
+ await page.locator(`.session-row[data-session-id="${id}"] .session-more`).focus();
+ await page.mouse.move(0,0);
+ const beforeRedraw=await focusState(id);
+ assert.equal(beforeRedraw.activeIsMore,true,'keyboard focus starts on the session action');
+ assert.equal(beforeRedraw.activeSessionId,id);
+ assert.equal(beforeRedraw.activeSourceId,task.source_id);
+ assert.ok(beforeRedraw.pinWidth>=24,'focused row reveals its pin control');
+ // Capture the state and the repainted action node in the same page stack as
+ // the synchronous repaint; a later lookup could return the node from the
+ // debounced content-search repaint and wait for a disconnect that never comes.
+ const immediateHandle=await page.evaluateHandle(({id,sourceId})=>{
+  const input=document.querySelector('.sidebar-search-input');
+  const oldMore=document.querySelector(`.session-row[data-session-id="${id}"] .session-more`);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  const row=document.querySelector(`.session-row[data-session-id="${id}"]`);
+  const active=document.activeElement;
+  const pin=row?.querySelector('.session-pin');
+  const more=row?.querySelector('.session-more');
+  const activeRow=active?.closest?.('.session-row')??null;
+  return {
+   state:{
+    redrawn:!!oldMore&&!oldMore.isConnected,
+    rowExists:!!row,
+    activeIsMore:!!row&&active===more,
+    activeSessionId:activeRow?.dataset.sessionId??null,
+    activeSourceId:activeRow?.dataset.sourceId??null,
+    pinWidth:pin?pin.getBoundingClientRect().width:0,
+   },
+   more:more??null,
+  };
+ },{id,sourceId:task.source_id});
+ const immediate=await (await immediateHandle.getProperty('state')).jsonValue();
+ assert.equal(immediate.redrawn,true,'input event repaints the sidebar');
+ assert.equal(immediate.rowExists,true);
+ assert.equal(immediate.activeIsMore,true,'focus restored on the same row after the immediate repaint');
+ assert.equal(immediate.activeSessionId,id);
+ assert.equal(immediate.activeSourceId,task.source_id);
+ assert.ok(immediate.pinWidth>=24,'restored focus reveals the pin control');
+ const immediateMore=await immediateHandle.getProperty('more');
+ await page.waitForFunction(node=>!node.isConnected,immediateMore);
+ const second=await focusState(id);
+ assert.equal(second.rowExists,true);
+ assert.equal(second.activeIsMore,true,'focus restored after the debounced content-search repaint');
+ assert.equal(second.activeSessionId,id);
+ assert.equal(second.activeSourceId,task.source_id);
+ assert.ok(second.pinWidth>=24,'second repaint keeps the pin control visible');
+ await sidebarSearch.click();
+ // A click places the caret inside the query; move it to the end and verify
+ // before typing a real Space so the expected value ends with that space.
+ const caret=await page.evaluate(()=>{
+  const input=document.querySelector('.sidebar-search-input');
+  input.setSelectionRange(input.value.length,input.value.length);
+  return {focused:document.activeElement===input,value:input.value,start:input.selectionStart,end:input.selectionEnd,length:input.value.length};
+ });
+ assert.equal(caret.focused,true,'clicking the search input focuses it');
+ assert.equal(caret.value,renamed.title);
+ assert.equal(caret.start,caret.length,'caret is moved to the end of the query');
+ assert.equal(caret.end,caret.length);
+ // Capture the node from the synchronous repaint of the real keyboard input
+ // in the same event dispatch stack; querying after press() could return the
+ // node from the later debounced content-search repaint instead.
+ await page.evaluate(id=>{
+  window.__typingRepaint=null;
+  window.__typingOldMore=document.querySelector(`.session-row[data-session-id="${id}"] .session-more`);
+  const capture=event=>{
+   if(!event.target?.matches?.('.sidebar-search-input'))return;
+   document.removeEventListener('input',capture);
+   window.__typingRepaint=document.querySelector(`.session-row[data-session-id="${id}"] .session-more`);
+  };
+  document.addEventListener('input',capture);
+ },id);
+ await sidebarSearch.press('Space');
+ const typed=await page.evaluate(()=>{const input=document.querySelector('.sidebar-search-input');return {focused:document.activeElement===input,value:input?.value??null};});
+ assert.equal(typed.focused,true,'typing in the search input keeps focus there');
+ assert.equal(typed.value,`${renamed.title} `);
+ const typingRepaint=await page.evaluate(()=>({
+  captured:window.__typingRepaint instanceof window.Element,
+  replaced:window.__typingRepaint instanceof window.Element&&window.__typingRepaint!==window.__typingOldMore&&!window.__typingOldMore?.isConnected,
+  sessionId:window.__typingRepaint?.closest?.('.session-row')?.dataset.sessionId??null,
+ }));
+ assert.equal(typingRepaint.captured,true,'real Space input repaints the sidebar synchronously');
+ assert.equal(typingRepaint.replaced,true,'the captured node comes from that synchronous repaint');
+ assert.equal(typingRepaint.sessionId,id);
+ const typingRow=await page.evaluateHandle(()=>window.__typingRepaint);
+ await page.waitForFunction(node=>!node.isConnected,typingRow);
+ const afterTyping=await page.evaluate(()=>{const input=document.querySelector('.sidebar-search-input');return {focused:document.activeElement===input,value:input?.value??null};});
+ assert.equal(afterTyping.focused,true,'search input keeps focus across its repaint');
+ assert.equal(afterTyping.value,`${renamed.title} `);
+ await sidebarSearch.press('Escape');
+ await page.waitForFunction(()=>!document.querySelector('.sidebar-search-input'));
+ await page.locator(`.session-row[data-session-id="${id}"]`).waitFor();
+ const closedSearch=await page.evaluate(id=>({
+  searchClosed:!document.querySelector('.sidebar-search-input'),
+  rowExists:!!document.querySelector(`.session-row[data-session-id="${id}"]`),
+  focusInRow:!!document.activeElement?.closest?.('.session-row'),
+ }),id);
+ assert.equal(closedSearch.searchClosed,true);
+ assert.equal(closedSearch.rowExists,true);
+ assert.equal(closedSearch.focusInRow,false,'closing the filter does not transfer focus to a row');
  const workspace=path.join(temporary,'workspace');
  await mkdir(workspace);
  await writeFile(path.join(workspace,'untouched.txt'),'User file');

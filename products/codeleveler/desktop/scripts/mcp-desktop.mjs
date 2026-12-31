@@ -341,8 +341,30 @@ try {
     // not one historical colon-separated label line.
     assert.match(body, /协议\s*2024-11-05/, body);
     assert.ok(!body.includes(SECRET), 'the page never carries the token value');
+    const toolRows = await card('r3a-stdio').evaluate(node => Object.fromEntries(
+      [...node.querySelectorAll('.mcp-tool')].map(row => {
+        const name = row.querySelector('.mcp-tool-name')?.textContent ?? '';
+        const title = row.querySelector('.mcp-tool-title');
+        return [name, {
+          title: title?.textContent ?? '',
+          titleHidden: title ? title.hidden : true,
+          markup: row.querySelectorAll('.mcp-tool-title img, .mcp-tool-title b').length,
+          summary: row.querySelector('.mcp-tool-summary')?.innerText ?? '',
+        }];
+      }),
+    ));
+    assert.equal(toolRows['mcp__r3a-stdio__echo']?.title, '回声验证');
+    assert.equal(toolRows['mcp__r3a-stdio__echo']?.titleHidden, false);
+    assert.ok(toolRows['mcp__r3a-stdio__echo'].summary.includes('mcp__r3a-stdio__echo'), 'the real exposed name stays visible beside the auxiliary title');
+    assert.match(toolRows['mcp__r3a-stdio__echo'].summary, /风险/, 'the risk tag stays visible beside the auxiliary title');
+    assert.match(toolRows['mcp__r3a-stdio__echo'].summary, /可调用|调用需审批|需要网络授权|准入未确认/, 'the admission tag stays visible beside the auxiliary title');
+    assert.equal(toolRows['mcp__r3a-stdio__add']?.title, '<img src=x onerror=alert(1)> 相加', 'markup is shown literally');
+    assert.equal(toolRows['mcp__r3a-stdio__add']?.markup, 0, 'markup is never parsed into elements');
+    assert.equal(toolRows['mcp__r3a-stdio__big']?.title, '', 'control, bidi and credential text is rejected');
+    assert.equal(toolRows['mcp__r3a-stdio__fail']?.title, '', 'a tool without a schema title uses no auxiliary label');
+    assert.equal(toolRows['mcp__r3a-stdio__env_probe']?.title, '', 'a tool without a schema title uses no auxiliary label');
     await capture('r3a-01-connected-tools.png');
-    return { tools: names, protocol: '2024-11-05' };
+    return { tools: names, protocol: '2024-11-05', titles: Object.fromEntries(Object.entries(toolRows).map(([name, row]) => [name, row.title])) };
   });
 
   await step('D05_broken_server_is_not_success', async () => {
@@ -455,6 +477,42 @@ try {
     await switchMode('对话');
     await capture('r3a-02-plan-denied.png');
     return { denied: turn.denied, plan_refused: planRefused, tools_exposed: exposed, request_tools: planRequests.at(-1)?.tools ?? [], server_called: false };
+  });
+
+  await step('D09b2_mcp_shared_tool_title', async () => {
+    // The fixture provider calls the renamed server's echo tool in Chat. The
+    // shared transcript card (agent and Bot use the same renderer path) keeps
+    // the real server/tool label and adds only the catalog's schema title.
+    planPhase = 'call';
+    await sendTurn('R3A_TITLE_MCP 请调用 echo', { approval: 'deny' });
+    const rows = page.locator('#conversation .tool-row[data-tool-name="mcp__r3a-renamed__echo"]');
+    await rows.first().waitFor({ state: 'attached', timeout: 30000 });
+    const cards = await rows.evaluateAll(nodes => nodes.map(node => {
+      const summary = node.querySelector('.tool-summary');
+      const title = node.querySelector('.tool-aux-title');
+      return {
+        label: node.querySelector('.tool-label')?.textContent ?? '',
+        auxTitle: title?.textContent ?? '',
+        auxHidden: title ? title.hidden : true,
+        auxNodes: node.querySelectorAll('.tool-aux-title').length,
+        markup: node.querySelectorAll('.tool-aux-title img, .tool-aux-title b').length,
+        toolName: node.dataset.toolName ?? '',
+        aria: summary?.getAttribute('aria-label') ?? '',
+      };
+    }));
+    const titled = cards.filter(card => card.auxTitle === '回声验证');
+    assert.ok(titled.length >= 1, `expected an auxiliary title on the real tool card: ${JSON.stringify(cards)}`);
+    const card = titled.at(-1);
+    assert.equal(card.toolName, 'mcp__r3a-renamed__echo', 'the real tool id stays the row identity');
+    assert.equal(card.label, 'MCP · r3a-renamed / echo', 'the primary label is still the real server/tool');
+    assert.notEqual(card.label, card.auxTitle, 'the title never replaces the real label');
+    assert.equal(card.auxHidden, false);
+    assert.equal(card.auxNodes, 1);
+    assert.equal(card.markup, 0, 'the title is rendered as a text node');
+    assert.ok(card.aria.startsWith('MCP · r3a-renamed / echo'), `aria-label keeps the real label first: ${card.aria}`);
+    assert.ok(card.aria.includes('回声验证'), 'aria-label exposes the auxiliary title after the real label');
+    await capture('r3a-03-mcp-shared-tool-title.png');
+    return { cards: cards.length, label: card.label, title: card.auxTitle };
   });
 
   await step('D09c_reload_failure_is_not_success', async () => {

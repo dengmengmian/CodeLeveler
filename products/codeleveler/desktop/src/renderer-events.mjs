@@ -2,16 +2,32 @@
 // Sections: event stream.
 // Factory with explicit live-binding accessors passed through `deps`.
 import { streamedOutputRate } from './telemetry.mjs';
-import { browserActivity, conversationItems, goalTerminalFromEvent } from './presentation.mjs';
+import { browserActivity, goalTerminalFromEvent } from './presentation.mjs';
+import { updateStreamingPlanItem } from './transcript-window.mjs';
 import {
   projectSnapshot, embeddedHistory, applySessionMetadata, applyEvent, terminalEvents, applyUploadEvent, applyReadResult, contextModelChanged,
   expireDiffQuery, retainInterruptedThoughts, mergeRestoredConversation, reconcileBackgroundJobs, sessionModelState, sameModel,
 } from './state.mjs';
 import { toast } from './ui.mjs';
+import { createScopedUnknownEventDiagnostics } from './event-registry.mjs';
+const unknownDiagnosticsByApi = new WeakMap();
+/** Safe unknown RuntimeEvent count for one window adapter and session scope. */
+export function unknownRuntimeEventCount(api, sessionId) {
+  const key = api && (typeof api === 'object' || typeof api === 'function') ? api : null;
+  const diagnostics = key ? unknownDiagnosticsByApi.get(key) : null;
+  return diagnostics ? diagnostics.snapshot(sessionId).count : 0;
+}
 export function createEventsModule(deps) {
 /* ------------------------------------------------------------ event stream */
 
+const unknownEvents = createScopedUnknownEventDiagnostics();
+const diagnosticsApiKey = deps.api && (typeof deps.api === 'object' || typeof deps.api === 'function') ? deps.api : null;
+if (diagnosticsApiKey) unknownDiagnosticsByApi.set(diagnosticsApiKey, unknownEvents);
+
 deps.api.onEvent(frame => {
+  // Only actual runtime frames carry RuntimeEvent tags. Unknown tags are
+  // counted per session and never stored, logged or shown as a prompt.
+  if (frame?.event === 'runtime') unknownEvents.record(frame.session_id, frame.data?.type);
   if (!deps.sideMode) {
     if (frame.event === 'bots_changed' || frame.event === 'connection') deps.botNav.invalidate(frame);
     if (frame.event === 'bots_changed') return;
@@ -755,62 +771,61 @@ function schedulePaint() {
   });
 }
 
-function syncStreamingPlanItem(item, key) {
+function streamingMessageById(messages, messageId) {
+  for (let at = (messages?.length ?? 0) - 1; at >= 0; at -= 1) {
+    if (messages[at]?.id === messageId) return messages[at];
+  }
+  return null;
+}
+
+function syncStreamingPlanItem(messageId) {
   const plan = deps.transcriptPlan;
-  if (!plan || plan.owner !== deps.currentTranscriptOwner()) return false;
-  let found = false;
-  for (const block of plan.blocks) {
-    for (const part of block.parts) {
-      if (part.kind === 'assistant' && part.item?.message?.id === item.message?.id) {
-        part.item = item;
-        block.estimate = deps.estimateTranscriptBlock(block);
-        found = true;
-      }
-    }
-  }
-  if (found) {
-    for (const entry of plan.entries) {
-      if (entry.key !== key) continue;
-      entry.text = String(item.text ?? '');
-      if (Array.isArray(item.filePaths)) entry.filePaths = [...item.filePaths];
-    }
-    plan.version = ++deps.transcriptPlanVersion;
-    deps.transcriptFindCache = null;
-    deps.transcriptWindow?.setBlocks(plan.blocks);
-  }
-  return found;
+  const item = updateStreamingPlanItem({
+    plan,
+    owner: deps.currentTranscriptOwner(),
+    messageId,
+    message: streamingMessageById(deps.current.messages, messageId),
+    estimateBlock: deps.estimateTranscriptBlock,
+    window: deps.transcriptWindow,
+  });
+  if (!item) return null;
+  plan.version = ++deps.transcriptPlanVersion;
+  deps.transcriptFindCache = null;
+  return item;
 }
 
 function renderStreamingMessage() {
   const list = deps.$('conversation');
   const scroller = deps.$('conversation-scroll');
-  if (!deps.current || !deps.current.streamingMessageId || deps.openingTask || !list || !scroller) {
+  const messageId = deps.current?.streamingMessageId;
+  if (!deps.current || !messageId || deps.openingTask || !list || !scroller) {
     deps.renderConversation();
     return;
   }
-  const items = conversationItems({ ...deps.current, approvals: deps.current.approvals ?? [] });
-  const item = items.find(entry => entry.kind !== 'thought' && entry.kind !== 'live_thought' && entry.message?.id === deps.current.streamingMessageId);
-  const key = `message:${deps.current.streamingMessageId}`;
+  const key = `message:${messageId}`;
   const row = list.querySelector(`[data-key="${key}"]`);
+  const win = deps.transcriptWindow;
+  if (!row && !(win && !win.following)) {
+    deps.renderConversation();
+    return;
+  }
+  // Only the streaming message changed since the plan was projected. Update
+  // that message in place; a missing or mismatched plan/window falls back to
+  // a full render so classification, find order and remount text stay exact.
+  const item = syncStreamingPlanItem(messageId);
   if (!item) {
     deps.renderConversation();
     return;
   }
-  const win = deps.transcriptWindow;
   if (!row) {
     // The streaming row belongs to a block outside the mounted window while
-    // the reader is scrolled away. Update the plan in place and leave the DOM
-    // and scroll position untouched; remounting later paints the fresh text.
-    if (win && !win.following && syncStreamingPlanItem(item, key)) {
-      if (!deps.$('find-bar').hidden) deps.updateFind(false);
-      deps.updateScrollBottom();
-      return;
-    }
-    deps.renderConversation();
+    // the reader is scrolled away. Leave the DOM and scroll position untouched;
+    // remounting later paints the accumulated text from the updated plan.
+    if (!deps.$('find-bar').hidden) deps.updateFind(false);
+    deps.updateScrollBottom();
     return;
   }
   deps.assistantTextNode(new Map([[key, row]]), item);
-  syncStreamingPlanItem(item, key);
   if (win && deps.transcriptPlan?.owner === deps.currentTranscriptOwner()) {
     if (!win.fullRender) deps.measureTranscriptBlocks(win, list);
     if (win.following) {
@@ -832,5 +847,6 @@ function renderStreamingMessage() {
 }
   return {
     scheduleConversation,
+    unknownEvents,
   };
 }

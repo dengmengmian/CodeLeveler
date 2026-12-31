@@ -7,36 +7,50 @@ import { localizeRuntimeError } from './mindspace/errors.mjs';
 import { appendTechnicalDetail } from './mindspace/error-view.mjs';
 import { commandEnvelope } from './state.mjs';
 import { connectionUsable } from './connection-state.mjs';
+import {
+  SETTINGS_KEY, normalizeSettings, parseStoredSettings, readStoredPatch, mergeSettingsPatch,
+  resolveThemePreference, applyContentFontVariables, savePreferenceFields,
+} from './renderer-preferences.mjs';
 
 const api = window.desktop;
 const root = document.documentElement;
 root.dataset.platform = api.platform === 'darwin' ? 'darwin' : api.platform === 'win32' ? 'win32' : 'linux';
 const host = document.getElementById('mindspace-root');
-const SETTINGS_KEY = 'codeleveler.settings.v1';
-
-function storedSettings() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-function resolvedTheme() {
-  const theme = storedSettings().theme;
-  if (theme === 'dark' || theme === 'light') return theme;
-  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
-
+const defaultFonts = {
+  text: getComputedStyle(root).getPropertyValue('--font-text').trim(),
+  code: getComputedStyle(root).getPropertyValue('--font-code').trim(),
+  terminal: getComputedStyle(root).getPropertyValue('--terminal-font').trim(),
+};
+const storage = window.localStorage;
+let preferences = normalizeSettings(readStoredPatch(storage) ?? {});
+let persisted = normalizeSettings(readStoredPatch(storage) ?? {});
+const pendingFields = new Set();
 let workspace = null;
-// Protocol routing key only. This scope has no chat row or active conversation.
-const workspaceChannel = 'mindspace:workspace';
-let connectionState = { event: 'connection', state: 'connecting', runtime: { state: 'unverified' } };
 
+const prefersDark = () => {
+  try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; }
+};
+function resolvedTheme() {
+  return resolveThemePreference(preferences.theme, prefersDark());
+}
 function applyTheme() {
   root.dataset.theme = resolvedTheme();
   workspace?.onThemeChange?.();
 }
+function applyContentFont() {
+  applyContentFontVariables(root, preferences, defaultFonts);
+}
+function applyPreferences() {
+  applyTheme();
+  applyContentFont();
+}
+// Preferences apply before the async connection probe so the first paint uses
+// the shared theme and typography instead of the stylesheet defaults.
+applyPreferences();
+
+// Protocol routing key only. This scope has no chat row or active conversation.
+const workspaceChannel = 'mindspace:workspace';
+let connectionState = { event: 'connection', state: 'connecting', runtime: { state: 'unverified' } };
 
 async function deliver(command) {
   const envelope = commandEnvelope(workspaceChannel, command, 0);
@@ -65,10 +79,19 @@ workspace = createMindspaceWorkspace({
   openExternal: url => (/^https?:\/\//i.test(String(url)) ? api.openExternal(url) : Promise.resolve()),
   toggleTheme: () => {
     const next = resolvedTheme() === 'dark' ? 'light' : 'dark';
-    const settings = storedSettings();
-    settings.theme = next;
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* preference not persisted */ }
+    preferences.theme = next;
     applyTheme();
+    try {
+      const saved = savePreferenceFields(storage, { theme: next });
+      preferences = normalizeSettings(saved);
+      persisted = normalizeSettings(saved);
+      pendingFields.delete('theme');
+    } catch {
+      // Kept in memory and retried by the next save; a stale storage event
+      // must not discard this window's pending theme change.
+      pendingFields.add('theme');
+    }
+    applyPreferences();
   },
   currentTheme: () => resolvedTheme(),
   connected: () => connectionUsable(connectionState),
@@ -100,10 +123,30 @@ document.addEventListener('keydown', event => {
   if (workspace?.handleKeydown?.(event)) return;
 });
 window.addEventListener('storage', event => {
-  if (event.key === SETTINGS_KEY) applyTheme();
+  if (!event || (event.key !== SETTINGS_KEY && event.key !== null)) return;
+  if (event.storageArea && event.storageArea !== storage) return;
+  let incoming;
+  let remoteBaseline;
+  if (event.key === null || event.newValue === null) {
+    incoming = normalizeSettings({});
+    remoteBaseline = normalizeSettings({});
+  } else {
+    const patch = parseStoredSettings(event.newValue);
+    if (!patch) return;
+    incoming = mergeSettingsPatch(preferences, patch);
+    remoteBaseline = mergeSettingsPatch(persisted, patch);
+  }
+  for (const key of pendingFields) incoming[key] = preferences[key];
+  persisted = normalizeSettings(remoteBaseline);
+  preferences = normalizeSettings(incoming);
+  applyPreferences();
 });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (!storedSettings().theme || storedSettings().theme === 'system') applyTheme();
+const darkMedia = matchMedia('(prefers-color-scheme: dark)');
+if (darkMedia?.addEventListener) darkMedia.addEventListener('change', () => {
+  if (preferences.theme === 'system') applyTheme();
+});
+else if (darkMedia?.addListener) darkMedia.addListener(() => {
+  if (preferences.theme === 'system') applyTheme();
 });
 window.addEventListener('beforeunload', event => {
   // Native window close can bypass the application quit inspection.
@@ -118,7 +161,7 @@ async function initialize() {
     const status = await api.getConnection();
     if (status && typeof status.state === 'string') connectionState = { ...connectionState, ...status };
   } catch { /* connection updates still arrive through the event stream */ }
-  applyTheme();
+  applyPreferences();
   workspace.open();
   workspace.render(host);
   workspace.onConnection(connectionState);

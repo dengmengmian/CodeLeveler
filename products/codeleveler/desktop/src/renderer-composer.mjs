@@ -416,7 +416,7 @@ function commandCatalog() {
     ['system', 'trust', '定义信任', true, 'shield', null, null],
     // Cross-session memory. The runtime owns the store, the capture queue and
     // Dream; this page only projects its answers and sends typed commands.
-    ['view', 'memory', '跨会话记忆', session, 'fileText', null, sessionReason],
+    ['view', 'memory', '长期记忆', session, 'fileText', null, sessionReason],
     ['session', 'remember', '记住一条笔记', session, 'edit', null, sessionReason, [], true],
     ['session', 'dream', '立即整理记忆', session && !running, 'sparkle', null,
       session ? '回合运行中不能运行记忆整理，请先等待或停止' : sessionReason, [], true],

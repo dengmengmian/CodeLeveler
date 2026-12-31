@@ -7,7 +7,7 @@ export function thoughtDuration(elapsedMs){if(elapsedMs<100)return '<0.1s';const
 export function workspaceLabel(path){return path?path.split(/[\\/]/).filter(Boolean).at(-1)||path:'No Workspace';}
 import * as shared from '../../packages/conversation-presentation/conversation.mjs';
 
-import { maskArgument, safeToolText, sanitizeOutputText } from './tool-text.mjs';
+import { maskArgument, safeToolText } from './tool-text.mjs';
 import {
   activityClass,
   activityLabel,
@@ -841,7 +841,7 @@ export function roundHeadline(round){
 /** @param {ExecutionRoundView} round */
 export function roundGlyph(round){switch(round.status){case 'running':return '●';case 'ok':return '✓';case 'failed':return '✗';case 'cancelled':return '■';default:return '◇';}}
 
-/** @typedef {{id?:string,role:string,text:string,kind?:string,noticeKind?:string,btw?:string,seq?:number,anchor?:string}} ProjectionMessage */
+/** @typedef {{id?:string,role:string,text:string,kind?:string,noticeKind?:string,btw?:string,seq?:number,anchor?:string,from?:string|number|null,to?:string|number|null,summary?:string|null,time?:string,eventIdentity?:string|null}} ProjectionMessage */
 
 /**
  * Arrival order for one tool row. A live call carries the runtime stream's own
@@ -965,7 +965,7 @@ export function messageTime(message) {
 // arrived after it, and its terminal receipt. Narration stays where it was
 // written; execution groups are siblings of it, never a parent of it.
 
-/** @typedef {{execution_workspace?:string|null,repository?:string|null}} DiffSession */
+/** @typedef {{id?:string,execution_workspace?:string|null,repository?:string|null}} DiffSession */
 
 /** @param {DiffSession|undefined} session */
 export function sessionWorkspaceRoot(session) {
@@ -1094,6 +1094,18 @@ export function receiptMarker(status) {
   return { glyph, label, tone: RECEIPT_TONES[status] ?? 'muted' };
 }
 
+// The Runtime's fixed warning for a Goal that finished without executable
+// verification. Only this exact template is localized for display; every other
+// detail stays verbatim, and the text never decides a status or tone.
+const EXECUTABLE_VERIFICATION_WARNING = /^goal completed without executable verification \(([\s\S]+)\); insufficient evidence$/;
+
+/** @param {string|null|undefined} status @param {unknown} detail @returns {unknown} */
+function displayTerminalDetail(status, detail) {
+  if (status !== 'completed_with_warnings' || typeof detail !== 'string') return detail ?? null;
+  const match = EXECUTABLE_VERIFICATION_WARNING.exec(detail);
+  return match ? `目标已完成，但未做可执行验证（${match[1]}）；证据不足` : detail;
+}
+
 /** @param {{endedHm?:string|null,elapsedMs?:number|null,rounds?:number,toolCalls?:number,detail?:string|null}} terminal */
 export function receiptStats(terminal) {
   return [
@@ -1141,8 +1153,9 @@ export function turnDelivery(state) {
   const wanted = new Set(ids);
   const scoped = tools.filter(tool => wanted.has(tool.id));
   const terminal = (state?.turnTerminals ?? []).at(-1) ?? null;
+  const status = terminal ? receiptStatus(terminal) : null;
   return {
-    terminal: terminal && { ...terminal, status: receiptStatus(terminal) },
+    terminal: terminal && { ...terminal, status, detail: displayTerminalDetail(status, terminal.detail) },
     changed: confirmedChangeFiles(ids, tools, state?.session),
     confirmedToolIds: scoped.filter(tool => confirmedDiffOf(/** @type {any} */ (tool))).map(tool => tool.id),
     commands: scoped.filter(tool => isCommandTool(tool.name)).map(tool => ({
@@ -1366,20 +1379,161 @@ export function executionStatusLabel(view) {
   return executionStatusParts(view).map(part => part.label).join(' · ');
 }
 
-/** @param {{text?: string|null, detail?: string|null}} error */
-function turnErrorCopy(error) {
-  const reason = sanitizeOutputText(error.text ?? '').trim();
+/** @type {Record<string, string>} */
+const FAILURE_TITLES = {
+  network: '无法连接模型服务',
+  timeout: '模型请求超时',
+  authentication: '模型认证失败',
+  rate_limit: '模型请求受限',
+  provider: '模型服务不可用',
+  invalid_request: '模型请求被拒绝',
+  local_configuration: '模型配置不可用',
+  tool: '工具执行失败',
+  runtime: '运行时错误',
+  permission: '权限不足',
+  cancelled: '本轮已取消',
+  internal: '内部错误',
+};
+
+/** @type {Record<string, string>} */
+const FAILURE_GUIDANCE = {
+  network: '检查网络或代理连接后重新连接；也可以切换其他模型。',
+  timeout: '请求超时，请重新连接网络或切换模型后再试。',
+  authentication: '请检查模型凭据或 Provider 配置是否有效，也可以切换其他可用模型。',
+  rate_limit: '模型服务限流，请稍后重试或切换其他模型。',
+  provider: '模型服务暂时不可用，请稍后重试或切换其他模型。',
+  invalid_request: '模型服务拒绝了当前请求，请调整输入或切换其他模型。',
+  local_configuration: '本地没有可用的模型路由，请检查模型配置或切换模型。',
+  tool: '工具执行失败，请展开脱敏详情确认原因。',
+  runtime: '运行时发生错误，请重新连接；如仍失败请展开脱敏详情。',
+  permission: '权限被拒绝，请检查授权设置。',
+  cancelled: '本轮已取消，可重新输入内容继续。',
+  internal: '内部错误，请展开脱敏详情。',
+};
+
+const RECONNECT_CATEGORIES = new Set(['network', 'timeout', 'runtime', 'internal']);
+const SWITCH_MODEL_CATEGORIES = new Set([
+  'network', 'timeout', 'authentication', 'rate_limit', 'provider', 'invalid_request', 'local_configuration',
+]);
+const SAFE_RETRY_CATEGORIES = new Set(['network', 'timeout', 'rate_limit', 'provider']);
+
+/**
+ * @typedef {object} FailureCardState
+ * @property {{id?: string} | null} [session]
+ * @property {Array<{id?: string, live?: boolean}>} [turnErrors]
+ * @property {Array<{role?: string, seq?: number}>} [messages]
+ * @property {Array<{seq?: number}>} [tools]
+ * @property {Array<{seq?: number}>} [turnTerminals]
+ */
+
+/** Whether a failure row may still act on the current turn. A replay
+ * (`live:false`), another session, or a card superseded by a newer message,
+ * tool or terminal is historical and must not touch the current task.
+ * @param {any} error @param {FailureCardState} [state]
+ */
+export function failureCardIsCurrent(error, state) {
+  if (!error || error.live !== true) return false;
+  const sessionId = state?.session?.id;
+  if (typeof error.sessionId === 'string' && error.sessionId && sessionId !== error.sessionId) return false;
+  /** @type {Array<{id?: string, live?: boolean}>} */
+  const errors = Array.isArray(state?.turnErrors) ? state.turnErrors : [];
+  if (!errors.length) return false;
+  if (errors[errors.length - 1]?.id !== error.id) return false;
+  if (!errors.some(item => item && item.id === error.id && item.live === true)) return false;
+  const seq = typeof error.seq === 'number' ? error.seq : null;
+  if (seq === null) return true;
+  if ((state?.messages ?? []).some(message => typeof message?.seq === 'number' && message.seq > seq
+    && (message.role === 'user' || message.role === 'assistant'))) return false;
+  if ((state?.tools ?? []).some(tool => typeof tool?.seq === 'number' && tool.seq > seq)) return false;
+  // The failed turn's own terminal can be numbered seq + 0.5 when a live event
+  // carries no explicit stamp; only a truly later terminal supersedes the card.
+  if ((state?.turnTerminals ?? []).some(terminal => typeof terminal?.seq === 'number' && terminal.seq > seq + 0.5)) return false;
+  return true;
+}
+
+/** Decide what a retry click may do to the composer draft without touching
+ * the DOM. A stale/historical card is ignored, a non-empty draft is never
+ * overwritten, and the restored text is only ever a draft for user confirmation.
+ * @param {any} error @param {any} state @param {{draft?: string|null}} [options]
+ * @returns {{action:'restore',text:string}|{action:'blocked',reason:string}|{action:'ignore'}}
+ */
+export function failureRetryDraft(error, state, { draft = '' } = {}) {
+  if (!failureCardIsCurrent(error, state)) return { action: 'ignore' };
+  const text = typeof error?.retry?.prompt === 'string' ? error.retry.prompt : '';
+  if (!text.trim()) return { action: 'ignore' };
+  if (String(draft ?? '').trim() !== '') return { action: 'blocked', reason: 'draft-not-empty' };
+  return { action: 'restore', text };
+}
+
+/** A failed turn can safely offer retry only from structured delivery facts:
+ * the request was provably not sent and retrying is safe, and no side-effecting
+ * tool already ran in that turn. Tool calls themselves are never replayed.
+ * @param {any} error @param {{tools?: any[]}} [context] */
+function safeFailureRetry(error, context = {}) {
+  const delivery = error?.delivery && typeof error.delivery === 'object' ? error.delivery : null;
+  if (error?.retryability !== 'safe') return false;
+  if (delivery?.kind !== 'not_sent') return false;
+  if (!SAFE_RETRY_CATEGORIES.has(error?.category)) return false;
+  const tools = Array.isArray(context.tools) ? context.tools : [];
+  if (tools.some(tool => tool && (tool.status === 'running' || tool.status === 'unknown'
+    || tool.answerEffect !== 'bookkeeping'))) return false;
+  return true;
+}
+
+/** @param {any} error @param {{sessionId?: string|null, prompt?: string|null, tools?: any[]}} [options] */
+function turnErrorCopy(error, { sessionId = null, prompt = null, tools = [] } = {}) {
+  const reason = safeToolText(error?.text ?? '').trim();
   const line = reason.split('\n', 1)[0].trim();
   const characters = Array.from(line);
   const summary = characters.length > 160 ? `${characters.slice(0, 160).join('')}…` : line;
-  const diagnostic = sanitizeOutputText(error.detail ?? '').trim();
+  const diagnostic = safeToolText(error?.detail ?? '').trim();
   const detail = [
     reason !== summary ? reason : '',
     diagnostic !== reason && diagnostic !== summary ? diagnostic : '',
   ].filter(Boolean).join('\n\n');
   // A legacy terminal without a recorded reason uses this fixed label.
   const text = summary === '任务执行失败' ? '' : summary;
-  return { ...error, text, detail: detail || null };
+  const category = typeof error?.category === 'string' && error.category ? error.category : null;
+  const retryability = typeof error?.retryability === 'string' && error.retryability ? error.retryability : null;
+  const delivery = error?.delivery && typeof error.delivery === 'object' && typeof error.delivery.kind === 'string'
+    ? { ...error.delivery } : null;
+  const deliveryKind = delivery?.kind ?? null;
+  const structured = !!(category || retryability || deliveryKind);
+  const promptText = typeof prompt === 'string' && prompt.trim() !== '' ? prompt : null;
+  const uncertain = deliveryKind === 'unknown' || retryability === 'unknown';
+  const title = uncertain ? '本轮结果未知'
+    : category && FAILURE_TITLES[category] ? FAILURE_TITLES[category]
+      : deliveryKind === 'not_sent' ? '请求未发送'
+        : '本轮执行失败';
+  const guidance = uncertain
+    ? '请求可能已经到达模型服务，结果未知；请先确认实际状态，不要盲目重发或重放工具。'
+    : category ? FAILURE_GUIDANCE[category] ?? '请展开脱敏详情后处理。'
+      : structured ? '请展开脱敏详情后处理。' : null;
+  /** @type {string[]} */
+  const actions = [];
+  /** @type {{prompt: string}|null} */
+  let retry = null;
+  if (structured && error?.live === true) {
+    if (category && RECONNECT_CATEGORIES.has(category)) actions.push('reconnect');
+    if (category && SWITCH_MODEL_CATEGORIES.has(category)) actions.push('switch-model');
+    if (promptText && safeFailureRetry({ ...error, category, retryability, delivery }, { tools })) {
+      actions.push('retry');
+      retry = { prompt: promptText };
+    }
+  }
+  return {
+    ...error,
+    text,
+    detail: detail || null,
+    category,
+    retryability,
+    delivery,
+    sessionId: typeof sessionId === 'string' && sessionId ? sessionId : error?.sessionId ?? null,
+    title,
+    guidance,
+    actions,
+    retry,
+  };
 }
 
 /** Fold only after all independent entries have their final stream position.
@@ -1426,7 +1580,7 @@ function conversationRuns(items, approvalIds, session) {
  * array. Classification (final vs narration, edit vs tools, receipt status)
  * happens here, never in the renderer.
  *
- * @param {{session?:DiffSession & {foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null}} state
+ * @param {{session?:DiffSession & {foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null,reopenedStreamNotice?:any}} state
  */
 export function conversationItems(state) {
   /** @param {{seq?:number}|null|undefined} entry @param {number} index @returns {number} */
@@ -1497,6 +1651,22 @@ export function conversationItems(state) {
       const kind = messageKind(message);
       if (kind === 'user') items.push({ kind: 'user', seq: message.seq, message });
       else if (kind === 'notice') {
+        if (message.noticeKind === 'compaction') {
+          // A runtime compaction is a lightweight marker, not a dialogue row:
+          // keep its original from/to meaning, optional summary and wall time.
+          items.push({
+            kind: 'compaction',
+            seq: message.seq,
+            message,
+            text: message.text,
+            from: message.from ?? null,
+            to: message.to ?? null,
+            summary: typeof message.summary === 'string' && message.summary ? message.summary : null,
+            time: messageTime(message),
+            label: '上下文压缩',
+          });
+          continue;
+        }
         // The imported-session briefing is the one durable standalone
         // runtime-authored user-role message in the history protocol.
         const label = message.noticeKind === 'goal_recap' ? '目标回顾'
@@ -1522,7 +1692,24 @@ export function conversationItems(state) {
       if (inSegment(review)) items.push({ kind: 'review', seq: review.seq, review });
     }
     const turnErrors = (state.turnErrors ?? []).filter(error => inSegment({ seq: seqOf(error, 0) }));
-    for (const error of turnErrors) items.push({ kind: 'turn_error', seq: seqOf(error, 0), error: turnErrorCopy(error) });
+    for (const error of turnErrors) {
+      const promptMessage = turnMessages.find(message => messageKind(message) === 'user'
+        && (error.anchor == null || message.id === error.anchor))
+        ?? [...turnMessages].reverse().find(message => messageKind(message) === 'user');
+      const copy = turnErrorCopy(error, {
+        sessionId: state.session?.id ?? null,
+        prompt: promptMessage?.text ?? null,
+        tools: turnTools,
+      });
+      // A card superseded by a newer turn, or from another session, keeps its
+      // historical explanation but loses every operation that could touch the
+      // current task.
+      if (copy.actions.length && !failureCardIsCurrent(copy, state)) {
+        copy.actions = [];
+        copy.retry = null;
+      }
+      items.push({ kind: 'turn_error', seq: seqOf(error, 0), error: copy });
+    }
     if (terminalRecord) {
       let status = receiptStatus(terminalRecord);
       const hasFinal = items.some(item => item.kind === 'final'
@@ -1547,8 +1734,19 @@ export function conversationItems(state) {
           // The failure row owns its reason. A blocked or paused window has
           // no separate approval until the runtime actually owns a waiter.
           detail: hasInlineFailure || status === 'blocked' || status === 'paused'
-            ? null : terminalRecord.detail ?? null,
+            ? null : displayTerminalDetail(status, terminalRecord.detail ?? null),
         },
+      });
+    }
+    if (segmentIndex === segments.length - 1 && state.reopenedStreamNotice) {
+      // Only a possible gap: the durable log ended inside a running stream.
+      // The copy never asserts a loss and no action starts a run.
+      items.push({
+        kind: 'reopen_hint',
+        seq: Number.MAX_SAFE_INTEGER - 4,
+        messageId: state.reopenedStreamNotice.messageId ?? null,
+        label: '重开提示',
+        text: '会话仍在运行，重开时可能缺少尚未写入记录的流式片段；后续输出到达后会继续补齐。',
       });
     }
     if (segmentIndex === segments.length - 1 && liveThought !== '') {

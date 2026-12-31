@@ -58,8 +58,42 @@ export function contextModelChanged(previous, next) {
   return changed(before.configured, after.configured) || changed(before.executing, after.executing);
 }
 
+// Compaction events keep their original from/to meaning. Legacy log entries
+// with no event identity keep the old from/to dedupe; events that carry a
+// distinct identity stay distinct even when their counts match.
+function compactionIdentity(event, entry = null) {
+  if (typeof event?.eventIdentity === 'string' && event.eventIdentity) return event.eventIdentity;
+  const candidates = [
+    ['event', event?.event_id], ['event', event?.eventId], ['event', event?.id],
+    ['ordinal', event?.ordinal],
+    // A replay assigns its own log index to `seq`; only an event's own seq
+    // (live, or captured as eventIdentity before replay) is an identity.
+    ...(event?.historyReplay === true ? [] : [['seq', event?.seq]]),
+    ['entry', entry?.event_id], ['entry', entry?.eventId], ['entry', entry?.id],
+    ['ordinal', entry?.ordinal], ['seq', entry?.seq],
+  ];
+  for (const [label, value] of candidates) {
+    if (typeof value === 'string' && value) return `${label}:${value}`;
+    if (typeof value === 'number' && Number.isFinite(value)) return `${label}:${value}`;
+  }
+  return '';
+}
+
+function compactionMessageId(event, identity) {
+  const base = `compact-${event.from}-${event.to}`;
+  return identity ? `${base}-${encodeURIComponent(identity)}` : base;
+}
+
+function compactionSummaryOf(event) {
+  for (const key of ['summary', 'summary_text', 'summaryText']) {
+    const value = event?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return null;
+}
+
 export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? [], { awaitingHistory = false } = {}) {
-  let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null,historyPending:false};
+  let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null,historyPending:false,reopenedStreamNotice:null};
   // A single projection replays into a private state no caller can observe, so
   // it may reuse its arrays and index lookups in place. `applyEvent` is the
   // same implementation for both modes; this context only tells it when the
@@ -83,7 +117,9 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       if(raw.type==='user_message_added')anchor=raw.message.id;
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
       if (entry.turn_start) historyTurn++;
+      const compactionRawIdentity=raw.type==='context_compacted'?compactionIdentity(raw,entry):'';
       const event={...raw,seq:index,historyReplay:true,historyTurn:historyTurn < 0 ? undefined : historyTurn};
+      if(compactionRawIdentity)event.eventIdentity=compactionRawIdentity;
       if(raw.type==='reasoning_started'||raw.type==='reasoning_delta'||raw.type==='reasoning_completed')state=applyEventWithReplay(state,event,replay);
       else state=applyEventWithReplay(state,{...event,anchor},replay);
       // The durable record supplies wall time; replay itself has no clock.
@@ -92,6 +128,11 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
         const message = replay.messageIndex.get(id);
         const time = entryTime(entry.at);
         if (message && time) message.time = time;
+      }
+      if (raw.type === 'context_compacted') {
+        const message = replay.messageIndex.get(compactionMessageId(raw, compactionRawIdentity));
+        const time = entryTime(entry.at);
+        if (message && time && !message.time) message.time = time;
       }
     }
   } else if (awaitingHistory) {
@@ -162,6 +203,12 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   // "may this exact instruction content enter control context". A snapshot
   // only carries requests whose runtime waiter is still alive.
   state.definitionTrust = (snapshot.pending_interactions ?? []).filter(i=>i.type==='definition_trust').map(i=>i.request);
+  // A reopened running session whose durable log ends inside an assistant
+  // stream may be missing the fragments the runtime had not persisted yet.
+  // This is a possibility, not a proven loss, and live events clear it.
+  if (history.length > 0 && ['running', 'waiting_user'].includes(state.status) && state.streamingMessageId) {
+    state.reopenedStreamNotice = { messageId: state.streamingMessageId };
+  }
   return state;
 }
 /** The message a process row belongs to: the newest one when the row began. */
@@ -428,9 +475,31 @@ export function mergeRestoredConversation(restored, live) {
     turnTerminals.push(adopt(terminal));
   }
   const errorIds = new Set(restored.turnErrors.map(error => error.id));
-  const errorKeys = new Set(restored.turnErrors.map(error => `${error.turn ?? ''}\u0000${error.text ?? ''}`));
   const errorKey = error => `${error.turn ?? ''}\u0000${error.text ?? ''}`;
-  const turnErrors = [...restored.turnErrors];
+  const errorKeys = new Set(restored.turnErrors.map(errorKey));
+  const liveErrors = new Map((live.turnErrors ?? []).map(error => [errorKey(error), error]));
+  const turnErrors = restored.turnErrors.map(error => {
+    const current = liveErrors.get(errorKey(error));
+    if (!current) return error;
+    // The replay owns the durable row, but a still-live failure for the
+    // current turn keeps its alert state and any structured facts the durable
+    // event did not repeat. Historical replay never revives actions.
+    return {
+      ...error,
+      ...(current.live === true ? { live: true } : {}),
+      ...(error.category == null && current.category != null ? { category: current.category } : {}),
+      ...(error.retryability == null && current.retryability != null ? { retryability: current.retryability } : {}),
+      ...(error.delivery == null && current.delivery != null ? { delivery: current.delivery } : {}),
+      ...(error.source == null && current.source != null ? { source: current.source } : {}),
+      ...(error.provider == null && current.provider != null ? { provider: current.provider } : {}),
+      ...(error.model == null && current.model != null ? { model: current.model } : {}),
+      ...(error.providerCode == null && current.providerCode != null ? { providerCode: current.providerCode } : {}),
+      ...(error.requestId == null && current.requestId != null ? { requestId: current.requestId } : {}),
+      ...(error.status == null && current.status != null ? { status: current.status } : {}),
+      ...(error.retries == null && current.retries != null ? { retries: current.retries } : {}),
+      ...(error.transportFault == null && current.transportFault != null ? { transportFault: current.transportFault } : {}),
+    };
+  });
   for (const error of live.turnErrors ?? []) {
     // The replay assigns its own seq-derived id to the same durable failure.
     // The turn ordinal plus the message text is the stable identity; merging
@@ -444,11 +513,25 @@ export function mergeRestoredConversation(restored, live) {
     cursorSeq = row.seq + 1;
   }
   nextSeq = Math.max(nextSeq, Math.ceil(cursorSeq));
+  // A reopen notice from replay survives only while the live state has not
+  // received newer stream text or a newer terminal for the same turn.
+  const reopened = restored.reopenedStreamNotice ?? null;
+  const restoredStream = reopened ? (restored.messages ?? []).find(message => message.id === reopened.messageId) : null;
+  const liveStream = reopened ? (live.messages ?? []).find(message => message.id === reopened.messageId) : null;
+  const streamAdvanced = !!reopened && (
+    (live.turnTerminals?.length ?? 0) > (restored.turnTerminals?.length ?? 0)
+    || liveStream?.final === true
+    || String(liveStream?.text ?? '').length > String(restoredStream?.text ?? '').length
+    // A live state already streaming that message (without its own reopen
+    // notice) has the fragments itself, so the replay hint must not reappear.
+    || (live.streamingMessageId === reopened.messageId && live.reopenedStreamNotice == null)
+  );
   return {
     ...live,
     // Authoritative history ends (or starts) the pending window; a replay that
     // answered the query always owns this flag over the prior state.
     historyPending: restored.historyPending ?? false,
+    reopenedStreamNotice: reopened && !streamAdvanced ? reopened : null,
     deliveryText: live.deliveryText ?? restored.deliveryText ?? null,
     deliverySeq: live.deliverySeq ?? restored.deliverySeq ?? null,
     messages,
@@ -480,6 +563,11 @@ function pushMessage(replay, messages, message) {
 // in projectSnapshot. `replay` is non-null only for a projection that owns its
 // rows and has indexes prepared, so it may reuse arrays in place.
 function applyEventWithReplay(state,event,replay) {
+  // Any live event means the stream is no longer only a reopen replay; the
+  // cautious missing-fragment notice must not linger as if still stale.
+  if (state.reopenedStreamNotice && event && event.historyReplay !== true) {
+    state = {...state, reopenedStreamNotice: null};
+  }
   // Review cards are their own conversation entries, keyed by the runtime's
   // durable review id. They are not turns, messages or tools, so they take
   // their own branch before the transcript mapping below.
@@ -518,21 +606,40 @@ function applyEventWithReplay(state,event,replay) {
     next.deliverySeq=event.seq??next.nextSeq;
   }
   if(event.type==='turn_failed'){
-    const text=event.failure ? event.failure.summary??null : event.error??null;
-    const detail=event.failure?.detail??null;
+    const failure=event.failure&&typeof event.failure==='object'?event.failure:null;
+    const text=failure ? failure.summary??null : event.error??null;
+    const detail=failure?.detail??null;
     const anchor=event.anchor??[...next.messages].reverse().find(message=>message.role==='user')?.id??null;
     const seq=event.seq??next.nextSeq++;
     // A stable turn identity: the count of user messages consumed so far is
     // the same live and in a replay, so the merge below can recognise the
     // same error even though the synthetic seq/id differ.
     const turn=next.messages.filter(message=>message.role==='user').length;
-    next.turnErrors=[...(state.turnErrors??[]),{id:`turn-error-${seq}`,text,detail,anchor,turn,seq,live:!event.historyReplay}];
+    next.turnErrors=[...(state.turnErrors??[]),{
+      id:`turn-error-${seq}`,text,detail,anchor,turn,seq,live:!event.historyReplay,
+      // Project the structured product failure onto the row: the renderer
+      // chooses copy and actions from these fields, never from error text.
+      category:typeof failure?.category==='string'?failure.category:null,
+      retryability:typeof failure?.retryability==='string'?failure.retryability:null,
+      delivery:failure?.delivery&&typeof failure.delivery==='object'?{...failure.delivery}:null,
+      source:typeof failure?.source==='string'?failure.source:null,
+      provider:typeof failure?.provider==='string'?failure.provider:null,
+      model:typeof failure?.model==='string'?failure.model:null,
+      providerCode:typeof failure?.provider_code==='string'?failure.provider_code:null,
+      requestId:typeof failure?.request_id==='string'?failure.request_id:null,
+      status:Number.isFinite(failure?.status)?failure.status:null,
+      retries:Number.isFinite(failure?.retries)?failure.retries:null,
+      transportFault:failure?.transport_fault??null,
+    }];
   }
   if(event.type==='context_compacted'){
-    // The semantic transcript keeps this runtime-authored context fact. The
-    // Conversation omits the process note; Trajectory projects the event.
-    const id=`compact-${event.from}-${event.to}`;
-    if(!hasMessage(replay,next.messages,id))pushMessage(replay,next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'compaction',text:`上下文已压缩 ${event.from} → ${event.to} 条`,seq:event.seq??next.nextSeq++});
+    // The semantic transcript keeps this runtime-authored context fact as a
+    // lightweight marker. Its id separates genuinely distinct compactions by
+    // event identity while legacy no-identity events keep from/to dedupe.
+    const seq=event.seq??next.nextSeq++;
+    const identity=compactionIdentity(event)||(event.historyReplay?'':`live-seq:${seq}`);
+    const id=compactionMessageId(event,identity);
+    if(!hasMessage(replay,next.messages,id))pushMessage(replay,next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'compaction',text:`上下文已压缩 ${event.from} → ${event.to} 条`,from:event.from??null,to:event.to??null,summary:compactionSummaryOf(event),eventIdentity:identity||null,seq});
   }
   if(event.type==='skill_delivery'){
     // The runtime emits this only when a turn's Skill selection needs saying:
@@ -669,21 +776,28 @@ function applyEventWithReplay(state,event,replay) {
     }
     next.lastTerminal=status;
     const terminalSeq=event.seq??((next.nextSeq??0)-0.5);
-    next.turnTerminals=[...(next.turnTerminals??[]),{
+    const terminal={
       seq:terminalSeq,
       eventType:event.type,
       status,
       usage:next.pendingTurnUsage??null,
-      at:Date.now(),
-      endedHm:new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}),
-      elapsedMs:Number.isFinite(next.turnStartedAt)?Math.max(0,Date.now()-next.turnStartedAt):null,
+      // A private history replay owns no local wall clock: projectSnapshot
+      // replaces these three fields from the runtime's turn_elapsed_ms, so the
+      // local stamps are never produced or spread per historical turn.
+      at:replay?null:Date.now(),
+      endedHm:replay?null:new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}),
+      elapsedMs:replay?null:Number.isFinite(next.turnStartedAt)?Math.max(0,Date.now()-next.turnStartedAt):null,
       detail,
       // The runtime's own list of requirements it could not verify. The
       // delivery view shows them; a shortened title in `detail` must never be
       // the only record of what remains unverified.
       requirements: status==='completed_partially_unverified' && Array.isArray(event.requirements)
         ? event.requirements.slice(0, 50) : [],
-    }];
+    };
+    // Only the projection's private replay may append in place to its own
+    // receipt list; public applyEvent keeps copying the caller's array.
+    if(replay)(next.turnTerminals??=[]).push(terminal);
+    else next.turnTerminals=[...(next.turnTerminals??[]),terminal];
     next.turnStartedAt=null;
     next.pendingTurnUsage=null;
     // A segment the runtime never completed is INTERRUPTED: kept and folded,

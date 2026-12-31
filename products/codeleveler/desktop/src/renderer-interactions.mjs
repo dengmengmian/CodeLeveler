@@ -135,7 +135,7 @@ function renderInteractions() {
           event.stopPropagation();
           return;
         }
-        if (target instanceof Element && target.closest('summary') && card.contains(target)) {
+        if (target instanceof globalThis.Element && target.closest('summary') && card.contains(target)) {
           event.stopPropagation();
           return;
         }

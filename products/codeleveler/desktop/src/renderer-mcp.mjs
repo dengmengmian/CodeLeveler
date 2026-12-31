@@ -9,6 +9,7 @@ import {
   emptyMcpView, mcpStateView, mcpStateDetail, mcpTransportLabel, mcpAdmissionView, mcpCounts, mcpToolRequired, mcpToolSchemaText, mcpFailureCategory,
   specFromForm, formFromSpec, mcpIntentLabel, mcpAnswer, mcpRows, mcpResponseError, mcpListAnswerIsCurrent, mcpServerByName,
 } from './mcp-settings.mjs';
+import { mcpCatalogTitle, setMcpCatalogAccessor } from './tool-presentation.mjs';
 export function createMcpModule(deps) {
 /* --------------------------------------------------------------- MCP page */
 
@@ -18,11 +19,55 @@ export function createMcpModule(deps) {
 
 const MCP_QUERY_TIMEOUT_MS = 45000;
 
+// One lifecycle counter, bound owner and recovery flag make every catalog,
+// pending answer and auxiliary title belong to one session + source + connection.
+let mcpLifecycle = 0;
+let mcpBoundSession = null;
+let mcpBoundSource = null;
+
+function mcpSource() {
+  return typeof deps.currentSource === 'string' && deps.currentSource ? deps.currentSource : null;
+}
+
+function refreshMountedToolTitles() {
+  if (typeof deps.refreshMountedToolTitles === 'function') deps.refreshMountedToolTitles();
+}
+
+/** Drop the catalog and every mounted auxiliary title/aria that came from it. */
+function invalidateMcpCatalog() {
+  deps.mcpBoard.servers = [];
+  deps.mcpBoard.sourceId = null;
+  deps.mcpBoard.loaded = false;
+  deps.mcpBoard.selected = null;
+  deps.mcpRowsSignature = null;
+  refreshMountedToolTitles();
+}
+
+// The live projection chat tool cards read for auxiliary titles. It carries
+// only the current board; lookups are recomputed on every render and never
+// cached by tool name. A reset board, a different session/source or an
+// unconfirmed answer makes the lookup fall back to the plain server/tool label.
+function mcpCatalogProjection() {
+  const board = deps.mcpBoard;
+  return {
+    loaded: board.loaded === true,
+    sessionId: board.sessionId ?? null,
+    currentSessionId: deps.current?.session?.id ?? null,
+    currentSource: mcpSource(),
+    error: board.error ?? null,
+    source: board.sourceId ?? null,
+    servers: board.servers,
+  };
+}
+
+setMcpCatalogAccessor(mcpCatalogProjection);
+
 function mcpSession() {
   return deps.current?.session.id ?? null;
 }
 
 function resetMcpProjection() {
+  mcpLifecycle += 1;
   const mutation = deps.mcpMutation;
   for (const pending of deps.mcpPending.values()) clearTimeout(pending.timer);
   deps.mcpPending.clear();
@@ -30,22 +75,29 @@ function resetMcpProjection() {
   // A session switch must not leave a caller awaiting a promise nobody owns.
   if (mutation) mutation.reject(new Error('会话已切换，MCP 操作结果未确认'));
   deps.mcpBoard = emptyMcpView();
+  deps.mcpBoard.sourceId = null;
   deps.mcpRowsSignature = null;
+  refreshMountedToolTitles();
 }
 
-/** Rebind the projection when the selected session changed. The rows belong to
- *  the session's runtime, so they must not survive a switch. */
+/** Rebind the projection when the selected session or its source changed. The
+ *  rows belong to that runtime, so they must not survive a switch. */
 function syncMcpSession() {
   const sessionId = mcpSession();
-  if (deps.mcpBoard.sessionId === sessionId) return false;
+  const sourceId = mcpSource();
+  if (mcpBoundSession === sessionId && mcpBoundSource === sourceId) return false;
   resetMcpProjection();
+  mcpBoundSession = sessionId;
+  mcpBoundSource = sourceId;
   deps.mcpBoard.sessionId = sessionId;
   return true;
 }
 
 function resetMcpForSessionChange() {
   resetMcpProjection();
-  deps.mcpBoard.sessionId = mcpSession();
+  mcpBoundSession = mcpSession();
+  mcpBoundSource = mcpSource();
+  deps.mcpBoard.sessionId = mcpBoundSession;
   if (deps.$('settings-dialog').open && deps.settingsSection === 'mcp') {
     paintMcp();
     if (deps.mcpBoard.sessionId) readMcp({ silent: true });
@@ -109,6 +161,8 @@ function mcpSendFailure(queryId, message) {
     deps.mcpPending.delete(queryId);
   }
   const mutation = deps.mcpMutation?.queryId === queryId ? deps.mcpMutation : null;
+  // An unknown or rejected outcome leaves no title verified anymore.
+  if (pending || mutation) invalidateMcpCatalog();
   if (mutation) {
     deps.mcpMutation = null;
     deps.mcpBoard.busy = null;
@@ -125,6 +179,7 @@ function mcpSendFailure(queryId, message) {
 
 async function sendMcpRequest(request, { kind = 'list', intent = null, queryId = crypto.randomUUID() } = {}) {
   const sessionId = mcpSession();
+  const sourceId = mcpSource();
   if (!sessionId) {
     deps.mcpBoard.error = '先打开一个会话：MCP 管理通过该会话所属的 Runtime 执行。';
     paintMcp();
@@ -134,7 +189,9 @@ async function sendMcpRequest(request, { kind = 'list', intent = null, queryId =
     deps.mcpBoard.lastListQuery = queryId;
     deps.mcpBoard.listOutstanding += 1;
   }
-  const pending = { kind, intent, queryId, timer: null };
+  // Bind the answer to the source + session that exist when the request is
+  // sent; bridge frames carry no source id and null is never a match.
+  const pending = { kind, intent, queryId, timer: null, sessionId, sourceId, lifecycle: mcpLifecycle };
   pending.timer = setTimeout(() => {
     mcpSendFailure(queryId, 'Runtime 未回答这次 MCP 请求，结果未知；请刷新后再试。');
   }, MCP_QUERY_TIMEOUT_MS);
@@ -176,6 +233,22 @@ function consumeMcpEvent(frame) {
   if (!answer) return false;
   const pending = deps.mcpPending.get(answer.queryId);
   if (!pending) return false;
+  if (!connectionUsable(deps.connectionState)) {
+    // A frame that arrives after the stream became unusable cannot verify a catalog.
+    mcpTransportLost();
+    return true;
+  }
+  const currentSession = mcpSession();
+  const currentSource = mcpSource();
+  const sameOwner = typeof pending.sessionId === 'string' && pending.sessionId === currentSession
+    && typeof pending.sourceId === 'string' && pending.sourceId !== ''
+    && pending.sourceId === currentSource
+    && pending.lifecycle === mcpLifecycle;
+  if (!sameOwner) {
+    // A reply bound to another source/session/lifecycle is never applied.
+    mcpSendFailure(answer.queryId, 'MCP 回答与当前会话来源、连接或生命周期不匹配，已忽略。');
+    return true;
+  }
   clearTimeout(pending.timer);
   deps.mcpPending.delete(answer.queryId);
   const response = answer.response;
@@ -195,10 +268,13 @@ function consumeMcpEvent(frame) {
       const errorChanged = deps.mcpBoard.error !== responseError;
       deps.mcpRowsSignature = signature;
       deps.mcpBoard.servers = rows;
+      deps.mcpBoard.sourceId = pending.sourceId;
+      deps.mcpBoard.sessionId = pending.sessionId;
       deps.mcpBoard.loaded = true;
       deps.mcpBoard.loading = false;
       deps.mcpBoard.error = responseError;
       if (deps.mcpBoard.selected && !mcpServerByName(rows, deps.mcpBoard.selected)) deps.mcpBoard.selected = null;
+      refreshMountedToolTitles();
       if (deps.mcpBoard.refreshQueued) {
         deps.mcpBoard.refreshQueued = false;
         refreshMcp();
@@ -210,17 +286,22 @@ function consumeMcpEvent(frame) {
     return true;
   }
   const mutation = deps.mcpMutation?.queryId === answer.queryId ? deps.mcpMutation : null;
+  let invalidated = false;
   if (mutation) {
     deps.mcpMutation = null;
     deps.mcpBoard.busy = null;
     if (responseError) {
       deps.mcpBoard.actionError = responseError;
+      invalidateMcpCatalog();
+      invalidated = true;
       mutation.reject(new Error(responseError));
     } else {
       const target = mutation.intent === 'reconnect' && mutation.target
         ? mcpServerByName(rows, mutation.target)
         : null;
       deps.mcpBoard.servers = rows;
+      deps.mcpBoard.sourceId = pending.sourceId;
+      deps.mcpBoard.sessionId = pending.sessionId;
       deps.mcpBoard.loaded = true;
       if (target && target.state !== 'connected') {
         // The management action completed, but the connection it asked for did
@@ -235,13 +316,20 @@ function consumeMcpEvent(frame) {
         mutation.resolve(response);
       }
     }
+  } else if (responseError) {
+    deps.mcpBoard.actionError = responseError;
+    invalidateMcpCatalog();
+    invalidated = true;
   } else {
     // A mutation answer whose page state was replaced is still the runtime's
     // latest authority; applying it is not an optimistic update.
     deps.mcpBoard.servers = rows;
+    deps.mcpBoard.sourceId = pending.sourceId;
+    deps.mcpBoard.sessionId = pending.sessionId;
     deps.mcpBoard.loaded = true;
-    deps.mcpBoard.actionError = responseError;
+    deps.mcpBoard.actionError = null;
   }
+  if (!invalidated) refreshMountedToolTitles();
   if (deps.mcpBoard.selected && !mcpServerByName(deps.mcpBoard.servers, deps.mcpBoard.selected)) deps.mcpBoard.selected = null;
   if (deps.mcpBoard.refreshQueued) {
     deps.mcpBoard.refreshQueued = false;
@@ -251,22 +339,27 @@ function consumeMcpEvent(frame) {
   return true;
 }
 
-/** A transport loss makes every in-flight MCP request outcome-unknown. Never
- *  leave a mutation latched as busy or a list as loading forever. */
+/** A transport loss makes every in-flight MCP request outcome-unknown and
+ *  every loaded catalog unverified. Never leave a mutation latched as busy,
+ *  a list as loading, or an old connected title painted. */
 function mcpTransportLost() {
-  const hadWork = deps.mcpPending.size > 0 || deps.mcpMutation;
+  const hadWork = deps.mcpPending.size > 0 || Boolean(deps.mcpMutation);
+  const hadCatalog = deps.mcpBoard.loaded === true || (deps.mcpBoard.servers?.length ?? 0) > 0;
   for (const pending of deps.mcpPending.values()) clearTimeout(pending.timer);
   deps.mcpPending.clear();
   const mutation = deps.mcpMutation;
   deps.mcpMutation = null;
+  mcpLifecycle += 1;
   deps.mcpBoard.busy = null;
   deps.mcpBoard.loading = false;
   deps.mcpBoard.listOutstanding = 0;
+  deps.mcpBoard.refreshQueued = false;
+  invalidateMcpCatalog();
   if (mutation) {
     deps.mcpBoard.actionError = 'Runtime 连接中断；MCP 操作结果未确认。';
     mutation.reject(new Error('Runtime 连接中断，MCP 操作结果未知'));
   }
-  if (hadWork) {
+  if (hadWork || hadCatalog) {
     deps.mcpBoard.error = 'Runtime 连接中断；MCP 状态与操作结果未确认。重新连接后会重新读取。';
     paintMcp();
   }
@@ -364,7 +457,7 @@ function renderMcpSettings(content) {
     content.append(empty);
     return;
   }
-  for (const server of deps.mcpBoard.servers) content.append(mcpServerCard(server));
+  for (const server of deps.mcpBoard.servers) content.append(mcpServerCard(server, mcpCatalogProjection()));
   content.append(el('p', 'settings-lead', '启用和连接由 Runtime 决定。工具是否进入会话还取决于该会话的 external_tools。'));
 }
 
@@ -375,7 +468,7 @@ function mcpFact(label, value, code = false) {
   return field;
 }
 
-function mcpServerCard(server) {
+function mcpServerCard(server, projection = null) {
   const card = el('div', 'settings-card mcp-card');
   card.dataset.server = server.name;
   const view = mcpStateView(server);
@@ -427,7 +520,7 @@ function mcpServerCard(server) {
   remove.addEventListener('click', () => void removeMcpServer(server));
   actions.append(connect, tools, edit, remove);
   card.append(actions);
-  if (selected) card.append(mcpServerDetail(server));
+  if (selected) card.append(mcpServerDetail(server, projection));
   return card;
 }
 
@@ -446,7 +539,7 @@ function mcpNameRefs(label, refs, emptyText) {
   return wrap;
 }
 
-function mcpServerDetail(server) {
+function mcpServerDetail(server, projection = null) {
   const wrap = el('div', 'mcp-detail');
   const fields = el('div', 'schedule-fields mcp-fields');
   fields.append(
@@ -481,7 +574,7 @@ function mcpServerDetail(server) {
   } else if (!server.tools?.length) {
     wrap.append(el('div', 'settings-note', '已连接，但 Server 没有声明任何工具。'));
   } else {
-    for (const tool of server.tools) wrap.append(mcpToolRow(server, tool));
+    for (const tool of server.tools) wrap.append(mcpToolRow(server, tool, projection));
     if (server.tools_truncated) {
       wrap.append(el('div', 'settings-note', `Runtime 对单个服务的工具目录做了截断；总数以 ${known} 为准。`));
     }
@@ -489,10 +582,18 @@ function mcpServerDetail(server) {
   return wrap;
 }
 
-function mcpToolRow(server, tool) {
+function mcpToolRow(server, tool, projection = null) {
   const details = el('details', 'mcp-tool');
   const summary = el('summary', 'mcp-tool-summary');
   summary.append(el('code', 'mcp-tool-name', tool.exposed_name));
+  // Auxiliary label only: the catalog's validated schema title never replaces
+  // the exposed name, admission or risk facts beside it.
+  const auxTitle = projection ? mcpCatalogTitle(projection, tool.exposed_name) : '';
+  if (auxTitle) {
+    const title = el('span', 'mcp-tool-title');
+    title.textContent = auxTitle;
+    summary.append(title);
+  }
   summary.append(el('span', 'provider-tag', `远程名 ${tool.remote_name}`));
   const admission = mcpAdmissionView(tool.admission);
   summary.append(el('span', `schedule-chip tone-${admission.tone}`, admission.label));

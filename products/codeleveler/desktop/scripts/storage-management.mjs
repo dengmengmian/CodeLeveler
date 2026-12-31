@@ -10,6 +10,8 @@ import { shortcut } from './shortcut.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-storage-'));
 const home = path.join(temporary, 'home');
+const sentinelCache = path.join(home, 'cache', 'tools', 'expired-sentinel');
+const sentinelFile = path.join(sentinelCache, 'expired');
 const oldCache = path.join(home, 'cache', 'tools', 'old');
 const freshCache = path.join(home, 'cache', 'tools', 'fresh');
 const profile = path.join(temporary, 'profile');
@@ -17,18 +19,37 @@ const outputs = path.join(temporary, 'chosen workspace');
 const project = path.join(temporary, 'storage test project');
 const output = path.join(outputs, 'deliverable.txt');
 const cacheBytes = 2 * 1024;
+const autoCleanupTimeoutMs = 20_000;
 const errors = [];
 let app;
 
+async function waitForRemoval(target, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await access(target);
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out after ${timeoutMs} ms waiting for automatic cleanup to remove ${target}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
 try {
-  await Promise.all([oldCache, freshCache, outputs, profile, project].map(directory => mkdir(directory, { recursive: true })));
+  await Promise.all([sentinelCache, freshCache, outputs, profile, project].map(directory => mkdir(directory, { recursive: true })));
   await writeFile(path.join(home, 'config.toml'), '[storage]\ntool_cache_max_bytes = 1024\n', { mode: 0o600 });
-  await writeFile(path.join(oldCache, 'unused'), Buffer.alloc(cacheBytes));
+  await writeFile(sentinelFile, Buffer.alloc(cacheBytes));
   await writeFile(path.join(freshCache, 'recent'), 'still in use');
   await writeFile(output, 'keep user files');
   await writeFile(path.join(profile, 'managed-workspace.json'), '{');
   const old = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
-  await utimes(oldCache, old, old);
+  const sentinelOld = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  await utimes(sentinelCache, sentinelOld, sentinelOld);
+  await utimes(sentinelFile, sentinelOld, sentinelOld);
 
   app = await electron.launch({
     args: [root, `--user-data-dir=${profile}`],
@@ -48,6 +69,15 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(560, 560));
   await page.waitForFunction(() => innerWidth === 560);
   await page.waitForFunction(async () => window.desktop && (await window.desktop.connectionStatus()).state === 'connected');
+  // The daemon cleans expired tool cache asynchronously after startup. Wait on
+  // the synthetic sentinel so the 2 KiB fixture is only seeded afterwards.
+  await waitForRemoval(sentinelFile, autoCleanupTimeoutMs);
+  assert.equal(await readFile(path.join(freshCache, 'recent'), 'utf8'), 'still in use');
+  assert.equal(await readFile(output, 'utf8'), 'keep user files');
+  await mkdir(oldCache, { recursive: true });
+  await writeFile(path.join(oldCache, 'unused'), Buffer.alloc(cacheBytes));
+  await utimes(oldCache, old, old);
+  await utimes(path.join(oldCache, 'unused'), old, old);
   await page.keyboard.press(shortcut(','));
   const dialog = page.locator('#settings-dialog');
   await dialog.getByRole('button', { name: '存储管理', exact: true }).click();
