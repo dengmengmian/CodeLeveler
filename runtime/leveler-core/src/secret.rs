@@ -1503,23 +1503,26 @@ fn model_reference_cue_context(
         None
     };
     if let Some(rest) = usage_rest {
-        if rest.starts_with("for")
-            || rest.starts_with("of")
-            || rest.starts_with("with")
-            || rest.starts_with("统计")
-            || rest.starts_with("使用")
+        let value = &line[value_start..value_end];
+        let provider_alpha = value
+            .split('/')
+            .next()
+            .is_some_and(|part| part.len() >= 2 && part.chars().all(|c| c.is_ascii_alphabetic()));
+        if provider_alpha
+            && (rest.starts_with("for")
+                || rest.starts_with("of")
+                || rest.starts_with("with")
+                || rest.starts_with("统计")
+                || rest.starts_with("使用"))
         {
             return true;
         }
     }
-    let explicit_value = matches!(
-        between_trim.chars().next(),
-        Some(':' | '：' | '=' | '是' | '为')
-    );
-    if strict_credential_cue || explicit_value {
-        // 凭据线索（密码/password/token/api key 等）或显式赋值只允许 cue
-        // 之后、值之前的直接强模型名词豁免；`使用/using/is/because` 以及
-        // 值之后从句里的 model 都不算语境（R-08 反向绕过）。
+    if strict_credential_cue {
+        // 凭据线索（密码/password/token/api key 等）只允许 cue 之后、值之前
+        // 的直接强模型名词豁免；`使用/using/is/because` 以及值之后从句里的
+        // model 都不算语境（R-08 反向绕过）。通用线索（设置为/填入/配置到等）
+        // 保留 pre/between/after 的模型语境判断。
         return has_strong_context(between);
     }
     let after_end = crate::text::ceil_char_boundary(line, (value_end + 24).min(line.len()));

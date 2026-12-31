@@ -25,7 +25,7 @@ pub fn sanitize_terminal_output_preserving_layout(input: &str) -> String {
         .map(|c| {
             if matches!(c, '\n' | '\t' | '\r') {
                 c
-            } else if c.is_control() {
+            } else if c.is_control() || is_format_control(c) {
                 ' '
             } else {
                 c
@@ -102,13 +102,28 @@ fn strip_ansi_escapes(input: &str) -> String {
     out
 }
 
+fn is_format_control(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x061C
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
 fn neutralize_controls(input: &str) -> String {
     input
         .chars()
         .map(|c| {
             if c == '\n' {
                 c
-            } else if c.is_control() {
+            } else if c.is_control() || is_format_control(c) {
                 ' '
             } else {
                 c

@@ -446,9 +446,9 @@ mod tests {
             action_fingerprint: "fp".into(),
             tool: "run_command".into(),
             risk: leveler_execution::RiskLevel::Destructive,
-            description: "delete\u{1b}[2J everything\rforged".into(),
-            command: Some("echo ok\u{1b}[31m\rrm -rf /".into()),
-            paths: vec![std::path::PathBuf::from("/tmp/a\u{1b}[2Jb\nforged")],
+            description: "delete\u{202e}\u{200b}\u{2066}\u{1b}[2J everything\rforged".into(),
+            command: Some("echo ok\u{202e}\u{1b}[31m\rrm -rf /".into()),
+            paths: vec![std::path::PathBuf::from("/tmp/a\u{200b}\u{1b}[2Jb\nforged")],
             grant: None,
             write_scope_expanded: false,
             reason_code: None,
@@ -459,6 +459,9 @@ mod tests {
         assert!(!serialized.contains('\u{1b}'), "{serialized}");
         assert!(!serialized.contains('\r'), "{serialized}");
         assert!(!serialized.contains('\n'), "{serialized}");
+        assert!(!serialized.contains('\u{202e}'), "{serialized}");
+        assert!(!serialized.contains('\u{200b}'), "{serialized}");
+        assert!(!serialized.contains('\u{2066}'), "{serialized}");
         for field in ["description", "command"] {
             let decoded = event[field].as_str().unwrap();
             assert!(!decoded.contains(['\r', '\n', '\u{1b}']), "{decoded}");

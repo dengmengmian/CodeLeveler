@@ -566,6 +566,8 @@ fn model_reference_exemption_cannot_be_bypassed_by_use_substrings_or_prior_claus
         "token usage: x9k2m7q4w1/abc-1",
         "API key is used: x9k2m7q4w1/abc-1",
         "token usage x9k2m7q4w1/abc-1",
+        "API key is used with x9k2m7q4w1/abc-1",
+        "token usage for x9k2m7q4w1/abc-1",
     ] {
         let findings = detect_secrets(input);
         let values: Vec<&str> = findings.iter().map(|f| f.value(input)).collect();
@@ -581,6 +583,8 @@ fn model_reference_exemption_cannot_be_bypassed_by_use_substrings_or_prior_claus
         "token 用量统计使用 deepseek/deepseek-flash",
         "模型：taotoken/deepseek-v4.1-flash-1214",
         "密码：模型 model/abc-1 不是凭据",
+        "把模型设置为：bigmodel/glm-5.3-flash",
+        "把模型配置到：taotoken/deepseek-v4.1-flash-1214",
     ] {
         assert_ordinary(input);
     }
