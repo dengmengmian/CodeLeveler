@@ -25,6 +25,9 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_storage::{ModelCallKind, ModelRequestRepository};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 struct Proxy {
     child: Child,
     log: PathBuf,
@@ -119,7 +122,7 @@ pricing = {{ input_usd_per_mtok = 0.1389, output_usd_per_mtok = 0.2778 }}
 }
 
 struct Harness {
-    _root: tempfile::TempDir,
+    _env: &'static isolated_env::IsolatedTestEnv,
     home: PathBuf,
     proxy: Proxy,
     app: Arc<Application>,
@@ -132,14 +135,9 @@ async fn harness() -> Harness {
         std::env::var("TAOTOKEN_API_KEY").is_ok_and(|key| !key.trim().is_empty()),
         "TAOTOKEN_API_KEY is required for the real-provider test"
     );
-    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&target_tmp).unwrap();
-    let root = tempfile::Builder::new()
-        .prefix("msm-real-provider-")
-        .tempdir_in(&target_tmp)
-        .unwrap();
-    let home = root.path().join("home");
-    let repo = root.path().join("repo");
+    let env = isolated_env::IsolatedTestEnv::init_process("msm-real-provider");
+    let home = env.leveler_home().to_path_buf();
+    let repo = env.root().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [
         vec!["init", "-q"],
@@ -158,11 +156,8 @@ async fn harness() -> Harness {
                 .success()
         );
     }
-    let (proxy, proxy_url) = Proxy::start("https://taotoken.net", root.path().join("proxy.jsonl"));
+    let (proxy, proxy_url) = Proxy::start("https://taotoken.net", env.root().join("proxy.jsonl"));
     write_config(&home, &proxy_url);
-    unsafe {
-        std::env::set_var("LEVELER_HOME", &home);
-    }
     let layout = Layout::from_parts(repo, home.join("configs"), home.join("state"));
     let app = Arc::new(
         Application::assemble(layout)
@@ -177,7 +172,7 @@ async fn harness() -> Harness {
         false,
     ));
     Harness {
-        _root: root,
+        _env: env,
         home,
         proxy,
         app,
@@ -237,6 +232,19 @@ impl Harness {
                 | Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return,
                 Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => {
                     panic!("real turn failed: {error}")
+                }
+                Ok(Ok(RuntimeEvent::ClarificationRequested { request })) => {
+                    // The real model may ask a clarifying question instead of
+                    // answering; answer it so the turn settles.
+                    self.client
+                        .send(ClientCommand::AnswerClarification {
+                            request_id: request.id.clone(),
+                            answer: "请直接回答当前问题，不要追问。".to_owned(),
+                            attachments: vec![],
+                            session_id: Some(session.clone()),
+                        })
+                        .await
+                        .unwrap();
                 }
                 Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                     continue;
@@ -430,18 +438,23 @@ async fn real_provider_explicit_memory_correction_forget_external_edit_dream_and
         .create_session(&harness.model, "real after forget")
         .await
         .unwrap();
+    let before_after_forget = harness.proxy.requests().len();
     harness
         .submit(&after_forget, "我写服务端默认用什么语言？只回答语言。")
         .await;
+    // The first model request of the new session is the recall boundary; a
+    // later round of the same turn may contain the model's own tool output
+    // while investigating the vault, which is not memory recall.
     let after_body = harness
         .proxy
         .requests()
-        .last()
+        .into_iter()
+        .nth(before_after_forget)
         .and_then(|entry| entry["request"].as_str().map(str::to_owned))
         .unwrap_or_default();
     assert!(
         !after_body.contains("默认使用 Go") && !after_body.contains("默认使用 Rust"),
-        "forgotten preference must not be in the outbound request: {after_body}"
+        "forgotten preference must not be in the first outbound request: {after_body}"
     );
 
     // REAL-20 external Obsidian-style edit is reflected in the next recall.

@@ -25,13 +25,16 @@ use leveler_test_support::{MockResponse, MockServer};
 /// enabled, automatic Dream off so the provider script contains only requests
 /// this suite drives. `LEVELER_HOME` is process-wide; every test's data lives
 /// under its own `Layout` home.
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn install_config() {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let dir = HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
+    static HOME: OnceLock<()> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let env = isolated_env::IsolatedTestEnv::init_process("msm-memory-integration");
         std::fs::write(
-            dir.path().join("config.toml"),
+            env.leveler_home().join("config.toml"),
             r#"
 [assist]
 prompt_suggestions = false
@@ -53,12 +56,7 @@ recall_max_bytes = 4096
 "#,
         )
         .unwrap();
-        unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-        }
-        dir
     });
-    let _ = dir;
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -402,7 +400,7 @@ async fn a_quick_burst_of_settled_turns_flushes_as_one_extraction() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn four_settled_turns_extract_as_one_batch_before_the_quiet_boundary() {
+async fn four_settled_turns_wait_for_the_quiet_boundary_before_one_extraction() {
     let harness = harness(vec![
         text_response("answer one"),
         text_response("answer two"),
@@ -414,14 +412,18 @@ async fn four_settled_turns_extract_as_one_batch_before_the_quiet_boundary() {
     harness.submit("first question").await;
     harness.submit("second question").await;
     harness.submit("third question").await;
-    let started = tokio::time::Instant::now();
     harness.submit("fourth question").await;
-    harness.wait_for_capture_range((1, 4)).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "the full batch extracts before the quiet window: {:?}",
-        started.elapsed()
+    // Reaching four settled turns is not by itself a capture trigger.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        harness
+            .bodies_containing("record_memory_observations")
+            .await
+            .len(),
+        0,
+        "a turn count alone must not call the extraction model"
     );
+    harness.wait_for_capture_range((1, 4)).await;
 
     let bodies = harness
         .bodies_containing("record_memory_observations")
@@ -975,4 +977,55 @@ async fn concurrent_explicit_remembers_keep_both_notes() {
     assert!(harness.vault_root().join(&first).is_file());
     assert!(harness.vault_root().join(&second).is_file());
     assert_eq!(harness.memory_files().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_edit_reaches_the_next_request_without_manual_reconcile() {
+    let harness = harness(vec![
+        text_response("first"),
+        text_response("second"),
+        capture_response("The deploy window is Tuesday morning."),
+    ])
+    .await;
+    harness.submit("first question").await;
+    harness.submit("second question").await;
+    let flushed = harness
+        .action(ClientCommand::FlushMemory {
+            session_id: harness.session.clone(),
+            query_id: None,
+        })
+        .await;
+    assert!(flushed.ok, "{flushed:?}");
+    let (relative, _) = harness
+        .wait_for_note("The deploy window is Tuesday morning.")
+        .await;
+
+    // External editor save; no reconcile call and no wait for the watcher.
+    let absolute = harness.vault_root().join(&relative);
+    let original = std::fs::read_to_string(&absolute).unwrap();
+    let edited = original.replace("Tuesday morning", "Thursday evening");
+    assert_ne!(edited, original);
+    std::fs::write(&absolute, edited).unwrap();
+
+    harness.server.clear().await;
+    harness
+        .server
+        .push(text_response("Thursday evening."))
+        .await;
+    harness.submit("When is the deploy window?").await;
+    let body = harness
+        .server
+        .request_bodies()
+        .await
+        .last()
+        .cloned()
+        .expect("prompt body");
+    assert!(
+        body.contains("Thursday evening"),
+        "next request did not see the external edit: {body}"
+    );
+    assert!(
+        !body.contains("Tuesday morning"),
+        "next request injected the stale fact: {body}"
+    );
 }

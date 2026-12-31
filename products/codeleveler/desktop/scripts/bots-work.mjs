@@ -437,6 +437,12 @@ export function createWorkProbe(evidence, scenario) {
     record('D04/D07 due occurrence via CLI schedule dispatch and duration exhaustion reached the open run detail');
     await screenshot('budget-stop');
     await action('close-modal').click();
+    await page.locator('.bot-modal').waitFor({ state: 'hidden' });
+    // The run detail opened inside Bot management. Close that dialog through
+    // its real control to reach the sidebar inbox, then reopen management
+    // through the normal menu for the remaining automation steps.
+    await page.locator("dialog.bot-manager-dialog .bot-manager-close").click();
+    await page.locator('dialog.bot-manager-dialog').waitFor({ state: 'hidden' });
     await page.locator('#nav-needs').click();
     const budget = page.locator('.bot-need-row').filter({ hasText: 'Scheduled budget' });
     await budget.filter({ hasText: '预算耗尽' }).waitFor({ timeout: 5000 });
@@ -444,6 +450,8 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('.bot-detail-head').filter({ hasText: 'Scheduled budget' }).waitFor();
     record('Budget review opens the automation without granting or retrying');
     assert.equal((await allRuns()).length, 1);
+    // Reopen Bot management through the real shortcut menu before editing.
+    await view('automations');
     await action('new-rule').click();
     await field('ruleName').fill('Manual cancellation');
     await field('rulePrompt').fill('Wait for user cancellation.');
@@ -473,13 +481,15 @@ export function createWorkProbe(evidence, scenario) {
     record('D06 closed Electron before the response, verified CLI completion while closed and restored the same run and chat');
   }
 
-  // Negative counterpart for rule scenarios: no MindSpace vault is initialized,
-  // so the Host must reject the rule without persisting a rule or a run.
+  // Negative counterpart for rule scenarios: MindSpace is enabled against an
+  // initialized temporary vault/state, but the configured space_id is
+  // mismatched and there is no workspace binding, so the Host cannot verify
+  // the access policy and must reject the rule without persisting a rule or run.
   async function unbound({ page, action, field, view, query, bot, screenshot, record }) {
     await view('automations');
     await action('new-rule').click();
     await field('ruleName').fill('Unbound schedule');
-    await field('rulePrompt').fill('Must be rejected while MindSpace is uninitialized.');
+    await field('rulePrompt').fill('Must be rejected while the MindSpace binding cannot be verified.');
     await field('ruleKind').selectOption('once');
     const local = '2032-03-20T09:15:30';
     await field('ruleValue').fill(local);
@@ -498,7 +508,7 @@ export function createWorkProbe(evidence, scenario) {
     assert.match(text, /初始化|配置|设置/, 'the prompt gives an actionable next step');
     assert.equal(await page.locator('.bot-modal').isVisible(), true, 'the dialog stays open for recovery');
     assert.equal(await field('ruleName').inputValue(), 'Unbound schedule', 'the name draft survives');
-    assert.equal(await field('rulePrompt').inputValue(), 'Must be rejected while MindSpace is uninitialized.', 'the prompt draft survives');
+    assert.equal(await field('rulePrompt').inputValue(), 'Must be rejected while the MindSpace binding cannot be verified.', 'the prompt draft survives');
     assert.equal(await field('ruleValue').inputValue(), local, 'the schedule draft survives');
     assert.equal(await field('ruleGrant').isChecked(), true, 'the unattended grant draft survives');
     assert.equal(await field('ruleExternal').isChecked(), true, 'the external side-effect grant draft survives');
@@ -513,7 +523,7 @@ export function createWorkProbe(evidence, scenario) {
     await page.locator('.bot-modal').waitFor({ state: 'visible' });
     await action('close-modal').click();
     await page.locator('.bot-modal').waitFor({ state: 'hidden' });
-    record('D04 uninitialized MindSpace rejects the schedule with a localized in-dialog alert, preserves the draft and persists neither rule nor run');
+    record('D04 a configured MindSpace binding that cannot be verified rejects the schedule with a localized in-dialog alert, preserves the draft and persists neither rule nor run');
   }
   return { respond, exercise: scenario === 'runs' ? runs : scenario === 'unbound' ? unbound : scenario === 'git' ? code : exercise };
 }

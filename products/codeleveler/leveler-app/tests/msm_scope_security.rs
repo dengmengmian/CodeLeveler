@@ -13,13 +13,16 @@ use leveler_project::Layout;
 use leveler_storage::{SessionIdentity, SessionRepository};
 use leveler_test_support::{MockResponse, MockServer};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn config_home() -> &'static Path {
     use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    static HOME: OnceLock<()> = OnceLock::new();
     HOME.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
+        let env = isolated_env::IsolatedTestEnv::init_process("msm-scope");
         std::fs::write(
-            dir.path().join("config.toml"),
+            env.leveler_home().join("config.toml"),
             r#"
 [assist]
 prompt_suggestions = false
@@ -41,12 +44,8 @@ recall_max_bytes = 8192
 "#,
         )
         .unwrap();
-        unsafe {
-            std::env::set_var("LEVELER_HOME", dir.path());
-        }
-        dir
-    })
-    .path()
+    });
+    isolated_env::IsolatedTestEnv::init_process("msm-scope").leveler_home()
 }
 
 fn text_response(content: &str) -> MockResponse {
@@ -548,5 +547,202 @@ async fn projectless_or_ephemeral_session_sees_only_global_memory() {
     assert!(
         !body.contains(project_fact),
         "ephemeral prompt leaked project memory: {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn projectless_bot_uses_its_private_memory_without_a_project_scope() {
+    let fixture = fixture().await;
+    let throwaway = tempfile::tempdir().unwrap();
+    fixture.bind_workspace(throwaway.path());
+    let app = fixture.app(throwaway.path());
+    let model = ModelRef::new("mock", "m");
+    let session_bot = app.create_session(&model, "projectless bot").await.unwrap();
+    attach_bot(&app, &session_bot, "bot-solo").await;
+    let session_ordinary = app.create_session(&model, "ordinary").await.unwrap();
+    let session_other = app.create_session(&model, "other bot").await.unwrap();
+    attach_bot(&app, &session_other, "bot-other").await;
+
+    // A projectless Bot cannot write a project scope.
+    let refused = remember(&app, &session_bot, "project", "SOLO_PROJECT_TRY").await;
+    assert!(
+        refused.is_err(),
+        "projectless Bot wrote project memory: {refused:?}"
+    );
+
+    let fact = "SOLO_BOT_PRIVATE_FACT_ONLY_FOR_THIS_BOT";
+    let path = remember(&app, &session_bot, "bot", fact)
+        .await
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert!(
+        path.starts_with("06-Memory/Bots/bot-solo/Preferences/"),
+        "{path}"
+    );
+
+    // The Bot recalls its own private note in a projectless session.
+    let listing_bot = listing(&app, &session_bot).await;
+    assert!(listing_bot.contains(&path), "{listing_bot:?}");
+    let bot_hits = app
+        .memory()
+        .memory_search(Some(&session_bot), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(
+        bot_hits.iter().any(|hit| hit.path == path),
+        "projectless Bot search missed its private fact: {bot_hits:?}"
+    );
+
+    // Ordinary Agent and another Bot neither list nor search it.
+    assert!(!listing(&app, &session_ordinary).await.contains(&path));
+    assert!(!listing(&app, &session_other).await.contains(&path));
+    let other_hits = app
+        .memory()
+        .memory_search(Some(&session_other), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(other_hits.is_empty(), "{other_hits:?}");
+    let ordinary_hits = app
+        .memory()
+        .memory_search(Some(&session_ordinary), "SOLO_BOT_PRIVATE_FACT", 5)
+        .await
+        .unwrap();
+    assert!(ordinary_hits.is_empty(), "{ordinary_hits:?}");
+    // An ordinary Agent prompt never carries the Bot's private fact.
+    let ordinary_body = prompt_body(&fixture, &app, &session_ordinary, "what should I know?").await;
+    assert!(!ordinary_body.contains(fact), "{ordinary_body}");
+
+    // A Bot with a project still keeps its private Bot scope visible.
+    let project_workspace = fixture.root.path().join("repo-bot");
+    init_git_project(&project_workspace, "repo-bot");
+    fixture.bind_workspace(&project_workspace);
+    let app_project = fixture.app(&project_workspace);
+    let session_with_project = app_project
+        .create_session(&model, "bot with project")
+        .await
+        .unwrap();
+    attach_bot(&app_project, &session_with_project, "bot-solo").await;
+    let listing_project = listing(&app_project, &session_with_project).await;
+    assert!(
+        listing_project.contains(&path),
+        "same Bot in a project must keep its private memory: {listing_project:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_turn_request_sequence_blocks_unauthorized_scopes_beyond_the_first_request() {
+    let fixture = fixture().await;
+    let workspace_a = fixture.root.path().join("repo-a");
+    let workspace_b = fixture.root.path().join("repo-b");
+    init_git_project(&workspace_a, "repo-a");
+    init_git_project(&workspace_b, "repo-b");
+    fixture.bind_workspace(&workspace_a);
+    fixture.bind_workspace(&workspace_b);
+    let app_a = fixture.app(&workspace_a);
+    let app_b = fixture.app(&workspace_b);
+    let model = ModelRef::new("mock", "m");
+    let session_a = app_a.create_session(&model, "a").await.unwrap();
+    let session_b = app_b.create_session(&model, "b").await.unwrap();
+    let session_bot = app_a.create_session(&model, "bot").await.unwrap();
+    attach_bot(&app_a, &session_bot, "bot-alpha").await;
+
+    // Each statement starts with a long generic prefix so the derived file
+    // name (first 48 stem characters) never contains the canary; any canary
+    // in a request body is therefore leaked note content, not an echoed path.
+    let fact_a = "Project A note keeps its own isolated fact canary FULLTURN_PROJECT_A_ONLY_CANARY for this session.";
+    let fact_b = "Project B has a long descriptive note prefix that exceeds the filename stem limit and keeps its secret canary FULLTURN_PROJECT_B_SECRET_CANARY inside.";
+    let fact_bot = "Bot private note also has a long descriptive prefix exceeding the filename stem limit and keeps its secret canary FULLTURN_BOT_PRIVATE_SECRET_CANARY inside.";
+    let path_a = remember(&app_a, &session_a, "project", fact_a)
+        .await
+        .unwrap();
+    let path_b = remember(&app_b, &session_b, "project", fact_b)
+        .await
+        .unwrap();
+    let path_bot = remember(&app_a, &session_bot, "bot", fact_bot)
+        .await
+        .unwrap();
+
+    // One turn with three tool rounds: read own project note (allowed), then
+    // attempt the other project's note and the Bot's private note (denied).
+    let abs_a = fixture.ms_config.vault_path.join(&path_a);
+    let abs_b = fixture.ms_config.vault_path.join(&path_b);
+    let abs_bot = fixture.ms_config.vault_path.join(&path_bot);
+    fixture.server.clear().await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_own",
+            "read",
+            serde_json::json!({ "path": abs_a.to_string_lossy() }),
+        ))
+        .await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_other",
+            "read",
+            serde_json::json!({ "path": abs_b.to_string_lossy() }),
+        ))
+        .await;
+    fixture
+        .server
+        .push(tool_call_response(
+            "call_bot",
+            "read",
+            serde_json::json!({ "path": abs_bot.to_string_lossy() }),
+        ))
+        .await;
+    fixture.server.push(text_response("done")).await;
+
+    app_a
+        .run_in_session(
+            &session_a,
+            &model,
+            PermissionProfile::Assisted,
+            "Check my project memory and nothing else.",
+            Arc::new(leveler_execution::AutoApprove),
+            false,
+            &mut |_| {},
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let bodies = fixture.server.request_bodies().await;
+    assert!(
+        bodies.len() >= 4,
+        "expected the initial request plus tool-result follow-ups: {}",
+        bodies.len()
+    );
+    // Automatic recall: even the first request only carries the session's own
+    // scopes, never project B or another identity's Bot scope.
+    assert!(
+        !bodies[0].contains(fact_b) && !bodies[0].contains(fact_bot),
+        "first request leaked cross-scope canary: {}",
+        bodies[0]
+    );
+    // Full turn: every request in the sequence stays isolated. A leaked fact
+    // would appear either in the denial tool result or in a later replay.
+    for (index, body) in bodies.iter().enumerate() {
+        assert!(
+            !body.contains(fact_b),
+            "request {index} leaked project B canary"
+        );
+        assert!(
+            !body.contains(fact_bot),
+            "request {index} leaked Bot private canary"
+        );
+    }
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("Memory read denied")),
+        "cross-scope read was not denied in the tool loop"
+    );
+    // The authorized own-scope fact is present in the isolated context.
+    assert!(
+        bodies.iter().all(|body| body.contains(fact_a)),
+        "the session's own project fact must stay visible across the turn"
     );
 }

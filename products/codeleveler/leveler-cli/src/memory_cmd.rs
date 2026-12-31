@@ -164,6 +164,36 @@ pub async fn cmd_memory(
                 outcome.revision_id.as_deref().unwrap_or("-")
             );
         }
+        MemoryCommand::Correct {
+            path,
+            fact,
+            new_fact,
+            json,
+        } => {
+            let outcome = runtime
+                .update_memory_fact_for_session(None, &path, &fact, &new_fact)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": outcome.status,
+                        "node_id": outcome.node_id,
+                        "path": outcome.path,
+                        "revision_id": outcome.revision_id,
+                        "reason": outcome.reason,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Corrected {} (state: {}, revision: {}).",
+                    outcome.path,
+                    outcome.status,
+                    outcome.revision_id.as_deref().unwrap_or("-")
+                );
+            }
+        }
         MemoryCommand::Archive { path } => {
             let outcome = runtime
                 .transition_memory_for_session(None, &path, "archived")
@@ -262,6 +292,39 @@ pub async fn cmd_memory(
                 println!("{message}");
             }
         }
+        MemoryCommand::Promote {
+            paths,
+            title,
+            directory,
+            content,
+            file,
+            json,
+        } => {
+            let content = match (content, file) {
+                (Some(content), None) => content,
+                (None, Some(file)) => std::fs::read_to_string(&file)
+                    .map_err(|error| anyhow::anyhow!("{}: {error}", file.display()))?,
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("pass either --content or --file, not both")
+                }
+                (None, None) => anyhow::bail!("promote requires --content or --file"),
+            };
+            let outcome = runtime
+                .promote_memory_for_session(None, &paths, &directory, &title, &content)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "Promoted {} memory note(s) to knowledge: {} (state: {}, archived: {})",
+                    paths.len(),
+                    outcome.knowledge_path,
+                    outcome.status,
+                    outcome.archived_memory_notes.len()
+                );
+            }
+        }
         MemoryCommand::Migrate {
             preview,
             apply,
@@ -337,7 +400,77 @@ pub async fn cmd_memory(
                 }
             }
         }
-        MemoryCommand::Dream { json } => {
+        MemoryCommand::Dream {
+            pause,
+            resume,
+            cancel,
+            status,
+            json,
+        } => {
+            let selected = [pause, resume, cancel, status]
+                .into_iter()
+                .filter(|flag| *flag)
+                .count();
+            if selected > 1 {
+                anyhow::bail!("pass at most one of --pause, --resume, --cancel or --status");
+            }
+            if status {
+                let status = runtime.dream_status().await.map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    println!(
+                        "paused: {}  running: {}  cancel requested: {}  last dream: {}",
+                        status["paused"],
+                        status["running"],
+                        status["cancel_requested"],
+                        status["last_dream_at"].as_str().unwrap_or("-")
+                    );
+                }
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+            if pause || resume || cancel {
+                let (action, changed) = if pause {
+                    (
+                        "pause",
+                        runtime.pause_dream().await.map_err(anyhow::Error::msg)?,
+                    )
+                } else if resume {
+                    (
+                        "resume",
+                        runtime.resume_dream().await.map_err(anyhow::Error::msg)?,
+                    )
+                } else {
+                    (
+                        "cancel",
+                        runtime.cancel_dream().await.map_err(anyhow::Error::msg)?,
+                    )
+                };
+                let message = match (action, changed) {
+                    ("pause", true) => "Memory Dream paused.".to_owned(),
+                    ("pause", false) => "Memory Dream was already paused.".to_owned(),
+                    ("resume", true) => "Memory Dream resumed.".to_owned(),
+                    ("resume", false) => "Memory Dream was not paused.".to_owned(),
+                    ("cancel", true) => "Memory Dream cancel requested.".to_owned(),
+                    ("cancel", false) => {
+                        "No memory Dream pass is running; nothing to cancel.".to_owned()
+                    }
+                    _ => unreachable!(),
+                };
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "action": action,
+                            "changed": changed,
+                            "message": message,
+                        }))?
+                    );
+                } else {
+                    println!("{message}");
+                }
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
             let (ok, message) = runtime.dream_memory().await.map_err(anyhow::Error::msg)?;
             if json {
                 println!(

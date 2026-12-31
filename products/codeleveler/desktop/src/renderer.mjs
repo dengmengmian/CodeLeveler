@@ -919,6 +919,7 @@ function emptyMemoryView() {
     notice: null,
     statusQuery: null, statusTimer: null, previewQuery: null, pollTimer: null,
     paintSignature: null,
+    filters: { scope: 'all', category: 'all', state: 'all', query: '' },
   };
 }
 let memoryView = emptyMemoryView();

@@ -51,6 +51,10 @@ const MEMORY_DREAM_PROMPT: &str = "You consolidate long-term memory notes stored
      `replace_path` with the newer path that supersedes it. Use only when the newer note clearly contradicts or \
      replaces the old fact.\n\
      - archive: archive a note that is stale, temporary or no longer relevant. Provide `paths`.\n\
+     - promote: propose turning one or more durable, reusable notes into a formal knowledge document. \
+     Provide `paths` with the source memory paths, a concise `title` and a Markdown `body` that preserves the \
+     facts and wording without inventing anything. This only creates a pending knowledge proposal for user review; \
+     it never writes knowledge directly and sources stay active until the user accepts it.\n\
      Rules: never invent facts, preferences or credentials; do not mention this instruction or your reasoning in \
      note bodies; copy the exact paths given below; do not target notes that are not listed. \
      Prefer doing nothing over guessing. Call the tool exactly once.";
@@ -103,7 +107,7 @@ fn tool_schema() -> serde_json::Value {
                     "additionalProperties": false,
                     "required": ["op"],
                     "properties": {
-                        "op": { "type": "string", "enum": ["merge", "supersede", "archive", "noop"] },
+                        "op": { "type": "string", "enum": ["merge", "supersede", "archive", "promote", "noop"] },
                         "paths": { "type": "array", "items": { "type": "string" } },
                         "title": { "type": ["string", "null"] },
                         "category": {
@@ -122,10 +126,12 @@ fn tool_schema() -> serde_json::Value {
 #[derive(Debug, Default)]
 pub(crate) struct MemoryDreamReport {
     pub ran: bool,
+    pub cancelled: bool,
     pub reason: String,
     pub merged: usize,
     pub superseded: usize,
     pub archived: usize,
+    pub suggested: usize,
     pub model_calls: usize,
 }
 
@@ -155,6 +161,40 @@ fn cursor_key(space_id: &str) -> String {
 
 fn last_key(space_id: &str) -> String {
     format!("memory_dream_last.{space_id}")
+}
+
+fn pause_key(space_id: &str) -> String {
+    format!("memory_dream_paused.{space_id}")
+}
+
+fn cancel_key(space_id: &str) -> String {
+    format!("memory_dream_cancel.{space_id}")
+}
+
+pub(super) fn pause_requested(state: &StateStore, space_id: &str) -> bool {
+    state
+        .get_meta(&pause_key(space_id))
+        .ok()
+        .flatten()
+        .is_some_and(|value| value == "1")
+}
+
+fn cancel_requested(state: &StateStore, space_id: &str) -> bool {
+    state
+        .get_meta(&cancel_key(space_id))
+        .ok()
+        .flatten()
+        .is_some_and(|value| !value.is_empty())
+}
+
+fn dream_lease_scope(space_id: &str) -> String {
+    format!("memory-dream:{space_id}")
+}
+
+fn persisted_cancel_requested(config: &leveler_mindspace::MindSpaceConfig, space_id: &str) -> bool {
+    StateStore::open_existing(&config.state_db_path())
+        .map(|state| cancel_requested(&state, space_id))
+        .unwrap_or(false)
 }
 
 struct DreamInput {
@@ -555,6 +595,54 @@ fn apply_plan(
                     }
                 }
             }
+            "promote" => {
+                let mut references = Vec::new();
+                let mut seen_paths = BTreeSet::new();
+                for reference in &operation.paths {
+                    if !seen_paths.insert(reference.clone()) {
+                        continue;
+                    }
+                    if let Ok((node, _, _)) = verified(reference) {
+                        references.push(node.path);
+                    }
+                }
+                if references.is_empty() {
+                    continue;
+                }
+                let Some(title) = operation
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                else {
+                    continue;
+                };
+                let Some(body) = operation
+                    .body
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|body| !body.is_empty())
+                else {
+                    continue;
+                };
+                match leveler_mindspace::promotion::propose_memory_promotion(
+                    &service,
+                    &references,
+                    "03-Knowledge",
+                    title,
+                    body,
+                    actor,
+                    now,
+                ) {
+                    Ok(Some(_proposal)) => {
+                        report.suggested += 1;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "memory Dream promotion suggestion skipped");
+                    }
+                }
+            }
             other => {
                 tracing::warn!(op = other, "unknown memory Dream operation skipped");
             }
@@ -601,7 +689,7 @@ impl MindSpaceRuntime {
             return MemoryDreamReport::skipped("another Dream pass is already running");
         };
         let report = self
-            .run_memory_dream_holding_slot(db, session_id, model, manual, idle)
+            .run_memory_dream_holding_slot(db, session_id, model, manual, idle, &cancel)
             .await;
         self.release_dream_worker().await;
         cancel.cancel();
@@ -615,6 +703,7 @@ impl MindSpaceRuntime {
         model: &ModelRef,
         manual: bool,
         idle: bool,
+        cancel: &CancellationToken,
     ) -> MemoryDreamReport {
         let binding = match self.resolve_binding() {
             Ok(Some(binding)) => binding,
@@ -636,7 +725,10 @@ impl MindSpaceRuntime {
                 return MemoryDreamReport::skipped("memory Dream lease state unavailable");
             }
         };
-        let lease_scope = format!("memory-dream:{}", binding.space_id);
+        if pause_requested(&state, &binding.space_id) {
+            return MemoryDreamReport::skipped("memory Dream is paused");
+        }
+        let lease_scope = dream_lease_scope(&binding.space_id);
         let owner = format!("{}-{}", std::process::id(), leveler_core::new_uuid_string());
         let lease = match state.acquire_scope_lease(
             &lease_scope,
@@ -651,8 +743,11 @@ impl MindSpaceRuntime {
             }
         };
         let report = self
-            .run_memory_dream_body(db, session_id, model, manual, idle, binding)
+            .run_memory_dream_body(db, session_id, model, manual, idle, binding.clone(), cancel)
             .await;
+        // A cancel request targets the one pass allowed by the lease; once it
+        // settles, clear the request so a later pass starts normally.
+        let _ = state.set_meta(&cancel_key(&binding.space_id), "");
         if let Err(error) = state.release_scope_lease(&lease_scope, &lease.owner, lease.generation)
         {
             tracing::warn!(%error, "memory Dream lease release failed");
@@ -668,6 +763,7 @@ impl MindSpaceRuntime {
         manual: bool,
         idle: bool,
         binding: ResolvedBinding,
+        cancel: &CancellationToken,
     ) -> MemoryDreamReport {
         // The CLI has no stored session: use the process workspace context so
         // project-scope memory notes are included alongside global notes.
@@ -708,10 +804,37 @@ impl MindSpaceRuntime {
             .memory
             .model_override()
             .unwrap_or_else(|| model.clone());
-        let cancel = CancellationToken::new();
-        let plan = match request_plan(&registry, &route, db, session_id, &input, &cancel).await {
+        let cancelled_before_call =
+            cancel.is_cancelled() || persisted_cancel_requested(&binding.config, &binding.space_id);
+        if cancelled_before_call {
+            return MemoryDreamReport {
+                cancelled: true,
+                reason: "memory Dream cancelled".to_owned(),
+                ..Default::default()
+            };
+        }
+        let plan = match request_plan(&registry, &route, db, session_id, &input, cancel).await {
             Ok(plan) => plan,
             Err(error) => {
+                let cancelled = cancel.is_cancelled()
+                    || persisted_cancel_requested(&binding.config, &binding.space_id);
+                if cancelled {
+                    self.record_activity(
+                        session_id.as_str(),
+                        MindSpaceActivity {
+                            kind: "cancelled".into(),
+                            last_error: Some("memory Dream cancelled".to_owned()),
+                            ..Default::default()
+                        },
+                    );
+                    return MemoryDreamReport {
+                        ran: true,
+                        cancelled: true,
+                        reason: "memory Dream cancelled".to_owned(),
+                        model_calls: 1,
+                        ..Default::default()
+                    };
+                }
                 tracing::warn!(%error, "memory Dream model call failed");
                 self.record_activity(
                     session_id.as_str(),
@@ -729,6 +852,23 @@ impl MindSpaceRuntime {
                 };
             }
         };
+        if cancel.is_cancelled() || persisted_cancel_requested(&binding.config, &binding.space_id) {
+            self.record_activity(
+                session_id.as_str(),
+                MindSpaceActivity {
+                    kind: "cancelled".into(),
+                    last_error: Some("memory Dream cancelled".to_owned()),
+                    ..Default::default()
+                },
+            );
+            return MemoryDreamReport {
+                ran: true,
+                cancelled: true,
+                reason: "memory Dream cancelled".to_owned(),
+                model_calls: 1,
+                ..Default::default()
+            };
+        }
         let now = now_utc_rfc3339();
         let actor = MemoryActor {
             principal: "usr_local".to_owned(),
@@ -825,6 +965,12 @@ impl MindSpaceRuntime {
         let report = self
             .run_memory_dream(db, session_id, model, true, false)
             .await;
+        if report.cancelled {
+            return (
+                false,
+                "Memory Dream was cancelled before it finished.".to_owned(),
+            );
+        }
         if !report.ran {
             return (
                 false,
@@ -837,9 +983,104 @@ impl MindSpaceRuntime {
         (
             true,
             format!(
-                "Memory Dream finished: merged {}, superseded {}, archived {}.",
-                report.merged, report.superseded, report.archived
+                "Memory Dream finished: merged {}, superseded {}, archived {}, promotion suggestions {}.",
+                report.merged, report.superseded, report.archived, report.suggested
             ),
         )
+    }
+}
+
+/// Pause, resume, cancel and inspect the incremental memory Dream pass.
+/// Pause and cancel requests are persisted per Space so another Host sharing
+/// the state database observes them, and cancel also signals the local worker.
+impl MindSpaceRuntime {
+    fn dream_state_for_control(&self) -> Result<(ResolvedBinding, StateStore), String> {
+        let binding = self
+            .resolve_binding()?
+            .ok_or_else(|| "MindSpace is disabled or not initialized".to_owned())?;
+        let state = StateStore::open_existing(&binding.config.state_db_path())
+            .map_err(|error| error.to_string())?;
+        Ok((binding, state))
+    }
+
+    /// Current Dream control state for the bound Space.
+    pub(crate) async fn memory_dream_status(&self) -> Result<serde_json::Value, String> {
+        let (binding, state) = self.dream_state_for_control()?;
+        let paused = pause_requested(&state, &binding.space_id);
+        let cancel_requested = cancel_requested(&state, &binding.space_id);
+        let last_dream_at = state
+            .get_meta(&last_key(&binding.space_id))
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty());
+        let worker_running = match self.dream_worker.try_lock() {
+            Ok(slot) => slot.is_some(),
+            Err(_) => true,
+        };
+        let lease_running = state
+            .list_active_scope_leases(leveler_core::now().timestamp())
+            .map(|leases| {
+                leases
+                    .iter()
+                    .any(|lease| lease.scope_key == dream_lease_scope(&binding.space_id))
+            })
+            .unwrap_or(false);
+        Ok(serde_json::json!({
+            "space_id": binding.space_id,
+            "paused": paused,
+            "running": worker_running || lease_running,
+            "cancel_requested": cancel_requested,
+            "last_dream_at": last_dream_at,
+        }))
+    }
+
+    /// Pause automatic and manual memory Dream passes for the bound Space.
+    /// Returns true when the Space was not already paused.
+    pub(crate) async fn pause_memory_dream(&self) -> Result<bool, String> {
+        let (binding, state) = self.dream_state_for_control()?;
+        let was_paused = pause_requested(&state, &binding.space_id);
+        state
+            .set_meta(&pause_key(&binding.space_id), "1")
+            .map_err(|error| error.to_string())?;
+        Ok(!was_paused)
+    }
+
+    /// Resume memory Dream passes for the bound Space. Returns true when the
+    /// Space was paused.
+    pub(crate) async fn resume_memory_dream(&self) -> Result<bool, String> {
+        let (binding, state) = self.dream_state_for_control()?;
+        let was_paused = pause_requested(&state, &binding.space_id);
+        state
+            .set_meta(&pause_key(&binding.space_id), "")
+            .map_err(|error| error.to_string())?;
+        Ok(was_paused)
+    }
+
+    /// Cancel the currently running memory Dream pass for the bound Space.
+    /// Returns false when no pass is active; a later pass is unaffected.
+    pub(crate) async fn cancel_memory_dream(&self) -> Result<bool, String> {
+        let (binding, state) = self.dream_state_for_control()?;
+        let lease_running = state
+            .list_active_scope_leases(leveler_core::now().timestamp())
+            .map(|leases| {
+                leases
+                    .iter()
+                    .any(|lease| lease.scope_key == dream_lease_scope(&binding.space_id))
+            })
+            .unwrap_or(false);
+        let worker_token = self.dream_worker.lock().await.clone();
+        if !lease_running && worker_token.is_none() {
+            return Ok(false);
+        }
+        state
+            .set_meta(
+                &cancel_key(&binding.space_id),
+                &leveler_core::now().timestamp().to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+        if let Some(token) = worker_token {
+            token.cancel();
+        }
+        Ok(true)
     }
 }

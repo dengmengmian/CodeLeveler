@@ -22,6 +22,9 @@ use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
 
+#[path = "support/isolated_env.rs"]
+mod isolated_env;
+
 fn text_response(content: &str) -> MockResponse {
     let frame = serde_json::json!({
         "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
@@ -84,7 +87,7 @@ fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> Moc
 }
 
 struct Harness {
-    _root: tempfile::TempDir,
+    _env: &'static isolated_env::IsolatedTestEnv,
     home: PathBuf,
     workspace: PathBuf,
     server: MockServer,
@@ -95,14 +98,8 @@ struct Harness {
 }
 
 async fn harness() -> Harness {
-    let target_tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(&target_tmp).unwrap();
-    let root = tempfile::Builder::new()
-        .prefix("msm-unified-flow-")
-        .tempdir_in(&target_tmp)
-        .unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
+    let env = isolated_env::IsolatedTestEnv::init_process("msm-unified-flow");
+    let home = env.leveler_home().to_path_buf();
     std::fs::write(
         home.join("config.toml"),
         r#"
@@ -127,11 +124,7 @@ recall_max_bytes = 4096
 "#,
     )
     .unwrap();
-    // One test per binary: this process-wide home cannot race another test.
-    unsafe {
-        std::env::set_var("LEVELER_HOME", &home);
-    }
-    let workspace = root.path().join("workspace");
+    let workspace = env.root().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(home.join("configs/providers")).unwrap();
     std::fs::create_dir_all(home.join("configs/models")).unwrap();
@@ -172,7 +165,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         false,
     ));
     Harness {
-        _root: root,
+        _env: env,
         home,
         workspace,
         server,

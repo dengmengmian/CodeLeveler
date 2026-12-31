@@ -81,6 +81,11 @@ pub struct MemoryRuntime {
     /// enqueued (quiet-window boundary) and a generation counter so a running
     /// worker sees new activity without polling the database.
     capture_trigger: Arc<Mutex<HashMap<String, CaptureTriggerState>>>,
+    /// Consecutive automatic captures that produced no observation, per
+    /// session. Empty batches stretch the quiet/max-delay boundary (bounded)
+    /// so low-value conversation does not degrade into one model request per
+    /// turn when messages arrive slower than the quiet window.
+    capture_backoff: Arc<Mutex<HashMap<String, u32>>>,
     /// Per-session explicit flush wake/result handshake: `/flush` asks a
     /// worker that is only waiting for its automatic boundary to drain now and
     /// returns that worker's real outcome instead of reporting busy.
@@ -132,6 +137,7 @@ impl MemoryRuntime {
             paused_sessions: Arc::new(Mutex::new(HashSet::new())),
             process_started: leveler_core::now(),
             capture_trigger: Arc::new(Mutex::new(HashMap::new())),
+            capture_backoff: Arc::new(Mutex::new(HashMap::new())),
             capture_flush: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -162,6 +168,37 @@ impl MemoryRuntime {
                 )
             })
             .clone()
+    }
+
+    /// Quiet/max-delay multiplier for this session's next automatic capture:
+    /// 1 after a productive capture, doubling up to 8 across consecutive
+    /// empty captures. Explicit `/flush` and recovery bypass this wait.
+    pub(crate) fn capture_backoff_factor(&self, session_scope: &str) -> u32 {
+        let empty = self
+            .capture_backoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_scope)
+            .copied()
+            .unwrap_or(0);
+        (1u32 << (2 * empty.min(crate::memory::capture::CAPTURE_BACKOFF_MAX_STEPS)))
+            .min(crate::memory::capture::CAPTURE_BACKOFF_MAX_FACTOR)
+    }
+
+    /// Record whether one automatic capture produced observations. Productive
+    /// learning resets the adaptive window; an empty result narrows future
+    /// automatic attempts without dropping any queued turn.
+    pub(crate) fn note_capture_learning_outcome(&self, session_scope: &str, produced: bool) {
+        let mut backoff = self
+            .capture_backoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if produced {
+            backoff.remove(session_scope);
+        } else {
+            let step = backoff.entry(session_scope.to_owned()).or_insert(0);
+            *step = (*step + 1).min(crate::memory::capture::CAPTURE_BACKOFF_MAX_STEPS);
+        }
     }
 
     /// Record that a settled eligible turn entered this session's capture
@@ -668,6 +705,51 @@ impl MemoryRuntime {
             .await
     }
 
+    /// Replace one fact line inside a memory topic note in place (same note
+    /// identity, other facts and history preserved).
+    pub async fn update_memory_fact_for_session(
+        &self,
+        session_scope: Option<&str>,
+        reference: &str,
+        old_fact: &str,
+        new_fact: &str,
+    ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err(
+                "Memory is off in this configuration (`[memory].rollout = \"off\"`); nothing was updated."
+                    .to_owned(),
+            );
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace
+            .update_memory_fact(&context, reference, old_fact, new_fact)
+            .await
+    }
+
+    /// Promote memory notes into a formal knowledge note (sources archived,
+    /// provenance persisted as Markdown relations).
+    pub async fn promote_memory_for_session(
+        &self,
+        session_scope: Option<&str>,
+        references: &[String],
+        directory: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<leveler_mindspace::promotion::KnowledgePromotionOutcome, String> {
+        if self.config_for(session_scope).rollout == MemoryRollout::Off {
+            return Err(
+                "Memory is off in this configuration (`[memory].rollout = \"off\"`); nothing was promoted."
+                    .to_owned(),
+            );
+        }
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace
+            .promote_memory(&context, references, directory, title, body)
+            .await
+    }
+
     /// Rebuild the derived MindSpace index.
     pub async fn reindex_memory(&self) -> Result<String, String> {
         self.mindspace_runtime().reindex_memory().await
@@ -676,6 +758,26 @@ impl MemoryRuntime {
     /// Run one manual incremental memory Dream pass (CLI).
     pub async fn dream_memory(&self) -> Result<(bool, String), String> {
         self.mindspace_runtime().dream_memory_cli().await
+    }
+
+    /// Current memory Dream control state (paused/running/cancel/last run).
+    pub async fn dream_status(&self) -> Result<serde_json::Value, String> {
+        self.mindspace_runtime().memory_dream_status().await
+    }
+
+    /// Pause memory Dream passes for the bound Space.
+    pub async fn pause_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().pause_memory_dream().await
+    }
+
+    /// Resume memory Dream passes for the bound Space.
+    pub async fn resume_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().resume_memory_dream().await
+    }
+
+    /// Cancel the currently running memory Dream pass.
+    pub async fn cancel_dream(&self) -> Result<bool, String> {
+        self.mindspace_runtime().cancel_memory_dream().await
     }
 
     /// Preview legacy `<home>/memory/` content for migration into Vault

@@ -4,6 +4,7 @@
 //! blob store, routes every mutation through the shared proposal/reconcile/
 //! forget paths, and never duplicates knowledge logic.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -711,7 +712,15 @@ impl MindSpaceService {
     }
 
     pub fn list_nodes(&self, include_deleted: bool) -> MindSpaceResult<Vec<Node>> {
-        self.state.list_nodes(&self.space.space_id, include_deleted)
+        let nodes = self
+            .state
+            .list_nodes(&self.space.space_id, include_deleted)?;
+        // A restricted principal must not enumerate paths its AccessPolicy
+        // denies. The owner principal is allowed by the policy itself.
+        Ok(nodes
+            .into_iter()
+            .filter(|node| self.access_allowed("read", Some(&node.path)))
+            .collect())
     }
 
     pub fn get_node(&self, id_or_path: &str) -> MindSpaceResult<Node> {
@@ -788,14 +797,33 @@ impl MindSpaceService {
         max_total_bytes: usize,
         accept: &dyn Fn(&Node) -> bool,
     ) -> MindSpaceResult<RecallResult> {
+        Ok(self
+            .recall_filtered_with_drift(query, limit, max_item_bytes, max_total_bytes, accept)?
+            .0)
+    }
+
+    /// Like [`Self::recall_filtered`], also reporting how many indexed hits
+    /// were skipped because the state/index or Vault bytes drifted from each
+    /// other (external edit, move, deletion or stale index). Callers use a
+    /// non-zero count as the lightweight version check that triggers one
+    /// reconcile + retry instead of scanning the Vault on every request.
+    pub fn recall_filtered_with_drift(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<(RecallResult, usize)> {
         let mut result = RecallResult {
             query: query.to_owned(),
             items: Vec::new(),
             total_bytes: 0,
             truncated: false,
         };
+        let mut drift = 0usize;
         if limit == 0 || max_item_bytes == 0 || max_total_bytes == 0 {
-            return Ok(result);
+            return Ok((result, drift));
         }
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
         let statuses = [NodeStatus::Active, NodeStatus::Draft];
@@ -814,10 +842,14 @@ impl MindSpaceService {
                 break;
             }
             let Some(node) = self.state.get_node(&self.space.space_id, &hit.node_id)? else {
+                drift += 1;
                 continue;
             };
-            if node.content_hash != hit.content_hash
-                || !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
+            if node.content_hash != hit.content_hash {
+                drift += 1;
+                continue;
+            }
+            if !matches!(node.status, NodeStatus::Active | NodeStatus::Draft)
                 || !self.access_allowed("read", Some(&node.path))
                 || !accept(&node)
                 || !node_within_validity(&node, &now)
@@ -825,15 +857,19 @@ impl MindSpaceService {
                 continue;
             }
             let Ok((bytes, hash)) = self.vault.read_node_file(&node.path) else {
+                drift += 1;
                 continue;
             };
             if hash != node.content_hash {
+                drift += 1;
                 continue;
             }
             let Ok(text) = String::from_utf8(bytes) else {
+                drift += 1;
                 continue;
             };
             let Ok(document) = parse_document(&text) else {
+                drift += 1;
                 continue;
             };
             let body = document.body.trim();
@@ -872,19 +908,49 @@ impl MindSpaceService {
         if search.truncated {
             result.truncated = true;
         }
-        Ok(result)
+        Ok((result, drift))
     }
 
     pub fn graph(&self, root_node_id: &str, depth: u32) -> MindSpaceResult<GraphResponse> {
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
         let depth = depth.min(self.config.max_graph_depth);
-        index.graph(
+        let root = self
+            .state
+            .get_node(&self.space.space_id, root_node_id)?
+            .ok_or_else(|| {
+                MindSpaceError::NotFound(format!("node {root_node_id} is not present in state"))
+            })?;
+        if !self.access_allowed("read", Some(&root.path)) {
+            return Err(MindSpaceError::Forbidden(format!(
+                "principal {} may not read node {root_node_id} in space {}",
+                self.principal_id, self.space.space_id
+            )));
+        }
+        let mut response = index.graph(
             &self.space.space_id,
             root_node_id,
             depth,
             self.config.max_graph_depth,
             self.config.max_graph_nodes,
-        )
+        )?;
+        // Traversal edges must not leak a node the principal cannot read: drop
+        // denied nodes and any edge that touches them.
+        let mut allowed: HashMap<String, bool> = HashMap::new();
+        for node in &response.nodes {
+            let readable = self
+                .state
+                .get_node(&self.space.space_id, &node.node_id)?
+                .is_some_and(|stored| self.access_allowed("read", Some(&stored.path)));
+            allowed.insert(node.node_id.clone(), readable);
+        }
+        response
+            .nodes
+            .retain(|node| allowed.get(&node.node_id).copied().unwrap_or(false));
+        response.edges.retain(|edge| {
+            allowed.get(&edge.from_node_id).copied().unwrap_or(false)
+                && allowed.get(&edge.to_node_id).copied().unwrap_or(false)
+        });
+        Ok(response)
     }
 
     pub fn health(&self) -> MindSpaceResult<HealthReport> {
@@ -1098,6 +1164,23 @@ impl MindSpaceService {
             now_unix,
             &now,
         )?;
+        if let CommitOutcome::Applied { proposal, .. } = &outcome {
+            // Accepting a knowledge-promotion proposal archives its source
+            // memory notes so one fact is not active in two authorities.
+            if let Err(error) =
+                crate::promotion::archive_sources_for_applied_knowledge(self, proposal)
+            {
+                let _ = self.state.record_audit(
+                    Some(&self.space.space_id),
+                    Some("promotion"),
+                    "archive_sources_failed",
+                    Some("proposal"),
+                    Some(&proposal.proposal_id),
+                    Some(&serde_json::json!({"error": error.to_string()})),
+                    &now,
+                );
+            }
+        }
         if matches!(outcome, CommitOutcome::Applied { .. }) && index.is_none() {
             // The derived index is the production recall path. If it did not
             // exist yet, rebuild it from authoritative state + Vault now so a

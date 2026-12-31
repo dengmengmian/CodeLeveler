@@ -17,16 +17,24 @@ Categories: `Profile`, `Preferences`, `Relationships`, `Experiences`, `Decisions
 
 ## Writing and automatic learning
 
-- **Explicit remember**: the `memory_remember` tool, `/remember <text>`, CLI `leveler memory remember` and UI actions write real Markdown immediately; no knowledge-document approval is needed and the fact is recallable on the next request/new session/restart. Failures are explicit. Corrections pass `supersedes` so the old note becomes `superseded` history and is never recalled as current.
+- **Explicit remember**: the `memory_remember` tool, `/remember <text>`, CLI `leveler memory remember` and UI actions write real Markdown immediately; no knowledge-document approval is needed and the fact is recallable on the next request/new session/restart. Failures are explicit. Corrections pass `supersedes` so the old note becomes `superseded` history and is never recalled as current; the replacement link is persisted in the new note's `mkp_relations` (`supersedes`). A single fact inside a topic note can be replaced in place with the `memory_correct` tool or `leveler memory correct`, keeping note identity, other facts and history while suppressing the old fact text.
 - **Main-Agent learning**: models may call `memory_remember`/`memory_forget` during work; inferred or uncertain material captured in the background stays `draft`/`claimed` until confirmed.
-- **Background extraction**: settled turns enter one durable queue and merge at content-independent structural boundaries: 25 s quiet window, four-turn batch or 60 s maximum delay. Turns already handled by a successful typed memory tool are not re-extracted. A lone tool-less turn (greeting/plain chat) is deferred to the next turn, explicit `/flush` or restart recovery instead of spending a timer-driven idle model request. No keyword/length/language filter drops candidates. Capture materializes directly into `06-Memory/` with no second observation mirror.
-- **Incremental Dream**: consolidates only automatically learned notes newer than its durable cursor (merge/supersede/archive/noop); user-authored notes are never auto-overwritten; no model call without new content. It reuses the existing scheduler, uses a persisted cross-Host Space lease, and records every Capture/Dream call in the unified Usage Ledger.
+- **Background extraction**: settled turns enter one durable queue and merge at content-independent scheduling boundaries: 25 s quiet window or 60 s maximum delay (a fixed turn count never triggers the extraction model; stable conversational facts are saved proactively by the main Agent through the existing memory tool). Turns already handled by a successful typed memory tool are not re-extracted. A lone tool-less turn (greeting/plain chat) is deferred to the next turn, explicit `/flush` or restart recovery instead of spending a timer-driven idle model request. Consecutive empty automatic extractions stretch the quiet/maximum-delay boundaries 4x per empty result (quiet capped at 30 minutes, maximum delay at 60 minutes); any extraction that produces observations resets the window, and explicit `/flush` or recovery bypasses the wait. No keyword/length/language filter drops candidates. Capture materializes directly into `06-Memory/` with no second observation mirror.
+- **Incremental Dream**: consolidates only automatically learned notes newer than its durable cursor (merge/supersede/archive/noop); user-authored notes are never auto-overwritten; no model call without new content. It reuses the existing scheduler, uses a persisted cross-Host Space lease, and records every Capture/Dream call in the unified Usage Ledger. Dream supports `leveler memory dream --pause/--resume/--cancel/--status`: pause and cancel requests are persisted per Space for other Hosts, and cancel takes effect after the model returns but before apply, never committing stale results. Dream may also propose turning durable notes into knowledge (`promote`): it only creates a pending knowledge proposal for user review through the existing proposal inbox; nothing is written as knowledge and sources stay active until the user accepts, after which sources are archived.
 
 ## Lifecycle, correction and forget
 
 States: `draft`, `active`, `superseded`, `expired`, `archived`, `rejected`, `deleted`; `valid_from`/`valid_until` filter time validity. Contradicting notes are never injected as current truth together.
 
 Forget (`memory_forget`, `leveler memory forget --hash`, UI forget) binds the previewed BLAKE3 hash, writes a tombstone plus content/text/path suppression fingerprints, deletes the Vault note and clears search/recall caches; pending Capture/Dream work cannot resurrect it. A later explicit user resupply can restore the fact; automatic paths remain suppressed. Forgetting long-term memory never deletes independent knowledge notes, user-authored Vault documents, raw sessions or external backups; the current session may still contain earlier conversation text. `leveler memory forget --auto-learned` clears only learned notes and keeps user-authored notes.
+
+## Knowledge promotion
+
+Confirmed memory notes can be promoted into a formal knowledge document with `leveler memory promote <paths...> --title ... --content ...`. The knowledge note is created outside `06-Memory/` through the existing user-note commit authority, records `derived_from` relations in `mkp_relations` to its source memories, and the source memories become `archived` so the same fact is not current in two places. Later edits, moves, archives or forgets of the knowledge note never resurrect the archived memories; repeating the same promotion is idempotent and a different existing note at the target path conflicts. Dream/reviewer promotion suggestions reuse the same proposal authority: the user may edit, approve or reject them, a rejected suggestion stays suppressed for the same evidence and content, and accepting it archives the source memories.
+
+## Markdown-only recovery and governance boundary
+
+When the state database is missing, `leveler mindspace recover --vault ... --state ...` rebuilds the Space state and index from Vault Markdown alone: it recognizes `mkp_space`/`mkp_node`/lifecycle/`mkp_relations` and re-adopts notes without rewriting Markdown, refuses a Vault mixing Space ids, and creates an owner-only policy so unknown Bot identities gain no access. Tombstones, suppression fingerprints, ACLs and leases are trusted governance state that Markdown cannot restore; after losing that state across devices, externally re-synced forgotten content cannot be detected. The report states `governance_state_restored = false` and lists automatically learned notes for user reconfirmation.
 
 ## Context and recall
 
@@ -52,11 +60,14 @@ leveler memory inspect <path|node-id> [--json]
 leveler memory search "<query>" [--limit N] [--json]
 leveler memory remember "<text>" [--scope ...] [--category ...] [--supersedes <path>]
 leveler memory update <path> [--content ... | --file ...]
+leveler memory correct <path> --fact "<old>" --new "<new>" [--json]
+leveler memory promote <path...> --title "<title>" [--directory 03-Knowledge] (--content ... | --file ...) [--json]
 leveler memory archive <path> / restore <path>
 leveler memory forget <path> --hash <BLAKE3> [--fact "<line>"]
 leveler memory forget --auto-learned
 leveler memory reindex [--json]
-leveler memory dream [--json]
+leveler memory dream [--pause|--resume|--cancel|--status] [--json]
+leveler mindspace recover --vault ... --state ... [--name ...] [--kind ...] [--json]
 leveler memory migrate --preview|--apply|--rollback [--json]
 ```
 

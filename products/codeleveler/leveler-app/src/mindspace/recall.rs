@@ -205,24 +205,25 @@ fn recall_with_fallback(
     per_item: usize,
     budget: usize,
     memory_scopes: &[MemoryRecallScope],
-) -> Result<RecallResult, String> {
+) -> Result<(RecallResult, usize), String> {
     let accept = memory_scope_accept(memory_scopes);
-    let first = service
-        .recall_filtered(query, limit, per_item, budget, &accept)
+    let (first, mut drift) = service
+        .recall_filtered_with_drift(query, limit, per_item, budget, &accept)
         .map_err(|error| error.to_string())?;
     if !first.items.is_empty() {
-        return Ok(first);
+        return Ok((first, drift));
     }
     let terms = recall_fallback_terms(query);
     if terms.len() <= 1 {
-        return Ok(first);
+        return Ok((first, drift));
     }
     let mut merged: Vec<RecallItem> = Vec::new();
     let mut truncated = false;
     for term in &terms {
-        let result = service
-            .recall_filtered(term, limit, per_item, budget, &accept)
+        let (result, term_drift) = service
+            .recall_filtered_with_drift(term, limit, per_item, budget, &accept)
             .map_err(|error| error.to_string())?;
+        drift += term_drift;
         truncated |= result.truncated;
         for item in result.items {
             if let Some(existing) = merged
@@ -251,12 +252,15 @@ fn recall_with_fallback(
         total_bytes += item.excerpt.len();
         items.push(item);
     }
-    Ok(RecallResult {
-        query: query.to_owned(),
-        items,
-        total_bytes,
-        truncated,
-    })
+    Ok((
+        RecallResult {
+            query: query.to_owned(),
+            items,
+            total_bytes,
+            truncated,
+        },
+        drift,
+    ))
 }
 
 fn recall_assets_with_fallback(
@@ -342,7 +346,18 @@ pub(crate) fn render_recall_brief_with_assets(
     }
     let per_item = (max_bytes / 2).clamp(256, 1200);
     let budget = max_bytes.saturating_sub(256);
-    let mut result = recall_with_fallback(service, query, limit, per_item, budget, memory_scopes)?;
+    let (mut result, drift) =
+        recall_with_fallback(service, query, limit, per_item, budget, memory_scopes)?;
+    // A hit was skipped because Vault bytes or the index drifted from state
+    // (for example an external edit moments before this request). Repair once
+    // with the existing reconcile authority and re-run recall; healthy
+    // requests never take this path, so no per-request Vault scan is added.
+    if drift > 0 {
+        service
+            .reconcile()
+            .map_err(|error| format!("recall drift repair failed: {error}"))?;
+        result = recall_with_fallback(service, query, limit, per_item, budget, memory_scopes)?.0;
+    }
     // A principal-authorized hit may still be outside this Worker's snapshot.
     // Filter structured hits before rendering any title, excerpt or source.
     if let Some(prefixes) = prefixes {

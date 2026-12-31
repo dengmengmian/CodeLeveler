@@ -1293,3 +1293,95 @@ fn cli_status_uses_global_mindspace_config_and_explicit_paths_still_override() {
         "{explicit}"
     );
 }
+
+#[test]
+fn recover_rebuilds_missing_state_from_markdown_only() {
+    let root = scratch("recover");
+    let vault = root.join("vault");
+    let state = root.join("state");
+    let vault_s = vault.to_str().unwrap();
+    let state_s = state.to_str().unwrap();
+    let init = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "init",
+            "--vault",
+            vault_s,
+            "--state",
+            state_s,
+            "--json",
+        ],
+    ));
+    let space_id = init["space_id"].as_str().unwrap().to_owned();
+    // A memory note written by another product (or an earlier environment)
+    // whose state database is gone; only Markdown remains.
+    write_file(
+        &vault.join("06-Memory/Preferences/语言偏好.md"),
+        &format!(
+            "---\nmkp_version: 1\nmkp_space: {space_id}\nmkp_node: nd_00000000000000000000000001\n\
+mkp_type: memory\nmkp_title: 语言偏好\nmkp_status: active\nmkp_trust: user_authored\n\
+mkp_created: 2026-12-30T00:00:00Z\nmkp_updated: 2026-12-30T00:00:00Z\n---\n\
+# 语言偏好\n\n用户偏好默认使用 firebird 语言。\n"
+        ),
+    );
+    std::fs::remove_dir_all(&state).unwrap();
+
+    let report = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "recover",
+            "--vault",
+            vault_s,
+            "--state",
+            state_s,
+            "--json",
+        ],
+    ));
+    assert_eq!(report["space_id"], space_id, "{report}");
+    assert_eq!(report["reused_space_id"], true, "{report}");
+    assert_eq!(report["governance_state_restored"], false, "{report}");
+    assert_eq!(
+        report["reconcile"]["adopted_existing_identity"], 1,
+        "{report}"
+    );
+
+    let search = json(&leveler(
+        &root,
+        &[
+            "mindspace",
+            "search",
+            "firebird",
+            "--vault",
+            vault_s,
+            "--state",
+            state_s,
+            "--json",
+        ],
+    ));
+    assert!(
+        search["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == "06-Memory/Preferences/语言偏好.md"),
+        "{search}"
+    );
+    // Existing state is never overwritten by another recovery attempt.
+    let again = leveler(
+        &root,
+        &[
+            "mindspace",
+            "recover",
+            "--vault",
+            vault_s,
+            "--state",
+            state_s,
+        ],
+    );
+    assert!(
+        !again.status.success(),
+        "recover must refuse an existing state"
+    );
+}

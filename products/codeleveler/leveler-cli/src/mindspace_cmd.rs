@@ -106,6 +106,41 @@ pub async fn cmd_mindspace(
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
+        MindspaceCommand::Recover {
+            paths,
+            name,
+            kind,
+            json,
+        } => {
+            let config = build_config(&paths)?;
+            let kind = SpaceKind::parse(&kind).map_err(anyhow::Error::msg)?;
+            let name = name.unwrap_or_else(|| "MindSpace".to_owned());
+            let report = leveler_mindspace::recover_markdown_only(&config, &name, kind)?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "space: {}  reused: {}  scanned: {}  memory notes: {}  automatic notes: {}  governance state restored: {}",
+                    report.space_id,
+                    report.reused_space_id,
+                    report.scanned_files,
+                    report.memory_notes,
+                    report.automatic_notes.len(),
+                    report.governance_state_restored
+                );
+                println!(
+                    "reconciled: adopted existing identity {}  adopted {}  parse errors {}  index synced {}",
+                    report.reconcile.adopted_existing_identity,
+                    report.reconcile.adopted,
+                    report.reconcile.parse_errors,
+                    report.reconcile.index_synced
+                );
+                for note in &report.automatic_notes {
+                    println!("reconfirm: {note}");
+                }
+            }
+            Ok(std::process::ExitCode::SUCCESS)
+        }
         MindspaceCommand::Status { paths, json } => {
             let config = build_config(&paths)?;
             let status = leveler_mindspace::status(&config)?;

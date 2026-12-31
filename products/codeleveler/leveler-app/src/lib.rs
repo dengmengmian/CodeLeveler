@@ -3069,6 +3069,9 @@ impl Application {
             registry.register(Arc::new(crate::memory::tools::MemoryRememberTool::new(
                 self.memory.clone(),
             )));
+            registry.register(Arc::new(crate::memory::tools::MemoryCorrectTool::new(
+                self.memory.clone(),
+            )));
             registry.register(Arc::new(crate::memory::tools::MemoryForgetTool::new(
                 self.memory.clone(),
             )));

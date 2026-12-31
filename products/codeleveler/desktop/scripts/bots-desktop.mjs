@@ -103,20 +103,29 @@ async function exercise() {
     HOME: dir, PATH: process.env.PATH, TMPDIR: os.tmpdir(), LANG: process.env.LANG || 'en_US.UTF-8',
     LEVELER_HOME: home, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
   };
-  // Rule creation verifies the MindSpace access policy. Configure a real
-  // isolated vault only for scenarios that exercise automation rules; the
-  // unbound negative and non-rule scenarios keep the default uninitialized state.
+  // Rule creation verifies the MindSpace access policy. Rule scenarios
+  // configure a real isolated vault/state with the initialized Space id. The
+  // unbound negative also enables MindSpace against that initialized state,
+  // but with a mismatched space_id and no workspace binding, so the explicit
+  // binding cannot be verified and the Host rejects rule creation. Non-rule
+  // scenarios keep MindSpace unconfigured.
   const usesRules = !groupTest && !reconnect && (scripted === 'runs' || (scripted === null && !unboundTest));
+  const configuresMindSpace = usesRules || (unboundTest && !groupTest && !reconnect);
   let mindspace = '';
-  if (usesRules) {
+  if (configuresMindSpace) {
     const vault = path.join(home, 'mindspace/vault'), state = path.join(home, 'mindspace/state');
     const init = await promisify(execFile)(binary, ['mindspace', 'init', '--vault', vault, '--state', state, '--name', 'Local', '--json'], { env, cwd: dir, timeout: 30000 });
+    const configured = JSON.parse(init.stdout).space_id;
+    // The CLI initializes an independent Space; the unbound run requests a
+    // different id so neither the workspace binding nor auto-initialization
+    // can resolve the configured binding.
+    const spaceId = unboundTest ? configured + '-missing' : configured;
     mindspace = `
 [mindspace]
 enabled=true
 vault_path="mindspace/vault"
 state_path="mindspace/state"
-space_id="${JSON.parse(init.stdout).space_id}"
+space_id="${spaceId}"
 auto_capture=false
 auto_dream=false
 `;
