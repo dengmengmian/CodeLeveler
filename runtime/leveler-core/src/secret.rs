@@ -1271,24 +1271,6 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
                 }
             }
             let after_cue = cue_start + cue.len();
-            // `token usage` / `token 用量` and `API key is used with ...` are
-            // noun usage statements, not assignments to the cue. Skipping that
-            // cue occurrence avoids misreading the following model reference as
-            // a credential without opening a blanket exemption for password-like
-            // cue words.
-            let usage_end = crate::text::ceil_char_boundary(line, (after_cue + 32).min(line.len()));
-            let after_trim = line[after_cue..usage_end].trim_start();
-            if (*cue == "token"
-                && (after_trim.starts_with("usage") || after_trim.starts_with("用量")))
-                || (matches!(*cue, "api key" | "api_key" | "apikey")
-                    && after_trim.starts_with("is used"))
-            {
-                search = after_cue;
-                if search >= lower.len() {
-                    break;
-                }
-                continue;
-            }
             let strict_credential_cue = matches!(
                 *cue,
                 "api key"
@@ -1503,8 +1485,35 @@ fn model_reference_cue_context(
     let pre_start = crate::text::floor_char_boundary(line, cue_start.saturating_sub(24));
     let pre = &line[pre_start..cue_start];
     let between = &line[cue_end..value_start];
+    let cue_text = line[cue_start..cue_end].to_ascii_lowercase();
+    let between_trim = between.trim_start();
+    // `token usage for <model>` / `token 用量统计使用 <model>` and
+    // `API key is used with <model>` are usage statements, not credentials.
+    // Only the connector form is exempt; direct assignment after the phrase
+    // (`token usage: <value>`) is still checked in the normal cue path.
+    let usage_rest = if cue_text == "token" && between_trim.starts_with("usage") {
+        Some(between_trim[5..].trim_start())
+    } else if cue_text == "token" && between_trim.starts_with("用量") {
+        Some(between_trim.strip_prefix("用量").unwrap_or("").trim_start())
+    } else if matches!(cue_text.as_str(), "api key" | "api_key" | "apikey")
+        && between_trim.starts_with("is used")
+    {
+        Some(between_trim[7..].trim_start())
+    } else {
+        None
+    };
+    if let Some(rest) = usage_rest {
+        if rest.starts_with("for")
+            || rest.starts_with("of")
+            || rest.starts_with("with")
+            || rest.starts_with("统计")
+            || rest.starts_with("使用")
+        {
+            return true;
+        }
+    }
     let explicit_value = matches!(
-        between.trim_start().chars().next(),
+        between_trim.chars().next(),
         Some(':' | '：' | '=' | '是' | '为')
     );
     if strict_credential_cue || explicit_value {

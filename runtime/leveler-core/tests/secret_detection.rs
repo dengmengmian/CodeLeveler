@@ -563,6 +563,9 @@ fn model_reference_exemption_cannot_be_bypassed_by_use_substrings_or_prior_claus
         "password using x9k2m7q4w1/abc-1",
         "password is x9k2m7q4w1/abc-1 for the model",
         "token is x9k2m7q4w1/abc-1 for the model",
+        "token usage: x9k2m7q4w1/abc-1",
+        "API key is used: x9k2m7q4w1/abc-1",
+        "token usage x9k2m7q4w1/abc-1",
     ] {
         let findings = detect_secrets(input);
         let values: Vec<&str> = findings.iter().map(|f| f.value(input)).collect();

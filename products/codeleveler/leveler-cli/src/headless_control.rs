@@ -255,18 +255,25 @@ impl HeadlessControl {
             }));
             return;
         }
-        if let Err(reason) = leveler_app::secret_input::admit_uninteractive_input(
-            text,
-            self.allow_plaintext_steer.load(Ordering::SeqCst),
-        ) {
+        let allow_plaintext = self.allow_plaintext_steer.load(Ordering::SeqCst);
+        if let Err(reason) =
+            leveler_app::secret_input::admit_uninteractive_input(text, allow_plaintext)
+        {
             emit(serde_json::json!({
                 "type": "steer_rejected",
                 "reason": reason,
             }));
             return;
         }
-        let sanitized = leveler_core::sanitize_model_visible(text).0;
-        let text = sanitized.as_str();
+        // Explicit plaintext opt-in must preserve the operator-provided steer
+        // exactly as the run seed does; sanitize only in the default mode.
+        let sanitized;
+        let text = if allow_plaintext {
+            text
+        } else {
+            sanitized = leveler_core::sanitize_model_visible(text).0;
+            sanitized.as_str()
+        };
         let id = value["id"]
             .as_str()
             .filter(|id| !id.trim().is_empty())
@@ -470,7 +477,15 @@ mod tests {
         assert!(hub.state.lock().unwrap().steer.is_empty());
         hub.set_steer_plaintext_ack(true);
         hub.dispatch(r#"{"type":"steer","text":"密码：sk-2f8a1c9e4b7d6a5f3e2c1b0a"}"#);
-        assert_eq!(hub.state.lock().unwrap().steer.len(), 1);
+        {
+            let state = hub.state.lock().unwrap();
+            assert_eq!(state.steer.len(), 1);
+            assert_eq!(
+                state.steer.front().unwrap().1,
+                "密码：sk-2f8a1c9e4b7d6a5f3e2c1b0a",
+                "explicit plaintext opt-in must preserve the operator steer text"
+            );
+        }
     }
 
     #[tokio::test]
