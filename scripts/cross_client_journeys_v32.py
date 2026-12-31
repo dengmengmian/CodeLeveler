@@ -187,6 +187,69 @@ idle_secs = 3600
         check("J11", "restore after restart returns the note to active",
               any(item["path"] == project_note for item in restored_list), restored_list)
 
+        # ---- J09: TUI operates table-row facts through the real Host authority
+        table_rel = cli(["memory", "remember", "JOURNEY_TABLE 项目价值\nJOURNEY_TABLE_HEADER\n| 项目 | 值 |\n| --- | --- |\n| 预算 | 1000 元 |\n| 负责人 | 张三 |"]).stdout.strip().replace("Saved to memory: ", "")
+        pty = dog.Pty([BIN, "--repo", str(workspace), "tui", "--auto-approve", "--in-process", "--permission", "full-access"], env, 120, 36)
+        try:
+            if not (pty.wait_for("leveler", timeout=60) or pty.wait_stable(1.0, 60)):
+                raise RuntimeError("TUI never painted")
+            pty.write("/memory")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not pty.wait_for("scope=all", timeout=30):
+                raise RuntimeError(f"TUI memory did not load:\n{pty.screen.text()}")
+            pty.wait_stable(0.8, 15)
+            pty.key("/")
+            time.sleep(0.2)
+            pty.write("JOURNEY_TABLE")
+            time.sleep(0.4)
+            pty.key("\r")
+            pty.wait_stable(0.6, 8)
+            pty.key("c")
+            if not pty.wait_for("Old fact line to replace", timeout=10):
+                raise RuntimeError(f"table correction prompt missing:\n{pty.screen.text()}")
+            pty.write("预算 | 1000 元")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not pty.wait_for("New fact line", timeout=10):
+                raise RuntimeError(f"table correction second prompt missing:\n{pty.screen.text()}")
+            pty.write("预算 | 2000 元")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not pty.wait_for("Corrected fact in", timeout=25):
+                raise RuntimeError(f"table correction result missing:\n{pty.screen.text()}")
+            table_text = (vault / table_rel).read_text()
+            check("J09", "TUI fact correction updates only the targeted table row",
+                  "| 预算 | 2000 元 |" in table_text and "| 负责人 | 张三 |" in table_text and "| 项目 | 值 |" in table_text, table_text[-300:])
+            pty.key("f")
+            if not pty.wait_for("Fact line to forget", timeout=10):
+                raise RuntimeError(f"table forget prompt missing:\n{pty.screen.text()}")
+            pty.write("| 负责人 | 张三 |")
+            time.sleep(0.2)
+            pty.key("\r")
+            if not (pty.wait_for("Forgot the selected fact", timeout=25) or pty.wait_for("fact removed", timeout=1)):
+                raise RuntimeError(f"table forget result missing:\n{pty.screen.text()}")
+            table_text = (vault / table_rel).read_text()
+            check("J09", "TUI fact forget removes only the targeted table row",
+                  "张三" not in table_text and "| 预算 | 2000 元 |" in table_text and "| 项目 | 值 |" in table_text, table_text[-300:])
+        finally:
+            pty.close()
+
+        # ---- J15: two real processes concurrently correcting the same fact
+        cas_rel = cli(["memory", "remember", "JOURNEY_CAS 主题\nJOURNEY_CAS_A 旧值。\nJOURNEY_CAS_B 保持。"]).stdout.strip().replace("Saved to memory: ", "")
+        cas_old = "JOURNEY_CAS_A 旧值。"
+        procs = [
+            subprocess.Popen([BIN, "memory", "correct", cas_rel, "--fact", cas_old, "--new", f"JOURNEY_CAS_A 值{label}。", "--json"], env=env, cwd=str(workspace), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for label in ("一", "二")
+        ]
+        results = [(proc.wait(timeout=60), proc.stdout.read(), proc.stderr.read()) for proc in procs]
+        successes = [r for r in results if r[0] == 0]
+        cas_text = (vault / cas_rel).read_text()
+        cas_values = [value for value in ("JOURNEY_CAS_A 值一。", "JOURNEY_CAS_A 值二。") if value in cas_text]
+        check("J15", "concurrent same-fact correction applies exactly once and preserves sibling",
+              len(successes) == 1 and len(cas_values) == 1 and "JOURNEY_CAS_B 保持。" in cas_text and "旧值" not in cas_text,
+              {"results": [(r[0], r[1][:120], r[2][:120]) for r in results], "values": cas_values})
+
         # ---- J17: Project A / B isolation with two real workspace contexts
         b_saved = cli(["memory", "remember", "--scope", "project", "--category", "decisions", "JOURNEY_PROJ_B 项目 B 的私有决策。"], cwd=workspace_b, ok=False)
         if b_saved.returncode == 0:
