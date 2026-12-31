@@ -46,6 +46,7 @@ const check = (name, ok, detail = null) => {
 };
 
 const requests = { total: 0, turns: 0, captures: 0, lastPrompt: '', turnMarkers: [] };
+let pendingPromotion = null;
 const server = createServer(async (request, response) => {
   let raw = '';
   for await (const part of request) raw += part;
@@ -72,11 +73,16 @@ const server = createServer(async (request, response) => {
     requests.dreams = (requests.dreams ?? 0) + 1;
     // Keep the pass running long enough for another client to cancel it.
     await sleep(2500);
+    let operations = [];
+    if (pendingPromotion && raw.includes(pendingPromotion.token)) {
+      operations = [{ op: 'promote', paths: [pendingPromotion.path], title: pendingPromotion.title, body: pendingPromotion.body }];
+      pendingPromotion = null;
+    }
     if (!response.writableEnded) {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({
         id: 'mspace-dream', object: 'chat.completion', created: 1, model: 'm',
-        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_dream', type: 'function', function: { name: dreamTool, arguments: JSON.stringify({ operations: [] }) } }] }, finish_reason: 'tool_calls' }],
+        choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_dream', type: 'function', function: { name: dreamTool, arguments: JSON.stringify({ operations }) } }] }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 8, completion_tokens: 4 },
       }));
     }
@@ -736,6 +742,82 @@ ${j14Token} 第二条事实：保持不变。`);
   }, null, { timeout: 30000 });
   const dreamCopy = await page.locator('.ms-banner').first().innerText();
   check('manual Dream returns a settled runtime outcome', /Memory Dream/.test(dreamCopy) && (requests.dreams ?? 0) >= 2, { banner: dreamCopy.slice(0, 200), dreams: requests.dreams ?? 0 });
+
+  const pendingProposals = () => JSON.parse(requireCli(['mindspace', 'proposals', 'list', '--status', 'pending', '--json', '--vault', vault, '--state', state]));
+  const waitProposal = async (needle) => {
+    const deadline = Date.now() + 20000;
+    for (;;) {
+      const list = pendingProposals();
+      const found = list.find(item => JSON.stringify(item).includes(needle));
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error(`proposal for ${needle} never appeared: ${JSON.stringify(list)}`);
+      await sleep(200);
+    }
+  };
+  // J12: Dream creates a reviewable promotion proposal (not knowledge);
+  // CLI approves+commits it through the canonical decision authority, then
+  // the source memory is archived and Desktop refreshes.
+  {
+    const j12Token = `MSPACE_J12_${stamp}`;
+    const j12Rel = '06-Memory/Preferences/promotion-j12.md';
+    const j12Title = 'J12 Promotion Knowledge';
+    await synth('06-Memory/Preferences', 'promotion-j12.md', j12Token, `J12 候选 ${j12Token}`, { trust: 'evidence_backed' });
+    requireCli(['mindspace', 'reconcile', '--vault', vault, '--state', state, '--json']);
+    await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), j12Token, { timeout: 15000 });
+    pendingPromotion = { token: j12Token, path: j12Rel, title: j12Title, body: '- J12 promoted knowledge body.' };
+    await page.locator('.ms-memory-dreambar [data-dream-action="run"]').click();
+    const proposal = await waitProposal(j12Title);
+    const beforeKnowledge = [];
+    for (const file of await walkFiles(path.join(vault, '03-Knowledge'))) {
+      const text = await readFile(file, 'utf8').catch(() => '');
+      if (text.includes('J12 promoted knowledge body.')) beforeKnowledge.push(file);
+    }
+    const sourcePending = await notesWithToken(j12Token);
+    check('J12 Dream promote creates a pending proposal without creating knowledge or archiving the source',
+      proposal.state === 'pending' && beforeKnowledge.length === 0
+      && sourcePending.length === 1 && sourcePending[0].text.includes('mkp_status: active'),
+      { proposal: proposal.proposal_id, beforeKnowledge, source: sourcePending.map(note => note.text.slice(0, 120)) });
+    const approved = JSON.parse(requireCli(['mindspace', 'proposals', 'approve', proposal.proposal_id, '--hash', proposal.content_hash, '--reason', 'reviewed', '--json', '--vault', vault, '--state', state]));
+    const committed = JSON.parse(requireCli(['mindspace', 'proposals', 'commit', proposal.proposal_id, '--json', '--vault', vault, '--state', state]));
+    const afterKnowledge = [];
+    for (const file of await walkFiles(path.join(vault, '03-Knowledge'))) {
+      const text = await readFile(file, 'utf8').catch(() => '');
+      if (text.includes('J12 promoted knowledge body.')) afterKnowledge.push(path.relative(vault, file).split(path.sep).join('/'));
+    }
+    await page.waitForFunction(token => {
+      const row = [...document.querySelectorAll('.ms-memory-row')].find(item => (item.innerText ?? '').includes(token));
+      return (row?.innerText ?? '').includes('已归档');
+    }, j12Token, { timeout: 15000 }).catch(() => {});
+    const sourceAfter = await notesWithToken(j12Token);
+    check('J12 CLI approve+commit writes knowledge, archives source memory and updates Desktop',
+      approved.state === 'approved' && committed.outcome === 'applied'
+      && afterKnowledge.length === 1 && sourceAfter.length === 1 && sourceAfter[0].text.includes('mkp_status: archived'),
+      { approved: approved.state, committed: committed.outcome, afterKnowledge, source: sourceAfter.map(note => note.text.slice(0, 120)) });
+  }
+  // J13: a second Dream promotion proposal is rejected through the same
+  // authority; no knowledge is created and the source memory stays active.
+  {
+    const j13Token = `MSPACE_J13_${stamp}`;
+    const j13Rel = '06-Memory/Preferences/promotion-j13.md';
+    const j13Title = 'J13 Rejected Knowledge';
+    await synth('06-Memory/Preferences', 'promotion-j13.md', j13Token, `J13 候选 ${j13Token}`, { trust: 'evidence_backed' });
+    requireCli(['mindspace', 'reconcile', '--vault', vault, '--state', state, '--json']);
+    await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), j13Token, { timeout: 15000 });
+    pendingPromotion = { token: j13Token, path: j13Rel, title: j13Title, body: '- J13 rejected knowledge body.' };
+    await page.locator('.ms-memory-dreambar [data-dream-action="run"]').click();
+    const proposal = await waitProposal(j13Title);
+    const rejected = JSON.parse(requireCli(['mindspace', 'proposals', 'reject', proposal.proposal_id, '--hash', proposal.content_hash, '--reason', 'not needed', '--json', '--vault', vault, '--state', state]));
+    const knowledgeAfterReject = [];
+    for (const file of await walkFiles(path.join(vault, '03-Knowledge'))) {
+      const text = await readFile(file, 'utf8').catch(() => '');
+      if (text.includes('J13 rejected knowledge body.')) knowledgeAfterReject.push(file);
+    }
+    const sourceAfter = await notesWithToken(j13Token);
+    check('J13 CLI reject keeps the source memory active and creates no knowledge',
+      rejected.state === 'rejected' && knowledgeAfterReject.length === 0
+      && sourceAfter.length === 1 && sourceAfter[0].text.includes('mkp_status: active'),
+      { rejected: rejected.state, knowledgeAfterReject, source: sourceAfter.map(note => note.text.slice(0, 120)) });
+  }
   await page.locator('.ms-memory-dreambar [data-dream-action="reindex"]').click();
   await page.waitForFunction(() => (document.querySelector('.ms-banner.ms-banner-success')?.textContent ?? '').includes('Rebuilt MindSpace index'), null, { timeout: 30000 });
   check('reindex rebuilds the derived index through the Host', true);
