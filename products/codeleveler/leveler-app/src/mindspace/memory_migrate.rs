@@ -482,6 +482,12 @@ fn apply_with_binding(
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
         .map_err(|error| error.to_string())?;
     let space_id = binding.space_id.clone();
+    // A SIGKILL during an earlier apply can leave a Vault note written with a
+    // deterministic node id before its state row and journal entry committed.
+    // Reconcile first so that note is adopted instead of created a second time.
+    service
+        .reconcile()
+        .map_err(|error| format!("legacy migration reconcile failed: {error}"))?;
     let preview = preview_with_service(legacy_root, Some(binding))?;
     let (candidates, _, _) = discover_candidates(legacy_root);
     let jpath = journal_path(binding);
