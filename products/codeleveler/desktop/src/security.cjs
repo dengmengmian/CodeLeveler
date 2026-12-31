@@ -1,5 +1,5 @@
 const {SNAPSHOT_VERSIONED_COMMANDS}=require('./command-policy.gen.cjs');
-const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','cancel_child','query_child_history','submit_child_message','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell','query_mind_space','list_mind_space_nodes','read_mind_space_node','read_mind_space_revision','search_mind_space','query_mind_space_graph','list_mind_space_proposals','read_mind_space_proposal','decide_mind_space_proposal','commit_mind_space_proposal','list_mind_space_issues','read_mind_space_issue','decide_mind_space_issue','reassess_mind_space_issue','create_mind_space_note','update_mind_space_note','create_mind_space_directory','rename_mind_space_node','move_mind_space_node','rename_mind_space_directory','move_mind_space_directory','delete_mind_space_node','delete_mind_space_directory','restore_mind_space_trash','restore_mind_space_revision','set_mind_space_auto_commit','query_mind_space_health','preview_mind_space_layout_migration','apply_mind_space_layout_migration','reassess_mind_space_proposal','list_mind_space_assets','read_mind_space_asset','search_mind_space_assets','import_mind_space_asset','retry_mind_space_asset','extract_mind_space_asset','forget_mind_space_asset','propose_mind_space_asset','request_mind_space_visual_analysis','consent_mind_space_visual_analysis','cancel_mind_space_visual_analysis','query_mind_space_backups','create_mind_space_backup','verify_mind_space_backup','preview_mind_space_restore','apply_mind_space_restore','query_mind_space_cutover','apply_mind_space_cutover','query_mind_space_usage']);
+const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','correct_memory_fact','forget_memory_fact','archive_memory','restore_memory','promote_memory','control_memory_dream','reindex_memory','query_budget','query_usage','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','cancel_child','query_child_history','submit_child_message','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','confirm_plan','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes','run_user_shell','run_interactive_shell','query_mind_space','list_mind_space_nodes','read_mind_space_node','read_mind_space_revision','search_mind_space','query_mind_space_graph','list_mind_space_proposals','read_mind_space_proposal','decide_mind_space_proposal','commit_mind_space_proposal','list_mind_space_issues','read_mind_space_issue','decide_mind_space_issue','reassess_mind_space_issue','create_mind_space_note','update_mind_space_note','create_mind_space_directory','rename_mind_space_node','move_mind_space_node','rename_mind_space_directory','move_mind_space_directory','delete_mind_space_node','delete_mind_space_directory','restore_mind_space_trash','restore_mind_space_revision','set_mind_space_auto_commit','query_mind_space_health','preview_mind_space_layout_migration','apply_mind_space_layout_migration','reassess_mind_space_proposal','list_mind_space_assets','read_mind_space_asset','search_mind_space_assets','import_mind_space_asset','retry_mind_space_asset','extract_mind_space_asset','forget_mind_space_asset','propose_mind_space_asset','request_mind_space_visual_analysis','consent_mind_space_visual_analysis','cancel_mind_space_visual_analysis','query_mind_space_backups','create_mind_space_backup','verify_mind_space_backup','preview_mind_space_restore','apply_mind_space_restore','query_mind_space_cutover','apply_mind_space_cutover','query_mind_space_usage']);
 const decisions=new Set(['approve_once','approve_session','approve_always','deny']);
 const {validRef}=require('./attachment-ingress.cjs');
 function string(value,max=256){return typeof value==='string'&&value.length>0&&value.length<=max;}
@@ -127,6 +127,30 @@ function memoryPath(value){
 // A forget carries the exact 64-hex digest of the previewed bytes. The store
 // refuses a changed file; a malformed digest could never bind to one.
 function memoryHash(value){return typeof value==='string'&&/^[0-9a-fA-F]{64}$/.test(value);}
+// A fact line (or its replacement) is one line of user text inside a memory
+// note; the store locates whole lines and refuses newlines.
+const MEMORY_FACT_BYTES=8*1024;
+function memoryFact(value){
+  return typeof value==='string'&&value.trim().length>0&&utf8Bytes(value)<=MEMORY_FACT_BYTES
+    &&!/[\n\r\u0000]/.test(value);
+}
+// A promotion target directory is a relative Vault directory like the default
+// `03-Knowledge`; the runtime validates the layout again.
+function memoryDirectory(value){
+  return typeof value==='string'&&value.length>0&&value.length<=512
+    &&!value.startsWith('/')&&!value.includes('\\')&&!/[\u0000-\u001f\u007f]/.test(value)
+    &&value.split('/').every(part=>part.length>0&&part!=='.'&&part!=='..');
+}
+function memoryPromotePaths(value){
+  return Array.isArray(value)&&value.length>0&&value.length<=32&&value.every(memoryPath);
+}
+function memoryPromotion(command){
+  return memoryPromotePaths(command.paths)
+    &&nonblank(command.title)&&[...command.title].length<=200&&!/[\u0000-\u001f\u007f]/.test(command.title)
+    &&typeof command.content==='string'&&command.content.trim().length>0&&utf8Bytes(command.content)<=64*1024
+    &&(command.directory===undefined||command.directory===null||memoryDirectory(command.directory));
+}
+const MEMORY_DREAM_ACTIONS=new Set(['status','pause','resume','cancel']);
 function memoryQuery(command,keys,sessionId){
   return exactKeys(command,keys)&&nonblank(command.session_id)&&command.session_id===sessionId
     &&string(command.query_id,256)&&command.query_id.trim().length>0;
@@ -377,6 +401,43 @@ function validMindspaceCommand(command){
       return msNoSpaceBase(command,[],['since','until'])
         && msOptional(command,'since',msTimestamp)
         && msOptional(command,'until',msTimestamp);
+    // Memory management from the MindSpace window uses the same typed memory
+    // commands as the chat overlay. Shapes are bounded here; scope, hash,
+    // authorization and storage stay with the runtime.
+    case 'query_memory':
+      return msNoSpaceBase(command,[],[]);
+    case 'read_memory_file':
+      return msNoSpaceBase(command,['scope','path'],[])
+        && memoryScope(command.scope) && memoryPath(command.path);
+    case 'remember_memory':
+      return msNoSpaceBase(command,['content'],[])
+        && typeof command.content==='string' && command.content.trim().length>0
+        && utf8Bytes(command.content)<=64*1024;
+    case 'run_memory_dream':
+      return msNoSpaceBase(command,['batch'],[]) && typeof command.batch==='boolean';
+    case 'flush_memory':
+      return msNoSpaceBase(command,[],[]);
+    case 'toggle_memory':
+      return msNoSpaceBase(command,['enabled'],[]) && typeof command.enabled==='boolean';
+    case 'forget_memory':
+      return msNoSpaceBase(command,['scope','path','content_hash'],[])
+        && memoryScope(command.scope) && memoryPath(command.path) && memoryHash(command.content_hash);
+    case 'correct_memory_fact':
+      return msNoSpaceBase(command,['path','fact','new_fact'],[])
+        && memoryPath(command.path) && memoryFact(command.fact) && memoryFact(command.new_fact);
+    case 'forget_memory_fact':
+      return msNoSpaceBase(command,['scope','path','content_hash','fact'],[])
+        && memoryScope(command.scope) && memoryPath(command.path)
+        && memoryHash(command.content_hash) && memoryFact(command.fact);
+    case 'archive_memory':
+    case 'restore_memory':
+      return msNoSpaceBase(command,['path'],[]) && memoryPath(command.path);
+    case 'promote_memory':
+      return msNoSpaceBase(command,['paths','title','content'],['directory']) && memoryPromotion(command);
+    case 'control_memory_dream':
+      return msNoSpaceBase(command,['action'],[]) && MEMORY_DREAM_ACTIONS.has(command.action);
+    case 'reindex_memory':
+      return msNoSpaceBase(command,[],[]);
     default:
       return false;
   }
@@ -581,6 +642,28 @@ function validateEnvelope(envelope,authorizeAttachment){
   }
   if(command.type==='forget_memory'){
     if(!memoryQuery(command,['type','session_id','query_id','scope','path','content_hash'],envelope.session_id)||!memoryScope(command.scope)||!memoryPath(command.path)||!memoryHash(command.content_hash))throw new Error('Invalid memory forget');
+  }
+  if(command.type==='correct_memory_fact'){
+    if(!memoryQuery(command,['type','session_id','query_id','path','fact','new_fact'],envelope.session_id)||!memoryPath(command.path)||!memoryFact(command.fact)||!memoryFact(command.new_fact))throw new Error('Invalid memory fact correction');
+  }
+  if(command.type==='forget_memory_fact'){
+    if(!memoryQuery(command,['type','session_id','query_id','scope','path','content_hash','fact'],envelope.session_id)||!memoryScope(command.scope)||!memoryPath(command.path)||!memoryHash(command.content_hash)||!memoryFact(command.fact))throw new Error('Invalid memory fact forget');
+  }
+  if(command.type==='archive_memory'||command.type==='restore_memory'){
+    if(!memoryQuery(command,['type','session_id','query_id','path'],envelope.session_id)||!memoryPath(command.path))throw new Error('Invalid memory lifecycle action');
+  }
+  if(command.type==='promote_memory'){
+    const required=['type','session_id','query_id','paths','title','content'];
+    const keys=Object.keys(command);
+    if(!nonblank(command.session_id)||command.session_id!==envelope.session_id||!string(command.query_id,256)||!command.query_id.trim()
+      ||!required.every(key=>Object.hasOwn(command,key))||keys.some(key=>!required.includes(key)&&key!=='directory')
+      ||!memoryPromotion(command))throw new Error('Invalid memory promotion');
+  }
+  if(command.type==='control_memory_dream'){
+    if(!memoryQuery(command,['type','session_id','query_id','action'],envelope.session_id)||!MEMORY_DREAM_ACTIONS.has(command.action))throw new Error('Invalid memory dream control');
+  }
+  if(command.type==='reindex_memory'){
+    if(!memoryQuery(command,['type','session_id','query_id'],envelope.session_id))throw new Error('Invalid memory reindex');
   }
   // The product mode is a durable session fact written by the Runtime. The
   // renderer never states whether the switch succeeded — only which of the

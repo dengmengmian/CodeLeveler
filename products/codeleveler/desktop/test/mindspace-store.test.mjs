@@ -5,6 +5,7 @@ import {
   loadPersisted, parseVisualPageSelection, parseWikilinks, sanitizePersisted,
   mindSpaceInactiveView, proposalKindLabel, proposalRiskLabel, reviewActionLabel, savePersisted, sortDirectories,
   stripMarkdownFrontmatter, tabKeyFor,
+  parseMemoryPath, memoryScopeText, filterMemoryItems,
 } from '../src/mindspace/store.mjs';
 
 function memoryStorage() {
@@ -302,4 +303,42 @@ test('buildLocalGraph traverses depth 1, 2, and 3 without duplicate nodes', () =
   assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 1).nodes.map(n => n.node_id).sort(), ['n0', 'n1']);
   assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 2).nodes.map(n => n.node_id).sort(), ['n0', 'n1', 'n2']);
   assert.deepEqual(buildLocalGraph(base, 'n0', null, null, 3).nodes.map(n => n.node_id).sort(), ['n0', 'n1', 'n2', 'n3']);
+});
+
+test('memory paths derive scope and category from the authoritative layout only', () => {
+  assert.deepEqual(parseMemoryPath('06-Memory/Preferences/简洁回答.md'), { scope: 'global', category: 'Preferences' });
+  assert.deepEqual(parseMemoryPath('06-Memory/Projects/CodeLeveler/Decisions/ADR.md'), { scope: 'project', projectKey: 'CodeLeveler', category: 'Decisions' });
+  assert.deepEqual(parseMemoryPath('06-Memory/Bots/b1/Profile/me.md'), { scope: 'bot', botId: 'b1', category: 'Profile' });
+  assert.deepEqual(parseMemoryPath('06-Memory/Bots/b1/Projects/CodeLeveler/Daily/log.md'), { scope: 'bot_project', botId: 'b1', projectKey: 'CodeLeveler', category: 'Daily' });
+  assert.deepEqual(parseMemoryPath('06-Memory/Notes/unknown.md'), { scope: 'global', category: 'General' });
+  assert.equal(parseMemoryPath('03-Knowledge/a.md'), null);
+  assert.equal(parseMemoryPath('06-Memory/Projects/only'), null);
+  assert.equal(parseMemoryPath('06-Memory/../secret.md'), null);
+  assert.equal(memoryScopeText(parseMemoryPath('06-Memory/Bots/b1/Projects/p/General/x.md')), 'Bot b1 × 项目 p');
+  assert.equal(memoryScopeText(parseMemoryPath('06-Memory/Preferences/x.md')), '全局');
+  assert.equal(memoryScopeText(parseMemoryPath('06-Memory/Projects/p/Preferences/x.md')), '项目 p');
+});
+
+test('memory list filters use structured scope, category, status and title text', () => {
+  const items = [
+    { path: '06-Memory/Preferences/a.md', title: '回答偏好', status: 'active' },
+    { path: '06-Memory/Projects/p/Decisions/b.md', title: '项目决策', status: 'draft' },
+    { path: '06-Memory/Bots/b1/General/c.md', title: 'Bot 笔记', status: 'archived' },
+    { path: '03-Knowledge/k.md', title: '不是记忆', status: 'active' },
+  ];
+  assert.equal(filterMemoryItems(items, {}).length, 3);
+  assert.deepEqual(filterMemoryItems(items, { scope: 'project' }).map(i => i.path), ['06-Memory/Projects/p/Decisions/b.md']);
+  assert.deepEqual(filterMemoryItems(items, { category: 'General' }).map(i => i.title), ['Bot 笔记']);
+  assert.deepEqual(filterMemoryItems(items, { status: 'active' }).map(i => i.title), ['回答偏好']);
+  assert.deepEqual(filterMemoryItems(items, { query: '项目决策' }).map(i => i.title), ['项目决策']);
+  assert.equal(filterMemoryItems(items, { scope: 'all', status: 'all', category: 'all', query: '' }).length, 3);
+});
+
+test('memory tab key round-trips and persists through sanitize', () => {
+  const tab = createTab('memory');
+  assert.equal(tab.key, 'memory');
+  assert.equal(tab.title, '记忆');
+  const clean = sanitizePersisted({ spaceId: 's', tabs: [tab], activeKey: 'memory', history: ['memory'], historyIndex: 0 });
+  assert.equal(clean.activeKey, 'memory');
+  assert.equal(clean.tabs[0].type, 'memory');
 });

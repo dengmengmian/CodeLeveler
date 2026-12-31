@@ -121,8 +121,27 @@ pub struct UiMemoryFileContent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UiMemoryActionResult {
-    /// `remember`, `dream`, `batch_dream`, `flush`, or `forget`.
+    /// `remember`, `dream`, `batch_dream`, `flush`, `forget`, `forget_fact`,
+    /// `correct_fact`, `archive`, `restore`, `promote`, `reindex`, or one of
+    /// the `dream_*` control actions.
     pub action: String,
     pub ok: bool,
     pub message: String,
+    /// Structured Dream control state for [`crate::ClientCommand::ControlMemoryDream`]
+    /// results. Absent on the other memory actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dream: Option<UiMemoryDreamState>,
 }
+
+/// Dream control state of the bound Space, projected from the durable state
+/// database and the live worker/lease facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiMemoryDreamState {
+    pub paused: bool,
+    pub running: bool,
+    pub cancel_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_dream_at: Option<String>,
+}
+

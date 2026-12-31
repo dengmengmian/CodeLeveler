@@ -7170,3 +7170,61 @@ dialog.bot-manager-dialog > .bot-page,
 /* Right-panel tabs keep a readable minimum and scroll horizontally inside the
    dock; the base .pane-tab rule above stays min-width: 0 for the design gate. */
 .tab-items .pane-tab { flex: none; min-width: 100px; max-width: 140px; }
+
+/* Unified memory view (06-Memory) inside the MindSpace workspace. */
+.ms-memory-view {
+  width: min(100%, 1080px); margin-inline: auto;
+  padding: clamp(var(--space-24), 4vh, 48px) clamp(var(--space-24), 5vw, 56px) 64px;
+  display: flex; flex-direction: column; gap: var(--space-16); min-height: 100%;
+}
+.ms-memory-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-16); flex-wrap: wrap; }
+.ms-memory-title { margin: 0 0 2px; font-size: var(--text-display); line-height: 1.3; font-weight: 660; letter-spacing: -.02em; }
+.ms-memory-sub { margin: 0; color: var(--text-tertiary); font-size: var(--text-caption); }
+.ms-memory-actions { display: flex; align-items: center; gap: var(--space-8); flex-wrap: wrap; }
+.ms-memory-icon-btn { width: 30px; height: 30px; display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-secondary); }
+.ms-memory-icon-btn:hover { background: var(--hover); color: var(--text-primary); }
+.ms-memory-toolbar { display: flex; flex-wrap: wrap; gap: var(--space-8); align-items: center; }
+.ms-memory-search {
+  flex: 1 1 260px; min-width: 180px; display: flex; align-items: center; gap: 7px; height: 34px;
+  padding: 0 10px; border: 1px solid var(--border-l2); border-radius: var(--radius-sm);
+  background: var(--bg-base); color: var(--text-tertiary);
+}
+.ms-memory-search:focus-within { border-color: var(--accent); }
+.ms-memory-search-input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text-primary); font-size: var(--text-small); height: 100%; }
+.ms-memory-search-input:focus { outline: none; }
+.ms-memory-filter { display: inline-flex; align-items: center; gap: 6px; }
+.ms-memory-filter-label { font-size: var(--text-micro); color: var(--text-tertiary); white-space: nowrap; }
+.ms-memory-filter .ms-select { height: 34px; min-width: 104px; }
+.ms-memory-summary { font-size: var(--text-caption); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ms-memory-list { display: flex; flex-direction: column; gap: var(--space-8); min-height: 0; }
+.ms-memory-rows { display: flex; flex-direction: column; gap: 6px; }
+.ms-memory-row {
+  display: flex; align-items: center; gap: var(--space-12); padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--border-l2); border-radius: var(--radius-sm); background: var(--bg-base);
+}
+.ms-memory-row:hover { background: var(--hover); }
+.ms-memory-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; }
+.ms-memory-row-title { font-size: var(--text-body); font-weight: 560; line-height: 1.4; overflow-wrap: anywhere; }
+.ms-memory-row-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; min-width: 0; font-size: var(--text-caption); color: var(--text-tertiary); }
+.ms-memory-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ms-memory-row-snippet {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: var(--text-caption); color: var(--text-secondary); line-height: 1.45; overflow-wrap: anywhere;
+}
+.ms-memory-row-badges { flex: none; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 220px; }
+.ms-memory-row-actions { flex: none; display: flex; gap: 2px; }
+.ms-memory-more { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); padding: 6px 2px; }
+.ms-memory-warning .ms-banner-text { flex: 1; }
+.ms-memory-dialog .ms-memory-text { width: 100%; min-height: 120px; resize: vertical; font-family: inherit; line-height: 1.5; }
+@media (max-width: 1080px) {
+  .ms-memory-row { flex-wrap: wrap; }
+  .ms-memory-row-badges { max-width: none; justify-content: flex-start; }
+}
+.ms-memory-dreambar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-8);
+  padding: 8px 12px; border: 1px solid var(--border-l2); border-radius: var(--radius-sm); background: var(--bg-module);
+}
+.ms-memory-dream-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.ms-memory-dream-title { font-size: var(--text-caption); font-weight: 600; color: var(--text-secondary); }
+.ms-memory-dream-state { font-size: var(--text-caption); color: var(--text-tertiary); overflow-wrap: anywhere; }
+.ms-memory-dream-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }

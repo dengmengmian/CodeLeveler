@@ -277,6 +277,43 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_desktop_memory_scope(scope)
             && valid_desktop_memory_path(path)
             && valid_desktop_memory_hash(content_hash) => {}
+        ClientCommand::CorrectMemoryFact {
+            query_id,
+            path,
+            fact,
+            new_fact,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_path(path)
+            && valid_desktop_memory_fact(fact)
+            && valid_desktop_memory_fact(new_fact) => {}
+        ClientCommand::ForgetMemoryFact {
+            query_id,
+            scope,
+            path,
+            content_hash,
+            fact,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_scope(scope)
+            && valid_desktop_memory_path(path)
+            && valid_desktop_memory_hash(content_hash)
+            && valid_desktop_memory_fact(fact) => {}
+        ClientCommand::ArchiveMemory { query_id, path, .. }
+        | ClientCommand::RestoreMemory { query_id, path, .. }
+            if valid_desktop_query_id(query_id) && valid_desktop_memory_path(path) => {}
+        ClientCommand::PromoteMemory {
+            query_id,
+            paths,
+            title,
+            content,
+            directory,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_promotion(paths, title, content, directory.as_deref()) => {}
+        ClientCommand::ControlMemoryDream { query_id, .. }
+        | ClientCommand::ReindexMemory { query_id, .. }
+            if valid_desktop_query_id(query_id) => {}
         ClientCommand::SteerCurrentTurn {
             content,
             attachments,
@@ -900,6 +937,74 @@ fn validate_mindspace_command(session: &SessionId, command: &ClientCommand) -> a
         } if valid_desktop_query_id(query_id)
             && valid_mindspace_timestamp(since)
             && valid_mindspace_timestamp(until) => {}
+        // Memory management from the MindSpace window uses the same typed
+        // runtime memory commands as the chat overlay; the bridge only bounds
+        // their shape. Scope, path, hash, authorization and storage stay with
+        // the runtime.
+        ClientCommand::QueryMemory { query_id, .. } if valid_desktop_query_id(query_id) => {}
+        ClientCommand::ReadMemoryFile {
+            query_id,
+            scope,
+            path,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_scope(scope)
+            && valid_desktop_memory_path(path) => {}
+        ClientCommand::RememberMemory {
+            query_id, content, ..
+        } if valid_desktop_query_id(query_id)
+            && !content.trim().is_empty()
+            && content.len() <= MAX_DESKTOP_MEMORY_NOTE_BYTES => {}
+        ClientCommand::RunMemoryDream { query_id, .. } if valid_desktop_query_id(query_id) => {}
+        ClientCommand::FlushMemory { query_id, .. } if valid_desktop_query_id(query_id) => {}
+        ClientCommand::ToggleMemory { query_id, .. } if valid_desktop_query_id(query_id) => {}
+        ClientCommand::ForgetMemory {
+            query_id,
+            scope,
+            path,
+            content_hash,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_scope(scope)
+            && valid_desktop_memory_path(path)
+            && valid_desktop_memory_hash(content_hash) => {}
+        ClientCommand::CorrectMemoryFact {
+            query_id,
+            path,
+            fact,
+            new_fact,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_path(path)
+            && valid_desktop_memory_fact(fact)
+            && valid_desktop_memory_fact(new_fact) => {}
+        ClientCommand::ForgetMemoryFact {
+            query_id,
+            scope,
+            path,
+            content_hash,
+            fact,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_scope(scope)
+            && valid_desktop_memory_path(path)
+            && valid_desktop_memory_hash(content_hash)
+            && valid_desktop_memory_fact(fact) => {}
+        ClientCommand::ArchiveMemory { query_id, path, .. }
+        | ClientCommand::RestoreMemory { query_id, path, .. }
+            if valid_desktop_query_id(query_id) && valid_desktop_memory_path(path) => {}
+        ClientCommand::PromoteMemory {
+            query_id,
+            paths,
+            title,
+            content,
+            directory,
+            ..
+        } if valid_desktop_query_id(query_id)
+            && valid_desktop_memory_promotion(paths, title, content, directory.as_deref()) => {}
+        ClientCommand::ControlMemoryDream { query_id, .. }
+        | ClientCommand::ReindexMemory { query_id, .. }
+            if valid_desktop_query_id(query_id) => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {
@@ -1166,6 +1271,51 @@ fn valid_desktop_memory_path(path: &str) -> bool {
 /// store compares it to the file's current bytes and refuses a changed file.
 fn valid_desktop_memory_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A fact line (or its replacement) is one line of user text inside a memory
+/// note. The store matches whole lines and refuses newlines; this boundary
+/// bounds the shape before the runtime resolves the target.
+const MAX_DESKTOP_MEMORY_FACT_BYTES: usize = 8 * 1024;
+
+fn valid_desktop_memory_fact(fact: &str) -> bool {
+    !fact.trim().is_empty()
+        && fact.len() <= MAX_DESKTOP_MEMORY_FACT_BYTES
+        && !fact.contains('\n')
+        && !fact.contains('\r')
+        && !fact.contains('\0')
+}
+
+/// A promotion target directory is a relative Vault directory like the
+/// default `03-Knowledge`. The runtime validates the layout again.
+fn valid_desktop_memory_directory(directory: &str) -> bool {
+    !directory.is_empty()
+        && directory.len() <= 512
+        && !directory.starts_with('/')
+        && !directory.contains('\\')
+        && !directory
+            .chars()
+            .any(|character| character == '\0' || character.is_control())
+        && directory
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn valid_desktop_memory_promotion(
+    paths: &[String],
+    title: &str,
+    content: &str,
+    directory: Option<&str>,
+) -> bool {
+    !paths.is_empty()
+        && paths.len() <= 32
+        && paths.iter().all(|path| valid_desktop_memory_path(path))
+        && !title.trim().is_empty()
+        && title.chars().count() <= 200
+        && !title.chars().any(char::is_control)
+        && !content.trim().is_empty()
+        && content.len() <= MAX_DESKTOP_MEMORY_NOTE_BYTES
+        && directory.is_none_or(valid_desktop_memory_directory)
 }
 
 /// The runtime's own focus bound (`FOCUS_MAX_BYTES`). The Desktop composer is
@@ -3715,6 +3865,194 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn knowledge_window_admits_typed_memory_commands_without_a_space_id() {
+        use leveler_client_protocol::MemoryDreamControl;
+        let channel = SessionId::new(WORKSPACE_CHANNEL);
+        let query = || leveler_core::CommandId::new("knowledge-memory-q1");
+        let hash = "a".repeat(64);
+        let commands = vec![
+            ClientCommand::QueryMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+            },
+            ClientCommand::ReadMemoryFile {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+            },
+            ClientCommand::RememberMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                content: "回答简洁".into(),
+            },
+            ClientCommand::RunMemoryDream {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                batch: false,
+            },
+            ClientCommand::FlushMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+            },
+            ClientCommand::ForgetMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+                content_hash: hash.clone(),
+            },
+            ClientCommand::CorrectMemoryFact {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                path: "06-Memory/Preferences/a.md".into(),
+                fact: "旧事实".into(),
+                new_fact: "新事实".into(),
+            },
+            ClientCommand::ForgetMemoryFact {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+                content_hash: hash.clone(),
+                fact: "旧事实".into(),
+            },
+            ClientCommand::ArchiveMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                path: "06-Memory/Preferences/a.md".into(),
+            },
+            ClientCommand::RestoreMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                path: "06-Memory/Preferences/a.md".into(),
+            },
+            ClientCommand::PromoteMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                paths: vec!["06-Memory/Preferences/a.md".into()],
+                title: "知识标题".into(),
+                content: "知识正文".into(),
+                directory: None,
+            },
+            ClientCommand::PromoteMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                paths: vec!["06-Memory/Preferences/a.md".into()],
+                title: "知识标题".into(),
+                content: "知识正文".into(),
+                directory: Some("03-Knowledge".into()),
+            },
+            ClientCommand::ControlMemoryDream {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                action: MemoryDreamControl::Status,
+            },
+            ClientCommand::ControlMemoryDream {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                action: MemoryDreamControl::Pause,
+            },
+            ClientCommand::ReindexMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+            },
+        ];
+        for command in &commands {
+            assert!(
+                validate_mindspace_command(&channel, command).is_ok(),
+                "{command:?}"
+            );
+            // Only the knowledge channel; a chat session cannot borrow them.
+            assert!(
+                validate_mindspace_command(&SessionId::new("chat-session"), command).is_err(),
+                "{command:?}"
+            );
+        }
+        // Shapes stay bounded on the knowledge channel too.
+        for bad in [
+            ClientCommand::RememberMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                content: "   ".into(),
+            },
+            ClientCommand::RememberMemory {
+                session_id: channel.clone(),
+                query_id: None,
+                content: "x".into(),
+            },
+            ClientCommand::ReadMemoryFile {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "project".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+            },
+            ClientCommand::ReadMemoryFile {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "../a.md".into(),
+            },
+            ClientCommand::ForgetMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+                content_hash: "abc".into(),
+            },
+            ClientCommand::CorrectMemoryFact {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                path: "06-Memory/Preferences/a.md".into(),
+                fact: "多行\n事实".into(),
+                new_fact: "新事实".into(),
+            },
+            ClientCommand::ForgetMemoryFact {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                scope: "global".into(),
+                path: "06-Memory/Preferences/a.md".into(),
+                content_hash: hash.clone(),
+                fact: " ".into(),
+            },
+            ClientCommand::PromoteMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                paths: Vec::new(),
+                title: "标题".into(),
+                content: "正文".into(),
+                directory: None,
+            },
+            ClientCommand::PromoteMemory {
+                session_id: channel.clone(),
+                query_id: Some(query()),
+                paths: vec!["06-Memory/Preferences/a.md".into()],
+                title: "标题".into(),
+                content: "正文".into(),
+                directory: Some("../escape".into()),
+            },
+            ClientCommand::ArchiveMemory {
+                session_id: channel.clone(),
+                query_id: None,
+                path: "06-Memory/Preferences/a.md".into(),
+            },
+            ClientCommand::ControlMemoryDream {
+                session_id: channel.clone(),
+                query_id: None,
+                action: MemoryDreamControl::Resume,
+            },
+        ] {
+            assert!(
+                validate_mindspace_command(&channel, &bad).is_err(),
+                "{bad:?}"
+            );
+        }
+        // The chat Desktop path keeps its own session scope and cannot address
+        // the knowledge channel through validate_command.
+        assert!(validate_command(&SessionId::new("chat-session"), &commands[0]).is_err());
     }
 
     #[test]

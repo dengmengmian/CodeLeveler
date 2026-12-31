@@ -513,3 +513,56 @@ test('only the knowledge window can configure a Space on its independent channel
  }
  assert.throws(() => security.validateMindspaceEnvelope(envelope({type:'query_mind_space',session_id:'s1',query_id:'q'})));
 });
+
+test('the knowledge window memory commands stay typed and space-less on its channel', () => {
+ const session_id = 'mindspace:workspace';
+ const hash = 'a'.repeat(64);
+ const accept = command => assert.doesNotThrow(() => security.validateMindspaceEnvelope({ ...envelope(command), session_id }), JSON.stringify(command));
+ const reject = command => assert.throws(() => security.validateMindspaceEnvelope({ ...envelope(command), session_id }), JSON.stringify(command));
+ accept({ type: 'query_memory', session_id, query_id: 'q' });
+ accept({ type: 'read_memory_file', session_id, query_id: 'q', scope: 'global', path: '06-Memory/Preferences/a.md' });
+ accept({ type: 'remember_memory', session_id, query_id: 'q', content: '回答保持简洁' });
+ accept({ type: 'run_memory_dream', session_id, query_id: 'q', batch: false });
+ accept({ type: 'flush_memory', session_id, query_id: 'q' });
+ accept({ type: 'toggle_memory', session_id, query_id: 'q', enabled: true });
+ accept({ type: 'forget_memory', session_id, query_id: 'q', scope: 'global', path: '06-Memory/Preferences/a.md', content_hash: hash });
+ for (const bad of [
+   { type: 'remember_memory', session_id, query_id: 'q', content: '   ' },
+   { type: 'run_memory_dream', session_id, query_id: 'q' },
+   { type: 'forget_memory', session_id, query_id: 'q', scope: 'global', path: '06-Memory/Preferences/a.md', content_hash: 'abc' },
+   { type: 'forget_memory', session_id, query_id: 'q', scope: 'project', path: '06-Memory/Preferences/a.md', content_hash: hash },
+   { type: 'forget_memory', session_id, query_id: 'q', scope: 'global', path: '06-Memory/../a.md', content_hash: hash },
+   { type: 'query_memory', session_id, query_id: 'q', space_id: 'sp_1' },
+   { type: 'remember_memory', session_id, query_id: 'q', content: 'x', extra: 1 },
+   { type: 'toggle_memory', session_id, query_id: 'q', enabled: 'yes' },
+ ]) reject(bad);
+});
+
+test('knowledge window admits governance commands and rejects malformed shapes', () => {
+ const session_id = 'mindspace:workspace';
+ const hash = 'b'.repeat(64);
+ const base = { session_id, query_id: 'q' };
+ const accept = command => assert.doesNotThrow(() => security.validateMindspaceEnvelope({ ...envelope(command), session_id }), JSON.stringify(command));
+ const reject = command => assert.throws(() => security.validateMindspaceEnvelope({ ...envelope(command), session_id }), JSON.stringify(command));
+ accept({ type: 'correct_memory_fact', ...base, path: '06-Memory/Preferences/a.md', fact: '旧事实', new_fact: '新事实' });
+ accept({ type: 'forget_memory_fact', ...base, scope: 'global', path: '06-Memory/Preferences/a.md', content_hash: hash, fact: '旧事实' });
+ accept({ type: 'archive_memory', ...base, path: '06-Memory/Preferences/a.md' });
+ accept({ type: 'restore_memory', ...base, path: '06-Memory/Preferences/a.md' });
+ accept({ type: 'promote_memory', ...base, paths: ['06-Memory/Preferences/a.md'], title: '知识标题', content: '正文' });
+ accept({ type: 'promote_memory', ...base, paths: ['06-Memory/Preferences/a.md'], title: '知识标题', content: '正文', directory: '03-Knowledge' });
+ accept({ type: 'control_memory_dream', ...base, action: 'status' });
+ accept({ type: 'control_memory_dream', ...base, action: 'pause' });
+ accept({ type: 'control_memory_dream', ...base, action: 'resume' });
+ accept({ type: 'control_memory_dream', ...base, action: 'cancel' });
+ accept({ type: 'reindex_memory', ...base });
+ for (const bad of [
+   { type: 'correct_memory_fact', ...base, path: '06-Memory/Preferences/a.md', fact: 'a\nb', new_fact: 'c' },
+   { type: 'correct_memory_fact', ...base, path: '../a.md', fact: 'a', new_fact: 'b' },
+   { type: 'forget_memory_fact', ...base, scope: 'global', path: '06-Memory/Preferences/a.md', content_hash: 'abc', fact: 'a' },
+   { type: 'archive_memory', ...base, path: '06-Memory/Preferences/a.md', space_id: 'sp_1' },
+   { type: 'promote_memory', ...base, paths: [], title: 't', content: 'c' },
+   { type: 'promote_memory', ...base, paths: ['06-Memory/Preferences/a.md'], title: 't', content: 'c', directory: '../escape' },
+   { type: 'control_memory_dream', ...base, action: 'reset' },
+   { type: 'reindex_memory', ...base, extra: 1 },
+ ]) reject(bad);
+});

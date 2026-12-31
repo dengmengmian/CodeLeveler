@@ -887,6 +887,7 @@ fn an_unconfirmed_thinking_command_does_not_paint_the_new_level() {
         Action::EffectCompleted(EffectCompletion::CommandRejected {
             command_id: leveler_client_protocol::CommandId::generate(),
             command,
+            code: None,
             message: "runtime config persistence failed".into(),
             snapshot: None,
         }),

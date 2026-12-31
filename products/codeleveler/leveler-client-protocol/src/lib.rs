@@ -107,7 +107,7 @@ pub use bot::{
     BotSessionView, BotUpdate, BotView, BotWorkspaceKind, UiSessionIdentity,
 };
 pub use client::{ClientError, InteractiveRuntimeClient, SteerConflict};
-pub use command::{ClientCommand, RestartReason, UserShellPtyInput};
+pub use command::{ClientCommand, MemoryDreamControl, RestartReason, UserShellPtyInput};
 pub use command_envelope::{CommandEnvelope, CommandReceipts, Receipt};
 pub use contribution::{CONTRIBUTION_FINDINGS_MAX, UiChildContribution, UiFinding};
 pub use definition_trust::{
@@ -141,8 +141,8 @@ pub use global_tasks::{
 pub use goals::{UiGoalRecap, UiUnfinishedGoal};
 pub use media::{AttachmentId, AttachmentKind, AttachmentRef};
 pub use memory::{
-    UiMemoryActionResult, UiMemoryActivity, UiMemoryFile, UiMemoryFileContent, UiMemoryScope,
-    UiMemorySession, UiMemoryStatus,
+    UiMemoryActionResult, UiMemoryActivity, UiMemoryDreamState, UiMemoryFile, UiMemoryFileContent,
+    UiMemoryScope, UiMemorySession, UiMemoryStatus,
 };
 pub use mindspace::{
     MINDSPACE_CONTENT_MAX_BYTES, MINDSPACE_FILENAME_MAX_CHARS, MINDSPACE_GRAPH_EDGE_DEFAULT,

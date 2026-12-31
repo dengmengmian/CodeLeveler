@@ -812,6 +812,89 @@ pub enum ClientCommand {
         /// BLAKE3 from [`crate::UiMemoryFile::content_hash`].
         content_hash: String,
     },
+    /// Replace one fact line inside a memory note in place. The Host locates
+    /// the exact line (0 or several matches are a structured refusal), keeps
+    /// the note identity and the other facts, and records the suppression of
+    /// the replaced fact. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].
+    CorrectMemoryFact {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        /// Vault path or node id of the memory note.
+        path: String,
+        /// Existing fact line to replace; must match exactly one line.
+        fact: String,
+        /// Replacement fact line (single line).
+        new_fact: String,
+    },
+    /// Forget one fact line inside a memory note, bound to the previewed
+    /// content hash. Other facts in the note stay. Answers with
+    /// [`crate::RuntimeEvent::MemoryActionFinished`].
+    ForgetMemoryFact {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        /// `global` or `workspace`.
+        scope: String,
+        /// Scope-relative path.
+        path: String,
+        /// BLAKE3 from the inspected note.
+        content_hash: String,
+        /// Fact line to forget; must match exactly one line.
+        fact: String,
+    },
+    /// Move a memory note to the archived lifecycle state. Answers with
+    /// [`crate::RuntimeEvent::MemoryActionFinished`].
+    ArchiveMemory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        /// Vault path or node id of the memory note.
+        path: String,
+    },
+    /// Restore an archived memory note to the active lifecycle state. Answers
+    /// with [`crate::RuntimeEvent::MemoryActionFinished`].
+    RestoreMemory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        /// Vault path or node id of the memory note.
+        path: String,
+    },
+    /// Promote one or more memory notes into a formal knowledge note through
+    /// the canonical approval-free user promotion path; the source notes are
+    /// archived and the knowledge note records `derived_from` provenance.
+    /// Answers with [`crate::RuntimeEvent::MemoryActionFinished`].
+    PromoteMemory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        /// Vault paths or node ids of the memory notes to promote.
+        paths: Vec<String>,
+        /// Knowledge note title.
+        title: String,
+        /// Knowledge note Markdown body.
+        content: String,
+        /// Relative Vault directory (default `03-Knowledge`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+    },
+    /// Inspect or control the incremental memory Dream pass of the bound
+    /// Space. Answers with [`crate::RuntimeEvent::MemoryActionFinished`], whose
+    /// result carries the structured `dream` state.
+    ControlMemoryDream {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+        action: MemoryDreamControl,
+    },
+    /// Rebuild the derived MindSpace search/graph index from Vault Markdown
+    /// and state. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].
+    ReindexMemory {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_id: Option<CommandId>,
+    },
     /// Read one delegated child's real persisted session history.
     ///
     /// Scoped to the owning parent session; a child of another session is
@@ -1577,6 +1660,29 @@ pub enum ClientCommand {
     },
 }
 
+/// The closed set of memory Dream control actions. The Space is derived from
+/// the runtime's bound Space, never named by the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryDreamControl {
+    Status,
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl MemoryDreamControl {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "dream_status",
+            Self::Pause => "dream_pause",
+            Self::Resume => "dream_resume",
+            Self::Cancel => "dream_cancel",
+        }
+    }
+}
+
 /// Commands replacing a user-selected setting require an observed snapshot version.
 /// Other commands retain their own queue, merge, or request-identity semantics.
 pub const SNAPSHOT_VERSIONED_COMMANDS: &[&str] = &[
@@ -1712,6 +1818,13 @@ impl ClientCommand {
             | ClientCommand::FlushMemory { session_id, .. }
             | ClientCommand::ToggleMemory { session_id, .. }
             | ClientCommand::ForgetMemory { session_id, .. }
+            | ClientCommand::CorrectMemoryFact { session_id, .. }
+            | ClientCommand::ForgetMemoryFact { session_id, .. }
+            | ClientCommand::ArchiveMemory { session_id, .. }
+            | ClientCommand::RestoreMemory { session_id, .. }
+            | ClientCommand::PromoteMemory { session_id, .. }
+            | ClientCommand::ControlMemoryDream { session_id, .. }
+            | ClientCommand::ReindexMemory { session_id, .. }
             | ClientCommand::ConfigureMindSpace { session_id, .. }
             | ClientCommand::QueryMindSpace { session_id, .. }
             | ClientCommand::ListMindSpaceNodes { session_id, .. }

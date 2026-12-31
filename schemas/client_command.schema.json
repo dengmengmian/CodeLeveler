@@ -2137,6 +2137,343 @@
       }
     },
     {
+      "description": "Replace one fact line inside a memory note in place. The Host locates the exact line (0 or several matches are a structured refusal), keeps the note identity and the other facts, and records the suppression of the replaced fact. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "fact",
+        "new_fact",
+        "path",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "fact": {
+          "description": "Existing fact line to replace; must match exactly one line.",
+          "type": "string"
+        },
+        "new_fact": {
+          "description": "Replacement fact line (single line).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Vault path or node id of the memory note.",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "correct_memory_fact"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Forget one fact line inside a memory note, bound to the previewed content hash. Other facts in the note stay. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "content_hash",
+        "fact",
+        "path",
+        "scope",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "content_hash": {
+          "description": "BLAKE3 from the inspected note.",
+          "type": "string"
+        },
+        "fact": {
+          "description": "Fact line to forget; must match exactly one line.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Scope-relative path.",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "description": "`global` or `workspace`.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "forget_memory_fact"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Move a memory note to the archived lifecycle state. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "path",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "path": {
+          "description": "Vault path or node id of the memory note.",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "archive_memory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Restore an archived memory note to the active lifecycle state. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "path",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "path": {
+          "description": "Vault path or node id of the memory note.",
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "restore_memory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Promote one or more memory notes into a formal knowledge note through the canonical approval-free user promotion path; the source notes are archived and the knowledge note records `derived_from` provenance. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "content",
+        "paths",
+        "session_id",
+        "title",
+        "type"
+      ],
+      "properties": {
+        "content": {
+          "description": "Knowledge note Markdown body.",
+          "type": "string"
+        },
+        "directory": {
+          "description": "Relative Vault directory (default `03-Knowledge`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "Vault paths or node ids of the memory notes to promote.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "title": {
+          "description": "Knowledge note title.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "promote_memory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Inspect or control the incremental memory Dream pass of the bound Space. Answers with [`crate::RuntimeEvent::MemoryActionFinished`], whose result carries the structured `dream` state.",
+      "type": "object",
+      "required": [
+        "action",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/MemoryDreamControl"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "control_memory_dream"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Rebuild the derived MindSpace search/graph index from Vault Markdown and state. Answers with [`crate::RuntimeEvent::MemoryActionFinished`].",
+      "type": "object",
+      "required": [
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "reindex_memory"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Read one delegated child's real persisted session history.\n\nScoped to the owning parent session; a child of another session is refused. Answers with [`crate::RuntimeEvent::ChildHistoryLoaded`].",
+      "type": "object",
+      "required": [
+        "child_id",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "child_id": {
+          "type": "string"
+        },
+        "query_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "query_child_history"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Send a new user turn to a settled/stopped/failed delegated child in its own session context. Never forwarded to the parent session and never restarts the parent task.",
+      "type": "object",
+      "required": [
+        "child_id",
+        "content",
+        "session_id",
+        "type"
+      ],
+      "properties": {
+        "child_id": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/definitions/SessionId"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "submit_child_message"
+          ]
+        }
+      }
+    },
+    {
       "description": "Load one child's findings for the Contribution Inspector.\n\nA query, not a subscription: findings live in the ledger, and pushing them through the event stream would duplicate the record and re-grow the payloads the event pipeline was trimmed of. The client asks when the user opens a detail view.",
       "type": "object",
       "required": [
@@ -8009,6 +8346,16 @@
       "enum": [
         "stdio",
         "streamable_http"
+      ]
+    },
+    "MemoryDreamControl": {
+      "description": "The closed set of memory Dream control actions. The Space is derived from the runtime's bound Space, never named by the client.",
+      "type": "string",
+      "enum": [
+        "status",
+        "pause",
+        "resume",
+        "cancel"
       ]
     },
     "MessageId": {

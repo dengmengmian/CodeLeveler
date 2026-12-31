@@ -15,6 +15,7 @@ import { renderGraphView } from './graph-view.mjs';
 import { getTitle, parseFrontmatter, sameManagedMetadata, withoutManagedMetadataLines } from './frontmatter.mjs';
 import { renderReviewView } from './review-view.mjs';
 import { renderHomeView } from './home-view.mjs';
+import { renderMemoryView } from './memory-view.mjs';
 import { renderMaintenanceView } from './maintenance-view.mjs';
 import { buildRelatedEntities } from './related.mjs';
 import {
@@ -30,10 +31,15 @@ import {
   formatBytes, shortId, toneForStatus, proposalStateLabel, proposalKindLabel, proposalRiskLabel, relationTypeLabel,
   nodeTypeLabel, visualKindLabel, visualPageLabel, visualStatusLabel, assetLocationLabel,
   parseWikilinkInner, mindSpaceInactiveView, EXPLORER_PAGE_LIMIT,
+  parseMemoryPath, filterMemoryItems, MEMORY_DIR,
 } from './store.mjs';
 
 const POLL_MS = 5000;
 const QUERY_TIMEOUT_MS = 15000;
+const MEMORY_PAGE_LIMIT = 200;
+const MEMORY_AUTO_PAGES = 10;
+const MEMORY_ACTION_TIMEOUT_MS = 60000;
+const MEMORY_DREAM_TIMEOUT_MS = 900000;
 const ACTION_TIMEOUT_MS = 30000;
 const ORIGINAL_PREVIEW_BYTES = 8 * 1024 * 1024;
 const NOTE_CONTENT_BYTES = 256 * 1024;
@@ -93,6 +99,15 @@ function badge(text, tone = 'muted') {
   return el('span', `ms-chip ms-chip-${tone}`, text);
 }
 
+function emptyMemoryState() {
+  return {
+    items: [], total: 0, loading: false, error: null, loaded: false, truncated: false, query: null,
+    filters: { scope: 'all', status: 'all', category: 'all', query: '' },
+    searchQuery: null, searchText: '', searchLoading: false, searchError: null, searchHits: null, searchTruncated: false,
+    dream: null, dreamError: null,
+  };
+}
+
 export function createMindspaceWorkspace(ctx) {
   const state = {
     open: false, host: null, shell: null, refs: {},
@@ -109,6 +124,7 @@ export function createMindspaceWorkspace(ctx) {
     notes: {}, assets: {},
     graph: emptyGraphState(),
     reviews: emptyReviewState(),
+    memory: emptyMemoryState(),
     proposalsAll: { items: [], total: 0, loading: false, error: null, query: null, loaded: false },
     maintenanceTab: 'storage',
     action: null, queries: new Map(),
@@ -126,6 +142,9 @@ export function createMindspaceWorkspace(ctx) {
   function spaceIdValue() { return state.spaceId || null; }
   function withSpace(command) {
     if (command.type === 'configure_mind_space' || command.type === 'query_mind_space') return command;
+    // Memory commands are space-bound by the runtime's bound Space, not by a
+    // `space_id` field; adding one would fail the typed envelope validation.
+    if (String(command.type).endsWith('_memory')) return { ...command };
     const sid = spaceIdValue();
     return sid ? { ...command, space_id: sid } : { ...command };
   }
@@ -322,6 +341,7 @@ export function createMindspaceWorkspace(ctx) {
     state.graph.focusId = saved.graphFocusId;
     state.graph.filters.relationType = saved.graphRelationType || 'all';
     state.reviews = emptyReviewState();
+    state.memory = emptyMemoryState();
     state.proposalsAll = { items: [], total: 0, loading: false, error: null, query: null, loaded: false };
     state.status = null;
     state.statusSig = '';
@@ -430,7 +450,7 @@ export function createMindspaceWorkspace(ctx) {
   function consumeEvent(frame) {
     if (frame?.event !== 'runtime') return false;
     const type = String(frame.data?.type ?? '');
-    if (!type.startsWith('mind_space_')) return false;
+    if (!type.startsWith('mind_space_') && !type.startsWith('memory_')) return false;
     if (frame.session_id !== ctx.channel) return true;
     const data = frame.data;
     if (data.query_id) {
@@ -462,7 +482,7 @@ export function createMindspaceWorkspace(ctx) {
         break;
     }
     // The status callback already paints changes and leaves idle polls alone.
-    if (type !== 'mind_space_loaded') schedulePaint();
+    if (type !== 'mind_space_loaded' && type !== 'memory_action_finished' && type !== 'memory_file_loaded' && type !== 'memory_loaded') schedulePaint();
     return true;
   }
 
@@ -628,6 +648,9 @@ export function createMindspaceWorkspace(ctx) {
       if (readableNow && (changedSpace || firstLoad || (!wasActive && enabledNow))) {
         refreshExplorerData();
         refreshSuggestions();
+      }
+      if (state.activeKey === 'memory' && (changedSpace || (readableNow && !wasActive && enabledNow) || (readableNow && firstLoad))) {
+        refreshMemoryList();
       }
       if (previousSig !== signature || firstLoad || recovered || changedSpace) {
         if (state.activeKey === 'home') bumpView('home');
@@ -2549,6 +2572,577 @@ export function createMindspaceWorkspace(ctx) {
     activateTabInternal(tab.key, { push: true });
   }
 
+  // ---------------------------------------------------------------- memory
+  // Unified memory management lives inside the MindSpace window: the list is
+  // the Runtime's own node projection of `06-Memory` (never SQLite or the
+  // Vault directly), scope/category come from the authoritative path layout,
+  // and remember/forget/dream go through the typed memory commands.
+  function memoryTabActive() {
+    return activeTab()?.type === 'memory';
+  }
+
+  function repaintMemoryView() {
+    if (memoryTabActive()) state.mounted?.controller?.repaint?.();
+  }
+
+  function memoryTab() {
+    return findTab('memory') ?? (() => {
+      const created = createTab('memory');
+      state.tabs.push(created);
+      return created;
+    })();
+  }
+
+  function openMemory() {
+    const tab = memoryTab();
+    if (state.activeKey === tab.key) {
+      bumpView('memory');
+      paintAll();
+      if (!state.memory.loaded && !state.memory.query) refreshMemoryList();
+      refreshMemoryDreamStatus();
+      return;
+    }
+    navigateTo(tab.key);
+  }
+
+  function fetchMemoryPage(offset, done) {
+    sendQuery({
+      type: 'list_mind_space_nodes', directory: MEMORY_DIR, limit: MEMORY_PAGE_LIMIT, offset,
+    }, data => {
+      if (data.error || !data.page) {
+        done(data.error || '记忆列表不可用（结果未知）', null);
+        return;
+      }
+      done(null, data.page);
+    }, error => done(error || '未收到记忆列表（结果未知）', null), 30000);
+  }
+
+  function refreshMemoryList({ append = false } = {}) {
+    const mem = state.memory;
+    if (mem.query) return;
+    if (state.status && !statusReadable()) {
+      mem.loading = false;
+      mem.loaded = true;
+      mem.error = statusBrowsing() ? null : '知识空间尚未启用';
+      repaintMemoryView();
+      return;
+    }
+    const collected = append ? [...mem.items] : [];
+    let pages = 0;
+    let total = append ? mem.total : 0;
+    let truncated = false;
+    mem.query = 'listing';
+    mem.loading = !append && collected.length === 0;
+    mem.error = null;
+    repaintMemoryView();
+    const finish = error => {
+      mem.query = null;
+      mem.loading = false;
+      mem.loaded = true;
+      if (error) {
+        mem.error = error;
+      } else {
+        mem.items = collected;
+        mem.total = total;
+        mem.truncated = truncated;
+        mem.loadedAt = Date.now();
+      }
+      repaintMemoryView();
+    };
+    const step = offsetValue => {
+      fetchMemoryPage(offsetValue, (error, page) => {
+        if (error) {
+          finish(error);
+          return;
+        }
+        pages += 1;
+        total = page.total ?? collected.length;
+        truncated = Boolean(page.truncated);
+        const raw = page.items ?? [];
+        for (const item of raw) {
+          if (parseMemoryPath(item.path)) collected.push(item);
+        }
+        if (truncated && raw.length > 0 && pages < MEMORY_AUTO_PAGES) {
+          step(offsetValue + raw.length);
+        } else {
+          finish(null);
+        }
+      });
+    };
+    step(append ? mem.items.length : 0);
+  }
+
+  function loadMoreMemory() {
+    if (state.memory.query) return;
+    refreshMemoryList({ append: true });
+  }
+
+  function memorySearch(raw) {
+    const mem = state.memory;
+    const query = String(raw ?? '').trim();
+    mem.filters.query = query;
+    mem.searchText = query;
+    if (!query) {
+      mem.searchHits = null;
+      mem.searchError = null;
+      mem.searchLoading = false;
+      mem.searchTruncated = false;
+      repaintMemoryView();
+      return;
+    }
+    mem.searchLoading = true;
+    mem.searchError = null;
+    repaintMemoryView();
+    sendQuery({ type: 'search_mind_space', query, limit: 100, offset: 0 }, data => {
+      if (mem.searchText !== query) return;
+      mem.searchLoading = false;
+      if (data.error || !data.page) {
+        mem.searchError = data.error || '搜索不可用（结果未知）';
+        mem.searchHits = null;
+      } else {
+        mem.searchError = null;
+        mem.searchHits = data.page.items ?? [];
+        mem.searchTruncated = Boolean(data.page.truncated);
+      }
+      repaintMemoryView();
+    }, error => {
+      if (mem.searchText !== query) return;
+      mem.searchLoading = false;
+      mem.searchError = error || '未收到搜索结果（结果未知）';
+      mem.searchHits = null;
+      repaintMemoryView();
+    });
+  }
+
+  function setMemoryFilter(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    const mem = state.memory;
+    for (const key of ['scope', 'status', 'category']) {
+      if (typeof patch[key] === 'string') mem.filters[key] = patch[key];
+    }
+    repaintMemoryView();
+  }
+
+  function clearMemoryFilters() {
+    const mem = state.memory;
+    mem.filters = { scope: 'all', status: 'all', category: 'all', query: '' };
+    mem.searchText = '';
+    mem.searchHits = null;
+    mem.searchError = null;
+    mem.searchLoading = false;
+    mem.searchTruncated = false;
+    repaintMemoryView();
+  }
+
+  function sendMemoryCommand(command, label, onResult, timeoutMs = MEMORY_ACTION_TIMEOUT_MS, { silent = false, refreshList = true } = {}) {
+    const queryId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      if (!state.queries.delete(queryId)) return;
+      if (silent) {
+        state.memory.dreamError = '未在限定时间内收到 Dream 状态';
+        repaintMemoryView();
+        return;
+      }
+      setBanner('warning', `操作“${label}”的结果未知：未在限定时间内收到运行时答复。已刷新记忆列表，不会自动重放。`);
+      refreshMemoryList();
+      paintAll();
+    }, timeoutMs);
+    state.queries.set(queryId, {
+      timer,
+      onResult: data => {
+        const result = data.result ?? { action: String(command.type), ok: false, message: '缺少结果' };
+        if (result.dream) state.memory.dream = result.dream;
+        if (silent) {
+          if (!result.ok) state.memory.dreamError = result.message || 'Dream 状态不可用';
+        } else {
+          setBanner(result.ok ? 'success' : 'error', result.message || (result.ok ? `${label}完成` : `${label}未完成`), null);
+        }
+        try { onResult?.(result); } catch (error) { console.error('memory action callback failed', error); }
+        if (refreshList && result.ok) refreshMemoryList();
+        repaintMemoryView();
+        paintAll();
+      },
+    });
+    ctx.deliver({ ...command, session_id: ctx.channel, query_id: queryId }).catch(error => {
+      const entry = state.queries.get(queryId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      state.queries.delete(queryId);
+      if (silent) {
+        state.memory.dreamError = error?.message || 'Dream 状态不可用';
+        repaintMemoryView();
+        return;
+      }
+      setBanner('error', `${label}未能发送：${error?.message || '连接失败'}`, null);
+      paintAll();
+    });
+  }
+
+  function openMemoryNote(item, mode = 'read') {
+    if (!item?.node_id) return;
+    openNote(item.node_id, { title: item.title || '', mode });
+  }
+
+  function rememberMemoryDialog() {
+    if (!statusActive()) {
+      toast('知识空间尚未启用，无法保存记忆。', { tone: 'warning' });
+      return;
+    }
+    const dialog = el('dialog', 'modal ms-note-dialog ms-memory-dialog');
+    dialog.setAttribute('aria-label', '新增记忆');
+    const card = el('div', 'ms-modal-card');
+    const head = el('div', 'ms-modal-head');
+    head.append(el('h2', undefined, '新增记忆'));
+    const close = el('button', 'icon-button');
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭');
+    close.append(iconNode('close', { size: 16 }));
+    head.append(close);
+    card.append(head);
+    const form = el('form', 'ms-modal-form');
+    const area = el('textarea', 'ms-input ms-memory-text');
+    area.rows = 6;
+    area.placeholder = '例如：回答保持简洁，先给结论。';
+    const field = el('label', 'ms-field');
+    field.append(el('span', 'ms-field-label', '记忆内容（Markdown，全局记忆）'), area);
+    const errorLine = el('div', 'ms-error-line');
+    errorLine.hidden = true;
+    form.append(
+      el('p', 'ms-muted ms-small', '立即写入 MindSpace Vault 的 06-Memory/Preferences，无需审批；下一次请求即可召回。'),
+      field,
+      errorLine,
+    );
+    const actions = el('div', 'ms-modal-actions');
+    const cancel = el('button', 'button secondary small', '取消');
+    cancel.type = 'button';
+    const submit = el('button', 'button primary small', '保存记忆');
+    submit.type = 'submit';
+    actions.append(cancel, submit);
+    form.append(actions);
+    card.append(form);
+    dialog.append(card);
+    state.dialogs.add(dialog);
+    const cleanup = () => closeDialog(dialog);
+    close.addEventListener('click', cleanup);
+    cancel.addEventListener('click', cleanup);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const content = area.value.trim();
+      if (!content) {
+        errorLine.textContent = '请填写要记住的内容。';
+        errorLine.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      submit.textContent = '保存中…';
+      errorLine.hidden = true;
+      sendMemoryCommand({ type: 'remember_memory', content }, '保存记忆', result => {
+        if (result.ok) {
+          cleanup();
+        } else {
+          errorLine.textContent = result.message || '保存未完成';
+          errorLine.hidden = false;
+          submit.disabled = false;
+          submit.textContent = '保存记忆';
+        }
+      });
+    });
+    openDialog(dialog, {
+      initialFocus: area,
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
+    area.focus?.();
+  }
+
+  function forgetMemoryItem(item) {
+    if (!item?.path || !item.content_hash) {
+      toast('该记忆缺少内容哈希，请刷新后重试。', { tone: 'warning' });
+      return;
+    }
+    const info = parseMemoryPath(item.path);
+    const scope = info?.scope === 'global' ? 'global' : 'workspace';
+    const title = item.title || item.path;
+    confirmDialog({
+      title: '遗忘这条记忆？',
+      body: `将遗忘“${title}”。它会被永久抑制并从召回中移除，后续 Capture/Dream 不会自动恢复它；其他记忆不受影响。`,
+      confirm: '遗忘',
+      cancel: '取消',
+      danger: true,
+    }).then(confirmed => {
+      if (!confirmed) return;
+      sendMemoryCommand(
+        { type: 'forget_memory', scope, path: item.path, content_hash: item.content_hash },
+        '遗忘记忆',
+        result => {
+          if (result.ok) toast(`已遗忘：${title}`, { tone: 'success' });
+          else toast(result.message || '遗忘未完成', { tone: 'error', holdMs: 4600 });
+        },
+      );
+    });
+  }
+
+  function runMemoryDreamNow(batch = false) {
+    if (!statusActive()) {
+      toast('知识空间尚未启用，无法运行记忆整理。', { tone: 'warning' });
+      return;
+    }
+    sendMemoryCommand(
+      { type: 'run_memory_dream', batch: Boolean(batch) },
+      batch ? '批量记忆整理' : '记忆整理',
+      result => {
+        if (result.ok) toast(result.message || '记忆整理完成', { tone: 'success' });
+        else toast(result.message || '记忆整理未完成', { tone: 'warning', holdMs: 4600 });
+      },
+      MEMORY_DREAM_TIMEOUT_MS,
+    );
+  }
+
+  function refreshMemoryDreamStatus() {
+    if (!statusActive()) return;
+    memoryDreamControl('status');
+  }
+
+  function memoryDreamControl(action) {
+    const labels = { status: 'Dream 状态', pause: '暂停记忆整理', resume: '继续记忆整理', cancel: '取消记忆整理' };
+    const silent = action === 'status';
+    sendMemoryCommand(
+      { type: 'control_memory_dream', action },
+      labels[action] ?? '记忆整理控制',
+      result => {
+        if (silent) {
+          state.memory.dreamError = result.ok ? null : (result.message || 'Dream 状态不可用');
+        } else if (!result.ok) {
+          toast(result.message || '记忆整理控制未完成', { tone: 'warning', holdMs: 4400 });
+        }
+        if (result.dream) state.memory.dream = result.dream;
+        repaintMemoryView();
+      },
+      MEMORY_ACTION_TIMEOUT_MS,
+      { silent, refreshList: false },
+    );
+  }
+
+  function reindexMemory() {
+    if (!statusActive()) {
+      toast('知识空间尚未启用，无法重建索引。', { tone: 'warning' });
+      return;
+    }
+    sendMemoryCommand(
+      { type: 'reindex_memory' },
+      '重建索引',
+      result => {
+        if (result.ok) toast(result.message || '索引已重建', { tone: 'success' });
+        else toast(result.message || '重建索引未完成', { tone: 'warning', holdMs: 4600 });
+      },
+      MEMORY_DREAM_TIMEOUT_MS,
+    );
+  }
+
+  function archiveMemoryItem(item) {
+    if (!item?.path) return;
+    sendMemoryCommand({ type: 'archive_memory', path: item.path }, '归档记忆', result => {
+      if (result.ok) toast(`已归档：${item.title || item.path}`, { tone: 'success' });
+      else toast(result.message || '归档未完成', { tone: 'error', holdMs: 4600 });
+    });
+  }
+
+  function restoreMemoryItem(item) {
+    if (!item?.path) return;
+    sendMemoryCommand({ type: 'restore_memory', path: item.path }, '恢复记忆', result => {
+      if (result.ok) toast(`已恢复：${item.title || item.path}`, { tone: 'success' });
+      else toast(result.message || '恢复未完成', { tone: 'error', holdMs: 4600 });
+    });
+  }
+
+  function memoryActionDialog({ title, description, fields, confirmLabel, onSubmit }) {
+    const dialog = el('dialog', 'modal ms-note-dialog ms-memory-dialog');
+    dialog.setAttribute('aria-label', title);
+    const card = el('div', 'ms-modal-card');
+    const head = el('div', 'ms-modal-head');
+    head.append(el('h2', undefined, title));
+    const close = el('button', 'icon-button');
+    close.type = 'button';
+    close.setAttribute('aria-label', '关闭');
+    close.append(iconNode('close', { size: 16 }));
+    head.append(close);
+    card.append(head);
+    const form = el('form', 'ms-modal-form');
+    const inputs = {};
+    if (description) form.append(el('p', 'ms-muted ms-small', description));
+    for (const field of fields) {
+      const wrapper = el('label', 'ms-field');
+      wrapper.append(el('span', 'ms-field-label', field.label));
+      const input = field.multiline ? el('textarea', 'ms-input ms-memory-text') : el('input', 'ms-input');
+      if (field.multiline) input.rows = field.rows ?? 3;
+      else input.type = 'text';
+      if (field.placeholder) input.placeholder = field.placeholder;
+      if (field.value) input.value = field.value;
+      if (field.maxLength && !field.multiline) input.maxLength = field.maxLength;
+      wrapper.append(input);
+      form.append(wrapper);
+      inputs[field.key] = input;
+    }
+    const errorLine = el('div', 'ms-error-line');
+    errorLine.hidden = true;
+    form.append(errorLine);
+    const actions = el('div', 'ms-modal-actions');
+    const cancel = el('button', 'button secondary small', '取消');
+    cancel.type = 'button';
+    const submit = el('button', 'button primary small', confirmLabel);
+    submit.type = 'submit';
+    actions.append(cancel, submit);
+    form.append(actions);
+    card.append(form);
+    dialog.append(card);
+    state.dialogs.add(dialog);
+    const cleanup = () => closeDialog(dialog);
+    close.addEventListener('click', cleanup);
+    cancel.addEventListener('click', cleanup);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const values = {};
+      for (const field of fields) values[field.key] = inputs[field.key].value;
+      const localError = onSubmit.validate?.(values);
+      if (localError) {
+        errorLine.textContent = localError;
+        errorLine.hidden = false;
+        return;
+      }
+      submit.disabled = true;
+      submit.textContent = '处理中…';
+      errorLine.hidden = true;
+      const fail = message => {
+        errorLine.textContent = message || '操作未完成';
+        errorLine.hidden = false;
+        submit.disabled = false;
+        submit.textContent = confirmLabel;
+      };
+      onSubmit.send(values, { fail, close: cleanup });
+    });
+    openDialog(dialog, {
+      initialFocus: inputs[fields[0].key],
+      removeOnClose: true,
+      onClose: () => { state.dialogs.delete(dialog); },
+    });
+    inputs[fields[0].key].focus?.();
+  }
+
+  function correctMemoryFactDialog(item) {
+    if (!item?.path) return;
+    memoryActionDialog({
+      title: '事实级纠正',
+      description: `只替换“${item.title || item.path}”中与旧事实完全一致的一行；同笔记的其他事实、笔记身份与历史保持不变。旧事实必须唯一匹配一行。`,
+      fields: [
+        { key: 'fact', label: '要替换的旧事实（原样一行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在北京。' },
+        { key: 'new_fact', label: '新事实（单行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在上海。' },
+      ],
+      confirmLabel: '纠正事实',
+      onSubmit: {
+        validate: values => {
+          if (!values.fact.trim() || !values.new_fact.trim()) return '请填写旧事实与新事实。';
+          if (/[\n\r]/.test(values.fact.trim()) || /[\n\r]/.test(values.new_fact.trim())) return '事实必须各占一行。';
+          return null;
+        },
+        send: (values, api) => {
+          sendMemoryCommand(
+            { type: 'correct_memory_fact', path: item.path, fact: values.fact.trim(), new_fact: values.new_fact.trim() },
+            '事实级纠正',
+            result => {
+              if (result.ok) { api.close(); toast('已纠正该事实', { tone: 'success' }); }
+              else api.fail(result.message);
+            },
+          );
+        },
+      },
+    });
+  }
+
+  function forgetMemoryFactDialog(item) {
+    if (!item?.path || !item.content_hash) {
+      toast('该记忆缺少内容哈希，请刷新后重试。', { tone: 'warning' });
+      return;
+    }
+    const info = parseMemoryPath(item.path);
+    const scope = info?.scope === 'global' ? 'global' : 'workspace';
+    memoryActionDialog({
+      title: '事实级遗忘',
+      description: `只遗忘“${item.title || item.path}”中与所填内容完全一致的一行；其他事实保持有效。被遗忘的事实会被抑制，不会在后续召回中出现。`,
+      fields: [
+        { key: 'fact', label: '要遗忘的事实（原样一行）', multiline: true, rows: 2, placeholder: '例如：用户目前居住在上海。' },
+      ],
+      confirmLabel: '遗忘该事实',
+      onSubmit: {
+        validate: values => {
+          if (!values.fact.trim()) return '请填写要遗忘的事实。';
+          if (/[\n\r]/.test(values.fact.trim())) return '事实必须占一行。';
+          return null;
+        },
+        send: (values, api) => {
+          sendMemoryCommand(
+            { type: 'forget_memory_fact', scope, path: item.path, content_hash: item.content_hash, fact: values.fact.trim() },
+            '事实级遗忘',
+            result => {
+              if (result.ok) { api.close(); toast(result.message || '已遗忘该事实', { tone: 'success' }); }
+              else api.fail(result.message);
+            },
+          );
+        },
+      },
+    });
+  }
+
+  function promoteMemoryDialog(item) {
+    if (!item?.path) return;
+    memoryActionDialog({
+      title: '提升为知识',
+      description: `把“${item.title || item.path}”提升为 MindSpace 正式知识笔记（默认写入 03-Knowledge），来源记忆将归档并保留 derived_from 溯源。`,
+      fields: [
+        { key: 'title', label: '知识笔记标题', value: item.title || '', maxLength: 200, placeholder: '知识笔记标题' },
+        { key: 'content', label: '知识正文（Markdown）', multiline: true, rows: 6, placeholder: '写下要沉淀为正式知识的内容…' },
+      ],
+      confirmLabel: '提升为知识',
+      onSubmit: {
+        validate: values => {
+          if (!values.title.trim()) return '请填写知识笔记标题。';
+          if (!values.content.trim()) return '请填写知识正文。';
+          return null;
+        },
+        send: (values, api) => {
+          sendMemoryCommand(
+            { type: 'promote_memory', paths: [item.path], title: values.title.trim(), content: values.content.trim() },
+            '提升为知识',
+            result => {
+              if (result.ok) { api.close(); toast(result.message || '已提升为知识', { tone: 'success' }); }
+              else api.fail(result.message);
+            },
+            MEMORY_ACTION_TIMEOUT_MS,
+          );
+        },
+      },
+    });
+  }
+
+  function openMemoryRowMenu(event, item) {
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    const rect = event?.currentTarget?.getBoundingClientRect?.() ?? { left: 0, bottom: 0, right: 0 };
+    const items = [
+      { label: '事实级纠正…', onSelect: () => correctMemoryFactDialog(item) },
+    ];
+    if (item.status === 'archived') {
+      items.push({ label: '恢复为有效', onSelect: () => restoreMemoryItem(item) });
+    } else {
+      items.push({ label: '归档', onSelect: () => archiveMemoryItem(item) });
+    }
+    items.push(
+      { label: '提升为知识…', onSelect: () => promoteMemoryDialog(item) },
+      { separator: true },
+      { label: '事实级遗忘…', onSelect: () => forgetMemoryFactDialog(item), danger: true },
+    );
+    openContextMenuAt(rect.left, rect.bottom + 4, items, { restoreFocus: null });
+  }
+
   // ------------------------------------------------------------- navigation
   function ensureHomeTab() {
     if (!findTab('home')) {
@@ -2606,6 +3200,9 @@ export function createMindspaceWorkspace(ctx) {
       refreshStatus();
       if (state.reviews.mode === 'proposals') refreshProposals();
       else refreshIssues();
+    } else if (tab.type === 'memory') {
+      refreshMemoryList();
+      refreshMemoryDreamStatus();
     }
     persist();
     paintAll();
@@ -4170,6 +4767,10 @@ export function createMindspaceWorkspace(ctx) {
       active: workspaceActive, onClick: () => goWorkspace(),
     }));
     if (statusReadable()) items.append(railButton({
+      iconName: 'layers', label: '记忆 · 统一记忆管理', shortLabel: '记忆',
+      active: activeType === 'memory', onClick: () => openMemory(),
+    }));
+    if (statusReadable()) items.append(railButton({
       iconName: 'network', label: '知识图谱 · 全局与局部关系', shortLabel: '图谱',
       active: activeType === 'graph', onClick: () => openGraph(state.graph.scope),
     }));
@@ -4702,7 +5303,7 @@ export function createMindspaceWorkspace(ctx) {
       button.title = tab.title;
       const note = tab.type === 'note' ? state.notes[tab.id] : null;
       const dirty = hasPendingDraft(note);
-      const iconName = tab.type === 'note' ? 'fileText' : tab.type === 'asset' ? 'fileText' : tab.type === 'graph' ? 'network' : tab.type === 'reviews' ? 'inbox' : tab.type === 'maintenance' ? 'settings' : 'home';
+      const iconName = tab.type === 'note' ? 'fileText' : tab.type === 'asset' ? 'fileText' : tab.type === 'graph' ? 'network' : tab.type === 'reviews' ? 'inbox' : tab.type === 'memory' ? 'layers' : tab.type === 'maintenance' ? 'settings' : 'home';
       button.append(iconNode(iconName, { size: 13 }));
       button.append(el('span', 'ms-tab-name', tab.title + (dirty ? ' ●' : '')));
       const close = el('span', 'ms-tab-close', '×');
@@ -4907,6 +5508,9 @@ export function createMindspaceWorkspace(ctx) {
         break;
       case 'reviews':
         controller = renderReviewView(api, host);
+        break;
+      case 'memory':
+        controller = renderMemoryView(api, host);
         break;
       case 'maintenance':
         controller = renderMaintenanceView(api, host, state.maintenanceTab);
@@ -5554,6 +6158,7 @@ export function createMindspaceWorkspace(ctx) {
     }
     if (active.type === 'graph') return '知识图谱';
     if (active.type === 'reviews') return '审核';
+    if (active.type === 'memory') return '记忆';
     if (active.type === 'maintenance') return '设置与维护';
     return '知识首页';
   }
@@ -5574,6 +6179,10 @@ export function createMindspaceWorkspace(ctx) {
       middle = state.graph.scope === 'local' ? '局部' : '全局';
     } else if (active?.type === 'reviews') {
       middle = state.reviews.mode === 'issues' ? '待处理事项' : 'AI 提案';
+    } else if (active?.type === 'memory') {
+      const mem = state.memory;
+      if (mem.searchText) middle = `搜索“${mem.searchText}”`;
+      else if (mem.loaded) middle = `${mem.items.length} 条`;
     } else if (active?.type === 'maintenance') {
       middle = state.status ? (statusBrowsing() ? '只读浏览（未启用）' : statusActive() ? '已启用' : '未启用') : '';
     }
@@ -5616,7 +6225,7 @@ export function createMindspaceWorkspace(ctx) {
   function bumpActiveView() {
     const active = activeTab();
     if (!active) return;
-    if (active.type === 'note' || active.type === 'asset' || active.type === 'graph' || active.type === 'reviews' || active.type === 'home' || active.type === 'maintenance') {
+    if (active.type === 'note' || active.type === 'asset' || active.type === 'graph' || active.type === 'reviews' || active.type === 'memory' || active.type === 'home' || active.type === 'maintenance') {
       bumpView(active.key);
     }
   }
@@ -5634,6 +6243,12 @@ export function createMindspaceWorkspace(ctx) {
     if (active?.type === 'reviews' && !state.action) {
       if (state.reviews.mode === 'proposals') refreshProposals();
       else refreshIssues();
+    }
+    if (active?.type === 'memory' && !state.memory.query && !state.memory.searchLoading) {
+      // Other windows and clients (chat overlay, CLI, Obsidian edits) can
+      // change `06-Memory`; the memory page re-projects from the runtime so
+      // the list stays authoritative without local state.
+      refreshMemoryList();
     }
   }
 
@@ -5692,6 +6307,10 @@ export function createMindspaceWorkspace(ctx) {
       if (active?.type === 'reviews') {
         if (state.reviews.mode === 'proposals') refreshProposals();
         else refreshIssues();
+      }
+      if (active?.type === 'memory') {
+        refreshMemoryList();
+        refreshMemoryDreamStatus();
       }
     }
     paintAll();
@@ -5825,6 +6444,25 @@ export function createMindspaceWorkspace(ctx) {
     openReviews,
     openProposal,
     openIssue,
+    openMemory,
+    refreshMemoryList,
+    loadMoreMemory,
+    memorySearch,
+    setMemoryFilter,
+    clearMemoryFilters,
+    rememberMemoryDialog,
+    forgetMemoryItem,
+    runMemoryDreamNow,
+    openMemoryNote,
+    refreshMemoryDreamStatus,
+    memoryDreamControl,
+    reindexMemory,
+    archiveMemoryItem,
+    restoreMemoryItem,
+    correctMemoryFactDialog,
+    forgetMemoryFactDialog,
+    promoteMemoryDialog,
+    openMemoryRowMenu,
     openMaintenance,
     openHome,
     openSettings,

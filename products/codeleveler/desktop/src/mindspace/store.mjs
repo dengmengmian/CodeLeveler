@@ -6,7 +6,7 @@ import { parseFrontmatter } from './frontmatter.mjs';
 import { initializationStateCopy } from './errors.mjs';
 
 export const MS_STORAGE_PREFIX = 'codeleveler.mindspace.workspace.v1.';
-export const TAB_TYPES = ['home', 'note', 'asset', 'graph', 'reviews', 'maintenance'];
+export const TAB_TYPES = ['home', 'note', 'asset', 'graph', 'reviews', 'memory', 'maintenance'];
 export const INSPECTOR_TABS = ['related', 'sources', 'history'];
 export const MAX_TABS = 48;
 export const MAX_TITLE = 200;
@@ -160,6 +160,82 @@ export function parseVisualPageSelection(text, assetKind) {
 
 /* ------------------------------------------------------------------- tabs */
 
+// Unified memory projection helpers (path-derived scope/category, mirroring
+// the Host's classify_memory_path). Only structured path segments decide the
+// labels; the note body is never inspected for scope or category.
+export const MEMORY_DIR = '06-Memory';
+export const MEMORY_CATEGORY_DIRS = [
+  'Profile', 'Preferences', 'Relationships', 'Experiences', 'Decisions', 'Daily', 'Archive', 'General',
+];
+export const MEMORY_CATEGORY_LABELS = {
+  Profile: '关于我', Preferences: '个人偏好', Relationships: '关系与人际', Experiences: '经历',
+  Decisions: '决策', Daily: '日常', Archive: '归档', General: '通用',
+};
+export const MEMORY_SCOPE_LABELS = {
+  global: '全局', project: '项目', bot: 'Bot', bot_project: 'Bot × 项目',
+};
+export const MEMORY_STATUS_LABELS = {
+  active: '有效', draft: '待确认', superseded: '已取代', expired: '已过期',
+  archived: '已归档', rejected: '已拒绝', deleted: '已删除',
+};
+export const MEMORY_TRUST_LABELS = {
+  user_authored: '用户提供', evidence_backed: '有据自动学习', claimed: '模型判断（待确认）',
+};
+
+export function parseMemoryPath(pathValue) {
+  const path = String(pathValue ?? '');
+  if (!path.startsWith(`${MEMORY_DIR}/`)) return null;
+  const segments = path.slice(MEMORY_DIR.length + 1).split('/');
+  if (!segments.length || segments.length > 8) return null;
+  if (!segments.every(part => part && part !== '.' && part !== '..')) return null;
+  const categoryOf = parts => (parts.length >= 2 && MEMORY_CATEGORY_DIRS.includes(parts[0]) ? parts[0] : 'General');
+  const first = segments[0];
+  if (first === 'Projects') {
+    if (segments.length < 3) return null;
+    return { scope: 'project', projectKey: segments[1], category: categoryOf(segments.slice(2)) };
+  }
+  if (first === 'Bots') {
+    if (segments.length < 3) return null;
+    const botId = segments[1];
+    const afterBot = segments.slice(2);
+    if (afterBot[0] === 'Projects') {
+      if (afterBot.length >= 3) {
+        return { scope: 'bot_project', botId, projectKey: afterBot[1], category: categoryOf(afterBot.slice(2)) };
+      }
+      return { scope: 'bot', botId, category: 'General' };
+    }
+    return { scope: 'bot', botId, category: categoryOf(afterBot) };
+  }
+  return { scope: 'global', category: categoryOf(segments) };
+}
+
+export function memoryScopeText(info) {
+  if (!info) return '';
+  if (info.scope === 'project') return `项目 ${info.projectKey}`;
+  if (info.scope === 'bot') return `Bot ${info.botId}`;
+  if (info.scope === 'bot_project') return `Bot ${info.botId} × 项目 ${info.projectKey}`;
+  return MEMORY_SCOPE_LABELS.global;
+}
+
+export function filterMemoryItems(items, filters = {}) {
+  const scope = filters.scope && filters.scope !== 'all' ? filters.scope : null;
+  const status = filters.status && filters.status !== 'all' ? filters.status : null;
+  const category = filters.category && filters.category !== 'all' ? filters.category : null;
+  const query = String(filters.query ?? '').trim().toLowerCase();
+  return (items ?? []).filter(item => {
+    const info = parseMemoryPath(item.path);
+    if (!info) return false;
+    if (scope && info.scope !== scope) return false;
+    if (category && info.category !== category) return false;
+    if (status && String(item.status ?? '').toLowerCase() !== status) return false;
+    if (query) {
+      const haystack = `${item.title ?? ''} ${item.path ?? ''} ${item.snippet ?? ''}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
 export function tabKeyFor(type, id) {
   if (type === 'note') return `note:${id}`;
   if (type === 'asset') return `asset:${id}`;
@@ -170,7 +246,7 @@ export function parseTabKey(key) {
   const raw = String(key ?? '');
   if (raw.startsWith('note:') && raw.length > 5) return { type: 'note', id: raw.slice(5) };
   if (raw.startsWith('asset:') && raw.length > 6) return { type: 'asset', id: raw.slice(6) };
-  if (['home', 'graph', 'reviews', 'maintenance'].includes(raw)) return { type: raw, id: null };
+  if (['home', 'graph', 'reviews', 'memory', 'maintenance'].includes(raw)) return { type: raw, id: null };
   return null;
 }
 
@@ -185,7 +261,7 @@ export function createTab(type, id = null, title = '') {
   const key = tabKeyFor(parsedType, id);
   const fallback = {
     home: '知识首页', graph: '知识图谱', reviews: '待确认建议', maintenance: '设置与维护',
-    note: '笔记', asset: '资料',
+    memory: '记忆', note: '笔记', asset: '资料',
   }[parsedType] ?? '知识';
   return { key, type: parsedType, id: parsedType === 'note' || parsedType === 'asset' ? String(id) : null, title: cleanTitle(title, fallback) };
 }

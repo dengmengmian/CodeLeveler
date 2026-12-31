@@ -1571,6 +1571,7 @@ impl MindSpaceRuntime {
             action: "forget".to_owned(),
             ok: false,
             message: String::new(),
+            dream: None,
         };
         if content_hash.len() != 64 || !content_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             result.message =

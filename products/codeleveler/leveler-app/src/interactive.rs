@@ -63,10 +63,10 @@ use leveler_storage::{
 use leveler_client_protocol::{
     ApprovalDecision as UiApprovalDecision, ApprovalPolicy, AttachmentId, AttachmentKind,
     AttachmentRef, ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient,
-    MessageId, NotificationLevel, RuntimeEvent, UiCheckpoint, UiForeignOrigin, UiForeignTool,
-    UiInputState, UiInterruptedCallState, UiInterruptedToolCall, UiMemoryActionResult, UiMessage,
-    UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot, UiSessionSummary,
-    UiThinkingAccess, UiThinkingState,
+    MemoryDreamControl, MessageId, NotificationLevel, RuntimeEvent, UiCheckpoint, UiForeignOrigin,
+    UiForeignTool, UiInputState, UiInterruptedCallState, UiInterruptedToolCall,
+    UiMemoryActionResult, UiMessage, UiMessageKind, UiPlan, UiPlanState, UiRole, UiSessionSnapshot,
+    UiSessionSummary, UiThinkingAccess, UiThinkingState,
 };
 
 /// Whether a turn auto-approves risky actions. True when the session opted in
@@ -1987,6 +1987,15 @@ fn require_model(
         .ok_or_else(|| ClientError::Runtime(no_model_message(session_id)))
 }
 
+/// A Space-level Knowledge window channel (no chat session row).
+fn knowledge_channel(session_id: &SessionId) -> bool {
+    matches!(
+        session_id.as_str(),
+        leveler_client_protocol::mindspace::WORKSPACE_CHANNEL
+            | leveler_client_protocol::bot::WORKSPACE_CHANNEL
+    )
+}
+
 /// The action name a Dream result carries; batch Dream is a distinct command.
 fn mindspace_optional_space(space_id: &Option<String>) -> Result<Option<String>, String> {
     match space_id.as_deref().map(str::trim) {
@@ -2922,10 +2931,38 @@ impl InProcessRuntimeClient {
             .open_database()
             .await
             .map_err(|error| format!("memory action database unavailable: {error}"))?;
-        let model = self
-            .session_model(session_id)
-            .await
-            .map_err(|error| error.to_string())?;
+        let model = match self.session_model(session_id).await {
+            Ok(model) => model,
+            // The Knowledge window is a Space-level channel with no chat
+            // session row. Memory Dream started from it uses the configured
+            // default route (the same default `leveler memory dream` uses).
+            Err(_error) if knowledge_channel(session_id) => {
+                let snapshot = self.app.config_manager().snapshot();
+                if let Some(default) = snapshot
+                    .loaded
+                    .default_model
+                    .as_deref()
+                    .and_then(leveler_model::ModelRef::parse)
+                {
+                    default
+                } else {
+                    snapshot
+                        .loaded
+                        .models
+                        .first()
+                        .map(|entry| {
+                            leveler_model::ModelRef::new(
+                                entry.profile.provider.as_str(),
+                                entry.profile.id.as_str(),
+                            )
+                        })
+                        .ok_or_else(|| {
+                            "no configured model is available for memory Dream".to_owned()
+                        })?
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         Ok((db, model))
     }
 
@@ -11802,16 +11839,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         action: "remember".to_owned(),
                         ok: true,
                         message: format!("Saved to memory: {}", path.display()),
+                        dream: None,
                     },
                     Ok(None) => UiMemoryActionResult {
                         action: "remember".to_owned(),
                         ok: false,
                         message: "Nothing to remember: the note was empty.".to_owned(),
+                        dream: None,
                     },
                     Err(error) => UiMemoryActionResult {
                         action: "remember".to_owned(),
                         ok: false,
                         message: format!("Could not save the note: {error}"),
+                        dream: None,
                     },
                 };
                 let _ = self
@@ -14233,6 +14273,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                                         action: dream_action_name(batch).to_owned(),
                                         ok: false,
                                         message: error,
+                                        dream: None,
                                     },
                                 });
                         return Ok(());
@@ -14252,6 +14293,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         action: dream_action_name(batch).to_owned(),
                         ok,
                         message,
+                        dream: None,
                     };
                     let _ = events.send(RuntimeEvent::MemoryActionFinished { query_id, result });
                 });
@@ -14272,6 +14314,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                                         action: "flush".to_owned(),
                                         ok: false,
                                         message: error,
+                                        dream: None,
                                     },
                                 });
                         return Ok(());
@@ -14290,6 +14333,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             action: "flush".to_owned(),
                             ok: outcome.succeeded(),
                             message: outcome.message(),
+                            dream: None,
                         },
                     });
                 });
@@ -14310,17 +14354,20 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             "Memory is on for this session (rollout: {}).",
                             config.rollout.as_str()
                         ),
-                    },
+                        dream: None,
+                                        },
                     Ok(_) => UiMemoryActionResult {
                         action: "toggle".to_owned(),
                         ok: true,
                         message: "Memory is paused for this session. Turns during the pause are not captured later.".to_owned(),
-                    },
+                        dream: None,
+                                        },
                     Err(error) => UiMemoryActionResult {
                         action: "toggle".to_owned(),
                         ok: false,
                         message: error,
-                    },
+                        dream: None,
+                                        },
                 };
                 let _ = self
                     .events_for(&session_id)
@@ -14339,6 +14386,314 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     .memory()
                     .forget_ui_file(&scope, &path, &content_hash)
                     .await;
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::CorrectMemoryFact {
+                session_id,
+                query_id,
+                path,
+                fact,
+                new_fact,
+            } => {
+                let result = match self
+                    .app
+                    .memory()
+                    .update_memory_fact_for_session(
+                        Some(session_id.as_str()),
+                        &path,
+                        &fact,
+                        &new_fact,
+                    )
+                    .await
+                {
+                    Ok(outcome) if outcome.applied() => UiMemoryActionResult {
+                        action: "correct_fact".to_owned(),
+                        ok: true,
+                        message: format!("Corrected fact in {}.", outcome.path),
+                        dream: None,
+                    },
+                    Ok(outcome) => UiMemoryActionResult {
+                        action: "correct_fact".to_owned(),
+                        ok: false,
+                        message: outcome.reason.unwrap_or_else(|| {
+                            format!("The fact was not changed ({}).", outcome.status)
+                        }),
+                        dream: None,
+                    },
+                    Err(error) => UiMemoryActionResult {
+                        action: "correct_fact".to_owned(),
+                        ok: false,
+                        message: error,
+                        dream: None,
+                    },
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::ForgetMemoryFact {
+                session_id,
+                query_id,
+                scope,
+                path,
+                content_hash,
+                fact,
+            } => {
+                let result = async {
+                    let preview = self.app.memory().read_ui_file(&scope, &path).await;
+                    if let Some(error) = preview.error.as_deref() {
+                        return UiMemoryActionResult {
+                            action: "forget_fact".to_owned(),
+                            ok: false,
+                            message: error.to_owned(),
+                            dream: None,
+                        };
+                    }
+                    if preview.content_hash != content_hash {
+                        return UiMemoryActionResult {
+                            action: "forget_fact".to_owned(),
+                            ok: false,
+                            message: "forget refused: the note changed since it was inspected; refresh and try again".to_owned(),
+                            dream: None,
+                        };
+                    }
+                    match self
+                        .app
+                        .memory()
+                        .forget_outcome_for_session(
+                            Some(session_id.as_str()),
+                            &path,
+                            Some(&fact),
+                        )
+                        .await
+                    {
+                        Ok(report) => UiMemoryActionResult {
+                            action: "forget_fact".to_owned(),
+                            ok: true,
+                            message: report.message,
+                            dream: None,
+                        },
+                        Err(error) => UiMemoryActionResult {
+                            action: "forget_fact".to_owned(),
+                            ok: false,
+                            message: error,
+                            dream: None,
+                        },
+                    }
+                }
+                .await;
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::ArchiveMemory {
+                session_id,
+                query_id,
+                path,
+            } => {
+                let result = match self
+                    .app
+                    .memory()
+                    .transition_memory_for_session(Some(&session_id), &path, "archived")
+                    .await
+                {
+                    Ok(outcome) if outcome.applied() => UiMemoryActionResult {
+                        action: "archive".to_owned(),
+                        ok: true,
+                        message: format!("Archived {}.", outcome.path),
+                        dream: None,
+                    },
+                    Ok(outcome) => UiMemoryActionResult {
+                        action: "archive".to_owned(),
+                        ok: false,
+                        message: outcome.reason.unwrap_or_else(|| {
+                            format!("Archive was not applied ({}).", outcome.status)
+                        }),
+                        dream: None,
+                    },
+                    Err(error) => UiMemoryActionResult {
+                        action: "archive".to_owned(),
+                        ok: false,
+                        message: error,
+                        dream: None,
+                    },
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::RestoreMemory {
+                session_id,
+                query_id,
+                path,
+            } => {
+                let result = match self
+                    .app
+                    .memory()
+                    .transition_memory_for_session(Some(&session_id), &path, "active")
+                    .await
+                {
+                    Ok(outcome) if outcome.applied() => UiMemoryActionResult {
+                        action: "restore".to_owned(),
+                        ok: true,
+                        message: format!("Restored {} to active.", outcome.path),
+                        dream: None,
+                    },
+                    Ok(outcome) => UiMemoryActionResult {
+                        action: "restore".to_owned(),
+                        ok: false,
+                        message: outcome.reason.unwrap_or_else(|| {
+                            format!("Restore was not applied ({}).", outcome.status)
+                        }),
+                        dream: None,
+                    },
+                    Err(error) => UiMemoryActionResult {
+                        action: "restore".to_owned(),
+                        ok: false,
+                        message: error,
+                        dream: None,
+                    },
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::PromoteMemory {
+                session_id,
+                query_id,
+                paths,
+                title,
+                content,
+                directory,
+            } => {
+                let directory = directory.as_deref().unwrap_or("03-Knowledge");
+                let result = match self
+                    .app
+                    .memory()
+                    .promote_memory_for_session(
+                        Some(session_id.as_str()),
+                        &paths,
+                        directory,
+                        &title,
+                        &content,
+                    )
+                    .await
+                {
+                    Ok(outcome) if outcome.status == "applied" || outcome.status == "unchanged" => {
+                        UiMemoryActionResult {
+                            action: "promote".to_owned(),
+                            ok: true,
+                            message: format!(
+                                "Promoted to knowledge: {} ({} memory note(s) archived).",
+                                outcome.knowledge_path,
+                                outcome.archived_memory_notes.len()
+                            ),
+                            dream: None,
+                        }
+                    }
+                    Ok(outcome) => UiMemoryActionResult {
+                        action: "promote".to_owned(),
+                        ok: false,
+                        message: format!("Promotion was not applied ({}).", outcome.status),
+                        dream: None,
+                    },
+                    Err(error) => UiMemoryActionResult {
+                        action: "promote".to_owned(),
+                        ok: false,
+                        message: error,
+                        dream: None,
+                    },
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::ControlMemoryDream {
+                session_id,
+                query_id,
+                action,
+            } => {
+                let memory = self.app.memory();
+                let (ok, message) = match action {
+                    MemoryDreamControl::Status => (true, String::new()),
+                    MemoryDreamControl::Pause => match memory.pause_dream().await {
+                        Ok(changed) => (
+                            true,
+                            if changed {
+                                "Memory Dream paused."
+                            } else {
+                                "Memory Dream was already paused."
+                            }
+                            .to_owned(),
+                        ),
+                        Err(error) => (false, error),
+                    },
+                    MemoryDreamControl::Resume => match memory.resume_dream().await {
+                        Ok(changed) => (
+                            true,
+                            if changed {
+                                "Memory Dream resumed."
+                            } else {
+                                "Memory Dream was not paused."
+                            }
+                            .to_owned(),
+                        ),
+                        Err(error) => (false, error),
+                    },
+                    MemoryDreamControl::Cancel => match memory.cancel_dream().await {
+                        Ok(changed) => (
+                            true,
+                            if changed {
+                                "Memory Dream cancel requested."
+                            } else {
+                                "No memory Dream pass is running; nothing to cancel."
+                            }
+                            .to_owned(),
+                        ),
+                        Err(error) => (false, error),
+                    },
+                };
+                let dream = memory.dream_status().await.ok().and_then(|value| {
+                    serde_json::from_value::<leveler_client_protocol::UiMemoryDreamState>(value)
+                        .ok()
+                });
+                let result = UiMemoryActionResult {
+                    action: action.as_str().to_owned(),
+                    ok,
+                    message,
+                    dream,
+                };
+                let _ = self
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::MemoryActionFinished { query_id, result });
+                Ok(())
+            }
+            ClientCommand::ReindexMemory {
+                session_id,
+                query_id,
+            } => {
+                let result = match self.app.memory().reindex_memory().await {
+                    Ok(message) => UiMemoryActionResult {
+                        action: "reindex".to_owned(),
+                        ok: true,
+                        message,
+                        dream: None,
+                    },
+                    Err(error) => UiMemoryActionResult {
+                        action: "reindex".to_owned(),
+                        ok: false,
+                        message: error,
+                        dream: None,
+                    },
+                };
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryActionFinished { query_id, result });

@@ -2098,6 +2098,7 @@ mod tests {
                 action: "forget".to_owned(),
                 ok: true,
                 message: "Forgot.".to_owned(),
+                dream: None,
             },
         );
         assert!(state.memory.preview.is_none());
@@ -2134,6 +2135,7 @@ mod tests {
                 action: "dream".to_owned(),
                 ok: true,
                 message: "Dream consolidated 2 observations into 1 topic.".to_owned(),
+                dream: None,
             },
         );
         assert!(state.memory.refresh_pending);
@@ -2154,6 +2156,7 @@ mod tests {
                 action: "dream".to_owned(),
                 ok: false,
                 message: "dream failed".to_owned(),
+                dream: None,
             },
         );
         assert_eq!(state.memory.error.as_deref(), Some("dream failed"));
