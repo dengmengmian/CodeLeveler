@@ -234,6 +234,9 @@ pub struct MindSpaceState {
     pub memory_category: Option<String>,
     pub memory_dream: Option<UiMemoryDreamState>,
     pub memory_dream_query: Option<CommandId>,
+    /// A change boundary invalidated the last Dream snapshot; keep showing it
+    /// and keep key actions based on it until a fresh status answer arrives.
+    pub memory_dream_stale: bool,
     memory_prompt: Option<MemoryPrompt>,
     pub nodes_total: u64,
     pub nodes_truncated: bool,
@@ -257,7 +260,11 @@ pub fn apply_runtime_event(state: &mut AppState, event: RuntimeEvent) {
             state.mindspace.proposals_loaded = false;
             state.mindspace.issues_loaded = false;
             if state.mindspace.tab == MindSpaceTab::Memory {
-                state.mindspace.memory_dream = None;
+                // Do not blank the last snapshot (a key pressed before the
+                // refresh would guess its direction); drop any in-flight older
+                // answer and ask for a fresh one on the next tick.
+                state.mindspace.memory_dream_stale = true;
+                state.mindspace.memory_dream_query = None;
             }
         }
         RuntimeEvent::MindSpaceLoaded { query_id, status } => {
@@ -1528,13 +1535,12 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
                 state.mindspace.asset_search_for = None;
             }
         }
-        if state.mindspace.tab == MindSpaceTab::Memory
-            && state.mindspace.memory_dream_query.is_none()
-        {
+        if state.mindspace.tab == MindSpaceTab::Memory {
             // Dream controls change Space state only, not Vault files; a
             // bounded status re-read lets another client's pause/resume/cancel
-            // converge without an event for that state field.
-            state.mindspace.memory_dream = None;
+            // converge without an event for that state field. Keep the last
+            // snapshot visible and actionable while the re-read is in flight.
+            state.mindspace.memory_dream_stale = true;
         }
     }
     if !state.mindspace.nodes_loaded
@@ -1567,7 +1573,7 @@ pub fn tail_queries(state: &mut AppState, now: Instant) -> Vec<Effect> {
         }
     }
     if state.mindspace.tab == MindSpaceTab::Memory
-        && state.mindspace.memory_dream.is_none()
+        && (state.mindspace.memory_dream.is_none() || state.mindspace.memory_dream_stale)
         && let Some(effect) = send_memory_dream_query(state)
     {
         effects.push(effect);
@@ -1732,6 +1738,7 @@ pub fn apply_memory_action(
     // action's notice or error.
     if query_id.is_some() && state.mindspace.memory_dream_query.as_ref() == query_id {
         state.mindspace.memory_dream_query = None;
+        state.mindspace.memory_dream_stale = false;
         if let Some(dream) = result.dream {
             state.mindspace.memory_dream = Some(dream);
         }
@@ -1754,6 +1761,11 @@ pub fn apply_memory_action(
     } = result;
     if let Some(dream) = dream {
         state.mindspace.memory_dream = Some(dream);
+        state.mindspace.memory_dream_stale = false;
+        // Any status request started before this action carries an older
+        // pause/running snapshot; clearing its slot makes the late answer
+        // stale instead of rolling back the result the user just triggered.
+        state.mindspace.memory_dream_query = None;
     }
     if ok && message.trim().is_empty() && state.mindspace.memory_dream_query.is_some() {
         state.mindspace.memory_dream_query = None;
@@ -4758,7 +4770,8 @@ mod tests {
         assert!(!state.mindspace.nodes_loaded);
         assert!(!state.mindspace.proposals_loaded);
         assert!(!state.mindspace.issues_loaded);
-        assert!(state.mindspace.memory_dream.is_none());
+        assert!(state.mindspace.memory_dream.is_some());
+        assert!(state.mindspace.memory_dream_stale);
         // A knowledge tab keeps its Dream slot; only the list freshness drops.
         state.mindspace.tab = MindSpaceTab::Notes;
         state.mindspace.memory_dream = Some(UiMemoryDreamState::default());
@@ -5835,5 +5848,98 @@ mod tests {
         assert!(state.mindspace.memory_dream.as_ref().unwrap().paused);
         assert!(state.mindspace.memory_dream_query.is_none());
         assert!(state.mindspace.action_query.is_none());
+    }
+
+    #[test]
+    fn stale_dream_status_answer_does_not_overwrite_newer_pause_result() {
+        let mut state = memory_state();
+        let effect = send_memory_dream_query(&mut state).unwrap();
+        let Effect::Send(ClientCommand::ControlMemoryDream {
+            query_id: status_query,
+            action: MemoryDreamControl::Status,
+            ..
+        }) = effect
+        else {
+            panic!("dream status query expected");
+        };
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('u')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Pause,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
+        let action_query = state.mindspace.action_query.clone().unwrap();
+        apply_memory_action(
+            &mut state,
+            Some(&action_query),
+            UiMemoryActionResult {
+                action: "dream_pause".to_owned(),
+                ok: true,
+                message: "Memory Dream paused.".to_owned(),
+                dream: Some(UiMemoryDreamState {
+                    paused: true,
+                    ..Default::default()
+                }),
+            },
+        );
+        assert!(state.mindspace.memory_dream.as_ref().unwrap().paused);
+        apply_memory_action(
+            &mut state,
+            status_query.as_ref(),
+            UiMemoryActionResult {
+                action: "dream_status".to_owned(),
+                ok: true,
+                message: String::new(),
+                dream: Some(UiMemoryDreamState::default()),
+            },
+        );
+        assert!(
+            state.mindspace.memory_dream.as_ref().unwrap().paused,
+            "late status answer rolled back the newer pause result"
+        );
+    }
+
+    #[test]
+    fn mindspace_changed_event_keeps_last_dream_snapshot_while_marking_it_stale() {
+        let mut state = memory_state();
+        state.mindspace.memory_dream = Some(UiMemoryDreamState {
+            paused: true,
+            ..Default::default()
+        });
+        apply_runtime_event(
+            &mut state,
+            RuntimeEvent::MindSpaceChanged {
+                space_id: "sp_other".to_owned(),
+                version: 9,
+            },
+        );
+        assert!(state.mindspace.memory_dream.is_some());
+        let effects = tail_queries(&mut state, Instant::now());
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Status,
+                    ..
+                })
+            )),
+            "{effects:?}"
+        );
+        let effects = handle_key(&mut state, &KeyEvent::from(KeyCode::Char('u')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::Send(ClientCommand::ControlMemoryDream {
+                    action: MemoryDreamControl::Resume,
+                    ..
+                })]
+            ),
+            "{effects:?}"
+        );
     }
 }
