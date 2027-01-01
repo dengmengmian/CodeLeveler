@@ -449,6 +449,8 @@ export function createSideChats(ctx) {
       title: initialTitle,
       quoteEnabled: !(typeof tab.sideId === 'string' && tab.sideId),
       titleAttempted: false,
+      ready: false,
+      pendingFocus: null,
       requestId: null,
       includeLatest: false,
       lastContextSignature: null,
@@ -630,7 +632,17 @@ export function createSideChats(ctx) {
     dispatch(record, { event: 'snapshot', session_id: sessionId, data: session });
   }
 
+  function cancelPendingFocus(record) {
+    const pending = record?.pendingFocus;
+    if (!pending) return;
+    pending.cancelled = true;
+    record.pendingFocus = null;
+    pending.cleanup?.();
+  }
+
   function cleanupRecord(record) {
+    cancelPendingFocus(record);
+    record.ready = false;
     detachFrameLifecycle(record);
     record.frameGeneration += 1;
     clearListeners(record);
@@ -1027,6 +1039,17 @@ export function createSideChats(ctx) {
         if (typeof scan !== 'function') throw new Error('无法检查凭据');
         return scan(content);
       },
+      notifyReady() {
+        ensureOpen();
+        record.ready = true;
+        const pending = record.pendingFocus;
+        if (!pending || pending.cancelled) return false;
+        record.pendingFocus = null;
+        pending.cleanup?.();
+        if (typeof pending.isStillValid === 'function' && !pending.isStillValid()) return false;
+        if (doc?.querySelector?.('dialog[open]')) return false;
+        return focus(record.tab);
+      },
     };
     for (const name of SAFE_READONLY) {
       if (typeof ctx.api?.[name] === 'function') {
@@ -1144,5 +1167,68 @@ export function createSideChats(ctx) {
     return frameDoc.activeElement === input;
   }
 
-  return { view, list, close, dispose, focus };
+  function cancelFocus(tab = null) {
+    if (tab) {
+      const record = records.get(String(tab.id));
+      if (record) cancelPendingFocus(record);
+      return;
+    }
+    for (const record of records.values()) cancelPendingFocus(record);
+  }
+
+  function requestFocus(tab, isStillValid = null) {
+    cancelFocus();
+    if (disposed || !tab) return false;
+    const record = records.get(String(tab.id));
+    if (!record || record.closed) return false;
+    const stillValid = () => {
+      if (disposed || record.closed || records.get(record.key) !== record) return false;
+      if (typeof isStillValid === 'function' && !isStillValid()) return false;
+      if (doc?.querySelector?.('dialog[open]')) return false;
+      return true;
+    };
+    if (record.ready) {
+      if (!stillValid()) return false;
+      if (focus(record.tab)) return true;
+      if (typeof hostWindow?.requestAnimationFrame === 'function') {
+        let cancelled = false;
+        const pending = { cancelled: false, isStillValid, cleanup: () => { cancelled = true; } };
+        record.pendingFocus = pending;
+        hostWindow.requestAnimationFrame(() => {
+          if (cancelled || pending.cancelled || record.pendingFocus !== pending) return;
+          record.pendingFocus = null;
+          if (stillValid()) focus(record.tab);
+        });
+        return true;
+      }
+      return false;
+    }
+    let armed = false;
+    const onExternalIntent = event => {
+      if (!armed) return;
+      const target = event?.target;
+      if (target && record.panel && typeof record.panel.contains === 'function' && record.panel.contains(target)) return;
+      if (target === record.frame) return;
+      cancelPendingFocus(record);
+    };
+    const cleanup = () => {
+      if (typeof doc?.removeEventListener === 'function') {
+        doc.removeEventListener('pointerdown', onExternalIntent, true);
+        doc.removeEventListener('focusin', onExternalIntent, true);
+      }
+    };
+    const pending = { cancelled: false, isStillValid, cleanup };
+    record.pendingFocus = pending;
+    Promise.resolve().then(() => {
+      if (pending.cancelled || record.pendingFocus !== pending) return;
+      armed = true;
+      if (typeof doc?.addEventListener === 'function') {
+        doc.addEventListener('pointerdown', onExternalIntent, true);
+        doc.addEventListener('focusin', onExternalIntent, true);
+      }
+    });
+    return true;
+  }
+
+  return { view, list, close, dispose, focus, requestFocus, cancelFocus };
 }

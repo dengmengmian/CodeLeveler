@@ -1200,14 +1200,16 @@ body.rightbar-open #floating-right-toggle { display: none; }
   -webkit-app-region: drag;
 }
 .tab-strip { display: flex; align-items: flex-end; flex: 1; min-width: 0; height: 38px; padding-top: 10px; gap: var(--space-4); -webkit-app-region: no-drag; }
-.tab-items { display: flex; align-items: center; gap: 10px; min-width: 0; height: 28px; overflow: hidden; }
+.tab-items { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; height: 28px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; scroll-behavior: smooth; }
+.tab-items::-webkit-scrollbar { display: none; }
 .pane-tab {
   position: relative;
   display: flex; align-items: center; gap: 5px;
-  min-width: 100px; max-width: 170px; height: 28px; padding: 0 10px;
+  min-width: 72px; max-width: 168px; height: 28px; padding: 0 8px;
   border-radius: var(--radius-md); color: var(--text-secondary); font-size: var(--text-small); line-height: 1.4;
-  white-space: nowrap; user-select: none; cursor: default; flex: none;
+  white-space: nowrap; user-select: none; cursor: default; flex: 0 1 auto;
 }
+.pane-tab[aria-selected="true"] { min-width: 88px; flex-shrink: 0; }
 .pane-tab:hover { background: var(--hover); }
 .pane-tab[aria-selected="true"] { background: var(--tab-active-bg); color: var(--text-primary); }
 .pane-tab.dragging { opacity: .5; }
@@ -7181,7 +7183,8 @@ dialog.bot-manager-dialog > .bot-page,
 
 /* Right-panel tabs keep a readable minimum and scroll horizontally inside the
    dock; the base .pane-tab rule above stays min-width: 0 for the design gate. */
-.tab-items .pane-tab { flex: none; min-width: 100px; max-width: 140px; }
+.tab-items .pane-tab { flex: 0 1 auto; min-width: 68px; max-width: 140px; }
+.tab-items .pane-tab[aria-selected="true"] { flex: 0 0 auto; min-width: 84px; }
 
 /* Unified memory view (06-Memory) inside the MindSpace workspace. */
 .ms-memory-view {
@@ -7276,3 +7279,6 @@ dialog.bot-manager-dialog > .bot-page,
   align-items: center;
   margin-left: -4px;
 }
+
+.execution-status { display: inline-flex; align-items: center; gap: 6px; }
+.execution-status .execution-cancelled, .execution-status .execution-unknown { color: var(--warning); font-weight: 500; }

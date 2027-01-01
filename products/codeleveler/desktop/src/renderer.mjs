@@ -1919,7 +1919,7 @@ async function startSideChat() {
       sideParentUi.subscribeParentStatus(handler => api.onParentStatus(handler));
     }
     sideParentUi.paint();
-    $('message')?.focus({ preventScroll: true });
+    if (typeof api.notifyReady === 'function') api.notifyReady();
   } catch (error) {
     sideReady = false;
     runtimeApi.controls();

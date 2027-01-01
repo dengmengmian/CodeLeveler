@@ -100,7 +100,7 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   // in-place reuse is safe and where its lookups are.
   let replay = null;
   if (history.length > 0) {
-    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set(), turnMessageStart: 0, turnToolStart: 0, userTurnCount: 0};
+    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set(), runningIndices:new Set(), maxBatch:-1, turnMessageStart: 0, turnToolStart: 0, userTurnCount: 0};
     const times = new Map();
     const entryTime = at => {
       if (!times.has(at)) times.set(at, messageTime({time:at}));
@@ -243,6 +243,7 @@ function applyToolEvent(state, event, replay) {
     && (prior.turnScope !== turnScope ||
       (prior.status !== 'running' && prior.modelStep != null && event.model_step > prior.modelStep));
   let tool;
+  let toolIdx = index;
   if (!prior || reuse) {
     const takenId = inPlace ? replay.toolIds.has(event.id) : tools.some(t => t.id === event.id);
     const identity = reuse || takenId
@@ -253,6 +254,7 @@ function applyToolEvent(state, event, replay) {
       anchor:'anchor' in event ? event.anchor : state.messages?.at(-1)?.id,
       ...(event.snapshotContext ? {snapshotContext:true} : {live:true})};
     tools.push(tool);
+    toolIdx = tools.length - 1;
     if (inPlace) {
       replay.toolIds.add(tool.id);
       // Last row for a protocol id wins, matching findLastIndex.
@@ -273,15 +275,29 @@ function applyToolEvent(state, event, replay) {
       if (!tool.completed) {
         // A parallel batch requires observed overlap, not just adjacent rows.
         if (event.parallel) {
-          const inFlight = tools.filter(t => t.status === 'running' && t.parallel);
-          if (inFlight.length > 0) {
-            tool.batch = inFlight.find(t => t.batch != null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
-            for (const [i, t] of tools.entries()) {
-              if (t.status === 'running' && t.parallel) tools[i] = {...t, batch:tool.batch};
+          if (inPlace) {
+            const inFlightIdx = [];
+            for (const i of replay.runningIndices) {
+              if (tools[i]?.status === 'running' && tools[i]?.parallel) inFlightIdx.push(i);
+            }
+            if (inFlightIdx.length > 0) {
+              const existingBatch = inFlightIdx.map(i => tools[i].batch).find(b => b != null);
+              tool.batch = existingBatch ?? (replay.maxBatch + 1);
+              if (tool.batch > replay.maxBatch) replay.maxBatch = tool.batch;
+              for (const i of inFlightIdx) tools[i] = {...tools[i], batch: tool.batch};
+            }
+          } else {
+            const inFlight = tools.filter(t => t.status === 'running' && t.parallel);
+            if (inFlight.length > 0) {
+              tool.batch = inFlight.find(t => t.batch != null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
+              for (const [i, t] of tools.entries()) {
+                if (t.status === 'running' && t.parallel) tools[i] = {...t, batch:tool.batch};
+              }
             }
           }
         }
         tool.status = 'running';
+        if (inPlace) replay.runningIndices.add(toolIdx);
         tool.preview = event.output_tail ?? tool.preview;
       }
     }
@@ -297,6 +313,7 @@ function applyToolEvent(state, event, replay) {
       Object.assign(tool, {completed:true, status:toolStatusFromOutcome(event.ok, event.stop, tool.taskOutcome),
         preview:event.preview, exit_code:event.exit_code, appliedDiff:event.applied_diff ?? null,
         durationMs:event.duration_ms});
+      if (inPlace) replay.runningIndices.delete(toolIdx);
       return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};
     }
     // A transient chunk can never overwrite or extend a completed preview.
@@ -751,7 +768,12 @@ function applyEventWithReplay(state,event,replay) {
   }
   if (terminalEvents.has(event.type)) {
     // Turn settlement is not evidence of how an orphaned call ended.
-    if (next.tools.some(tool => tool.status === 'running')) {
+    if (replay) {
+      for (const idx of replay.runningIndices) {
+        if (next.tools[idx]?.status === 'running') next.tools[idx] = {...next.tools[idx], status: 'unknown'};
+      }
+      replay.runningIndices.clear();
+    } else if (next.tools.some(tool => tool.status === 'running')) {
       next.tools = next.tools.map(tool => tool.status === 'running' ? {...tool, status:'unknown'} : tool);
     }
     // A terminal turn owns no live activity: leaving the last label behind

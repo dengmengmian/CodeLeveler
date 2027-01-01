@@ -88,7 +88,7 @@ try {
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), created.sessionId);
   await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).click();
-  await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
+  await page.waitForFunction(id => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id && !document.body.classList.contains('home') && document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…', created.sessionId);
 
   // Chat / Trajectory: 20 real mouse alternations, keyboard, and draft retention.
   await page.locator('#message').fill('fixture tab seed');
@@ -285,7 +285,7 @@ try {
   await page.waitForFunction(() => /运行中|正在启动|已退出|状态未知/.test(document.querySelector('.terminal-status-detail')?.textContent ?? ''), null, { timeout: 30000 });
   assert.equal(await page.locator('.terminal-view .terminal-screen').count(), 1);
   evidence.terminalTab = true;
-  await closeTab('终端');
+  await page.locator('.pane-tab[aria-selected="true"] .tab-close').first().click();
   await page.waitForSelector('.terminal-view', { state: 'detached' });
   await openStart();
   await mouseClick(page.locator('.start-card').filter({ hasText: '浏览器' }));

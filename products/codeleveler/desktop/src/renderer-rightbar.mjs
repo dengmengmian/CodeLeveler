@@ -22,6 +22,7 @@ let rightbarExpanded = false;
 let rightbarWidth = null;
 let rightbarSessionKey = null;
 let rightbarTabs = {};
+const tabStripObservers = [];
 let rightbarPanes = [{ id: 'pane1', tabs: [], activeId: null }];
 let rightbarActivePane = 'pane1';
 let rightbarSeq = 1;
@@ -136,21 +137,12 @@ async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
   return tab;
 }
 function focusSideChat(tab) {
-  if (!tab || !sideChats) return;
+  if (!tab || !sideChats) return false;
   const chatTab = sideQuestionChatTabFor(tab);
-  let attempts = 0;
-  const run = () => {
-    if (!tab || !sideChats || !rightbarOpen) return;
-    if (activePane()?.activeId !== tab.id) return;
-    if (sideChats.focus(chatTab)) {
-      setTimeout(() => { if (rightbarOpen && activePane()?.activeId === tab.id) sideChats?.focus(chatTab); }, 280);
-      return;
-    }
-    attempts += 1;
-    if (attempts < 25) setTimeout(run, 50);
-  };
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-  else run();
+  return sideChats.requestFocus(
+    chatTab,
+    () => rightbarOpen && activePane()?.activeId === tab.id && !document.querySelector('dialog[open]'),
+  );
 }
 function openSideChat() {
   if (deps.sideMode) return null;
@@ -1192,8 +1184,15 @@ function openTerminalEntry() {
   if (!deps.current) { toast('请先打开有工作区的会话', { tone: 'warning' }); return null; }
   const workspace = typeof deps.sessionFileRoot(deps.current.session) === 'string' && deps.sessionFileRoot(deps.current.session) !== '';
   if (!workspace) { toast('当前会话没有工作区，无法打开终端', { tone: 'warning' }); return null; }
+  sideChats?.cancelFocus();
   ensureRightbarSession();
-  const existing = Object.values(rightbarTabs).find(tab => tab.kind === 'terminal' && tab.mode !== 'user-shell');
+  const interactive = Object.values(rightbarTabs).filter(tab => {
+    if (tab.kind !== 'terminal' || tab.mode === 'user-shell') return false;
+    const status = terminals.statusOf(tab, deps.current.session);
+    return status !== 'exited' && status !== 'killed';
+  });
+  interactive.sort((a, b) => rightbarVisitOrder.lastIndexOf(b.id) - rightbarVisitOrder.lastIndexOf(a.id));
+  const existing = interactive[0] ?? null;
   if (existing) {
     const ownerPane = rightbarPanes.find(pane => pane.tabs.includes(existing.id));
     if (ownerPane) {
@@ -1209,6 +1208,7 @@ function openTerminalEntry() {
     persistRightbar();
     renderRightbar();
     deps.layout();
+    terminals.focus(existing, deps.current.session);
     return existing;
   }
   const created = openRightbarTab('terminal');
@@ -1217,6 +1217,7 @@ function openTerminalEntry() {
 }
 
 function closeRightbar() {
+  sideChats?.cancelFocus();
   rightbarOpen = false;
   rightbarExpanded = false;
   persistRightbar();
@@ -1336,6 +1337,8 @@ function renderRightbar() {
     if (!rightbarPanes.some(pane => pane.tabs.length)) container.replaceChildren();
     renderFloats(); scheduleBrowserSurface(); return;
   }
+  for (const ro of tabStripObservers) ro.disconnect();
+  tabStripObservers.length = 0;
   container.replaceChildren();
   for (const pane of rightbarPanes) {
     const paneNode = el('section', 'right-pane');
@@ -1360,6 +1363,7 @@ function renderRightbar() {
       button.tabIndex = 0;
       button.draggable = true;
       button.dataset.tabId = tabId;
+      button.title = tab.title;
       const closable = canCloseTab(pane, tabId);
       button.append(tabIcon(tab), el('span', 'tab-title', tab.title));
       if (closable) {
@@ -1372,6 +1376,7 @@ function renderRightbar() {
       }
       button.addEventListener('click', () => {
         const focused = document.activeElement === button;
+        if (tab.kind !== 'side-question') sideChats?.cancelFocus();
         pane.activeId = tabId;
         rightbarActivePane = pane.id;
         noteTabVisit(tabId);
@@ -1408,6 +1413,13 @@ function renderRightbar() {
       });
       button.addEventListener('dragend', () => button.classList.remove('dragging'));
       items.append(button);
+    }
+    const revealActive = () => items.querySelector('.pane-tab[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    requestAnimationFrame(revealActive);
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(revealActive);
+      ro.observe(items);
+      tabStripObservers.push(ro);
     }
     items.addEventListener('dragover', event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; });
     items.addEventListener('drop', event => {

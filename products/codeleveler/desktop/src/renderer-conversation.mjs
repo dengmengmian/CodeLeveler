@@ -1268,13 +1268,18 @@ function executionNode(existing, item) {
   // groups without asserting the overall user task failed or recovered.
   const statusHost = summary.querySelector('.execution-status');
   statusHost.replaceChildren();
+  const unit = view.commandGroup ? '条' : '项';
   if (view.waiting) {
     statusHost.append(el('span', 'execution-waiting', '等待审批'));
-  } else if (!view.running) {
-    const unit = view.commandGroup ? '条' : '项';
-    if (view.failed > 0) statusHost.append(el('span', 'execution-failure', `${view.failed} ${unit}失败`));
-    else if (view.cancelled > 0) statusHost.append(el('span', undefined, '含已取消操作'));
-    else if (view.unknown > 0) statusHost.append(el('span', undefined, '结果未知'));
+  }
+  if (view.failed > 0) {
+    statusHost.append(el('span', 'execution-failure', `${view.failed} ${unit}失败`));
+  }
+  if (view.cancelled > 0) {
+    statusHost.append(el('span', 'execution-cancelled', `${view.cancelled} ${unit}已取消`));
+  }
+  if (!view.running && !view.waiting && view.failed === 0 && view.cancelled === 0 && view.unknown > 0) {
+    statusHost.append(el('span', 'execution-unknown', '结果未知'));
   }
   setToolDuration(summary.querySelector('.execution-duration'), view.liveCallId);
   summary.querySelector('.execution-hint').textContent = view.variant === 'edit' ? '查看变更' : '';
