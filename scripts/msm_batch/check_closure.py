@@ -121,7 +121,60 @@ def collect(folders, candidate, reviews=None):
     return records, files
 
 
-def aggregate(records):
+def baseline_improvements(records, candidate):
+    """Comparison cases where OLD-BASE failed every trial and FINAL passed every trial.
+
+    The rule is the documented historical-baseline exception: the original
+    result stays FAILED in the journal, only the closure hard-failure list
+    stops counting a proven baseline defect that the final candidate fixed.
+    """
+    accepted = {}
+    for case in SUITES["comparison"][1]:
+        record = records.get(case, {})
+        if record.get("state") != "FAILED":
+            continue
+        folder = Path(record["path"]).parent / case
+        trials = folder / "trials.json"
+        if not trials.is_file() or trials.is_symlink():
+            continue
+        executions = read(trials)
+        base = [e for e in executions if e.get("candidate") == "BASE"]
+        final = [e for e in executions if e.get("candidate") == "FINAL"]
+        if (not base or not final or any(e.get("passed") for e in base)
+                or not all(e.get("passed") for e in final)
+                or not all(e.get("failure") for e in base)):
+            continue
+        arms, valid = set(), True
+        for arm in executions:
+            ident = folder / f"{arm.get('trial')}-{arm.get('candidate')}" / "identity.json"
+            if not ident.is_file() or ident.is_symlink():
+                valid = False
+                break
+            meta = read(ident)
+            owner = meta.get("candidate") or {}
+            if owner.get("worktree") is not None:
+                valid = False
+                break
+            if arm.get("candidate") == "FINAL" and owner != candidate:
+                valid = False
+                break
+            if arm.get("candidate") == "BASE":
+                if owner.get("commit") == candidate.get("commit"):
+                    valid = False
+                    break
+                arms.add(owner.get("commit"))
+        if valid and len(arms) == 1:
+            accepted[case] = dict(
+                base_commit=next(iter(arms)),
+                final_commit=candidate.get("commit"),
+                base_failures=sorted({str(e.get("failure")) for e in base}),
+                reason="OLD-BASE failed every trial and FINAL passed every trial")
+    return accepted
+
+
+def aggregate(records, candidate=None):
+    if candidate is None and records:
+        candidate = next(iter(records.values())).get("candidate")
     def status(case):
         return records.get(case,{}).get("state","REGISTERED")
     def observed(case):
@@ -148,7 +201,9 @@ def aggregate(records):
     semantic = [outcome(k) for k in SUITES["semantic"][1] if observed(k)]
     complete = [c for c in semantic if len(c)==2 and all("outcome" in v for v in c)]
     failures = [case for case in INDEX if status(case) not in {"PASSED","VERIFIED"}]
-    hard = [k for k in failures if INDEX[k] not in {"quality","relations","semantic"}]
+    baseline = baseline_improvements(records, candidate or {})
+    hard = [k for k in failures
+            if INDEX[k] not in {"quality","relations","semantic"} and k not in baseline]
     gates = dict(semantic=len(complete)==30,relations=r["complete"] and r["macro_f1"]>=.9,
         quality=q["complete"] and q["explicit_success"]==1 and q["correction_success"]==1
         and (q["capture_precision"] or 0)>=.95 and (q["capture_recall"] or 0)>=.9
@@ -157,7 +212,8 @@ def aggregate(records):
         other_cases_passed=not hard)
     return dict(suites=by_suite, quality=q, relations=r, semantic_complete=len(complete),
                 semantic_passed=sum(all(r["score"]["passed"] for r in checks) for checks in complete),
-                gates=gates, exceptions=failures, hard_failures=hard)
+                gates=gates, exceptions=failures, hard_failures=hard,
+                baseline_exceptions=baseline)
 
 
 def main():
@@ -180,7 +236,7 @@ def main():
     records,files=collect(roots, candidate,reviews)
     if reviews:
         files[str(out/"inheritance.json")]=digest(out/"inheritance.json")
-    report=aggregate(records)
+    report=aggregate(records, candidate)
     manifest=out/"sealed-evidence.json"
     index={str(Path(p).relative_to(out)):v for p,v in files.items()}
     if assembled.exists():

@@ -700,3 +700,68 @@ fn repeated_span_inside_one_line_conflicts_instead_of_guessing() {
         "{updated:?}"
     );
 }
+
+#[test]
+fn whole_line_fact_update_keeps_previous_value_as_superseded_history() {
+    let (_root, config, service, space_id) = service();
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Profile,
+            "Prior record",
+            "我过去住在岚桥旧巷。",
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let updated = update_memory_fact(
+        &service,
+        &outcome.path,
+        "我过去住在岚桥旧巷。",
+        "我后来搬到砚山新苑，现在一直住那里。",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    assert!(updated.applied(), "{updated:?}");
+    assert_eq!(updated.node_id.as_deref(), outcome.node_id.as_deref());
+    let nodes = service.state().list_nodes(&space_id, true).unwrap();
+    let history = nodes
+        .iter()
+        .filter(|node| {
+            node.status == leveler_mindspace::model::NodeStatus::Superseded
+                && node.node_type == "memory"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(history.len(), 1, "{nodes:?}");
+    let history_text = fs::read_to_string(config.vault_path.join(&history[0].path)).unwrap();
+    assert!(
+        history_text.contains("我过去住在岚桥旧巷。"),
+        "{history_text}"
+    );
+    assert!(
+        service.state().has_memory_history(&space_id).unwrap(),
+        "history search must be offered after a corrected fact"
+    );
+    assert!(
+        recall_memory(&service, "岚桥旧巷", &[MemoryScope::Global], 5, 1024, 4096)
+            .unwrap()
+            .items
+            .is_empty(),
+        "historical value must not enter ordinary active recall"
+    );
+    let active = nodes
+        .iter()
+        .filter(|node| {
+            node.status == leveler_mindspace::model::NodeStatus::Active
+                && node.node_type == "memory"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(active.len(), 1, "{nodes:?}");
+    let active_text = fs::read_to_string(config.vault_path.join(&active[0].path)).unwrap();
+    assert!(active_text.contains("砚山新苑"), "{active_text}");
+    assert!(!active_text.contains("岚桥旧巷"), "{active_text}");
+}

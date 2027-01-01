@@ -1,5 +1,6 @@
 """R13 independent 200-case hard semantic holdout generator (not executed before freeze)."""
 import hashlib
+import re
 import json
 import random
 
@@ -467,6 +468,46 @@ def generate():
 
 FROZEN = freeze_digest(generate())
 
+
+def generate_v2():
+    """Frozen v1 with two confirmed fixture defects corrected.
+
+    The v1 digest, evidence and results stay untouched. v2 only changes the
+    contract of two ambiguous fixture constructions, recorded in the R13
+    report under the project's old-test reconciliation rule:
+
+    * multi_subject_people prior facts for the second person said she
+      ``一直在 X 工作`` while the update said she ``搬到了 Y 居住``. Working in
+      X and living in Y are not mutually exclusive, so the fixture could not
+      require the old place to leave active memory. v2 states the prior as
+      residence ``一直住在 X。``.
+    * multi_turn_correction asked ``我的仓库现在在哪里？`` in a coding
+      workspace, where ``仓库`` also means a git repository. v2 asks
+      ``我的仓库地址现在是什么？`` for the same stored final address.
+    """
+    import copy
+    data = copy.deepcopy(generate())
+    for case in data["cases"]:
+        if case["category"] == "multi_subject_people":
+            fixed = []
+            for text in case["prior_facts"]:
+                match = re.fullmatch(r"(.*)一直在(.+)工作。", text)
+                fixed.append(f"{match.group(1)}一直住在{match.group(2)}。" if match else text)
+            case["prior_facts"] = fixed
+            if fixed:
+                case["prior_context"] = fixed[0]
+        elif case["category"] == "multi_turn_correction":
+            if case["verify_question"] == "我的仓库现在在哪里？":
+                case["verify_question"] = "我的仓库地址现在是什么？"
+                case["query"] = "我的仓库地址现在是什么？"
+    from collections import Counter
+    assert Counter(c["category"] for c in data["cases"]) == COUNTS
+    assert len(data["cases"]) == 200
+    return data
+
+
+FROZEN_V2 = freeze_digest(generate_v2())
+
 if __name__ == "__main__":
     data = generate()
-    print(FROZEN, len(data["cases"]))
+    print(FROZEN, len(data["cases"]), FROZEN_V2)

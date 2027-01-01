@@ -1634,10 +1634,60 @@ pub fn forget_memory_fact_with_replacement(
     }
 }
 
+/// Preserve the value a whole-line fact update replaced as a `Superseded`
+/// history note in the same scope and category. The note is invisible to
+/// ordinary active recall and search; history search can still open it.
+fn record_replaced_fact_history(
+    service: &MindSpaceService,
+    original: &Node,
+    info: &MemoryPathInfo,
+    old_fact: &str,
+    actor: &MemoryActor,
+    now: &str,
+) -> MindSpaceResult<String> {
+    let title: String = old_fact.chars().take(MAX_TITLE_CHARS).collect();
+    let mut draft = MemoryNoteDraft::new(info.scope.clone(), info.category, title.trim(), old_fact);
+    draft.trust = original.trust;
+    let created = create_memory_note(service, draft, actor, now, false)?;
+    if !created.applied() {
+        return Err(MindSpaceError::Conflict(format!(
+            "history note was not created: {}",
+            created
+                .reason
+                .clone()
+                .unwrap_or_else(|| created.status.clone())
+        )));
+    }
+    let history_id = created
+        .node_id
+        .ok_or_else(|| MindSpaceError::InvalidModel("history note has no node id".to_owned()))?;
+    if let Err(error) = transition_memory_note(
+        service,
+        &history_id,
+        None,
+        NodeStatus::Superseded,
+        actor,
+        now,
+    ) {
+        let cleanup = forget_memory_note(
+            service,
+            &history_id,
+            None,
+            actor,
+            crate::forget::ForgetReason::Obsolete,
+        );
+        return Err(MindSpaceError::Conflict(format!(
+            "history note {history_id} could not be moved to superseded: {error}; cleanup={cleanup:?}"
+        )));
+    }
+    Ok(history_id)
+}
+
 /// Replace one fact within a topic note in place, keeping the note identity,
 /// frontmatter, other facts and history. The replaced fact's normalized
 /// fingerprint is recorded so automatic capture/Dream cannot reintroduce the
-/// stale fact; an explicit re-provide can still restore it.
+/// stale fact; an explicit re-provide can still restore it. A whole-line
+/// replacement also leaves the previous value as a Superseded history note.
 pub fn update_memory_fact(
     service: &MindSpaceService,
     reference: &str,
@@ -1797,6 +1847,32 @@ pub fn update_memory_fact(
     )?;
     match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
+            // A whole-line fact is a complete statement: keep the previous
+            // value as a Superseded history note so explicit history queries
+            // can reach it without returning it to ordinary active recall.
+            // Partial-line edits stay in the note together with the unrelated
+            // facts they share a line with.
+            let mut history_warning = None;
+            if old_fact == old_line {
+                match record_replaced_fact_history(service, &node, &info, &old_line, actor, now) {
+                    Ok(history_id) => {
+                        if let Err(error) = persist_supersedes_relation(
+                            service,
+                            &space_id,
+                            &node.node_id,
+                            &history_id,
+                            actor,
+                            now,
+                        ) {
+                            history_warning =
+                                Some(format!("history relation not recorded: {error}"));
+                        }
+                    }
+                    Err(error) => {
+                        history_warning = Some(format!("history note not recorded: {error}"));
+                    }
+                }
+            }
             if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&removed_text) {
                 let tombstone_id = crate::ids::new_id("op")?;
                 let tombstone = crate::state::Tombstone {
@@ -1827,7 +1903,7 @@ pub fn update_memory_fact(
                 )?;
             }
             let updated_node = service.state().get_node(&space_id, &node.node_id)?;
-            Ok(updated_node
+            let mut outcome = updated_node
                 .map(|node| outcome_from_node(&node, "applied"))
                 .unwrap_or(MemoryNoteOutcome {
                     status: "applied".to_owned(),
@@ -1836,7 +1912,11 @@ pub fn update_memory_fact(
                     revision_id: Some(revision_id),
                     content_hash: None,
                     reason: Some("fact updated".to_owned()),
-                }))
+                });
+            if let Some(warning) = history_warning {
+                outcome.reason = Some(warning);
+            }
+            Ok(outcome)
         }
         crate::proposal::CommitOutcome::AlreadyApplied { .. } => {
             Ok(outcome_from_node(&node, "unchanged"))

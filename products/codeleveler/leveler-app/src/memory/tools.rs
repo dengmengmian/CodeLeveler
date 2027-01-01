@@ -108,7 +108,8 @@ impl Tool for MemoryRememberTool {
          available memory. Do not save an already recorded fact again, even when paraphrased or \
          translated. An unresolved contradiction is not a correction: leave it for background \
          review. Store only the current fact in a replacement, without restating the obsolete \
-         value. Only save statements the user presents as true, current and durable about \
+         value; the superseded note itself keeps the history, so never repeat the old value \
+         in the new content, not even in parentheses as past background. Only save statements the user presents as true, current and durable about \
          themselves or the project. Never use it without an explicit user request for future \
          plans or intentions, temporary states or moods, conditional (\"if ...\") or \
          hypothetical (\"suppose ...\") statements, uncertain possibilities or speculation, \
@@ -244,10 +245,12 @@ impl Tool for MemoryCorrectTool {
          or node id, the exact existing `fact` text (it must match one line) and the \
          replacement `new_fact`. The entire matching line is replaced. Preserve any unchanged \
          information on that line. The note keeps its identity, frontmatter, other facts and \
-         history; the old fact is suppressed from later automatic capture. The replacement is \
-         saved immediately. Never also save the replacement separately. Use `memory_remember` \
-         with `supersedes` instead when the whole note \
-         is replaced by a new one."
+         history; the old fact is suppressed from later automatic capture. When the replaced \
+         fact is a whole line of its own, the Host keeps the previous value as a superseded \
+         history note that `memory_search` can open with `include_history: true`; ordinary \
+         recall shows only the current value. The replacement is saved immediately. Never \
+         also save the replacement separately. Use `memory_remember` with `supersedes` \
+         instead when the whole note is replaced by a new one."
     }
 
     fn requires_workspace(&self) -> bool {
@@ -293,7 +296,12 @@ impl Tool for MemoryCorrectTool {
                     "unchanged" | "existing" => "already_current",
                     other => other,
                 };
-                let text = if status == "already_current" {
+                let warning = outcome
+                    .reason
+                    .as_deref()
+                    .filter(|reason| reason.starts_with("history "))
+                    .map(str::to_owned);
+                let mut text = if status == "already_current" {
                     format!(
                         "Memory {} already contains the corrected fact ({}). Later sessions recall the updated fact.",
                         outcome.path, outcome.status
@@ -304,6 +312,9 @@ impl Tool for MemoryCorrectTool {
                         outcome.path, outcome.status
                     )
                 };
+                if let Some(warning) = &warning {
+                    text.push_str(&format!(" Warning: {warning}."));
+                }
                 Ok(ToolOutput::ok(text).with_metadata(serde_json::json!({
                     "kind": "memory_operation",
                     "operation": "correct",
@@ -311,6 +322,7 @@ impl Tool for MemoryCorrectTool {
                     "path": outcome.path,
                     "node_id": outcome.node_id,
                     "revision_id": outcome.revision_id,
+                    "history_warning": warning,
                 })))
             }
             Err(error) => Ok(ToolOutput::error(format!("Nothing was updated: {error}"))),

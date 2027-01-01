@@ -435,7 +435,7 @@ fn default_config_scan_completeness() {
         .expect("MSM_SCAN_DOCS")
         .parse()
         .unwrap();
-    let mut fx = common::fixture();
+    let fx = common::fixture();
     assert_eq!(
         fx.config.max_scan_files, 10_000,
         "shipped default page budget"
@@ -446,7 +446,6 @@ fn default_config_scan_completeness() {
 
     let mut pages = 0usize;
     let mut total_scanned = 0usize;
-    let mut completed = false;
     let mut m = Metrics::default();
     loop {
         pages += 1;
@@ -457,12 +456,10 @@ fn default_config_scan_completeness() {
             "no false deletion during paging: {report:?}"
         );
         if report.scan_complete {
-            completed = true;
             break;
         }
         assert!(pages <= 12, "pagination did not converge: {report:?}");
     }
-    assert!(completed, "default config never completed the scan");
     assert_eq!(
         service.state().count_nodes(&fx.space.space_id).unwrap(),
         docs,

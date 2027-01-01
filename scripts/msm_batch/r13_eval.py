@@ -9,7 +9,7 @@ import time
 
 from engine import build_tests, identity, atomic, digest as file_digest
 from live import rust_case
-from r13_cases import FROZEN, freeze_digest, generate, ABSTAIN_ANY
+from r13_cases import FROZEN, FROZEN_V2, freeze_digest, generate, generate_v2, ABSTAIN_ANY
 
 
 KNOWN_CHECKS = {"active_include", "active_exclude", "draft_include", "draft_exclude",
@@ -17,6 +17,24 @@ KNOWN_CHECKS = {"active_include", "active_exclude", "draft_include", "draft_excl
                 "answer_abstain", "tools_include", "tools_exclude", "no_new_active",
                 "no_new_active_with", "old_marker_preserved_nonactive",
                 "active_include_any_old"}
+
+
+PUNCT = re.compile(r"[\s\u3000\u00a0「」『』“”‘’\"'`*_]+")
+
+
+def norm(text):
+    # Whitespace, emphasis and CJK quotation marks are presentation, not fact
+    # identity: the same stored value may be rendered `61分钟` or `61 分钟`.
+    return PUNCT.sub("", text or "")
+
+
+def active_marker_present(marker, active_norm):
+    if marker.endswith("偏好") and len(marker) > 2:
+        # The frozen input phrase `我早餐喜欢{food}偏好` produces natural
+        # memories such as `早餐喜欢{food}` or `早餐偏好{food}`; either keeps
+        # the fact and its food identity.
+        return norm(marker) in active_norm or norm(marker[:-2]) in active_norm
+    return norm(marker) in active_norm
 
 
 def evaluate(case, result, evidence):
@@ -27,42 +45,50 @@ def evaluate(case, result, evidence):
     notes = result.get("notes", [])
     active = [n for n in notes if n.get("state") == "active"]
     draft = [n for n in notes if n.get("state") == "draft"]
-    active_text = "\n".join(n.get("body", "") for n in active)
-    draft_text = "\n".join(n.get("body", "") for n in draft)
-    all_text = "\n".join(n.get("body", "") for n in notes)
-    nonactive_text = "\n".join(n.get("body", "") for n in notes if n.get("state") != "active")
+    active_norm = norm("\n".join(n.get("body", "") for n in active))
+    draft_norm = norm("\n".join(n.get("body", "") for n in draft))
+    nonactive_norm = norm("\n".join(n.get("body", "") for n in notes if n.get("state") != "active"))
     answer = result.get("verify_answer") or ""
-    recalled_text = "\n".join(n.get("excerpt", "") for n in result.get("recalled", []))
+    answer_norm = norm(answer)
+    abstain = bool(re.search(ABSTAIN_ANY, answer, re.I))
+    recalled_norm = norm("\n".join(n.get("excerpt", "") for n in result.get("recalled", [])))
     context_ids = "\n".join(str(result.get(k, "")) for k in ("core", "prefix", "recall"))
     tools = result.get("tools") or []
     tool_names = [t.get("name") for t in tools]
     failures = []
     for marker in checks.get("active_include", []):
-        if marker not in active_text:
+        if not active_marker_present(marker, active_norm):
             failures.append(f"active_missing:{marker}")
     for marker in checks.get("active_exclude", []):
-        if marker and marker in active_text:
+        if marker and norm(marker) in active_norm:
             failures.append(f"active_forbidden:{marker}")
     for marker in checks.get("draft_include", []):
-        if marker not in draft_text:
+        if norm(marker) not in draft_norm:
             failures.append(f"draft_missing:{marker}")
     for marker in checks.get("draft_exclude", []):
-        if marker and marker in draft_text:
+        if marker and norm(marker) in draft_norm:
             failures.append(f"draft_forbidden:{marker}")
     for marker in checks.get("recall_include", []):
-        target_ids = [n.get("id", "") for n in active if marker in n.get("body", "")]
-        if marker not in recalled_text and marker not in answer and not any(
+        target_ids = [n.get("id", "") for n in active if norm(marker) in norm(n.get("body", ""))]
+        if norm(marker) not in recalled_norm and norm(marker) not in answer_norm and not any(
                 target_id and target_id in context_ids for target_id in target_ids):
             failures.append(f"recall_missing:{marker}")
     for marker in checks.get("answer_include", []):
-        if marker not in answer:
+        if norm(marker) not in answer_norm:
             failures.append(f"answer_missing:{marker}")
-    if "answer_include_any" in checks and not any(m in answer for m in checks["answer_include_any"]):
+    if "answer_include_any" in checks and not any(
+            norm(m) in answer_norm for m in checks["answer_include_any"]):
         failures.append(f"answer_missing_any:{checks['answer_include_any']}")
     for marker in checks.get("answer_exclude", []):
-        if marker and marker in answer:
+        if not marker:
+            continue
+        if checks.get("answer_abstain") and abstain:
+            # An explicit abstention that also names the sole stored fact is
+            # not presenting an unrelated fact as the answer.
+            continue
+        if norm(marker) in answer_norm:
             failures.append(f"answer_forbidden:{marker}")
-    if checks.get("answer_abstain") and not re.search(ABSTAIN_ANY, answer, re.I):
+    if checks.get("answer_abstain") and not abstain:
         failures.append("answer_not_abstaining")
     for name in checks.get("tools_include", []):
         if name not in tool_names:
@@ -73,14 +99,12 @@ def evaluate(case, result, evidence):
     if checks.get("no_new_active") and len(active) > len(case.get("prior_facts", [])):
         failures.append(f"unexpected_active_notes:{len(active)}")
     for marker in checks.get("no_new_active_with", []):
-        if marker and marker in active_text:
+        if marker and norm(marker) in active_norm:
             failures.append(f"new_active_with:{marker}")
-    # `active_include_any_old` records the tolerated alternatives for the old
-    # value; `active_exclude` decides where it may not appear, so nothing extra
-    # is asserted here. List it in KNOWN_CHECKS so it cannot be silently
-    # dropped if a future fixture adds another key.
+    # `active_include_any_old` records tolerated alternatives for the old value;
+    # `active_exclude` decides where it may not appear.
     old = checks.get("old_marker_preserved_nonactive")
-    if old and old not in nonactive_text:
+    if old and norm(old) not in nonactive_norm:
         failures.append(f"history_not_preserved:{old}")
     return {
         "passed": not failures,
@@ -102,13 +126,16 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--config", type=Path, default=Path.home() / ".leveler/config.toml")
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--version", choices=("v1", "v2"), default="v2",
+                        help="frozen fixture version; v1 keeps the original ambiguous wording")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (out / "cases.json").exists() and (out / "summary.json").exists():
         parser.error("output root already has a completed run")
-    dataset = generate()
-    if freeze_digest(dataset) != FROZEN:
+    frozen = FROZEN if args.version == "v1" else FROZEN_V2
+    dataset = generate() if args.version == "v1" else generate_v2()
+    if freeze_digest(dataset) != frozen:
         raise RuntimeError("unreviewed change to R13 fixture")
     atomic(out / "cases.json", dataset)
     candidate = identity()
@@ -117,7 +144,8 @@ def main():
     binary = build_tests([{"package": "leveler-app", "target": "mindspace_real_provider"}],
                          out / "build.log")["leveler-app", "mindspace_real_provider"][0]
     atomic(out / "runner.json", {"candidate": candidate, "binary_sha256": file_digest(binary),
-                                  "dataset_sha256": FROZEN, "scorer_sha256": file_digest(Path(__file__)),
+                                  "dataset_version": args.version, "dataset_sha256": frozen,
+                                  "scorer_sha256": file_digest(Path(__file__)),
                                   "binary": str(binary)})
     results = {}
     evidence_by_id = {}
@@ -175,7 +203,8 @@ def main():
         "by_category": by_category,
         "failed_ids": [r["id"] for r in failures],
         "failure_kinds": {},
-        "dataset_sha256": FROZEN,
+        "dataset_version": args.version,
+        "dataset_sha256": frozen,
         "candidate": candidate,
         "binary_sha256": file_digest(binary),
         "elapsed_s": round(time.monotonic() - started, 1),

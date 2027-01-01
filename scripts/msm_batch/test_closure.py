@@ -128,3 +128,34 @@ class CombinedJournal(unittest.TestCase):
         (self.j.directory/"alias").symlink_to(shared)
         with self.assertRaisesRegex(ValueError, "linked"):
             snapshot(self.root, [self.root], self.source)
+
+
+class BaselineException(unittest.TestCase):
+    def test_only_proven_old_base_failures_are_excused(self):
+        from check_closure import baseline_improvements
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            base = dict(commit="a" * 40, tree="t1", worktree=None, lock="l")
+            final = dict(commit="b" * 40, tree="t2", worktree=None, lock="l")
+            for arm, owner in (("BASE", base), ("FINAL", final)):
+                d = folder / "PERF-12" / f"0-{arm}"
+                d.mkdir(parents=True)
+                atomic(d / "identity.json", {"candidate": owner})
+            atomic(folder / "PERF-12" / "trials.json", [
+                {"candidate": "BASE", "trial": 0, "passed": False, "failure": "stale"},
+                {"candidate": "FINAL", "trial": 0, "passed": True},
+            ])
+            records = {"PERF-12": {"state": "FAILED", "path": str(folder / "PERF-12.log"),
+                                    "candidate": final}}
+            accepted = baseline_improvements(records, final)
+            self.assertEqual(accepted["PERF-12"]["base_commit"], base["commit"])
+            atomic(folder / "PERF-12" / "trials.json", [
+                {"candidate": "BASE", "trial": 0, "passed": False, "failure": "stale"},
+                {"candidate": "FINAL", "trial": 0, "passed": False, "failure": "still broken"},
+            ])
+            self.assertEqual(baseline_improvements(records, final), {})
+            atomic(folder / "PERF-12" / "trials.json", [
+                {"candidate": "BASE", "trial": 0, "passed": True},
+                {"candidate": "FINAL", "trial": 0, "passed": True},
+            ])
+            self.assertEqual(baseline_improvements(records, final), {})
