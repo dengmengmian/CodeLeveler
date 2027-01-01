@@ -452,14 +452,14 @@ fn valid_until_and_valid_from_filter_recall() {
         "Old office",
         "The user works from the old office, keyword orchidea.",
     );
-    expired.valid_until = Some("2026-01-01T00:00:00Z".to_owned());
+    expired.valid_until = Some("2020-01-01T00:00:00Z".to_owned());
     let mut future = MemoryNoteDraft::new(
         MemoryScope::Global,
         MemoryCategory::Preferences,
         "Future office",
         "The user will work from the future office, keyword orchidea.",
     );
-    future.valid_from = Some("2027-01-01T00:00:00Z".to_owned());
+    future.valid_from = Some("2099-01-01T00:00:00Z".to_owned());
     create(&fixture, expired, &MemoryActor::user(), false);
     create(&fixture, future, &MemoryActor::user(), false);
     let mut current = MemoryNoteDraft::new(
@@ -468,8 +468,8 @@ fn valid_until_and_valid_from_filter_recall() {
         "Current office",
         "The user works from the current office, keyword orchidea.",
     );
-    current.valid_from = Some("2026-06-01T00:00:00Z".to_owned());
-    current.valid_until = Some("2027-01-01T00:00:00Z".to_owned());
+    current.valid_from = Some("2020-06-01T00:00:00Z".to_owned());
+    current.valid_until = Some("2099-01-01T00:00:00Z".to_owned());
     create(&fixture, current, &MemoryActor::user(), false);
 
     fixture.service.rebuild_index().unwrap();

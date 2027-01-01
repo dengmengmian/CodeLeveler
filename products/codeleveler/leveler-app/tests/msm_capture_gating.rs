@@ -1079,3 +1079,192 @@ async fn unknown_reference_keeps_the_observation_pending_instead_of_active() {
         pending.1
     );
 }
+
+fn capture_response_inferred_ref(
+    statement: &str,
+    relation: &str,
+    existing_ref: &str,
+) -> MockResponse {
+    let observation = serde_json::json!({
+        "type": "user",
+        "topic_hint": "Testing",
+        "basis": "inferred",
+        "statement": statement,
+        "keywords": ["ledger"],
+        "aliases": [],
+        "body": null,
+        "relation": relation,
+        "existing_ref": existing_ref
+    });
+    let arguments = serde_json::json!({
+        "outcome": "observations",
+        "observations": [observation]
+    });
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_capture",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_observations",
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        })
+        .to_string(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inferred_supersede_keeps_the_confirmed_fact_and_records_a_pending_claim() {
+    let harness = harness(vec![]).await;
+    let note_path = seed_multi_fact_note(&harness).await;
+    harness.server.clear().await;
+    harness.server.push(text_response("ok")).await;
+    harness
+        .server
+        .push(capture_response_inferred_ref(
+            "A ledger claims the user lives in Bloomfield.",
+            "supersedes",
+            "cand-1.1",
+        ))
+        .await;
+    harness
+        .submit("An old ledger says Bloomfield, but I am not sure it is current.")
+        .await;
+    flush_session(&harness.client, &harness.session).await;
+    wait_captured_range(&harness.app, &harness.session, (2, 2)).await;
+
+    let files = harness.memory_files();
+    let note = files
+        .iter()
+        .find(|(path, _)| path == &note_path)
+        .expect("seeded note");
+    assert!(
+        note.1.contains("User lives in Changsha."),
+        "an inferred claim must not replace the confirmed fact: {}",
+        note.1
+    );
+    assert!(note.1.contains("User prefers dark mode."), "{}", note.1);
+    assert!(note.1.contains("mkp_status: active"), "{}", note.1);
+    let pending = files
+        .iter()
+        .find(|(_, content)| content.contains("Bloomfield"))
+        .expect("the unconfirmed claim is preserved for review");
+    assert!(
+        pending.1.contains("mkp_status: draft") && pending.1.contains("mkp_trust: claimed"),
+        "an inferred report stays pending, never active: {}",
+        pending.1
+    );
+    let entries = harness
+        .app
+        .memory()
+        .memory_entries(Some(&harness.session))
+        .await
+        .unwrap();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !(entry.state.as_str() == "active"
+                && std::fs::read_to_string(harness.ms_config.vault_path.join(&entry.path))
+                    .map(|text| text.contains("Bloomfield"))
+                    .unwrap_or(false))),
+        "no active Bloomfield fact: {entries:?}"
+    );
+}
+
+fn capture_length_response(arguments: &str) -> MockResponse {
+    MockResponse::SilentThenJson {
+        silent_ms: 0,
+        body: serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_capture",
+                        "type": "function",
+                        "function": {
+                            "name": "record_memory_observations",
+                            "arguments": arguments
+                        }
+                    }]
+                },
+                "finish_reason": "length"
+            }],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 30,
+                "prompt_tokens_details": {"cached_tokens": 40}
+            }
+        })
+        .to_string(),
+    }
+}
+
+async fn flush_expect_failure(client: &InProcessRuntimeClient, session: &SessionId) {
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::FlushMemory {
+            session_id: session.clone(),
+            query_id: None,
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::MemoryActionFinished { result, .. })) => {
+                assert!(
+                    !result.ok,
+                    "truncated extraction must not report success: {result:?}"
+                );
+                return;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("flush did not settle: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn truncated_structured_extraction_never_commits_partial_facts_or_claims_success() {
+    let harness = harness(vec![text_response("noted")]).await;
+    // A syntactically partial tool argument cut off mid-observation. Even if
+    // a provider labelled it complete, JSON parsing fails closed; with
+    // finish_reason=length the Host rejects before parsing.
+    let partial = r#"{"outcome":"observations","observations":[{"type":"user","topic_hint":"Money","statement":"User budget is 500 yuan.""#;
+    harness.server.push(capture_length_response(partial)).await;
+    harness.submit("My monthly budget is 500 yuan.").await;
+    flush_expect_failure(&harness.client, &harness.session).await;
+
+    assert!(
+        harness.memory_files().is_empty(),
+        "no partial observation may become a note: {:?}",
+        harness.memory_files()
+    );
+    assert!(
+        harness.capture_requests().await >= 1,
+        "the truncated extraction was attempted"
+    );
+
+    // A further trigger retries with a reduced transcript budget and still
+    // refuses truncated output; no duplicate or partial write happens.
+    harness.server.clear().await;
+    harness.server.push(capture_length_response(partial)).await;
+    flush_expect_failure(&harness.client, &harness.session).await;
+    assert!(harness.memory_files().is_empty());
+    assert!(
+        harness.capture_requests().await >= 1,
+        "the retry also failed closed"
+    );
+}

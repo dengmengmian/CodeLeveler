@@ -427,16 +427,9 @@ impl SearchIndex {
             }
         }
 
-        // This transaction replaces a complete Space projection. Clear the two
-        // derived edge sets once instead of issuing two deletes per document.
-        tx.execute(
-            "DELETE FROM wikilinks WHERE space_id = ?1",
-            params![space_id],
-        )?;
-        tx.execute(
-            "DELETE FROM sources_index WHERE space_id = ?1",
-            params![space_id],
-        )?;
+        // Update per node instead of wiping derived edges. A reconcile page
+        // supplies content only for the files it scanned; nodes deferred to a
+        // later page keep their indexed chunks, links and sources untouched.
         let mut seen: HashSet<String> = HashSet::new();
         for input in nodes {
             if input.node.space_id != space_id {
@@ -445,11 +438,11 @@ impl SearchIndex {
                     input.node.node_id
                 )));
             }
-            if input.content.is_none() {
+            if input.node.status == NodeStatus::Deleted {
                 delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+                delete_node_edges(&tx, space_id, &input.node.node_id)?;
                 continue;
             }
-            seen.insert(input.node.node_id.clone());
             let aliases_json = serde_json::to_string(&input.node.aliases)?;
             let needs_reindex = existing.get(&input.node.node_id).is_none_or(|old| {
                 old.0 != input.node.path
@@ -459,11 +452,25 @@ impl SearchIndex {
                     || old.4 != input.node.content_hash
                     || old.5 != aliases_json
             });
-            if needs_reindex {
-                delete_node_chunks(&tx, space_id, &input.node.node_id)?;
-                insert_node_index(&tx, &input.node, &aliases_json)?;
-                index_node_chunks(&tx, &input.node, input.content.as_deref().unwrap_or(""))?;
+            if input.content.is_none() {
+                if needs_reindex {
+                    delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+                    delete_node_edges(&tx, space_id, &input.node.node_id)?;
+                } else {
+                    seen.insert(input.node.node_id.clone());
+                }
+                continue;
             }
+            seen.insert(input.node.node_id.clone());
+            if !needs_reindex {
+                // Same path/title/type/status/hash/aliases: indexed chunks,
+                // links and sources are already current.
+                continue;
+            }
+            delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+            delete_node_edges(&tx, space_id, &input.node.node_id)?;
+            insert_node_index(&tx, &input.node, &aliases_json)?;
+            index_node_chunks(&tx, &input.node, input.content.as_deref().unwrap_or(""))?;
             for link in &input.wikilinks {
                 tx.execute(
                     "INSERT INTO wikilinks(space_id, from_node_id, from_path, raw, target_text, alias, embed, resolved_node_id, resolved) \
@@ -489,6 +496,7 @@ impl SearchIndex {
         for node_id in existing.keys() {
             if !seen.contains(node_id) {
                 delete_node_chunks(&tx, space_id, node_id)?;
+                delete_node_edges(&tx, space_id, node_id)?;
             }
         }
 
@@ -1405,6 +1413,20 @@ fn asset_fts_delete(conn: &Connection, rowid: i64, tokens: &str) -> MindSpaceRes
         params![rowid, tokens],
     )
     .map_err(|error| MindSpaceError::Index(format!("asset fts delete: {error}")))?;
+    Ok(())
+}
+
+/// Remove one node's derived Wikilink and source rows without touching its
+/// chunks or any other node in the Space.
+fn delete_node_edges(tx: &Connection, space_id: &str, node_id: &str) -> MindSpaceResult<()> {
+    tx.execute(
+        "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
+        params![space_id, node_id],
+    )?;
+    tx.execute(
+        "DELETE FROM sources_index WHERE space_id = ?1 AND node_id = ?2",
+        params![space_id, node_id],
+    )?;
     Ok(())
 }
 

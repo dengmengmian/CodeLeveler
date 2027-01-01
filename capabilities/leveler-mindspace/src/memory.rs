@@ -883,6 +883,37 @@ fn locate_fact_lines(lines: &[&str], fact: &str, mirror: Option<usize>) -> Vec<u
         .collect()
 }
 
+/// Deterministic check that a partial-line forget keeps the rest of the line:
+/// every non-separator fragment before/after the removed span must still be
+/// present in the replacement (whitespace-normalized). This is structural
+/// string validation of the caller-supplied edit, not semantic matching.
+fn normalized_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn residual_fragment(raw: &str) -> String {
+    let trimmed = raw.trim_matches(|character: char| {
+        character.is_whitespace()
+            || matches!(
+                character,
+                '，' | ','
+                    | '。'
+                    | '.'
+                    | ';'
+                    | '；'
+                    | '、'
+                    | '|'
+                    | ':'
+                    | '：'
+                    | '·'
+                    | '-'
+                    | '*'
+                    | '>'
+            )
+    });
+    normalized_ws(trimmed)
+}
+
 /// Create one memory note in Vault Markdown and apply it immediately through
 /// the commit authority.
 ///
@@ -1274,14 +1305,33 @@ pub fn forget_memory_note(
     })
 }
 
-/// Remove one fact line from a memory note (topic document), keeping the rest
-/// of the note and its history. When the note held only this fact the whole
-/// note is forgotten. The removed text's normalized fingerprint is recorded so
-/// automatic capture/Dream cannot resurrect it.
+/// Remove one fact from a memory note (topic document), keeping the rest of
+/// the note and its history. `fact` may be a whole fact line or one contiguous
+/// span inside a line; removing a span from a line that still holds unrelated
+/// text requires `replacement` (see [`forget_memory_fact_with_replacement`]).
+/// When the note held only this fact the whole note is forgotten. The removed
+/// text's normalized fingerprint is recorded so automatic capture/Dream cannot
+/// resurrect it.
 pub fn forget_memory_fact(
     service: &MindSpaceService,
     reference: &str,
     fact: &str,
+    actor: &MemoryActor,
+    now: &str,
+) -> MindSpaceResult<MemoryNoteOutcome> {
+    forget_memory_fact_with_replacement(service, reference, fact, None, actor, now)
+}
+
+/// Forget one fact while preserving unrelated facts that share the same
+/// Markdown line. `replacement` is the complete surviving line content with
+/// the forgotten span removed; the host verifies that every non-separator
+/// fragment outside the span survives verbatim so a vague selector cannot
+/// erase unrelated facts. Only the forgotten span's fingerprint is suppressed.
+pub fn forget_memory_fact_with_replacement(
+    service: &MindSpaceService,
+    reference: &str,
+    fact: &str,
+    replacement: Option<&str>,
     actor: &MemoryActor,
     now: &str,
 ) -> MindSpaceResult<MemoryNoteOutcome> {
@@ -1311,9 +1361,9 @@ pub fn forget_memory_fact(
     let text = String::from_utf8(bytes)
         .map_err(|_| MindSpaceError::InvalidModel("memory note is not UTF-8".to_owned()))?;
     let document = crate::markdown::parse_document(&text)?;
-    let mut lines: Vec<&str> = document.body.lines().collect();
-    let mirror = mirrored_heading(&lines, &node.title);
-    let matches = locate_fact_lines(&lines, fact, mirror);
+    let raw_lines: Vec<&str> = document.body.lines().collect();
+    let mirror = mirrored_heading(&raw_lines, &node.title);
+    let matches = locate_fact_lines(&raw_lines, fact, mirror);
     let index = match matches.len() {
         0 => {
             return Err(MindSpaceError::NotFound(format!(
@@ -1330,15 +1380,121 @@ pub fn forget_memory_fact(
             )));
         }
     };
-    let removed_line = lines[index].trim().to_owned();
-    lines.remove(index);
-    // Also drop a trailing blank line left behind by removing the fact.
-    while index < lines.len()
-        && lines[index].trim().is_empty()
-        && index > 0
-        && lines[index - 1].trim().is_empty()
-    {
+    let mut lines: Vec<String> = raw_lines.into_iter().map(str::to_owned).collect();
+    let original_line = lines[index].clone();
+    let removed_line = original_line.trim().to_owned();
+    let exact_line = removed_line == fact;
+    let leading: String = original_line
+        .chars()
+        .take_while(|character| character.is_whitespace())
+        .collect();
+    let replacement = replacement.map(str::trim);
+    if exact_line && replacement.is_some() {
+        return Err(MindSpaceError::InvalidModel(
+            "fact is the whole line; omit replacement to remove the whole line".to_owned(),
+        ));
+    }
+    let mut removed_text = removed_line.clone();
+    let mut partial = false;
+    let mut partial_replacement: Option<String> = None;
+    if exact_line {
         lines.remove(index);
+        // Also drop a trailing blank line left behind by removing the fact.
+        while index < lines.len()
+            && lines[index].trim().is_empty()
+            && index > 0
+            && lines[index - 1].trim().is_empty()
+        {
+            lines.remove(index);
+        }
+    } else {
+        let occurrences = removed_line.match_indices(fact).count();
+        if occurrences != 1 {
+            return Err(MindSpaceError::Conflict(format!(
+                "fact `{fact}` matches {occurrences} times inside one line in {}; narrow the selector",
+                node.path
+            )));
+        }
+        let (start, _) = removed_line.match_indices(fact).next().unwrap_or_default();
+        let before_fragment = residual_fragment(&removed_line[..start]);
+        let after_fragment = residual_fragment(&removed_line[start + fact.len()..]);
+        if let Some(new_line) = replacement {
+            if new_line.is_empty() {
+                return Err(MindSpaceError::InvalidModel(
+                    "replacement must not be empty; omit it to remove the whole line".to_owned(),
+                ));
+            }
+            if new_line.contains(['\n', '\r']) {
+                return Err(MindSpaceError::InvalidModel(
+                    "replacement must stay on one line".to_owned(),
+                ));
+            }
+            if new_line.len() > MAX_BODY_BYTES {
+                return Err(MindSpaceError::InvalidModel(format!(
+                    "replacement exceeds {MAX_BODY_BYTES} bytes"
+                )));
+            }
+            if new_line == removed_line {
+                return Err(MindSpaceError::InvalidModel(
+                    "replacement is identical to the existing line".to_owned(),
+                ));
+            }
+            let normalized_new = normalized_ws(new_line);
+            for fragment in [&before_fragment, &after_fragment] {
+                if !fragment.is_empty() && !normalized_new.contains(fragment.as_str()) {
+                    return Err(MindSpaceError::InvalidModel(format!(
+                        "replacement would drop unrelated text `{fragment}` that shares the same line; \
+                         keep it or ask the user which fact to remove"
+                    )));
+                }
+            }
+            let composed = if new_line.starts_with(char::is_whitespace) || leading.is_empty() {
+                new_line.to_owned()
+            } else {
+                format!("{leading}{new_line}")
+            };
+            removed_text = fact.to_owned();
+            partial = true;
+            lines[index] = composed.clone();
+            partial_replacement = Some(composed);
+        } else {
+            // Removing a whole line must not silently discard unrelated facts
+            // that share it. Full-line removal is safe only when nothing else
+            // substantive would remain (the note held only this fact) or the
+            // residuals are pure separators.
+            let remaining_substantive = lines.iter().enumerate().any(|(line_index, line)| {
+                line_index != index && {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty() && !trimmed.starts_with('#')
+                }
+            });
+            let has_unrelated_content = !before_fragment.is_empty() || !after_fragment.is_empty();
+            // A note whose entire title is one single fact (no clause
+            // separator, no other substantive line) may be forgotten as a
+            // whole. Any shared line with unrelated fragments must use an
+            // explicit replacement so the edit cannot erase them.
+            let single_fact_title_line = node.title == removed_line
+                && !remaining_substantive
+                && !removed_line.chars().any(|character| {
+                    matches!(character, '，' | ',' | ';' | '；' | '、' | '|' | '。')
+                });
+            if has_unrelated_content && !single_fact_title_line {
+                return Err(MindSpaceError::InvalidModel(format!(
+                    "`{fact}` matches only part of a line shared with other facts in {}; \
+                     pass replacement with the complete remaining line content so unrelated \
+                     facts are preserved",
+                    node.path
+                )));
+            }
+            lines.remove(index);
+            while index < lines.len()
+                && lines[index].trim().is_empty()
+                && index > 0
+                && lines[index - 1].trim().is_empty()
+            {
+                lines.remove(index);
+            }
+        }
     }
     let remaining_substantive = lines.iter().any(|line| {
         let trimmed = line.trim();
@@ -1369,17 +1525,22 @@ pub fn forget_memory_fact(
         "mkp_updated".to_owned(),
         serde_yaml::Value::String(now.to_owned()),
     )];
-    let replacement;
     if let Some(heading) = mirror
         && node.title == removed_line
     {
-        let title = info.category.as_str();
-        replacement = format!("# {title}");
-        lines[heading] = &replacement;
-        fields.push((
-            "mkp_title".to_owned(),
-            serde_yaml::Value::String(title.to_owned()),
-        ));
+        if let Some(new_line) = &partial_replacement {
+            let title = new_line.trim().to_owned();
+            validate_title(&title)?;
+            lines[heading] = format!("# {title}");
+            fields.push(("mkp_title".to_owned(), serde_yaml::Value::String(title)));
+        } else {
+            let title = info.category.as_str();
+            lines[heading] = format!("# {title}");
+            fields.push((
+                "mkp_title".to_owned(),
+                serde_yaml::Value::String(title.to_owned()),
+            ));
+        }
     }
     let new_body = lines.join("\n").trim_end().to_owned();
     let updated = document.with_fields(&fields)?;
@@ -1417,20 +1578,25 @@ pub fn forget_memory_fact(
     let proposal = crate::proposal::create_proposal(service.state(), &space_id, draft, now, false)?;
     match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
-            if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&removed_line) {
+            if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&removed_text) {
                 let tombstone_id = crate::ids::new_id("op")?;
+                let detail = if partial {
+                    serde_json::json!({"fact_removed": true, "partial": true, "span": removed_text})
+                } else {
+                    serde_json::json!({"fact_removed": true})
+                };
                 let tombstone = crate::state::Tombstone {
                     tombstone_id: tombstone_id.clone(),
                     space_id: space_id.clone(),
                     target_kind: "fact".to_owned(),
                     target_id: node.node_id.clone(),
                     target_path: Some(node.path.clone()),
-                    content_hash: crate::exchange::hash_bytes(removed_line.as_bytes()),
+                    content_hash: crate::exchange::hash_bytes(removed_text.as_bytes()),
                     reason: "user_request".to_owned(),
                     purge_revisions: false,
                     status: "completed".to_owned(),
                     purge_blobs: Vec::new(),
-                    detail: Some(serde_json::json!({"fact_removed": true})),
+                    detail: Some(detail),
                     created_at: now.to_owned(),
                     updated_at: now.to_owned(),
                 };
@@ -1468,10 +1634,60 @@ pub fn forget_memory_fact(
     }
 }
 
+/// Preserve the value a whole-line fact update replaced as a `Superseded`
+/// history note in the same scope and category. The note is invisible to
+/// ordinary active recall and search; history search can still open it.
+fn record_replaced_fact_history(
+    service: &MindSpaceService,
+    original: &Node,
+    info: &MemoryPathInfo,
+    old_fact: &str,
+    actor: &MemoryActor,
+    now: &str,
+) -> MindSpaceResult<String> {
+    let title: String = old_fact.chars().take(MAX_TITLE_CHARS).collect();
+    let mut draft = MemoryNoteDraft::new(info.scope.clone(), info.category, title.trim(), old_fact);
+    draft.trust = original.trust;
+    let created = create_memory_note(service, draft, actor, now, false)?;
+    if !created.applied() {
+        return Err(MindSpaceError::Conflict(format!(
+            "history note was not created: {}",
+            created
+                .reason
+                .clone()
+                .unwrap_or_else(|| created.status.clone())
+        )));
+    }
+    let history_id = created
+        .node_id
+        .ok_or_else(|| MindSpaceError::InvalidModel("history note has no node id".to_owned()))?;
+    if let Err(error) = transition_memory_note(
+        service,
+        &history_id,
+        None,
+        NodeStatus::Superseded,
+        actor,
+        now,
+    ) {
+        let cleanup = forget_memory_note(
+            service,
+            &history_id,
+            None,
+            actor,
+            crate::forget::ForgetReason::Obsolete,
+        );
+        return Err(MindSpaceError::Conflict(format!(
+            "history note {history_id} could not be moved to superseded: {error}; cleanup={cleanup:?}"
+        )));
+    }
+    Ok(history_id)
+}
+
 /// Replace one fact within a topic note in place, keeping the note identity,
 /// frontmatter, other facts and history. The replaced fact's normalized
 /// fingerprint is recorded so automatic capture/Dream cannot reintroduce the
-/// stale fact; an explicit re-provide can still restore it.
+/// stale fact; an explicit re-provide can still restore it. A whole-line
+/// replacement also leaves the previous value as a Superseded history note.
 pub fn update_memory_fact(
     service: &MindSpaceService,
     reference: &str,
@@ -1543,6 +1759,20 @@ pub fn update_memory_fact(
         .take_while(|character| character.is_whitespace())
         .collect();
     let body = lines[index].trim();
+    if old_fact != old_line {
+        let occurrences = old_line.match_indices(old_fact).count();
+        if occurrences != 1 {
+            return Err(MindSpaceError::Conflict(format!(
+                "fact `{old_fact}` matches {occurrences} times inside one line in {}; narrow the selector",
+                node.path
+            )));
+        }
+    }
+    let removed_text = if old_fact == old_line {
+        old_line.clone()
+    } else {
+        old_fact.to_owned()
+    };
     let next_body = body.replacen(old_fact, new_fact, 1);
     if next_body == body {
         return Err(MindSpaceError::InvalidModel(
@@ -1617,7 +1847,33 @@ pub fn update_memory_fact(
     )?;
     match retry_busy(|| service.commit_proposal(&proposal.proposal_id))? {
         crate::proposal::CommitOutcome::Applied { revision_id, .. } => {
-            if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&old_line) {
+            // A whole-line fact is a complete statement: keep the previous
+            // value as a Superseded history note so explicit history queries
+            // can reach it without returning it to ordinary active recall.
+            // Partial-line edits stay in the note together with the unrelated
+            // facts they share a line with.
+            let mut history_warning = None;
+            if old_fact == old_line {
+                match record_replaced_fact_history(service, &node, &info, &old_line, actor, now) {
+                    Ok(history_id) => {
+                        if let Err(error) = persist_supersedes_relation(
+                            service,
+                            &space_id,
+                            &node.node_id,
+                            &history_id,
+                            actor,
+                            now,
+                        ) {
+                            history_warning =
+                                Some(format!("history relation not recorded: {error}"));
+                        }
+                    }
+                    Err(error) => {
+                        history_warning = Some(format!("history note not recorded: {error}"));
+                    }
+                }
+            }
+            if let Some(fingerprint) = crate::forget::normalized_text_fingerprint(&removed_text) {
                 let tombstone_id = crate::ids::new_id("op")?;
                 let tombstone = crate::state::Tombstone {
                     tombstone_id: tombstone_id.clone(),
@@ -1625,12 +1881,15 @@ pub fn update_memory_fact(
                     target_kind: "fact".to_owned(),
                     target_id: node.node_id.clone(),
                     target_path: Some(node.path.clone()),
-                    content_hash: crate::exchange::hash_bytes(old_line.as_bytes()),
+                    content_hash: crate::exchange::hash_bytes(removed_text.as_bytes()),
                     reason: "user_correction".to_owned(),
                     purge_revisions: false,
                     status: "completed".to_owned(),
                     purge_blobs: Vec::new(),
-                    detail: Some(serde_json::json!({"fact_updated": true})),
+                    detail: Some(serde_json::json!({
+                        "fact_updated": true,
+                        "partial": old_fact != old_line
+                    })),
                     created_at: now.to_owned(),
                     updated_at: now.to_owned(),
                 };
@@ -1644,7 +1903,7 @@ pub fn update_memory_fact(
                 )?;
             }
             let updated_node = service.state().get_node(&space_id, &node.node_id)?;
-            Ok(updated_node
+            let mut outcome = updated_node
                 .map(|node| outcome_from_node(&node, "applied"))
                 .unwrap_or(MemoryNoteOutcome {
                     status: "applied".to_owned(),
@@ -1653,7 +1912,11 @@ pub fn update_memory_fact(
                     revision_id: Some(revision_id),
                     content_hash: None,
                     reason: Some("fact updated".to_owned()),
-                }))
+                });
+            if let Some(warning) = history_warning {
+                outcome.reason = Some(warning);
+            }
+            Ok(outcome)
         }
         crate::proposal::CommitOutcome::AlreadyApplied { .. } => {
             Ok(outcome_from_node(&node, "unchanged"))

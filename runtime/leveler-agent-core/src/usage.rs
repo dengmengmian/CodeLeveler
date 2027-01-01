@@ -144,6 +144,7 @@ mod tests {
         TokenUsage {
             input_tokens: input,
             cached_input_tokens: cached,
+            cached_input_tokens_reported: true,
             cache_creation_input_tokens: 0,
             output_tokens: output,
             reasoning_tokens: None,

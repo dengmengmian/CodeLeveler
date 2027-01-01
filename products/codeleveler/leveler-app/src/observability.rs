@@ -143,7 +143,8 @@ pub(crate) async fn record_auxiliary_call_in_registry(
             .unwrap_or_else(|| model.to_string()),
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
-        cached_input_tokens: (usage.total() > 0).then_some(usage.cached_input_tokens),
+        cached_input_tokens: (usage.total() > 0 && usage.cached_input_tokens_reported)
+            .then_some(usage.cached_input_tokens),
         reasoning_tokens: usage.reasoning_tokens,
         projected_input_tokens: None,
         projected_reasoning_tokens: None,
@@ -237,7 +238,8 @@ pub async fn record_provider_probe_attempts(
                 .unwrap_or_else(|| model.model.clone()),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
-            cached_input_tokens: (usage.total() > 0).then_some(usage.cached_input_tokens),
+            cached_input_tokens: (usage.total() > 0 && usage.cached_input_tokens_reported)
+                .then_some(usage.cached_input_tokens),
             reasoning_tokens: usage.reasoning_tokens,
             projected_input_tokens: None,
             projected_reasoning_tokens: None,
@@ -1293,6 +1295,7 @@ mod tests {
             input_tokens: 1285,
             output_tokens: 159,
             cached_input_tokens: 1152,
+            cached_input_tokens_reported: true,
             ..Default::default()
         };
         for (id, failure) in [

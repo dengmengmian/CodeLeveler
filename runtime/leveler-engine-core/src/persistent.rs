@@ -383,8 +383,9 @@ impl ActiveTurn<'_> {
         }
         // The normalized usage counter cannot distinguish a reported zero
         // cache hit from a provider that omitted the cache breakdown.
-        row.cached_input_tokens =
-            (record.usage.cached_input_tokens > 0).then_some(record.usage.cached_input_tokens);
+        row.cached_input_tokens = (record.usage.total() > 0
+            && record.usage.cached_input_tokens_reported)
+            .then_some(record.usage.cached_input_tokens);
         Ok(ModelRequestStore::insert(&self.engine.db, &row).await?)
     }
 

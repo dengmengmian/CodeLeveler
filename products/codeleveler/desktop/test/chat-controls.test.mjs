@@ -28,19 +28,23 @@ async function launch() {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForSelector('.session-row');
   const resize = async (width, height) => {
-    const target = await app.evaluate(({ BrowserWindow, screen }, size) => {
+    // The window manager clamps a real BrowserWindow to the display's work
+    // area. Resolve the achievable content size from the actual work area and
+    // frame instead of assuming the request is always honored (a 900px request
+    // on an 888px work area otherwise waits forever).
+    const limits = await app.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows()[0];
-      const wa = screen.getDisplayMatching(win.getBounds()).workAreaSize;
-      const outer = win.getBounds();
-      const inner = win.getContentBounds();
-      const chromeW = Math.max(0, outer.width - inner.width);
-      const chromeH = Math.max(0, outer.height - inner.height);
-      const targetW = Math.min(size.width, Math.max(320, wa.width - chromeW));
-      const targetH = Math.min(size.height, Math.max(480, wa.height - chromeH));
-      win.setContentSize(targetW, targetH);
-      return { requested: size, workArea: wa, width: targetW, height: targetH };
-    }, { width, height });
-    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, { width: target.width, height: target.height });
+      const area = screen.getPrimaryDisplay().workAreaSize;
+      const bounds = win.getBounds();
+      const content = win.getContentBounds();
+      return {
+        width: Math.max(1, area.width - (bounds.width - content.width)),
+        height: Math.max(1, area.height - (bounds.height - content.height)),
+      };
+    });
+    const target = { width: Math.min(width, limits.width), height: Math.min(height, limits.height) };
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height), target);
+    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, target);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     return target;
   };

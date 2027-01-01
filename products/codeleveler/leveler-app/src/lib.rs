@@ -3076,6 +3076,11 @@ impl Application {
             registry.register(Arc::new(crate::memory::tools::MemoryForgetTool::new(
                 self.memory.clone(),
             )));
+            if self.memory.has_historical_memory(session_scope).await {
+                registry.register(Arc::new(crate::memory::tools::MemorySearchTool::new(
+                    self.memory.clone(),
+                )));
+            }
         }
         // An imported session gets the read-only history reader bound to its
         // exact source file. Ordinary sessions have no origin row and gain

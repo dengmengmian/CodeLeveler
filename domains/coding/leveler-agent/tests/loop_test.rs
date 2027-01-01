@@ -2243,6 +2243,7 @@ async fn configured_token_budget_stops_before_another_model_request() {
             output_tokens: 200_000,
             cache_creation_input_tokens: 0,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             reasoning_tokens: None,
         },
     });
@@ -2314,6 +2315,7 @@ async fn configured_cost_budget_uses_profile_pricing_and_stops_before_next_reque
             output_tokens: 1_000_000,
             cache_creation_input_tokens: 0,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             reasoning_tokens: None,
         },
     });
@@ -2471,6 +2473,7 @@ impl ModelRuntime for CompactingRuntime {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 reasoning_tokens: None,
             },
         }));
@@ -6872,6 +6875,7 @@ impl ModelRuntime for SummarizingCompactRuntime {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 reasoning_tokens: None,
             },
         }));
@@ -12547,6 +12551,7 @@ impl ModelRuntime for CheckpointProbeRuntime {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 reasoning_tokens: None,
             },
         }));
@@ -12898,6 +12903,7 @@ async fn token_admission_spends_exactly_what_the_records_say() {
             input_tokens: 60,
             cache_creation_input_tokens: 0,
             cached_input_tokens: 20,
+            cached_input_tokens_reported: true,
             reasoning_tokens: None,
             output_tokens: 40,
         },
@@ -12964,6 +12970,7 @@ async fn resumed_spend_continues_from_the_seeded_epoch_without_recounting() {
             input_tokens: 30,
             cache_creation_input_tokens: 0,
             cached_input_tokens: 10,
+            cached_input_tokens_reported: true,
             reasoning_tokens: None,
             output_tokens: 20,
         },

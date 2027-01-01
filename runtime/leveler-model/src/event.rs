@@ -42,6 +42,10 @@ pub struct TokenUsage {
     /// does not report it — never assume "no cache" from a zero here.
     #[serde(default)]
     pub cached_input_tokens: u64,
+    /// Whether the provider actually reported cache-hit counters. When false,
+    /// `cached_input_tokens == 0` means unknown, not a measured zero.
+    #[serde(default)]
+    pub cached_input_tokens_reported: bool,
     /// Tokens written to a provider cache, included in input_tokens but with
     /// separate pricing. Zero when no cache-write usage was reported.
     #[serde(default)]
@@ -174,6 +178,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 5,
             cached_input_tokens: 75,
+            cached_input_tokens_reported: true,
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         };
@@ -188,6 +193,7 @@ mod tests {
             input_tokens: 10,
             output_tokens: 5,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         };
@@ -202,6 +208,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 1_000,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(700),
         };
@@ -218,6 +225,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 1_000,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         };
@@ -233,6 +241,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 40,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(0),
         };
@@ -249,6 +258,7 @@ mod tests {
             input_tokens: 10,
             output_tokens: 100,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(120),
         };

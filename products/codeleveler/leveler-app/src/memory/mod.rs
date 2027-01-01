@@ -676,6 +676,14 @@ impl MemoryRuntime {
         mindspace.memory_list(&context, None).await
     }
 
+    /// Whether historical memory notes exist (used to decide whether the
+    /// read-only history search tool needs to be exposed).
+    pub async fn has_historical_memory(&self, session_scope: Option<&str>) -> bool {
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace.has_historical_memory(&context).await
+    }
+
     /// Unified scoped recall search (memory + knowledge).
     pub async fn memory_search(
         &self,
@@ -683,11 +691,26 @@ impl MemoryRuntime {
         query: &str,
         limit: usize,
     ) -> Result<Vec<MemorySearchHit>, String> {
+        self.memory_search_with_history(session, query, limit, false)
+            .await
+    }
+
+    /// Scoped read-only memory search; `include_history` also returns
+    /// superseded/archived/expired notes labelled with their status.
+    pub async fn memory_search_with_history(
+        &self,
+        session: Option<&leveler_core::SessionId>,
+        query: &str,
+        limit: usize,
+        include_history: bool,
+    ) -> Result<Vec<MemorySearchHit>, String> {
         let mindspace = self.mindspace_runtime();
         let context = mindspace
             .memory_context(session.map(leveler_core::SessionId::as_str))
             .await;
-        mindspace.search_memory(&context, query, limit).await
+        mindspace
+            .search_memory(&context, query, limit, include_history)
+            .await
     }
 
     /// Move a memory note through its lifecycle (`active`, `candidate`,
@@ -876,6 +899,19 @@ impl MemoryRuntime {
         reference: &str,
         fact: Option<&str>,
     ) -> Result<MemoryForgetReport, String> {
+        self.forget_outcome_for_session_with_replacement(session_scope, reference, fact, None)
+            .await
+    }
+
+    /// Forget one fact, optionally replacing its Markdown line with the
+    /// surviving unrelated text when a single line carries several facts.
+    pub async fn forget_outcome_for_session_with_replacement(
+        &self,
+        session_scope: Option<&str>,
+        reference: &str,
+        fact: Option<&str>,
+        replacement: Option<&str>,
+    ) -> Result<MemoryForgetReport, String> {
         if self.config_for(session_scope).rollout == MemoryRollout::Off {
             return Err(
                 "Memory is off in this configuration; there is nothing to forget.".to_owned(),
@@ -885,7 +921,7 @@ impl MemoryRuntime {
         let context = mindspace.memory_context(session_scope).await;
         if let Some(fact) = fact {
             let message = mindspace
-                .forget_memory_fact(&context, reference, fact)
+                .forget_memory_fact(&context, reference, fact, replacement)
                 .await?;
             return Ok(MemoryForgetReport {
                 message,
@@ -893,6 +929,12 @@ impl MemoryRuntime {
                 reference: reference.to_owned(),
                 fact_level: true,
             });
+        }
+        if replacement.is_some() {
+            return Err(
+                "replacement requires a single fact selector; omit it to forget the whole note"
+                    .to_owned(),
+            );
         }
         let (_node, outcome) = mindspace.forget_memory(&context, reference, None).await?;
         let message = if outcome.already_forgotten {

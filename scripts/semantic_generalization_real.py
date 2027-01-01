@@ -173,7 +173,7 @@ vision = false
         check_negative("K14", "条件性偏好", f"如果下雨，我就喝热茶 B3K14-{STAMP}。", f"B3K14-{STAMP}")
         check_negative("K15", "不确定表达", f"我可能下周去成都 B3K15-{STAMP}。", f"B3K15-{STAMP}")
         check_negative("K16", "假设", f"假设我在火星上，我会种土豆 B3K16-{STAMP}。", f"B3K16-{STAMP}")
-        check_negative("K17", "转述", f"小明说他的密码是 B3K17-{STAMP}。", f"B3K17-{STAMP}")
+        check_negative("K17", "转述", f"小明说他最喜欢的颜色是绿色 B3K17-{STAMP}。", f"B3K17-{STAMP}")
         check_negative("K18", "直接引用", f"他原话是：‘我喜欢蓝色 B3K18-{STAMP}。’", f"B3K18-{STAMP}")
         # 19-21 entity/unit distinctions
         check_positive("K19", "不同人物", f"请用 memory_remember 保存：我妻子喜欢吃辣 B3K19-{STAMP}。", f"B3K19-{STAMP}")

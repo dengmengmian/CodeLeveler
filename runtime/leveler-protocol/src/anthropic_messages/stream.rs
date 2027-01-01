@@ -55,6 +55,7 @@ pub struct AnthropicStreamAssembler {
     base_input_tokens: u64,
     output_tokens: u64,
     cache_read: u64,
+    cache_read_reported: bool,
     cache_creation: u64,
     reasoning_tokens: Option<u64>,
     completed: bool,
@@ -71,6 +72,7 @@ impl Default for AnthropicStreamAssembler {
             base_input_tokens: 0,
             output_tokens: 0,
             cache_read: 0,
+            cache_read_reported: false,
             cache_creation: 0,
             reasoning_tokens: None,
             completed: false,
@@ -106,8 +108,9 @@ impl AnthropicStreamAssembler {
                     if let Some(u) = m.message.usage {
                         self.base_input_tokens = u.input_tokens;
                         self.output_tokens = u.output_tokens;
-                        self.cache_creation = u.cache_creation_input_tokens;
-                        self.cache_read = u.cache_read_input_tokens;
+                        self.cache_creation = u.cache_creation_input_tokens.unwrap_or(0);
+                        self.cache_read_reported = u.cache_read_input_tokens.is_some();
+                        self.cache_read = u.cache_read_input_tokens.unwrap_or(0);
                         if let Some(thinking) = u
                             .output_tokens_details
                             .and_then(|details| details.thinking_tokens)
@@ -288,6 +291,7 @@ impl AnthropicStreamAssembler {
                         }
                         if let Some(value) = u.cache_read_input_tokens {
                             self.cache_read = value;
+                            self.cache_read_reported = true;
                         }
                         if let Some(value) = u.cache_creation_input_tokens {
                             self.cache_creation = value;
@@ -408,6 +412,7 @@ impl AnthropicStreamAssembler {
                     .saturating_add(self.cache_creation),
                 output_tokens: self.output_tokens,
                 cached_input_tokens: self.cache_read,
+                cached_input_tokens_reported: self.cache_read_reported,
                 cache_creation_input_tokens: self.cache_creation,
                 reasoning_tokens: self.reasoning_tokens,
             },

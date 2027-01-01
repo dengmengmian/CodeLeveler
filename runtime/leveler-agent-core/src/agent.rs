@@ -794,6 +794,7 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 5,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 cache_creation_input_tokens: 0,
                 reasoning_tokens: None,
             },
@@ -1671,6 +1672,7 @@ mod tests {
             input_tokens: 20,
             output_tokens: 5,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         };
@@ -1769,6 +1771,7 @@ mod tests {
             input_tokens: 20,
             output_tokens: 5,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         };
