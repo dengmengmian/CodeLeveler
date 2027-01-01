@@ -21,6 +21,17 @@ use tokio::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
+fn approved_write_command(outside: &Path) -> String {
+    if cfg!(windows) {
+        format!(
+            "del /Q \"{outside}\" 2>nul & echo approved> ran.txt",
+            outside = outside.display()
+        )
+    } else {
+        format!("rm -f '{}'; echo approved > ran.txt", outside.display())
+    }
+}
+
 fn plain(content: &str) -> MockResponse {
     let frame = serde_json::json!({
         "choices": [{"delta": {"content": content}, "finish_reason": "stop"}]
@@ -413,10 +424,7 @@ async fn permission_narrowing_on_peer_host_applies_to_running_turn_before_next_t
         gated_tool_call(
             "reset-1",
             "command",
-            serde_json::json!({"command": format!(
-                "rm -f '{}'; echo approved > ran.txt",
-                outside_file.display()
-            )}),
+            serde_json::json!({"command": approved_write_command(&outside_file)}),
             release.clone(),
         ),
         plain("done"),
@@ -583,10 +591,7 @@ async fn paused_bot_cancels_pending_approval_and_blocks_new_execution_without_re
         tool_call(
             "reset-paused",
             "command",
-            serde_json::json!({"command": format!(
-                "rm -f '{}'; echo approved > ran.txt",
-                outside_file.display()
-            )}),
+            serde_json::json!({"command": approved_write_command(&outside_file)}),
         ),
         plain("done"),
     ])
@@ -783,10 +788,7 @@ async fn stale_approval_rejected_after_peer_host_narrows_permission() {
         tool_call(
             "reset-stale",
             "command",
-            serde_json::json!({"command": format!(
-                "rm -f '{}'; echo approved > ran.txt",
-                outside_file.display()
-            )}),
+            serde_json::json!({"command": approved_write_command(&outside_file)}),
         ),
         plain("done"),
     ])

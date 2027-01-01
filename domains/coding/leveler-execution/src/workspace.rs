@@ -621,7 +621,14 @@ impl Workspace {
         let bound = match scope {
             WriteScope::None => return Err(WorkspaceError::no_write_scope(input)),
             WriteScope::Workspace { root } | WriteScope::WorkspaceWithGit { root } => {
-                Some(root.as_path())
+                // A scope root can arrive in the plain Windows spelling while
+                // the workspace canonicalizes to `\\?\C:\...`. Compare both
+                // sides in the workspace's spelling.
+                return self
+                    .resolve_bounded(input, Some(&self.align_to_root(root)), access)
+                    .and_then(|resolved| {
+                        self.finish_mutation_resolution(resolved, scope, input, access)
+                    });
             }
             WriteScope::Unrestricted => None,
             WriteScope::ScopedWorkspace {
@@ -629,9 +636,14 @@ impl Workspace {
                 allowed,
                 excluded,
             } => {
-                let path = self.resolve_bounded(input, Some(root), access)?;
-                if !allowed.iter().any(|p| path.starts_with(p))
-                    || excluded.iter().any(|p| path.starts_with(p))
+                let aligned_root = self.align_to_root(root);
+                let path = self.resolve_bounded(input, Some(&aligned_root), access)?;
+                if !allowed
+                    .iter()
+                    .any(|p| path.starts_with(self.align_to_root(p)))
+                    || excluded
+                        .iter()
+                        .any(|p| path.starts_with(self.align_to_root(p)))
                 {
                     return Err(WorkspaceError::no_write_scope(&path));
                 }
@@ -649,6 +661,16 @@ impl Workspace {
             }
         };
         let resolved = self.resolve_bounded(input, bound, access)?;
+        self.finish_mutation_resolution(resolved, scope, input, access)
+    }
+
+    fn finish_mutation_resolution(
+        &self,
+        resolved: PathBuf,
+        scope: &WriteScope,
+        input: &Path,
+        access: PathAccess,
+    ) -> Result<PathBuf, WorkspaceError> {
         if matches!(scope, WriteScope::Unrestricted) {
             // Descriptor-relative writers open each component with O_NOFOLLOW
             // and compare the target against their (canonical) root. A
@@ -812,6 +834,8 @@ impl Workspace {
     ) -> Result<PathBuf, WorkspaceError> {
         self.reject_windows_aliases(input)?;
         let normalized = self.normalize(input);
+        let aligned_bound = bound.map(|bound| self.align_to_root(bound));
+        let bound = aligned_bound.as_deref();
         if self.unrestricted_access {
             let mut ancestor = normalized.as_path();
             loop {
@@ -1533,6 +1557,42 @@ mod tests {
             Err(WorkspaceError::SkillDefinition(_)) => {}
             other => panic!("plain absolute skill path must not be writable: {other:?}"),
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Bot/task hosts may build a `WriteScope::Workspace` from a task workspace
+    /// path stored in plain spelling while the Workspace root is verbatim.
+    /// Both sides of the bound must be compared in one spelling.
+    #[cfg(windows)]
+    #[test]
+    fn plain_write_scope_root_matches_the_verbatim_workspace_root() {
+        let dir = std::env::temp_dir().join(format!("leveler-ws-scope-{}", ordinal()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = Workspace::new(&dir).unwrap();
+        assert!(
+            ws.root().to_string_lossy().starts_with("\\\\?\\"),
+            "std canonicalize returns a verbatim root: {}",
+            ws.root().display()
+        );
+        let plain_root = dir.clone();
+        let scope = WriteScope::Workspace {
+            root: plain_root.clone(),
+        };
+        let resolved = ws
+            .resolve_for_write("deliverable.txt", &scope)
+            .expect("a plain workspace scope still binds inside the verbatim root");
+        std::fs::write(&resolved, "ok\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(plain_root.join("deliverable.txt")).unwrap(),
+            "ok\n"
+        );
+        let scoped = WriteScope::ScopedWorkspace {
+            root: plain_root.clone(),
+            allowed: vec![plain_root.join("allowed")],
+            excluded: vec![plain_root.join("blocked")],
+        };
+        assert!(ws.resolve_for_write("allowed/report.txt", &scoped).is_ok());
+        assert!(ws.resolve_for_write("blocked/secret.txt", &scoped).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

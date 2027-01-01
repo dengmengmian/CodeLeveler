@@ -791,14 +791,19 @@ fn project_picker_lists_known_contexts_and_sets_placement_without_internal_ids()
     };
     state.bots.project_picker.as_mut().unwrap().selected = enter_index;
     press(&mut state, KeyCode::Enter);
-    for ch in "/tmp".chars() {
+    let manual_path = std::env::temp_dir().to_string_lossy().into_owned();
+    let expected_path = std::fs::canonicalize(&manual_path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for ch in manual_path.chars() {
         press(&mut state, KeyCode::Char(ch));
     }
     press(&mut state, KeyCode::Enter);
     assert!(state.bots.project_picker.is_none());
     assert!(matches!(
         state.bots.placement.as_ref(),
-        Some(leveler_client_protocol::bot::BotSessionPlacement::Project { path }) if path.ends_with("/tmp")
+        Some(leveler_client_protocol::bot::BotSessionPlacement::Project { path }) if path == &expected_path
     ));
     let _ = enter_path;
     // Follow current context clears the override.

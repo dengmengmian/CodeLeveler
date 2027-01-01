@@ -285,7 +285,10 @@ fn path_fixture_rejects_non_executable_and_broken_symlink_and_never_auto_default
     let tmp = TempDir::new("fixture");
     let bin = tmp.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(unix)]
     let non_exec = bin.join("chrome");
+    #[cfg(windows)]
+    let non_exec = bin.join("chrome.cmd");
     std::fs::write(&non_exec, "not executable").unwrap();
     #[cfg(unix)]
     {
@@ -297,7 +300,13 @@ fn path_fixture_rejects_non_executable_and_broken_symlink_and_never_auto_default
     }
     #[cfg(unix)]
     assert_eq!(which(&env(tmp.path(), &bin), "chrome"), None);
-    let good = bin.join("chromium");
+    #[cfg(windows)]
+    assert_eq!(which(&env(tmp.path(), &bin), "chrome"), None);
+    let good = bin.join(if cfg!(windows) {
+        "chromium.exe"
+    } else {
+        "chromium"
+    });
     write_exe(&good);
     assert_eq!(
         which(&env(tmp.path(), &bin), "chromium").as_deref(),

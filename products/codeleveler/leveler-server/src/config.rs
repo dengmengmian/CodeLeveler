@@ -224,6 +224,15 @@ pub fn resolve_token_path(raw: &Path, _home: &LevelerHome) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    const TEST_LEVELER_HOME: &str = r"C:\lvl-home";
+    #[cfg(windows)]
+    const TEST_TOKEN_FILE: &str = r"C:\lvl-home\secrets\t.json";
+    #[cfg(not(windows))]
+    const TEST_LEVELER_HOME: &str = "/tmp/lvl-home";
+    #[cfg(not(windows))]
+    const TEST_TOKEN_FILE: &str = "/tmp/lvl-home/secrets/t.json";
+
     fn env(pairs: &[(&str, &str)]) -> EnvSnapshot {
         let values: Vec<(std::ffi::OsString, std::ffi::OsString)> = pairs
             .iter()
@@ -235,16 +244,16 @@ mod tests {
     #[test]
     fn listen_precedence_default_env_then_cli() {
         let base = env(&[
-            ("LEVELER_HOME", "/tmp/lvl-home"),
-            ("LEVELER_SERVER_TOKEN_FILE", "/tmp/lvl-home/secrets/t.json"),
+            ("LEVELER_HOME", TEST_LEVELER_HOME),
+            ("LEVELER_SERVER_TOKEN_FILE", TEST_TOKEN_FILE),
         ]);
         let config = ServerConfig::resolve(ServerOptions::default(), &base).unwrap();
         assert_eq!(config.listen, "127.0.0.1:8787".parse().unwrap());
         assert_eq!(config.shutdown_grace, Duration::from_secs(25));
 
         let with_env = env(&[
-            ("LEVELER_HOME", "/tmp/lvl-home"),
-            ("LEVELER_SERVER_TOKEN_FILE", "/tmp/lvl-home/secrets/t.json"),
+            ("LEVELER_HOME", TEST_LEVELER_HOME),
+            ("LEVELER_SERVER_TOKEN_FILE", TEST_TOKEN_FILE),
             ("LEVELER_SERVER_LISTEN", "0.0.0.0:9090"),
             ("LEVELER_SERVER_SHUTDOWN_GRACE_SECS", "40"),
         ]);
@@ -254,7 +263,7 @@ mod tests {
 
         let cli = ServerOptions {
             listen: Some("127.0.0.1:7001".into()),
-            token_file: Some(PathBuf::from("/tmp/lvl-home/secrets/t.json")),
+            token_file: Some(PathBuf::from(TEST_TOKEN_FILE)),
             shutdown_grace_secs: Some(0),
             ..ServerOptions::default()
         };
@@ -265,9 +274,9 @@ mod tests {
 
     #[test]
     fn rejects_bad_listen_and_grace_and_missing_token_file() {
-        let base = env(&[("LEVELER_HOME", "/tmp/lvl-home")]);
+        let base = env(&[("LEVELER_HOME", TEST_LEVELER_HOME)]);
         let options = ServerOptions {
-            token_file: Some(PathBuf::from("/tmp/lvl-home/secrets/t.json")),
+            token_file: Some(PathBuf::from(TEST_TOKEN_FILE)),
             ..ServerOptions::default()
         };
         let bad_listen = ServerOptions {
@@ -287,8 +296,8 @@ mod tests {
             ConfigError::ListenPortZero
         );
         let bad_grace = env(&[
-            ("LEVELER_HOME", "/tmp/lvl-home"),
-            ("LEVELER_SERVER_TOKEN_FILE", "/tmp/lvl-home/secrets/t.json"),
+            ("LEVELER_HOME", TEST_LEVELER_HOME),
+            ("LEVELER_SERVER_TOKEN_FILE", TEST_TOKEN_FILE),
             ("LEVELER_SERVER_SHUTDOWN_GRACE_SECS", "soon"),
         ]);
         assert_eq!(

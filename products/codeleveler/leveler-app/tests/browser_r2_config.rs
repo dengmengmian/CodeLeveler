@@ -5,8 +5,15 @@ use leveler_app::global_config::GlobalConfig;
 
 #[test]
 fn browser_section_accepts_manual_custom_browser_and_id_default() {
-    let cfg = "[browser]\ndefault = \"my-browser\"\n\n[[browser.custom]]\nid = \"my-browser\"\nname = \"My Browser\"\nexecutable = \"/Applications/My Browser.app/Contents/MacOS/My Browser\"\n";
-    let parsed = GlobalConfig::from_toml_str(cfg);
+    let executable = if cfg!(windows) {
+        r"C:\\Program Files\\My Browser\\My Browser.exe"
+    } else {
+        "/Applications/My Browser.app/Contents/MacOS/My Browser"
+    };
+    let cfg = format!(
+        "[browser]\ndefault = \"my-browser\"\n\n[[browser.custom]]\nid = \"my-browser\"\nname = \"My Browser\"\nexecutable = \"{executable}\"\n"
+    );
+    let parsed = GlobalConfig::from_toml_str(&cfg);
     assert!(
         parsed.is_ok(),
         "custom browser config must parse: {parsed:?}"

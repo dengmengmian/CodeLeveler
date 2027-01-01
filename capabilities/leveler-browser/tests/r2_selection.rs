@@ -278,6 +278,7 @@ fn multiple_installs_of_the_same_product_are_kept_and_exactly_selectable() {
     assert_eq!(target.source.as_str(), "configured as [browser].default");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn failed_protocol_launch_is_classified_and_identity_change_invalidates_state() {
     let tmp = TempDir::new("verify-fail");
@@ -338,6 +339,7 @@ async fn failed_protocol_launch_is_classified_and_identity_change_invalidates_st
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn cancelled_verification_cleans_process_and_isolated_profile() {
     let tmp = TempDir::new("verify-cancel");

@@ -7142,39 +7142,40 @@ mod tests {
     #[test]
     fn workspace_paths_are_not_trimmed_or_split_on_newlines() {
         let dir = repo();
-        let names = [
-            "中文 空格.txt",
-            " lead.txt",
-            "trail.txt ",
-            "-dash.txt",
-            "line\nbreak.txt",
-        ];
-        for name in names {
+        let mut names: Vec<&str> = vec!["中文 空格.txt", "-dash.txt"];
+        // Win32 paths cannot represent embedded newlines or trailing/leading
+        // spaces; keep those Git `-z` edge cases on Unix.
+        #[cfg(unix)]
+        names.extend([" lead.txt", "trail.txt ", "line\nbreak.txt"]);
+        for name in &names {
             std::fs::write(dir.path().join(name), "draft\n").unwrap();
         }
         let resolved =
             resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
-        for name in names {
+        for name in &names {
             assert!(
                 resolved.object.untracked.iter().any(|entry| entry == name),
                 "path {name:?} missing from {:?}",
                 resolved.object.untracked
             );
         }
-        assert!(
-            !resolved
-                .object
-                .untracked
-                .iter()
-                .any(|entry| entry == "lead.txt" || entry == "trail.txt"),
-            "trimmed variants must not replace the real path: {:?}",
-            resolved.object.untracked
-        );
-        assert_eq!(
-            validate_paths(&[" lead.txt".into()]).unwrap(),
-            vec![" lead.txt".to_string()],
-            "an explicit path keeps its real leading space"
-        );
+        #[cfg(unix)]
+        {
+            assert!(
+                !resolved
+                    .object
+                    .untracked
+                    .iter()
+                    .any(|entry| entry == "lead.txt" || entry == "trail.txt"),
+                "trimmed variants must not replace the real path: {:?}",
+                resolved.object.untracked
+            );
+            assert_eq!(
+                validate_paths(&[" lead.txt".into()]).unwrap(),
+                vec![" lead.txt".to_string()],
+                "an explicit path keeps its real leading space"
+            );
+        }
     }
 
     /// R2-03: the list parser must not silently replace a non-UTF-8 path with

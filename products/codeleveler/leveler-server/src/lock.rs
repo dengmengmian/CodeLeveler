@@ -62,7 +62,8 @@ impl HomeLock {
             Ok(()) => Ok(Self { _file: file }),
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.raw_os_error() == Some(11) =>
+                    || error.raw_os_error() == Some(11)
+                    || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))) =>
             {
                 Err(HomeLockError::AlreadyRunning)
             }

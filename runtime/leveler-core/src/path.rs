@@ -42,7 +42,7 @@ pub fn extended_path(path: &Path) -> PathBuf {
                 out
             }
             Prefix::UNC(server, share) => {
-                let mut out = PathBuf::from(r"\\?\UNC\");
+                let mut out = PathBuf::from(r"\\?\UNC");
                 out.push(server);
                 out.push(share);
                 for component in components {

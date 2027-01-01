@@ -6185,6 +6185,16 @@ async fn worker_continue_requires_fresh_runtime_verification() {
 
 async fn check_worker_verification(continue_after_completion: bool) {
     let _guard = ENV_LOCK.lock().await;
+    let ok_command = if cfg!(windows) {
+        "cmd /C exit 0"
+    } else {
+        "sh -c 'exit 0'"
+    };
+    let fail_command = if cfg!(windows) {
+        "cmd /C exit 1"
+    } else {
+        "sh -c 'exit 1'"
+    };
     let mut replies = Vec::new();
     if continue_after_completion {
         replies.push(goal_complete_response("No checks performed yet."));
@@ -6200,7 +6210,7 @@ async fn check_worker_verification(continue_after_completion: bool) {
                 "requirements": [{
                     "kind": "command",
                     "text": "Run the verifier.",
-                    "target": "sh -c 'exit 0'",
+                    "target": ok_command,
                     "source_quote": "Run the verifier."
                 }]
             }),
@@ -6208,7 +6218,7 @@ async fn check_worker_verification(continue_after_completion: bool) {
         tool_call_response(
             "v-check",
             "command",
-            serde_json::json!({"command": "sh -c 'exit 0'", "reason": "Run the verifier."}),
+            serde_json::json!({"command": ok_command, "reason": "Run the verifier."}),
         ),
         tool_call_response(
             "v-done",
@@ -6318,7 +6328,7 @@ async fn check_worker_verification(continue_after_completion: bool) {
                         description: "run the exact verified command".into(),
                         check: Some(BotTaskCheck::VerificationPassed {
                             worker_id: Some(worker.id.clone()),
-                            command: Some("sh -c 'exit 1'".into()),
+                            command: Some(fail_command.to_string()),
                         }),
                     }]),
                     ..BotTaskUpdate::default()
@@ -6345,8 +6355,7 @@ async fn check_worker_verification(continue_after_completion: bool) {
     assert_eq!(code, "blocked", "{message}");
     assert!(message.contains("verified"), "{message}");
     assert!(
-        message.contains("verified commands in its Runtime report")
-            && message.contains("sh -c 'exit 0'"),
+        message.contains("verified commands in its Runtime report") && message.contains(ok_command),
         "verification mismatch must name the command the Runtime actually verified: {message}"
     );
 
@@ -6364,7 +6373,7 @@ async fn check_worker_verification(continue_after_completion: bool) {
                         description: "run the verified command".into(),
                         check: Some(BotTaskCheck::VerificationPassed {
                             worker_id: Some(worker.id.clone()),
-                            command: Some("sh -c 'exit 0'".into()),
+                            command: Some(ok_command.to_string()),
                         }),
                     }]),
                     ..BotTaskUpdate::default()

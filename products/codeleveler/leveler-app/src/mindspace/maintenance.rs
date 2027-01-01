@@ -696,6 +696,13 @@ pub(crate) async fn usage_summary(
 mod setup_tests {
     use super::*;
 
+    fn toml_path(path: &Path) -> String {
+        path.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    }
+
     fn runtime(root: &std::path::Path) -> MindSpaceRuntime {
         let layout = leveler_project::Layout::from_parts(
             root.join("repo"),
@@ -1172,8 +1179,8 @@ mod setup_tests {
             &config_path,
             format!(
                 "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
-                vault.display(),
-                state.display()
+                toml_path(&vault),
+                toml_path(&state)
             ),
         )
         .unwrap();
@@ -1208,8 +1215,8 @@ mod setup_tests {
             &config_path,
             format!(
                 "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\nspace_id = \"{}\"\n",
-                vault.display(),
-                other_state.display(),
+                toml_path(&vault),
+                toml_path(&other_state),
                 id
             ),
         )
@@ -1303,8 +1310,8 @@ mod setup_tests {
             &partial_config,
             format!(
                 "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
-                partial_vault.display(),
-                partial_state.display()
+                toml_path(&partial_vault),
+                toml_path(&partial_state)
             ),
         )
         .unwrap();
@@ -1354,8 +1361,8 @@ mod setup_tests {
             root.join("config.toml"),
             format!(
                 "[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
-                vault.display(),
-                state.display()
+                toml_path(&vault),
+                toml_path(&state)
             ),
         )
         .unwrap();
@@ -1476,8 +1483,8 @@ mod setup_tests {
         let old_vault = home.join("Documents").join("MindSpace");
         let config = format!(
             "[mindspace]\nenabled = true\nvault_path = \"{}\"\nstate_path = \"{}\"\n",
-            old_vault.display(),
-            occupied_state.display()
+            toml_path(&old_vault),
+            toml_path(&occupied_state)
         );
         std::fs::write(home.join("config.toml"), config).unwrap();
         let runtime = runtime(home);

@@ -212,7 +212,10 @@ fn symlink_and_dangling_symlink_escapes_are_rejected() {
 #[test]
 fn parent_directory_redirect_is_rejected() {
     let env = IsolatedTestEnv::create("msm-isolation-parent").unwrap();
-    let redirected = env.root().join("home/../../msm-escape");
+    // Build lexically: Windows `PathBuf::push` collapses `..` on verbatim
+    // roots, while the security boundary must still see the raw spelling.
+    let redirected =
+        std::path::PathBuf::from(format!("{}/home/../../msm-escape", env.root().display()));
     assert!(has_parent_redirect(&redirected));
     let result = validate_target(
         env.root(),

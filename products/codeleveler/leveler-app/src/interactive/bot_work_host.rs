@@ -7322,7 +7322,20 @@ fn verify_file_in_workspace(
     validate_relative_path(relative)?;
     let canonical_workspace = dunce::canonicalize(workspace)
         .map_err(|error| format!("{label} {} is unavailable: {error}", workspace.display()))?;
-    if canonical_workspace != workspace {
+    let same_workspace_spelling = canonical_workspace == workspace || {
+        #[cfg(windows)]
+        {
+            // A Worker record may store the canonical Windows spelling
+            // `\?\C:\...` while dunce resolves the plain spelling.
+            Path::new(leveler_core::path::display_path(workspace).as_ref())
+                == canonical_workspace.as_path()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    if !same_workspace_spelling {
         return Err(format!(
             "{label} was redirected; file evidence is unavailable"
         ));
