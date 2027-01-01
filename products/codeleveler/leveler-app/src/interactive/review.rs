@@ -7142,11 +7142,18 @@ mod tests {
     #[test]
     fn workspace_paths_are_not_trimmed_or_split_on_newlines() {
         let dir = repo();
-        let mut names: Vec<&str> = vec!["中文 空格.txt", "-dash.txt"];
         // Win32 paths cannot represent embedded newlines or trailing/leading
         // spaces; keep those Git `-z` edge cases on Unix.
         #[cfg(unix)]
-        names.extend([" lead.txt", "trail.txt ", "line\nbreak.txt"]);
+        let names: Vec<&str> = vec![
+            "中文 空格.txt",
+            "-dash.txt",
+            " lead.txt",
+            "trail.txt ",
+            "line\nbreak.txt",
+        ];
+        #[cfg(not(unix))]
+        let names: Vec<&str> = vec!["中文 空格.txt", "-dash.txt"];
         for name in &names {
             std::fs::write(dir.path().join(name), "draft\n").unwrap();
         }

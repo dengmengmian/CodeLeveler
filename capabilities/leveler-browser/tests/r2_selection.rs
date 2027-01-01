@@ -5,11 +5,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use leveler_browser::{
-    Browser, BrowserConfiguration, BrowserError, BrowserProduct, BrowserSelection,
-    BrowserSessionId, CandidateOrigin, CandidateStatus, CandidateTrust, CustomBrowser,
-    DiscoveryInput, OsApplication, SignatureInfo, SignatureState, VerificationFailureKind,
-    VerificationResult, VerificationState,
+    Browser, BrowserConfiguration, BrowserError, BrowserProduct, BrowserSelection, CandidateOrigin,
+    CandidateStatus, CandidateTrust, CustomBrowser, DiscoveryInput, OsApplication, SignatureInfo,
+    SignatureState,
 };
+#[cfg(unix)]
+use leveler_browser::{
+    BrowserSessionId, VerificationFailureKind, VerificationResult, VerificationState,
+};
+#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 
 struct TempDir(PathBuf);
@@ -61,6 +65,7 @@ fn write_exe(path: &Path, body: &str) {
     }
 }
 
+#[cfg(unix)]
 fn script_browser(env: leveler_core::EnvSnapshot, body: &str) -> (Browser, PathBuf, PathBuf) {
     let root = env.temp_dir().to_path_buf();
     let exe = root.join("Custom Browser.app/Contents/MacOS/Custom Browser");

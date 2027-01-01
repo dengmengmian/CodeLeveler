@@ -609,7 +609,7 @@ pub(crate) fn classify_program(program: &str, args: &[String]) -> CommandClass {
     // Privilege escalation.
     const PRIVILEGED: &[&str] = &["sudo", "su", "doas"];
 
-    if is_destructive_program(&program) || PRIVILEGED.contains(&program) {
+    if is_destructive_program(program) || PRIVILEGED.contains(&program) {
         if deletion_targets_stay_in_workdir(program, args) {
             return CommandClass::Safe;
         }
