@@ -676,6 +676,14 @@ impl MemoryRuntime {
         mindspace.memory_list(&context, None).await
     }
 
+    /// Whether historical memory notes exist (used to decide whether the
+    /// read-only history search tool needs to be exposed).
+    pub async fn has_historical_memory(&self, session_scope: Option<&str>) -> bool {
+        let mindspace = self.mindspace_runtime();
+        let context = mindspace.memory_context(session_scope).await;
+        mindspace.has_historical_memory(&context).await
+    }
+
     /// Unified scoped recall search (memory + knowledge).
     pub async fn memory_search(
         &self,

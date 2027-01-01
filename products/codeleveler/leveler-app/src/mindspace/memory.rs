@@ -2198,7 +2198,7 @@ impl MindSpaceRuntime {
                 )
                 .map_err(|error| error.to_string())?
                 .0;
-            if result.items.is_empty() {
+            if result.items.is_empty() && include_history {
                 let terms = crate::mindspace::recall::recall_fallback_terms(&query);
                 if !terms.is_empty() {
                     let (fallback, _) = service
@@ -2240,6 +2240,27 @@ impl MindSpaceRuntime {
         })
         .await
         .map_err(|error| format!("memory search task failed: {error}"))?
+    }
+
+    /// Whether any accessible/known Space historical memory note exists.
+    pub(crate) async fn has_historical_memory(&self, context: &MemorySessionContext) -> bool {
+        let _ = context;
+        let Ok(Some(binding)) = self.resolve_binding() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            let Ok(service) =
+                MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+            else {
+                return false;
+            };
+            service
+                .state()
+                .has_memory_history(&binding.space_id)
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Rebuild the derived MindSpace search index from state + Vault.
