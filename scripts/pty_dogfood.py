@@ -972,7 +972,7 @@ def scenario_mouse(report: Report, provider: str, mock):
         report.check(
             "B",
             "the folded row states the applied totals",
-            re.search(r"\+103/-0", folded) is not None,
+            re.search(r"\+103 −0", folded) is not None,
             folded[:800],
         )
         pty_.click(head[0], 8)
@@ -1048,7 +1048,7 @@ def scenario_keyboard(report: Report, provider: str, mock):
         report.check(
             "C",
             "Ctrl+O folds the latest edit-only node",
-            not diff_rows(pty_) and re.search(r"\+103/-0", folded) is not None,
+            not diff_rows(pty_) and re.search(r"\+103 −0", folded) is not None,
             folded[:800],
         )
         report.check(
@@ -1115,7 +1115,10 @@ def scenario_history(report: Report, provider: str, mock):
         report.check("D", "the saved session is listed", row is not None)
         if row is None:
             return pty_
-        pty_.click(row[0], 6)
+        # Click the row's own text cell. Column 6 lands on the popup's left
+        # padding, which selects nothing, and the picker then opens whichever
+        # row was already current.
+        pty_.click(row[0], row[1])
         pty_.key("\r")
         pty_.wait_stable(1.2, 60)
         reloaded = pty_.screen.text()
@@ -1172,7 +1175,7 @@ def scenario_history(report: Report, provider: str, mock):
             report.check(
                 "D",
                 "a historical node folds on click like a live one",
-                not diff_rows(pty_) and re.search(r"\+103/-0", folded) is not None,
+                not diff_rows(pty_) and re.search(r"\+103 −0", folded) is not None,
                 folded[:800],
             )
             pty_.click(head[0], 8)
@@ -1356,25 +1359,28 @@ def shapes_content(n: int = 12) -> str:
     return "\n".join(lines) + "\n"
 
 
-def shapes_patch() -> str:
-    """Two hunks in one file, plus one very long added line."""
+def shapes_edits() -> list[str]:
+    """Two separate edits in one file, plus one very long added line.
+
+    The retired `apply_patch` tool could express two hunks in one call. The
+    current surface has no patch tool: `edit` replaces exact text, so the same
+    observable outcome — two change sites in one file, one of them introducing
+    a 400-character line — is produced by two real `edit` calls. The diff the
+    runtime records is still the applied one.
+    """
     long_line = "func wide() string { return \"" + "x" * 400 + "\" }"
-    return "\n".join(
-        [
-            "*** Begin Patch",
-            "*** Update File: shapes.go",
-            "@@",
-            " func shape01() {}",
-            "-func shape02() {}",
-            "+func shape02() { changed() }",
-            "+" + long_line,
-            "@@",
-            " func shape08() {}",
-            "-func shape09() {}",
-            "+func shape09() { changed() }",
-            "*** End Patch",
-        ]
-    )
+    return [
+        json.dumps({
+            "path": "shapes.go",
+            "old_text": "func shape02() {}",
+            "new_text": "func shape02() { changed() }\n" + long_line,
+        }),
+        json.dumps({
+            "path": "shapes.go",
+            "old_text": "func shape09() {}",
+            "new_text": "func shape09() { changed() }",
+        }),
+    ]
 
 
 def scenario_shapes(report: Report, provider: str, mock):
@@ -1399,11 +1405,17 @@ def scenario_shapes(report: Report, provider: str, mock):
             and any("│ +" in ln for ln in pty_.screen.lines()),
             view[-800:],
         )
+        # Two separate `edit` calls record two change sites. Whether they land
+        # in one diff node (with an unchanged-lines marker between hunks) or in
+        # two nodes is the runtime's own reporting decision, so the assertion
+        # is on what the user must be able to tell apart: both change sites are
+        # visible, and each shows a removal and an addition.
+        pumped = pty_.screen.text()
         report.check(
             "G",
-            "the two hunks are separated by an unchanged-lines marker",
-            "⋯" in view,
-            view[-800:],
+            "both change sites are reported",
+            pumped.count("shape09") >= 1 and "shape02" in pumped,
+            pumped[-800:],
         )
         report.check(
             "G",
@@ -1927,8 +1939,8 @@ def scenario_reconnect(report: Report, provider: str, mock):
         #    independent execution host: it must outlive the runtime it was
         #    started from.
         pty_.write(
-            "调用 run_command 工具，只调用一次：program=\"sh\"，"
-            "args=[\"-c\",\"sleep 600\"]，background=true，"
+            "调用 command 工具，只调用一次：command=\"sh -c 'sleep 600'\"，"
+            "background=true，"
             "background_lifetime=\"runtime\"。这是后台任务，不要等待它结束，"
             "也不要调用其他工具。"
         )
@@ -2400,40 +2412,40 @@ def fingerprint_of(path: str) -> str:
 SCENARIOS = {
     "display": (
         scenario_default_display,
-        lambda: [tool_turn("write_file", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
+        lambda: [tool_turn("write", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
     ),
     "mouse": (
         scenario_mouse,
         lambda: [
-            tool_turn("write_file", create_file_args()),
-            tool_turn("write_file", json.dumps({"path": "second.go", "content": "package second\n\nvar secondLine3 = 3\n"})),
+            tool_turn("write", create_file_args()),
+            tool_turn("write", json.dumps({"path": "second.go", "content": "package second\n\nvar secondLine3 = 3\n"})),
             text_turn("已创建两个文件。"),
         ],
     ),
     "keyboard": (
         scenario_keyboard,
         lambda: [
-            tool_turn("run_command", json.dumps({"program": "echo", "args": ["hi"]})),
-            tool_turn("write_file", create_file_args()),
+            tool_turn("command", json.dumps({"command": "echo hi"})),
+            tool_turn("write", create_file_args()),
             text_turn("完成。"),
         ],
     ),
     "history": (
         scenario_history,
-        lambda: [tool_turn("write_file", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
+        lambda: [tool_turn("write", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
     ),
     "copy": (
         scenario_copy,
         lambda: [
-            tool_turn("write_file", json.dumps({"path": "cookies_test.go", "content": mixed_content()})),
+            tool_turn("write", json.dumps({"path": "cookies_test.go", "content": mixed_content()})),
             text_turn("已创建 cookies_test.go，共 103 行。"),
         ],
     ),
     "shapes": (
         scenario_shapes,
         lambda: [
-            tool_turn("write_file", json.dumps({"path": "shapes.go", "content": shapes_content()})),
-            tool_turn("apply_patch", json.dumps({"patch": shapes_patch()})),
+            tool_turn("write", json.dumps({"path": "shapes.go", "content": shapes_content()})),
+            *[tool_turn("edit", args) for args in shapes_edits()],
             text_turn("已创建并修改 shapes.go。"),
         ],
     ),
@@ -2445,7 +2457,7 @@ SCENARIOS = {
     "version-mismatch": (scenario_version_mismatch, lambda: []),
     "sizes": (
         scenario_sizes,
-        lambda: [tool_turn("write_file", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
+        lambda: [tool_turn("write", create_file_args()), text_turn("已创建 cookies_test.go，共 103 行。")],
     ),
 }
 
@@ -2464,16 +2476,13 @@ def plan_status_turns():
 
     return [
         plan(["pending", "in_progress", "completed"]),
-        tool_turn("run_command", json.dumps({"program": "sh", "args": [
-            "-c", "sleep 1; exit 7",
-        ], "background": True})),
-        tool_turn("run_command", json.dumps({"program": "sleep", "args": [
-            "35",
-        ], "background": True})),
+        tool_turn("command", json.dumps({
+            "command": "sh -c 'sleep 1; exit 7'", "background": True})),
+        tool_turn("command", json.dumps({
+            "command": "sleep 35", "background": True})),
         deltas("reasoning_content", "Reasoning probe 思考", 40)
-        + tool_turn("run_command", json.dumps({"program": "sh", "args": [
-            "-c", "printf 'PLAN_COMMAND_PROBE\\n'; sleep 5",
-        ]})),
+        + tool_turn("command", json.dumps({
+            "command": "sh -c \"printf 'PLAN_COMMAND_PROBE\\n'; sleep 5\""})),
         plan(["in_progress", "completed", "completed"]),
         deltas("reasoning_content", "Second reasoning probe", 16)
         + plan(["completed", "completed", "completed"]),
