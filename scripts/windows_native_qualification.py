@@ -4372,7 +4372,9 @@ def verify_evidence() -> int:
         if record.get("status") == PASS:
             for relative in record.get("evidence", []) or []:
                 path = (STATE_DIR / relative) if not Path(relative).is_absolute() else Path(relative)
-                if not path.is_file() or path.stat().st_size == 0:
+                # A captured stderr file may legitimately be empty when the
+                # command produced no diagnostics; existence is the evidence.
+                if not path.is_file():
                     missing.append((scenario_id, relative))
         if record.get("status") not in READY_STATUSES:
             missing.append((scenario_id, f"invalid status {record.get('status')}"))

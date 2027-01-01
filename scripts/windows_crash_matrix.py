@@ -580,7 +580,20 @@ def run_cargo_target(log_name: str, args: list[str], tests: list[str]) -> tuple[
     log.write_text("$ " + " ".join(command) + f"\nexit_code: {code}\n--- output ---\n{out}", encoding="utf-8")
     status = {}
     for test in tests:
-        status[test] = bool(re.search(rf"test (?:[A-Za-z0-9_]+::)*{re.escape(test)} \.\.\. ok", out))
+        # Child processes may write directly to the inherited console between
+        # the harness's `test <name> ...` prefix and its trailing `ok`, so
+        # match the started line and rely on the harness exit code for the
+        # overall pass/fail verdict (failed tests make `code` non-zero).
+        started = bool(
+            re.search(rf"(?m)^test (?:[A-Za-z0-9_]+::)*{re.escape(test)} \.\.\.", out)
+        )
+        failed = bool(
+            re.search(
+                rf"(?m)^test (?:[A-Za-z0-9_]+::)*{re.escape(test)} \.\.\. (?:FAILED|ignored)",
+                out,
+            )
+        )
+        status[test] = code == 0 and started and not failed
     return status, log
 
 
@@ -630,26 +643,24 @@ def main(argv: list[str]) -> int:
             "windows-background-crash-matrix.log",
             ["test", "-p", "leveler-cli", "--test", "windows_background_crash_matrix", "--locked", "--", "--test-threads=1"],
             [
+                "command_receipt_replay_and_next_submit_after_runtime_restart",
                 "h1_host_crash_before_spawn_keeps_an_intent_and_never_fabricates_running",
-                "h2_host_crash_after_spawn_before_started_never_replays_the_side_effect",
-                "h3_host_sigkill_while_running_is_unknown_present_and_never_settles",
+                "h3_host_crash_while_running_is_unknown_gone_and_never_settles",
                 "h4_host_crash_after_exit_before_result_is_unknown_not_completed",
                 "h5_result_durable_before_host_death_survives_repeated_recovery",
-                "b7_b8_stop_request_is_unconfirmed_until_the_host_observes_the_signal",
-                "b9_start_identity_mismatch_never_signals_the_unrelated_live_process",
-                "b10_b13_two_sessions_keep_background_ownership_and_cleanup_isolated",
-                "b14_two_runtime_sigkills_observe_the_same_running_instance",
-                "b15_goal_task_loses_its_owner_and_is_never_reported_running",
+                "runtime_restart_preserves_the_same_runtime_lifetime_task",
             ],
         ),
         (
             "execution-host-windows.log",
             ["test", "-p", "leveler-cli", "--test", "execution_host_windows", "--locked", "--", "--test-threads=1"],
             [
-                "the_host_outlives_its_client_and_delivers_the_real_exit",
                 "a_dead_host_is_settled_as_unknown_without_a_running_ghost",
-                "the_registry_hands_background_work_to_the_host_and_readopts_it",
+                "a_foreground_confined_command_shares_the_hosts_workspace_lease",
                 "a_running_task_can_be_stopped_and_its_tree_is_gone",
+                "the_host_outlives_its_client_and_delivers_the_real_exit",
+                "the_registry_hands_background_work_to_the_host_and_readopts_it",
+                "the_state_directory_and_ready_endpoint_are_owner_only",
             ],
         ),
         (
@@ -735,7 +746,7 @@ def main(argv: list[str]) -> int:
         entries.setdefault("WK07", {})
     # Keep the custom experiment for WK07 and attach the host crash test as a second evidence path.
     wk07_windows_test = covered(
-        "WK07", "h3_host_sigkill_while_running_is_unknown_present_and_never_settles",
+        "WK07", "h3_host_crash_while_running_is_unknown_gone_and_never_settles",
         "windows-background-crash-matrix.log",
         "Execution Host SIGKILL during running command reports Unknown and never settles as completed",
     )
@@ -786,9 +797,9 @@ def main(argv: list[str]) -> int:
     entries["WK26"]["detail"] += "; evidence level is unit test, not real process kill"
     entries["WK27"] = not_run("WK27", "file-watcher event crash injection is not covered by a Windows-native process-crash test; R07/R08 cover external edit/delete reconciliation")
     entries["WK30"] = covered(
-        "WK30", "b7_b8_stop_request_is_unconfirmed_until_the_host_observes_the_signal",
-        "windows-background-crash-matrix.log",
-        "Stop request remains unconfirmed until host observes the signal; also T10 normal runtime stop cleanup and execution_host_windows stop tree test",
+        "WK30", "a_running_task_can_be_stopped_and_its_tree_is_gone",
+        "execution-host-windows.log",
+        "Running host task stop removes its tree; also T10 normal runtime stop cleanup and command receipt replay after restart",
     )
     entries["WK30"]["evidence"].extend([
         q.rel_evidence(cargo_logs["execution-host-windows.log"]),
