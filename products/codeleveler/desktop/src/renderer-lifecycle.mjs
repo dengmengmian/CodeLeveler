@@ -239,7 +239,6 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
     }, 100);
     deps.restoreTranscriptScrollPosition();
     deps.closeNarrowSidebar();
-    if (deps.sideMode) deps.$('message')?.focus({ preventScroll: true });
   } finally {
     if (version === deps.opening && deps.openingTask) {
       deps.openingTask = null;
