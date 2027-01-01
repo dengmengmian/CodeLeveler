@@ -410,90 +410,6 @@ impl MdDoc {
         }
     }
 
-    /// Build a document from blocks that are already parsed.
-    ///
-    /// Used to lay out a committed prefix once, so the next frame can copy its
-    /// rows. `unclosed_strong` and `streaming_table_tail` are `false` because a
-    /// committed prefix contains only settled blocks by construction.
-    pub(crate) fn with_blocks(blocks: Vec<MdBlock>) -> Self {
-        Self {
-            blocks,
-            unclosed_strong: false,
-            streaming_table_tail: false,
-        }
-    }
-
-    /// Parse `text` for a streaming message that already committed `prefix`.
-    ///
-    /// `prefix.text_len` must be a block boundary in `text` (see
-    /// [`Self::streaming_block_prefix`]); only `text[prefix.text_len..]` is
-    /// parsed and its blocks are spliced after the committed ones, which is the
-    /// same document re-parsing the whole text would have produced.
-    ///
-    /// Returns `None` when the cached prefix does not describe this text — the
-    /// caller then parses in full, as before.
-    ///
-    /// Correctness rests on a completed block being independent of the text
-    /// after it: pulldown-cmark closes a block at a blank line, so appending
-    /// more source cannot reshape an earlier block. The two constructs that
-    /// break that rule (an unmatched `**` and a still-forming table) are never
-    /// committed — `streaming_block_prefix` only advances past blocks that are
-    /// already settled.
-    pub(crate) fn parse_after(
-        text: &str,
-        prefix: &crate::transcript::StreamPrefix,
-    ) -> Option<Self> {
-        let offset = prefix.text_len;
-        if offset == 0 || offset > text.len() || !text.is_char_boundary(offset) {
-            return None;
-        }
-        let mut doc = Self::parse_inner(&text[offset..]);
-        let mut blocks = prefix.blocks.clone();
-        blocks.append(&mut doc.blocks);
-        Some(Self {
-            blocks,
-            unclosed_strong: doc.unclosed_strong,
-            streaming_table_tail: doc.streaming_table_tail,
-        })
-    }
-
-    /// The completed leading blocks of this document and the source prefix they
-    /// cover, for a still-streaming message.
-    ///
-    /// Only blank-line-delimited blocks are candidates: the last block is still
-    /// growing, and neither an unmatched `**` nor a forming table may be
-    /// committed. `None` means nothing is safe to commit yet.
-    pub(crate) fn streaming_block_prefix(
-        &self,
-        text: &str,
-    ) -> Option<crate::transcript::StreamPrefix> {
-        if self.unclosed_strong || self.streaming_table_tail || self.blocks.len() < 2 {
-            return None;
-        }
-        // Source offset just past the last blank line: everything before it is
-        // a set of closed blocks.
-        let boundary = text.rfind("\n\n")?;
-        let text_len = boundary + 2;
-        if text_len == 0 || !text.is_char_boundary(text_len) {
-            return None;
-        }
-        let committed = Self::parse_inner(&text[..text_len]);
-        if committed.unclosed_strong || committed.streaming_table_tail {
-            return None;
-        }
-        // The committed prefix must close the same blocks the full parse saw at
-        // that position, else the boundary was not a real block break.
-        if committed.blocks.is_empty() {
-            return None;
-        }
-        Some(crate::transcript::StreamPrefix {
-            wrap_width: 0,
-            text_len,
-            blocks: committed.blocks,
-            render: None,
-        })
-    }
-
     /// Lay the document out to `width` columns with theme colors as primary
     /// reading prose.
     ///
@@ -518,89 +434,6 @@ impl MdDoc {
         (lines, stable)
     }
 
-    /// Lay out only the blocks this document added after `prefix.blocks`.
-    ///
-    /// `prefix` must be the render of exactly the leading `prefix.blocks.len()`
-    /// blocks of `self`, at this width, theme and tone (`MdDoc::parse_after`
-    /// guarantees the block split). Those rows are copied instead of rebuilt;
-    /// wrapping is what dominates a streaming frame, so this is where the
-    /// quadratic cost actually goes.
-    ///
-    /// Returns `None` when the cached render does not describe this layout, and
-    /// the caller falls back to a full pass.
-    pub(crate) fn to_lines_with_copy_reusing(
-        &self,
-        width: usize,
-        theme: &Theme,
-        tone: AssistantTone,
-        prefix: &crate::transcript::StreamPrefix,
-    ) -> Option<(Vec<Line<'static>>, Vec<crate::selection::PlainRow>, usize)> {
-        let width = width.max(1);
-        let render = prefix.render.as_ref()?;
-        if render.render_width != width
-            || render.render_theme != theme.id
-            || render.tone != tone
-            || self.blocks.len() < prefix.blocks.len()
-        {
-            return None;
-        }
-        let committed = prefix.blocks.len();
-        if committed == 0 {
-            return None;
-        }
-        let mut out = render.lines.clone();
-        let mut copy = render.copy.clone();
-        if out.len() != copy.len() {
-            return None;
-        }
-        // The fresh tail continues the same blank-line separation a full pass
-        // emits between blocks.
-        let mut last_block_start = out.len();
-        let mut tail_starts = Vec::with_capacity(self.blocks.len() - committed);
-        let mut lead_pending = tone == AssistantTone::Final;
-        // The lead rule is positional: a full pass would have consumed it in the
-        // committed blocks, so replay the same decision over them.
-        for block in &self.blocks[..committed] {
-            if lead_pending
-                && matches!(block, MdBlock::Paragraph(spans)
-                    if spans.iter().any(|span| !span.text.trim().is_empty()))
-            {
-                lead_pending = false;
-            }
-        }
-        for block in &self.blocks[committed..] {
-            out.push(Line::from(""));
-            copy.push(crate::selection::PlainRow::default());
-            last_block_start = out.len();
-            tail_starts.push(last_block_start);
-            let lead = lead_pending
-                && matches!(block, MdBlock::Paragraph(spans)
-                    if spans.iter().any(|span| !span.text.trim().is_empty()));
-            if lead {
-                lead_pending = false;
-            }
-            render_block(block, width, theme, tone, lead, &mut out, &mut copy);
-        }
-        // Everything committed is final; the live tail behaves as a full pass.
-        let stable = if self.streaming_table_tail {
-            let tail_len = self.blocks.len() - committed;
-            if tail_len >= 2 {
-                tail_starts[tail_len - 2]
-            } else {
-                render.lines.len()
-            }
-        } else if self.unclosed_strong {
-            last_block_start
-        } else {
-            match self.blocks.last() {
-                None => 0,
-                Some(MdBlock::Table { .. }) => last_block_start,
-                Some(_) => out.len().saturating_sub(1),
-            }
-        };
-        Some((out, copy, stable))
-    }
-
     /// Lay out the document and, in the same pass, the semantic copy policy
     /// for every painted row. Renderers own this mapping: copy never inspects
     /// the text to guess what was decoration.
@@ -610,7 +443,7 @@ impl MdDoc {
         theme: &Theme,
         tone: AssistantTone,
     ) -> (Vec<Line<'static>>, Vec<crate::selection::PlainRow>, usize) {
-        self.to_lines_split_with_copy_inner(width, theme, tone)
+        self.layout_with_cache(width, theme, tone, None, None)
     }
 
     /// Flatten parsed Markdown into readable plain text for compact UI chrome.
@@ -659,11 +492,16 @@ impl MdDoc {
         self.to_lines_split_with_tone(width, theme, AssistantTone::Plain)
     }
 
-    fn to_lines_split_with_copy_inner(
+    /// Reparse first: a later reference definition can change earlier blocks.
+    /// Reuse only an exactly matching prefix of the parsed document. Keep the
+    /// last two blocks live for the streaming table and stability rules.
+    pub(crate) fn layout_with_cache(
         &self,
         width: usize,
         theme: &Theme,
         tone: AssistantTone,
+        previous: Option<&crate::transcript::StreamPrefix>,
+        save: Option<&mut Option<crate::transcript::StreamPrefix>>,
     ) -> (Vec<Line<'static>>, Vec<crate::selection::PlainRow>, usize) {
         let width = width.max(1);
         let mut out: Vec<Line<'static>> = Vec::new();
@@ -675,7 +513,39 @@ impl MdDoc {
         // heading precedes it. This is structural (block type + position), never
         // text matching: nothing here reads the words.
         let mut lead_pending = tone == AssistantTone::Final;
-        for (i, block) in self.blocks.iter().enumerate() {
+        let keep = self.blocks.len().saturating_sub(2);
+        let mut start = 0;
+        if let Some(prefix) = previous
+            && prefix.blocks.len() <= keep
+            && prefix.render.render_width == width
+            && prefix.render.render_theme == theme.id
+            && prefix.render.tone == tone
+            && self.blocks.starts_with(&prefix.blocks)
+        {
+            out.clone_from(&prefix.render.lines);
+            copy.clone_from(&prefix.render.copy);
+            start = prefix.blocks.len();
+            lead_pending = prefix.lead_pending;
+            block_starts.resize(start, 0);
+        }
+        let mut save = save;
+        for (i, block) in self.blocks.iter().enumerate().skip(start) {
+            if i == keep
+                && keep > 0
+                && let Some(slot) = save.take()
+            {
+                *slot = Some(crate::transcript::StreamPrefix {
+                    blocks: self.blocks[..keep].to_vec(),
+                    lead_pending,
+                    render: crate::transcript::StreamPrefixRender {
+                        render_width: width,
+                        render_theme: theme.id,
+                        tone,
+                        lines: out.clone(),
+                        copy: copy.clone(),
+                    },
+                });
+            }
             if i > 0 {
                 out.push(Line::from(""));
                 // A block boundary is a real paragraph break in the source.

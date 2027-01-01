@@ -9,6 +9,10 @@ pub(crate) fn truncate_display(s: &str, max: usize) -> String {
     // Neutralize control chars (a raw \r returns the cursor to column 0, \t
     // tab-expands) so a single-line summary built from arbitrary tool output
     // can't corrupt the row. Newlines and other C0 controls become spaces.
+    use unicode_segmentation::UnicodeSegmentation;
+    if max == 0 {
+        return String::new();
+    }
     let flat: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -19,12 +23,12 @@ pub(crate) fn truncate_display(s: &str, max: usize) -> String {
     let budget = max.saturating_sub(1); // reserve a column for '…'
     let mut out = String::new();
     let mut w = 0;
-    for ch in flat.chars() {
-        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+    for ch in flat.graphemes(true) {
+        let cw = UnicodeWidthStr::width(ch);
         if w + cw > budget {
             break;
         }
-        out.push(ch);
+        out.push_str(ch);
         w += cw;
     }
     out.push('…');
@@ -482,5 +486,16 @@ mod wrap_tests {
     fn a_window_never_scrolls_above_its_first_row() {
         assert_eq!(row_window(2, 0, 8), (0, 2));
         assert_eq!(row_window(0, 0, 8), (0, 1));
+    }
+}
+
+#[cfg(test)]
+mod display_boundary_tests {
+    use super::*;
+    #[test]
+    fn keeps_whole_graphemes_inside_the_available_columns() {
+        assert_eq!(truncate_display("ab", 0), "");
+        assert_eq!(truncate_display("👩‍💻abcd", 3), "👩‍💻…");
+        assert_eq!(truncate_display("👍🏽abc", 3), "👍🏽…");
     }
 }
