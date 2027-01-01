@@ -224,11 +224,32 @@ fn recall_with_fallback(
     if terms.is_empty() {
         return Ok((first, drift));
     }
+    let cleaned = terms.join(" ");
+    let (strict, strict_drift) = service
+        .recall_filtered_with_drift(&cleaned, limit, per_item, budget, &accept)
+        .map_err(|error| error.to_string())?;
+    if !strict.items.is_empty() {
+        let mut strict = strict;
+        strict.query = query.to_owned();
+        return Ok((strict, drift + strict_drift));
+    }
+    // Preserve any hyphenated/alnum identifiers from raw query alongside stopword-stripped terms
+    let mut gated_query = cleaned.clone();
+    for raw in query.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        if trimmed.is_ascii()
+            && trimmed.bytes().any(|b| b.is_ascii_alphabetic())
+            && (trimmed.contains('-') || trimmed.contains('_'))
+        {
+            gated_query.push(' ');
+            gated_query.push_str(trimmed);
+        }
+    }
     let (mut result, missing) = service
-        .recall_any_terms_with_drift(&terms.join(" "), limit, per_item, budget, &accept)
+        .recall_any_terms_with_drift(&gated_query, limit, per_item, budget, &accept)
         .map_err(|error| error.to_string())?;
     result.query = query.to_owned();
-    Ok((result, drift + missing))
+    Ok((result, drift + strict_drift + missing))
 }
 
 fn recall_assets_with_fallback(

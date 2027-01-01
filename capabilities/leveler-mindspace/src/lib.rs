@@ -16,6 +16,7 @@ pub mod forget;
 pub mod health;
 pub mod ids;
 pub mod index;
+pub mod semantic_index;
 pub mod layout;
 pub mod markdown;
 pub mod memory;
