@@ -30,6 +30,9 @@ pub struct MindSpaceConfig {
     pub state_path: PathBuf,
     pub max_markdown_bytes: u64,
     pub max_observation_bytes: u64,
+    /// Per-reconcile scan page budget, not a total document cap: large Vaults
+    /// resume from a persisted cursor across reconciles until every file is
+    /// indexed (reported via `ReconcileReport::scan_complete`).
     pub max_scan_files: usize,
     pub max_scan_entries: usize,
     pub ignore_dirs: Vec<String>,

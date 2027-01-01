@@ -421,3 +421,105 @@ fn measure_vault() {
     println!("MSM_SCALE {result}");
     assert!(auto_extension::cancel_auto_extension(install_trace));
 }
+
+/// R09: the shipped default configuration must fully index Vaults larger than
+/// the 10,000-file per-reconcile page budget without losing or deleting files.
+#[test]
+#[ignore = "release scale benchmark; set MSM_SCAN_DOCS to 10001, 50000 or 50001"]
+fn default_config_scan_completeness() {
+    assert!(
+        !std::hint::black_box(cfg!(debug_assertions)),
+        "requires --release"
+    );
+    let docs: usize = std::env::var("MSM_SCAN_DOCS")
+        .expect("MSM_SCAN_DOCS")
+        .parse()
+        .unwrap();
+    let mut fx = common::fixture();
+    assert_eq!(
+        fx.config.max_scan_files, 10_000,
+        "shipped default page budget"
+    );
+    assert_eq!(fx.config.max_scan_entries, 100_000);
+    seed(&fx, docs);
+    let service = common::service(&fx);
+
+    let mut pages = 0usize;
+    let mut total_scanned = 0usize;
+    let mut completed = false;
+    let mut m = Metrics::default();
+    loop {
+        pages += 1;
+        let report = m.sample("reconcile_page", || service.reconcile().unwrap());
+        total_scanned += report.scanned_files;
+        assert_eq!(
+            report.deleted, 0,
+            "no false deletion during paging: {report:?}"
+        );
+        if report.scan_complete {
+            completed = true;
+            break;
+        }
+        assert!(pages <= 12, "pagination did not converge: {report:?}");
+    }
+    assert!(completed, "default config never completed the scan");
+    assert_eq!(
+        service.state().count_nodes(&fx.space.space_id).unwrap(),
+        docs,
+        "every file adopted exactly once (pages={pages}, scanned={total_scanned})"
+    );
+    let tail = rel(docs - 1);
+    let hits = m.sample("tail_search", || {
+        service
+            .search(
+                &format!("Account{:05}line0", docs - 1),
+                &SearchOptions {
+                    limit: 5,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    });
+    assert!(
+        hits.results.iter().any(|hit| hit.path == tail),
+        "tail file beyond the default page budget missing from the index"
+    );
+    let recalled = recall_memory(
+        &service,
+        &format!("Account{:05}line0", docs - 1),
+        &[MemoryScope::Global],
+        5,
+        1024,
+        4096,
+    )
+    .unwrap();
+    assert!(
+        recalled.items.iter().any(|item| item.path == tail),
+        "tail file not recallable: {recalled:?}"
+    );
+    // A second full pass is unchanged and does not delete anything either.
+    let mut pass = 0usize;
+    loop {
+        pass += 1;
+        let report = service.reconcile().unwrap();
+        assert_eq!(report.deleted, 0, "{report:?}");
+        if report.scan_complete {
+            break;
+        }
+        assert!(pass <= 12, "second pass did not converge");
+    }
+    assert_eq!(
+        service.state().count_nodes(&fx.space.space_id).unwrap(),
+        docs
+    );
+    eprintln!(
+        "MSM_SCAN {}",
+        json!({
+            "documents": docs,
+            "pages": pages,
+            "scanned": total_scanned,
+            "max_scan_files": fx.config.max_scan_files,
+            "metrics": m.summary(),
+        })
+    );
+}
