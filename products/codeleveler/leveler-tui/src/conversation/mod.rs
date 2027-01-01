@@ -41,10 +41,46 @@ pub fn pin_at_current_viewport(state: &mut AppState) {
 /// scrolled up is not shoved past the content end, and auto-follow sticks to
 /// the latest activity line. Dimensions come from the authoritative geometry —
 /// never passed in by the caller.
+/// Move the prefix rows parked by the last projection onto their transcript
+/// items.
+///
+/// The projection borrows the state; only the caller here can mutate the
+/// transcript, so the hand-off crosses in `conv.pending_prefixes`. A prefix that
+/// covers LESS source than the one already installed is dropped: a committed
+/// block can never become uncommitted, so the longer prefix is always the valid
+/// one.
+fn install_pending_prefixes(state: &mut AppState) {
+    let pending = std::mem::take(&mut *state.conv.pending_prefixes.borrow_mut());
+    if pending.is_empty() {
+        return;
+    }
+    for (id, prefix) in pending {
+        let installed = state
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                crate::transcript::TranscriptItem::Assistant(b) if b.id == id && !b.done => {
+                    b.stream_prefix.as_ref().map(|p| p.text_len)
+                }
+                _ => None,
+            });
+        if installed.is_some_and(|covered| covered >= prefix.text_len) {
+            continue;
+        }
+        state.transcript.remember_assistant_prefix(&id, prefix);
+    }
+}
+
 pub fn sync_scroll(state: &mut AppState) -> bool {
     let width = geometry::content_width(state);
     let height = geometry::viewport_height(state);
     let total = crate::conversation::build::conversation_line_count(state, width);
+    // Install the prefix rows the build just proved final for any live answer.
+    // Done after the projection (which parks them) and before the next delta
+    // arrives, so the next frame wraps only the unstable tail.
+    install_pending_prefixes(state);
     let max_scroll = geometry::max_scroll(total, height);
     let mut changed = false;
 

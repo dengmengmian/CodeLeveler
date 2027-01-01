@@ -203,6 +203,18 @@ pub struct ConversationView {
     /// a long finalized history from being re-wrapped on every streaming frame:
     /// only the item whose content changed is recomputed.
     pub item_cache: std::cell::RefCell<ItemLineCache>,
+    /// Prefix rows a conversation build proved final for a live assistant
+    /// message, waiting for the caller that owns the mutable transcript.
+    ///
+    /// A build only borrows the state, and the rows belong on the transcript
+    /// item, so the projection parks them here and `sync_scroll` installs them
+    /// right after. Never read by the renderer: this is a hand-off, not a view.
+    pub(crate) pending_prefixes: std::cell::RefCell<
+        Vec<(
+            leveler_client_protocol::MessageId,
+            crate::transcript::StreamPrefix,
+        )>,
+    >,
     /// View-time process folds the reader opened, keyed by the run's
     /// anchor call id (the first exploration call of the run's first group).
     ///
@@ -248,6 +260,7 @@ impl Default for ConversationView {
             selection_edge_dir: 0,
             selection_edge_streak: 0,
             selection_last_mouse: None,
+            pending_prefixes: std::cell::RefCell::new(Vec::new()),
             plain: Vec::new(),
             plain_layout: Vec::new(),
             plain_width: 0,

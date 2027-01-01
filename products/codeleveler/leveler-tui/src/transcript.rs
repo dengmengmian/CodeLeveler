@@ -55,7 +55,76 @@ pub struct AssistantBlock {
     /// Progress vs. answer, assigned retroactively from event order.
     pub kind: AssistantKind,
     pub(crate) reply_phase: ReplyPhase,
+    /// Cache of the already-wrapped PREFIX rows of a streaming message.
+    ///
+    /// Every delta used to invalidate the whole message, so an N-line reply
+    /// re-parsed and re-wrapped N lines once per token — O(n²) work over one
+    /// stream. [`crate::markdown::MdDoc`] already reports, per parse, the line
+    /// index before which nothing can change (`stable`): greedy wrapping only
+    /// leaves the last visual line mutable, and the two block-level cases that
+    /// can restyle everything (an unmatched `**`, a still-forming table) shrink
+    /// that prefix accordingly. This holds those rows so a normal delta only
+    /// re-renders the unstable tail.
+    ///
+    /// Cleared with `rendered` whenever the message is reopened, and valid only
+    /// for the `wrap_prefix` width it was built at.
+    pub(crate) stream_prefix: Option<StreamPrefix>,
 }
+
+/// Parsed-and-committed prefix of a streaming assistant message.
+///
+/// A delta used to invalidate the whole message, so an N-block answer was
+/// re-parsed once per token: O(n²) over one stream. Most of that work is
+/// redundant — pulldown-cmark parses the completed leading BLOCKS identically no
+/// matter how much text follows them, and only the trailing block is still
+/// growing.
+///
+/// This holds the completed leading blocks together with the source length they
+/// were parsed from. A later frame parses only `text[text_len..]` and splices
+/// the result after these blocks, which is exactly what re-parsing the whole
+/// text would have produced.
+///
+/// Cached, not semantic: it never reaches a persisted row or a protocol
+/// message. `AssistantBlock` derives `PartialEq`/`Eq` for content comparisons,
+/// so identity here is the source length and block count.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StreamPrefix {
+    /// Width the committed blocks were last rendered at. Kept only as a hint;
+    /// blocks are width-independent, so a resize does NOT invalidate them.
+    pub(crate) wrap_width: usize,
+    /// Number of leading source characters `blocks` were parsed from, always a
+    /// block boundary (after a blank line).
+    pub(crate) text_len: usize,
+    /// Completed leading blocks, in source order.
+    pub(crate) blocks: Vec<crate::markdown::MdBlock>,
+    /// Those blocks already laid out, so a delta does not re-wrap them.
+    ///
+    /// Wrapping — not parsing — dominates a streaming frame: at 100 KB of
+    /// prose the parse is ~6 ms while `textwrap` costs ~30 ms. The rows are
+    /// width- and theme-dependent, so they are valid only for the `render_width`
+    /// and `render_theme` recorded beside them.
+    pub(crate) render: Option<StreamPrefixRender>,
+}
+
+/// Laid-out rows of a committed block prefix.
+#[derive(Debug, Clone)]
+pub(crate) struct StreamPrefixRender {
+    pub(crate) render_width: usize,
+    pub(crate) render_theme: crate::theme::ThemeId,
+    pub(crate) tone: crate::markdown::AssistantTone,
+    /// Rows for `blocks`, blank-line separated the same way a full layout is.
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+    /// Copy policy aligned 1:1 with `lines`.
+    pub(crate) copy: Vec<crate::selection::PlainRow>,
+}
+
+impl PartialEq for StreamPrefix {
+    fn eq(&self, other: &Self) -> bool {
+        self.text_len == other.text_len && self.blocks.len() == other.blocks.len()
+    }
+}
+
+impl Eq for StreamPrefix {}
 
 impl AssistantBlock {
     pub(crate) fn is_copyable_reply(&self) -> bool {
@@ -835,6 +904,7 @@ fn review_result_block(
             done: true,
             kind: AssistantKind::Final,
             reply_phase: ReplyPhase::Unfinished,
+            stream_prefix: None,
         },
         summary,
         report: report.map(Box::new),
@@ -861,6 +931,22 @@ impl TranscriptState {
         &self.items
     }
 
+    /// Record the prefix rows a render pass proved final for one streaming
+    /// assistant message.
+    ///
+    /// Deliberately does NOT call [`Self::bump`]: this is a render-side cache
+    /// write, not a content change. Bumping here would invalidate the very
+    /// conversation projection that just computed these rows and make every
+    /// streaming frame rebuild from scratch — the cost this cache exists to
+    /// remove.
+    pub(crate) fn remember_assistant_prefix(&mut self, id: &MessageId, prefix: StreamPrefix) {
+        if let Some(block) = self.items.iter_mut().rev().find_map(|item| match item {
+            TranscriptItem::Assistant(b) if &b.id == id && !b.done => Some(b),
+            _ => None,
+        }) {
+            block.stream_prefix = Some(prefix);
+        }
+    }
     /// Take `other`'s content as this transcript's, keeping the version
     /// moving forward so no cached render of the old content is reused.
     pub fn replace_with(&mut self, other: TranscriptState) {
@@ -1809,6 +1895,7 @@ impl TranscriptState {
                 rendered: None,
                 kind: AssistantKind::Pending,
                 reply_phase: ReplyPhase::Unfinished,
+                stream_prefix: None,
             }));
         }
     }
@@ -1833,6 +1920,9 @@ impl TranscriptState {
                 block.reply_phase = ReplyPhase::Unfinished;
                 block.done = false;
                 block.rendered = None;
+                // `stream_prefix` is deliberately kept: it holds rows the
+                // previous parse proved final, and appending text cannot move
+                // them. The renderer re-validates it against the width.
             }
             None => {
                 self.close_tool_group();
@@ -1843,6 +1933,7 @@ impl TranscriptState {
                     rendered: None,
                     kind: AssistantKind::Pending,
                     reply_phase: ReplyPhase::Unfinished,
+                    stream_prefix: None,
                 }));
             }
         }

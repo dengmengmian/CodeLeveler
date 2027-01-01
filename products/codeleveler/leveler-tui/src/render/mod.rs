@@ -3039,6 +3039,7 @@ mod tests {
                 rendered: done.then(|| crate::markdown::MdDoc::parse(text)),
                 kind: crate::transcript::AssistantKind::Final,
                 reply_phase: Default::default(),
+                stream_prefix: None,
             };
             let (full, stable) = assistant_split(&block, &theme, width);
             let upto = if done { full.len() } else { stable };
@@ -3075,6 +3076,7 @@ mod tests {
             rendered: Some(crate::markdown::MdDoc::parse(final_text)),
             kind: crate::transcript::AssistantKind::Final,
             reply_phase: Default::default(),
+            stream_prefix: None,
         };
         let full: Vec<String> = assistant_split(&done, &theme, 40)
             .0
@@ -3106,6 +3108,7 @@ mod tests {
             rendered: Some(crate::markdown::MdDoc::parse(final_text)),
             kind: crate::transcript::AssistantKind::Final,
             reply_phase: Default::default(),
+            stream_prefix: None,
         };
         let full: Vec<String> = assistant_split(&done, &theme, 40)
             .0
@@ -3133,6 +3136,7 @@ mod tests {
             rendered: Some(crate::markdown::MdDoc::parse(final_text)),
             kind: crate::transcript::AssistantKind::Final,
             reply_phase: Default::default(),
+            stream_prefix: None,
         };
         let full: Vec<String> = assistant_split(&done, &theme, 40)
             .0
