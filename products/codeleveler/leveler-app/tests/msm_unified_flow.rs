@@ -482,6 +482,15 @@ async fn unified_memory_markdown_flow() {
     harness.submit(&fourth, "默认用什么语言？").await;
     let bodies = harness.bodies_containing("默认用什么语言？").await;
     let newest = bodies.last().expect("fourth session request");
+    let edited_node = service.get_node(&note_path).unwrap();
+    assert!(
+        !newest.contains(&note_path),
+        "the old filename leaks the previous fact"
+    );
+    assert!(
+        newest.contains(&edited_node.node_id),
+        "missing addressable stable identity"
+    );
     assert!(
         newest.contains("默认使用 Go 写服务"),
         "external edit must reach recall: {newest}"

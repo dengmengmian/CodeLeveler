@@ -2176,6 +2176,17 @@ impl Application {
         self
     }
 
+    /// Standalone memory commands may be the first to open the usage ledger,
+    /// before a chat has initialized the private session directory.
+    fn prepare_session_state_dir(path: &std::path::Path) -> Result<(), AppError> {
+        std::fs::create_dir_all(path)
+            .and_then(|()| leveler_core::private_fs::restrict_dir(path))
+            .map_err(|source| AppError::Io {
+                path: path.display().to_string(),
+                source,
+            })
+    }
+
     /// Open (creating dirs as needed) the session database. The pool is
     /// created once and shared — concurrent pools on one SQLite file contend
     /// for the write lock (`database is locked`).
@@ -2189,19 +2200,7 @@ impl Application {
             }
             return Ok(db.clone());
         }
-        std::fs::create_dir_all(&self.layout.state_dir).map_err(|source| AppError::Io {
-            path: self.layout.state_dir.display().to_string(),
-            source,
-        })?;
-        // The state directory holds the session database and permission
-        // rules. Keep it owner-only; the database file itself is restricted
-        // at the storage boundary as well.
-        leveler_core::private_fs::restrict_dir(&self.layout.state_dir).map_err(|source| {
-            AppError::Io {
-                path: self.layout.state_dir.display().to_string(),
-                source,
-            }
-        })?;
+        Self::prepare_session_state_dir(&self.layout.state_dir)?;
         let connect_started = std::time::Instant::now();
         let db = Database::connect(&self.layout.database_path()).await?;
         tracing::info!(
@@ -2994,7 +2993,9 @@ impl Application {
         let mindspace_enabled = self.mindspace.enabled();
         let memory_indexes = self.memory.prompt_index(session_scope).await;
         let mut tool_context = tool_context;
+        let mut core_notes = Default::default();
         if let Some(indexes) = memory_indexes {
+            core_notes = indexes.complete;
             tool_context = tool_context.with_memory_index(indexes.stable);
             if let Some(pending) = indexes.pending {
                 tool_context = tool_context.with_memory_pending(pending);
@@ -3026,7 +3027,7 @@ impl Application {
             && self.memory.config_for(session_scope).can_expose_memory()
             && let Some(brief) = self
                 .mindspace
-                .prompt_brief(session_scope, recall_query)
+                .prompt_brief(session_scope, recall_query, core_notes)
                 .await
         {
             tool_context = tool_context.with_recall_brief(brief);

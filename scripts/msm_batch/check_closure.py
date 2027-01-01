@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Verify independent Batch B journals against one clean source and immutable manifest."""
+import argparse
+from collections import Counter
+import json
+import re
+from pathlib import Path
+import sys
+
+from engine import OUT, atomic, digest, git
+from results import malformed_relation, observation, quality, relations
+from samples import dataset
+from run_validation import INDEX, SUITES, raw_files
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def verify_files(root, files):
+    for name, value in files.items():
+        path = root/name
+        if (not path.resolve().is_relative_to(root.resolve()) or path.is_symlink()
+                or not path.is_file() or digest(path) != value):
+            return False
+    return bool(files)
+
+
+def checked_log(root, case, entry, candidate, files):
+    if not re.fullmatch("[0-9a-f]{32}",entry["run_id"]):
+        raise ValueError("bad run id")
+    log = root/entry["path"]
+    expected = root/"evidence"/"runner"/entry["run_id"]/(case+".log")
+    if (log!=expected or log.is_symlink() or not log.resolve().is_relative_to(root.resolve())
+            or digest(log)!=entry["sha256"]):
+        raise ValueError(f"bad result hash or path for {case}")
+    identity = log.parent/"candidate.json"
+    if read(identity)!=candidate:
+        raise ValueError("run identity does not match")
+    for path in (log,identity):
+        files[str(path.resolve())] = digest(path)
+    details = raw_files(log.parent,case)
+    if entry.get("raw",details)!=details:
+        raise ValueError(f"bad raw evidence for {case}")
+    for name, checksum in details.items():
+        files[str((log.parent/name).resolve())] = checksum
+    return log
+
+
+def reviewed_sources(out, candidate):
+    # A prior measurement keeps its original source. Limit inheritance to
+    # explicitly reviewed, unchanged paths of the selected matrix.
+    path=out/"inheritance.json"
+    if not path.exists():
+        return {}
+    plan=read(path)
+    if plan["target"]!=candidate:
+        raise ValueError("impact review was for a different candidate")
+    result={}
+    for entry in plan["shards"]:
+        root=(out/entry["path"]).resolve(strict=True)
+        if root in result or not root.is_relative_to((out/"checkpoints").resolve()):
+            raise ValueError("invalid inherited evidence location")
+        source=entry["source"]
+        if source["worktree"] is not None or not entry["reason"].strip():
+            raise ValueError("unreviewed original measurement")
+        rev=source["commit"]
+        if (not re.fullmatch("[0-9a-f]{40}",rev) or git("rev-parse",rev+"^{tree}")!=source["tree"]
+                or git("merge-base",rev,candidate["commit"])!=rev):
+            raise ValueError("invalid source ancestry")
+        diff=git("diff","--name-only",rev,candidate["commit"]).splitlines()
+        if diff!=entry["changed_files"] or set(entry["suites"])-{"semantic","relations","quality","scale","retrieval"}:
+            raise ValueError("source delta or eligible suites changed")
+        result[root]=entry
+    return result
+
+
+def collect(folders, candidate, reviews=None):
+    if candidate.get("worktree") is not None:
+        raise ValueError("dirty validation source")
+    records, files = {}, {}
+    for root in folders:
+        state = root/"execution-state.json"
+        if state.is_symlink():
+            raise ValueError("linked ledger")
+        files[str(state.resolve())] = digest(state)
+        review=(reviews or {}).get(root.resolve())
+        owner=review["source"] if review else candidate
+        if review and review["sha256"]!=files[str(state.resolve())]:
+            raise ValueError("inherited journal changed")
+        for case, entry in read(state).items():
+            if review and entry["suite"] not in review["suites"]:
+                raise ValueError("unreviewed suite")
+            if entry.get("candidate") != owner or entry["case"] != case or INDEX.get(case)!=entry["suite"]:
+                raise ValueError(f"wrong evidence owner for {case}")
+            if case in records:
+                raise ValueError(f"overlapping case {case}")
+            records[case] = entry
+            if entry["state"] not in {"PASSED","VERIFIED","FAILED"}:
+                continue
+            log = checked_log(root,case,entry,owner,files)
+            previous=log.parent/case/"previous.json"
+            if previous.is_file():
+                old=read(previous)
+                if (old["state"]!="FAILED" or old["candidate"]!=owner
+                        or old["case"]!=case or old["run_id"]==entry["run_id"]):
+                    raise ValueError("invalid previous attempt")
+                try:
+                    checked_log(root,case,old,owner,files)
+                except (ValueError,OSError) as exc:
+                    raise ValueError("previous evidence changed") from exc
+            records[case] = dict(entry, path=str(log.resolve()))
+            snapshot = root/"supplement"/case
+            if snapshot.is_dir() and entry["suite"]=="relations":
+                for path in snapshot.rglob("*"):
+                    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                        raise ValueError("linked supplemental evidence")
+                    if path.is_file():
+                        files[str(path.resolve())]=digest(path)
+                records[case]["observation"]=str(snapshot.resolve())
+    return records, files
+
+
+def aggregate(records):
+    def status(case):
+        return records.get(case,{}).get("state","REGISTERED")
+    def observed(case):
+        return status(case) in {"PASSED","VERIFIED","FAILED"}
+    by_suite = {s: Counter(status(k) for k in cases) for s,(_,cases) in SUITES.items()}
+    def outcome(case):
+        return read(Path(records[case]["path"]))
+    decisions = []
+    frozen = {s["case"]:s for s in dataset() if s["case"].startswith("REL-")}
+    for case in SUITES["relations"][1]:
+        if observed(case):
+            checks = outcome(case)
+            if len(checks)==1 and "ground" in checks[0]["score"]:
+                decisions.append(checks[0]["score"])
+            elif len(checks)==1 and checks[0]["score"].get("incomplete"):
+                evidence=Path(records[case]["path"]).parent/(case+"-0")/"joined.json"
+                bad = malformed_relation(frozen[case],read(evidence)) if evidence.exists() else None
+                if bad:
+                    decisions.append(bad)
+                elif "observation" in records[case]:
+                    decisions.append(observation(frozen[case],read(evidence),Path(records[case]["observation"])))
+    q = quality({case:outcome(case) for case in SUITES["quality"][1] if observed(case)})
+    r = relations(decisions)
+    semantic = [outcome(k) for k in SUITES["semantic"][1] if observed(k)]
+    complete = [c for c in semantic if len(c)==2 and all("outcome" in v for v in c)]
+    failures = [case for case in INDEX if status(case) not in {"PASSED","VERIFIED"}]
+    hard = [k for k in failures if INDEX[k] not in {"quality","relations","semantic"}]
+    gates = dict(semantic=len(complete)==30,relations=r["complete"] and r["macro_f1"]>=.9,
+        quality=q["complete"] and q["explicit_success"]==1 and q["correction_success"]==1
+        and (q["capture_precision"] or 0)>=.95 and (q["capture_recall"] or 0)>=.9
+        and (q["retrieval_recall"] or 0)>=.95 and q["isolation_failure_rate"]==0
+        and q["resurrection_rate"]==0 and not q["counts"]["scope_mismatch"],
+        other_cases_passed=not hard)
+    return dict(suites=by_suite, quality=q, relations=r, semantic_complete=len(complete),
+                semantic_passed=sum(all(r["score"]["passed"] for r in checks) for checks in complete),
+                gates=gates, exceptions=failures, hard_failures=hard)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch", choices=["B"], default="B")
+    parser.add_argument("--checkpoint", action="append", type=Path)
+    parser.add_argument("--out", default=OUT, type=Path)
+    parser.add_argument("--seal", action="store_true", help="create a new manifest, never replace one")
+    args=parser.parse_args()
+    out=args.out.resolve()
+    assembled = out/"assembled-checkpoints.json"
+    folders = args.checkpoint or ([out/p for p in read(assembled)] if assembled.exists() else [out])
+    roots=[p.resolve() for p in folders]
+    if not all(root.is_relative_to(out) for root in roots):
+        parser.error("checkpoints must be inside the report root")
+    candidate=read(roots[0]/"candidate-registry.json")
+    if git("rev-parse", candidate["commit"]+"^{tree}")!=candidate["tree"]:
+        parser.error("candidate commit and tree differ")
+    reviews=reviewed_sources(out,candidate)
+    records,files=collect(roots, candidate,reviews)
+    if reviews:
+        files[str(out/"inheritance.json")]=digest(out/"inheritance.json")
+    report=aggregate(records)
+    manifest=out/"sealed-evidence.json"
+    index={str(Path(p).relative_to(out)):v for p,v in files.items()}
+    if assembled.exists():
+        extra = read(out/"evidence-manifest.json")
+        if not verify_files(out,extra) or any(extra.get(p)!=v for p,v in index.items()):
+            parser.error("assembled source or digest mismatch")
+        index.update(extra)
+        index["evidence-manifest.json"] = digest(out/"evidence-manifest.json")
+    if args.seal:
+        if manifest.exists():
+            parser.error("use a fresh output directory to seal a different result")
+        atomic(manifest,index)
+    sealed=manifest.is_file() and read(manifest)==index and verify_files(out,index)
+    report.update(candidate=candidate, manifest_verified=sealed,
+                  sources=Counter(v["candidate"]["commit"] for v in records.values()))
+    # The matrix also depends on independent engineering and data-protection
+    # checks, which must have evidence of their own outside the run journal.
+    external = out/"engineering-gates.json"
+    checks=read(external) if external.is_file() else {}
+    required={"fmt","workspace","clippy","regression","arch","catalog","efficiency",
+              "desktop","tui","release","isolation","cleanup","safety_review","history"}
+    report["unverified"] = sorted(key for key in required if
+        checks.get(key,{}).get("candidate")!=candidate["commit"]
+        or checks[key].get("status")!="PASS" or not verify_files(out,checks[key].get("files",{})))
+    report["passed"]=sealed and all(report["gates"].values()) and not report["unverified"]
+    atomic(out/"closure.json",report)
+    print(json.dumps({k: report[k] for k in ["passed","gates","manifest_verified","unverified"]}))
+    return int(not report["passed"])
+
+
+if __name__=="__main__":
+    sys.exit(main())

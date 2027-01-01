@@ -1271,14 +1271,41 @@ impl StateStore {
     }
 
     pub fn get_node(&self, space_id: &str, node_id: &str) -> MindSpaceResult<Option<Node>> {
+        let sql = format!("{NODE_SELECT} WHERE node_id = ?1 AND space_id = ?2");
         Ok(self
             .conn
-            .query_row(
-                &format!("{NODE_SELECT} WHERE node_id = ?1 AND space_id = ?2"),
-                params![node_id, space_id],
-                node_from_row,
-            )
+            .prepare_cached(&sql)?
+            .query_row(params![node_id, space_id], node_from_row)
             .optional()?)
+    }
+
+    /// Stream the minimal projection for recency fallback. Only selected
+    /// notes have their complete metadata and JSON fields materialized.
+    pub(crate) fn recent_active(
+        &self,
+        space_id: &str,
+        limit: usize,
+        accept: impl Fn(&str) -> bool,
+    ) -> MindSpaceResult<Vec<Node>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT node_id, path FROM nodes WHERE space_id = ?1 AND status = 'active' \
+             AND (valid_from IS NULL OR valid_from = '' OR valid_from <= ?2) \
+             AND (valid_until IS NULL OR valid_until = '' OR valid_until > ?2) \
+             ORDER BY updated_at DESC, path",
+        )?;
+        let mut rows = stmt.query(params![space_id, crate::model::now_utc_rfc3339()])?;
+        let mut found = Vec::new();
+        while found.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let path: String = row.get(1)?;
+            if accept(&path)
+                && let Some(node) = self.get_node(space_id, &row.get::<_, String>(0)?)?
+            {
+                found.push(node);
+            }
+        }
+        Ok(found)
     }
 
     /// Read only the authoritative fields needed to validate a batch of index hits.
@@ -2172,6 +2199,18 @@ impl StateStore {
                 intent_from_row,
             )
             .optional()?)
+    }
+
+    pub(crate) fn requires_full_reconcile(&self, space_id: &str) -> MindSpaceResult<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM commit_intents WHERE space_id = ?1 AND phase IN ('prepared','exchanged','critical'))
+              OR EXISTS(SELECT 1 FROM tombstones WHERE space_id = ?1 AND status = 'pending')
+              OR EXISTS(SELECT 1 FROM pending_adoptions WHERE space_id = ?1)
+              OR EXISTS(SELECT 1 FROM vault_issues WHERE space_id = ?1)
+              OR EXISTS(SELECT 1 FROM identity_conflicts WHERE space_id = ?1)",
+            params![space_id],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn list_commit_intents(

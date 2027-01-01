@@ -1062,6 +1062,8 @@ impl CaptureStore {
         for file in &prepared.files {
             persist_create_only(&self.scope_dir.join(&file.path), &file.bytes)?;
         }
+        #[cfg(feature = "test-crash-barrier")]
+        crate::test_barrier::hit("K14");
         persist_outcome(&transaction, &lease.job, &prepared, now)?;
         transaction.commit()?;
         self.reconcile()?;
@@ -1204,6 +1206,11 @@ impl CaptureStore {
         }
         let mut connection = self.open_state()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The store rejects network filesystems. Only a provably dead local
+        // process can lose an unexpired lease. Fence it in the same write
+        // transaction that adopts complete orphan sets, before any re-claim.
+        #[cfg(unix)]
+        expire_dead_capture_leases(&transaction, now)?;
         self.adopt_complete_orphans(&transaction, now)?;
 
         let mut statement = transaction.prepare(
@@ -1997,6 +2004,47 @@ fn reindex_content_with_retry(
     unreachable!("the bounded reindex loop always returns")
 }
 
+// Only Unix distinguishes ESRCH from access denied in our liveness probe.
+// Other platforms keep the ordinary lease timeout on ambiguous errors.
+#[cfg(unix)]
+fn expire_dead_capture_leases(transaction: &rusqlite::Transaction<'_>, now: i64) -> Result<()> {
+    let owners = {
+        let mut stmt = transaction.prepare(
+            "SELECT DISTINCT lease_owner FROM capture_jobs
+                 WHERE status = 'running' AND lease_owner IS NOT NULL AND lease_expires_at > ?1",
+        )?;
+        stmt.query_map(params![now], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for owner in owners {
+        if is_process_capture_owner(&owner) && !crate::owner_is_alive(&owner) {
+            transaction.execute(
+                "UPDATE capture_jobs SET lease_expires_at = ?1 WHERE status = 'running'
+                     AND lease_owner = ?2 AND lease_expires_at > ?1",
+                params![now, owner],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// Caller-supplied opaque owners and legacy records retain their TTL. The
+// production worker uses a positive PID and a hyphenated random UUID.
+#[cfg(unix)]
+fn is_process_capture_owner(owner: &str) -> bool {
+    let Some((pid, nonce)) = owner.split_once('-') else {
+        return false;
+    };
+    pid.parse::<i32>().is_ok_and(|n| n > 0)
+        && nonce.len() == 36
+        && nonce.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            14 => b == b'4',
+            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 fn ensure_shared_coordination(scope_dir: &Path, journal_mode: JournalMode) -> Result<()> {
     if is_network_fs(scope_dir) || journal_mode == JournalMode::Truncate {
         return Err(CaptureError::UnsupportedNetworkFilesystem {
@@ -2319,6 +2367,8 @@ fn persist_outcome(
             )?;
         }
     }
+    #[cfg(feature = "test-crash-barrier")]
+    crate::test_barrier::hit("K15");
     transaction.execute(
         "UPDATE capture_jobs SET status = 'completed', lease_owner = NULL,
             lease_expires_at = NULL, last_error = NULL WHERE job_id = ?1",
@@ -2580,6 +2630,36 @@ mod tests;
 mod r2_layout_tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_recovery_fences_only_provably_dead_local_worker_owners() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CaptureStore::open(dir.path(), MemoryScope::Workspace).unwrap();
+        let now = store.clock.now_unix_seconds();
+        let uuid = "8a9917b2-c57d-4547-b396-e54fe1409a76";
+        for (id, owner) in [
+            ("live", format!("{}-{uuid}", std::process::id())),
+            ("opaque", "2147483647-old".to_owned()),
+            ("invalid", format!("4294967295-{uuid}")),
+            ("dead", format!("2147483647-{uuid}")),
+        ] {
+            store
+                .enqueue(id, CaptureRange::try_new(1, 1).unwrap())
+                .unwrap();
+            let request = ClaimRequest {
+                owner,
+                now,
+                duration: Duration::from_secs(300),
+            };
+            assert!(store.claim_for_session(id, &request).unwrap().is_some());
+        }
+        store.reconcile().unwrap();
+        assert_eq!(
+            store.sessions_with_claimable_jobs(now + 1, 10).unwrap(),
+            vec!["dead"]
+        );
+    }
 
     #[test]
     fn custom_layout_and_mkp_observation_format_round_trip() {

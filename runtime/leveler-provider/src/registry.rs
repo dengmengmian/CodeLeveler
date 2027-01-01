@@ -272,14 +272,21 @@ impl ProviderRegistry {
             })
     }
 
-    fn context(&self, provider: &Provider, entry: &ModelEntry) -> ProtocolContext {
+    fn context(
+        &self,
+        provider: &Provider,
+        entry: &ModelEntry,
+        request_id: &RequestId,
+    ) -> ProtocolContext {
         let profile = &entry.profile;
         let effective = profile.effective_route_capabilities();
         ProtocolContext {
             base_url: provider.config.base_url.clone(),
             model_id: profile.model_id.clone(),
             api_key: provider.api_key.clone(),
-            extra_headers: Vec::new(),
+            extra_headers: local_client_header(&provider.config, request_id)
+                .into_iter()
+                .collect(),
             reasoning: profile.reasoning.clone(),
             parallel_tool_calls: effective.parallel_tool_calls,
             supports_temperature: effective.sampling,
@@ -377,7 +384,7 @@ impl ModelRuntime for ProviderRegistry {
             let provider = self.provider(&request.model.provider)?;
             let entry = self.entry(&request.model)?;
             refuse_unsupported_tool_request(&request, &entry.profile)?;
-            let mut context = self.context(provider, entry);
+            let mut context = self.context(provider, entry, &request.request_id);
 
             refuse_broken_tool_exchange(&request)?;
             let encoded = provider
@@ -437,7 +444,7 @@ impl ModelRuntime for ProviderRegistry {
             let provider = self.provider(&request.model.provider)?;
             let entry = self.entry(&request.model)?;
             refuse_unsupported_tool_request(&request, &entry.profile)?;
-            let mut context = self.context(provider, entry);
+            let mut context = self.context(provider, entry, &request.request_id);
 
             refuse_broken_tool_exchange(&request)?;
             let encoded = provider
@@ -495,17 +502,22 @@ impl ModelRuntime for ProviderRegistry {
                 result = crate::transport::read_generation(response) => result?,
             };
 
-            let mut decoded =
-                provider
-                    .adapter
-                    .decode_response(&body, &context)
-                    .map_err(|e| match e {
+            let mut decoded = provider
+                .adapter
+                .decode_response(&body, &context)
+                .map_err(|e| {
+                    let error = match e {
                         ProtocolError::Refused(refusal) => ModelError::new(
                             ModelErrorKind::ContentFiltered,
                             format!("provider refused the response: {refusal}"),
                         ),
                         other => ModelError::new(ModelErrorKind::Decode, other.to_string()),
-                    })?;
+                    };
+                    match leveler_protocol::reported_usage(provider.config.protocol, &body) {
+                        Some(usage) => error.with_reported_usage(usage),
+                        None => error,
+                    }
+                })?;
             decoded.request_id = RequestId::new(request.request_id.into_inner());
             // The runtime that addressed this route records it on the turn it
             // produced. This is not a guess: the request just went to this
@@ -624,6 +636,37 @@ fn base_url_is_loopback(base_url: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A local gateway can correlate even cancelled requests before a response
+/// exists. Retries carry the same logical ID. Never send arbitrary caller
+/// identifiers, overwrite configured headers or rely on DNS for this boundary.
+fn local_client_header(
+    config: &ProviderConfig,
+    request_id: &RequestId,
+) -> Option<(String, String)> {
+    const NAME: &str = "X-Client-Request-Id";
+    if config.protocol != ProtocolKind::OpenAiChat
+        || config
+            .headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(NAME))
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(&config.base_url).ok()?;
+    if !matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
+        return None;
+    }
+    let id = request_id.as_str();
+    let generated = id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    generated.then(|| (NAME.to_owned(), id.to_owned()))
+}
+
 /// Whether a client enforces the configured read-idle timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IdleWatchdog {
@@ -683,6 +726,38 @@ mod adapter_tests {
             headers: Default::default(),
             timeouts: Default::default(),
         }
+    }
+
+    #[test]
+    fn client_correlation_respects_protocol_literal_origin_and_configured_headers() {
+        let id = RequestId::generate();
+        let mut provider = config_for(ProtocolKind::OpenAiChat);
+        for origin in ["http://127.0.0.1:8080/v1", "https://[::1]/v1"] {
+            provider.base_url = origin.into();
+            assert_eq!(local_client_header(&provider, &id).unwrap().1, id.as_str());
+            for custom in [
+                "caller",
+                "019302c5-9dab-7777-bbbb-cd0b834c853a",
+                "caller\nvalue",
+            ] {
+                assert!(local_client_header(&provider, &RequestId::new(custom)).is_none());
+            }
+        }
+        for origin in [
+            "http://localhost:1234",
+            "https://gateway.invalid",
+            "http://127.0.0.1@gateway.invalid/",
+        ] {
+            provider.base_url = origin.into();
+            assert!(local_client_header(&provider, &id).is_none());
+        }
+        provider = config_for(ProtocolKind::AnthropicMessages);
+        assert!(local_client_header(&provider, &id).is_none());
+        provider.protocol = ProtocolKind::OpenAiChat;
+        provider
+            .headers
+            .insert("X-CLIENT-REQUEST-ID".into(), "custom".into());
+        assert!(local_client_header(&provider, &id).is_none());
     }
 
     /// A configured-but-unimplemented wire protocol is a NAMED, immediate

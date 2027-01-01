@@ -232,8 +232,131 @@ fn store_external_change(
     crate::state::node_upsert_conn(&tx, &updated_node)?;
     crate::state::relation_replace_for_node_conn(&tx, &space.space_id, &node.node_id, &relations)?;
     crate::state::revision_insert_conn(&tx, &revision)?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K10");
     tx.commit()?;
     Ok((updated_node, problems))
+}
+
+impl crate::MindSpaceService {
+    /// Process one coalesced watcher event for an already bound file. Callers
+    /// must perform a full reconcile on `None`, on event loss and on startup.
+    /// A single event is never evidence of deletion, a move or a new identity.
+    pub fn try_reconcile_changed_path(
+        &self,
+        path: &str,
+    ) -> MindSpaceResult<Option<ReconcileReport>> {
+        let (lease, _, now) = self.acquire_file_lease()?;
+        let result = self.reconcile_bound_file(path, &lease, &now);
+        self.release_file_lease(&lease);
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                tracing::warn!(%error, "single-file reconciliation needs a full scan");
+                Ok(None)
+            }
+        }
+    }
+
+    fn reconcile_bound_file(
+        &self,
+        path: &str,
+        lease: &crate::state::ScopeLease,
+        now: &str,
+    ) -> MindSpaceResult<Option<ReconcileReport>> {
+        let state = self.state();
+        let sid = &self.space().space_id;
+        let Some(node) = state.get_node_by_path(sid, path)? else {
+            return Ok(None);
+        };
+        if node.status == NodeStatus::Deleted
+            || state.requires_full_reconcile(sid)?
+            || state.get_index_health(sid)?.is_none_or(|row| row.dirty)
+        {
+            return Ok(None);
+        }
+        let index = SearchIndex::open_existing(&self.config().index_db_path())?;
+        if index.space_status(sid)?.as_deref() != Some("ready")
+            || !index.contains_node_version(&node)?
+        {
+            return Ok(None);
+        }
+        let (bytes, hash) = self.vault().read_node_file(path)?;
+        let mut report = ReconcileReport {
+            scanned_files: 1,
+            index_synced: true,
+            ..Default::default()
+        };
+        if hash == node.content_hash {
+            report.unchanged = 1;
+            return Ok(Some(report));
+        }
+        // An indexed historical note can acknowledge its own write. Edits still
+        // require the full lifecycle and proposal checks.
+        if node.status != NodeStatus::Active {
+            return Ok(None);
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Ok(None);
+        };
+        let document = parse_document(text)?;
+        let parsed = document.parse_mkp()?;
+        if parsed.space_id.as_deref() != Some(sid.as_str())
+            || parsed.node_id.as_deref() != Some(&node.node_id)
+            || parsed.status != node.status
+            || crate::secret::ensure_no_secret(text).is_err()
+            || !state.validate_scope_lease(
+                &lease.scope_key,
+                &lease.owner,
+                lease.generation,
+                chrono::Utc::now().timestamp(),
+            )?
+            || self.vault().file_hash(path)?.as_ref() != Some(&hash)
+        {
+            return Ok(None);
+        }
+        // A crash between the state and index commits forces the next event
+        // down the complete recovery path. Never infer freshness from mtime.
+        state.set_index_health(sid, true, Some("external edit"), now)?;
+        let (updated, problems) = store_external_change(
+            state,
+            self.blobs(),
+            self.space(),
+            &node,
+            &parsed,
+            &document.body,
+            &hash,
+            &bytes,
+            RevisionReason::ExternalEdit,
+            now,
+        )?;
+        for problem in problems {
+            state.upsert_vault_issue(
+                sid,
+                path,
+                "relation_error",
+                &problem,
+                Some(&hash),
+                Some(&node.node_id),
+                now,
+            )?;
+        }
+        crate::index::sync_single_node(
+            &index,
+            sid,
+            &updated,
+            &document.body,
+            &parse_wikilinks(&document.body),
+            &state.list_relations(sid)?,
+        )?;
+        if self.vault().file_hash(path)?.as_ref() != Some(&hash) {
+            return Ok(None);
+        }
+        state.set_index_health(sid, false, None, now)?;
+        report.external_edits = 1;
+        record_completion(state, sid, lease, &report, now)?;
+        Ok(Some(report))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -998,6 +1121,17 @@ fn reconcile_with_lease(
         report.index_error = Some("index database unavailable".to_owned());
     }
 
+    record_completion(state, space_id, lease, &report, now)?;
+    Ok(report)
+}
+
+fn record_completion(
+    state: &StateStore,
+    space_id: &str,
+    lease: &crate::state::ScopeLease,
+    report: &ReconcileReport,
+    now: &str,
+) -> MindSpaceResult<()> {
     state.record_audit(
         Some(space_id),
         Some(&lease.owner),
@@ -1015,7 +1149,7 @@ fn reconcile_with_lease(
         })),
         now,
     )?;
-    Ok(report)
+    Ok(())
 }
 
 enum AdoptError {

@@ -195,4 +195,43 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         3,
         "a changed conversation asks the model for a new suggestion"
     );
+
+    // Exit while an independent suggestion is waiting for the provider.
+    // A successful Quit must leave either real usage or a cancelled estimate.
+    let other = app.create_session(&model, "pending assist").await.unwrap();
+    server.clear().await;
+    server
+        .push(MockResponse::SilentThenJson {
+            silent_ms: 10_000,
+            body: "{}".into(),
+        })
+        .await;
+    client
+        .send(ClientCommand::RequestPromptSuggestion {
+            session_id: other.clone(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while server.request_count() < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("suggestion request was not dispatched");
+    client.send(ClientCommand::Quit).await.unwrap();
+    let db = app.open_database().await.unwrap();
+    let rows = leveler_storage::ModelRequestRepository::new(&db)
+        .load_for_session(&other)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "Quit lost a dispatched suggestion");
+    assert_eq!(
+        rows[0].kind,
+        leveler_storage::ModelCallKind::PromptSuggestion
+    );
+    assert!(rows[0].provider_request_id.is_some());
+    assert!(rows[0].estimated_tokens.is_some_and(|n| n > 0));
+    assert!(rows[0].error_kind.is_some());
+    assert_eq!(server.request_count(), 4);
 }

@@ -208,11 +208,15 @@ export function renderMemoryView(ws, host) {
     if (badges.childElementCount) row.append(badges);
 
     const rowActions = el('div', 'ms-memory-row-actions');
+    // Keep the previous view readable, but never start a mutation from it.
+    const readOnly = Boolean(memory().query || memory().error);
     const edit = el('button', 'button ghost small', L('编辑', 'Edit'));
+    edit.disabled = readOnly;
     edit.type = 'button';
     edit.title = L('在 MindSpace 编辑器中编辑这条记忆的 Markdown', "Edit this memory's Markdown in the MindSpace editor");
     edit.addEventListener('click', () => ws.openMemoryNote(item, 'edit'));
     const more = el('button', 'button ghost small ms-memory-more-btn', L('更多', 'More'));
+    more.disabled = readOnly;
     more.type = 'button';
     more.title = L('事实级纠正、归档/恢复、提升为知识、事实级遗忘', 'Fact correction, archive/restore, promote to knowledge, fact-level forget');
     more.setAttribute('aria-haspopup', 'menu');
@@ -222,7 +226,7 @@ export function renderMemoryView(ws, host) {
     forget.title = item.content_hash
       ? L('遗忘这条记忆（需要确认）', 'Forget this memory (confirmation required)')
       : L('缺少内容哈希，无法遗忘', 'Missing content hash; cannot forget');
-    forget.disabled = !item.content_hash;
+    forget.disabled = readOnly || !item.content_hash;
     forget.addEventListener('click', () => ws.forgetMemoryItem(item));
     rowActions.append(edit, more, forget);
     row.append(rowActions);

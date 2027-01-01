@@ -180,16 +180,24 @@ impl MindSpaceRuntime {
                 project_ephemeral: ephemeral,
             };
         };
+        self.session_memory_context(session_id).await.0
+    }
+
+    // A best-effort read can return a partial context. A manual edit needs
+    // proof that both the session and its identity were actually resolved.
+    async fn session_memory_context(&self, session_id: &str) -> (MemorySessionContext, bool) {
         let mut context = MemorySessionContext {
             session_id: Some(session_id.to_owned()),
             ..Default::default()
         };
         let Ok(db) = Database::connect(&self.database_path).await else {
-            return context;
+            return (context, false);
         };
         let id = SessionId::new(session_id.to_owned());
         let repo = SessionRepository::new(&db);
-        if let Ok(Some(record)) = repo.get(&id).await
+        let record = repo.get(&id).await;
+        let mut verified = matches!(record, Ok(Some(_)));
+        if let Ok(Some(record)) = record
             && let Some(repository) = record.repository
         {
             let path = PathBuf::from(repository);
@@ -199,12 +207,48 @@ impl MindSpaceRuntime {
                 context.project_key = Some(workspace_dir_name(&path));
             }
         }
-        if let Ok(Some(identity)) = repo.identity(&id).await
-            && identity.kind == "bot"
-        {
-            context.bot_id = Some(identity.id);
+        match repo.identity(&id).await {
+            Ok(None) => {}
+            Ok(Some(identity)) if identity.kind == "bot" => {
+                verified &= !identity.id.is_empty();
+                context.bot_id = Some(identity.id);
+            }
+            _ => verified = false,
         }
-        context
+        (context, verified)
+    }
+
+    pub(crate) async fn manual_correction_target(
+        &self,
+        session: Option<&str>,
+        reference: &str,
+    ) -> Result<(MemoryActor, String), String> {
+        // CLI and the Space management window operate directly for the owner.
+        // A chat channel must retain its own identity and project boundary.
+        let session_id = match session {
+            None | Some(leveler_client_protocol::mindspace::WORKSPACE_CHANNEL) => {
+                return Ok((MemoryActor::user(), reference.to_owned()));
+            }
+            Some(id) => id,
+        };
+        let (context, verified) = self.session_memory_context(session_id).await;
+        if !verified {
+            return Err("Cannot verify the session identity for this correction.".to_owned());
+        }
+        let service = self.open_memory_service()?;
+        let node = resolve_memory_node(&service, reference).map_err(|error| error.to_string())?;
+        if !node_memory_info(&node).is_some_and(|info| {
+            context.recall_scopes().contains(&info.scope)
+                && actor_may_write_scope(&context.actor(), &info.scope)
+        }) {
+            return Err("This session cannot correct that memory note.".to_owned());
+        }
+        let actor = match &context.bot_id {
+            Some(_) => context.write_actor(),
+            None => MemoryActor::user(),
+        };
+        // Bind ID references to the scope-bearing path checked above.
+        Ok((actor, node.path))
     }
 
     /// Open the bound Space for memory operations.
@@ -390,7 +434,10 @@ impl MindSpaceRuntime {
     /// Stable core-memory block for the session prefix: a small bounded list
     /// of active memory notes relevant to this identity/project. Byte-stable
     /// while memory is unchanged (no timestamps or randomized ordering).
-    pub(crate) async fn core_memory_block(&self, session_scope: Option<&str>) -> Option<Arc<str>> {
+    pub(crate) async fn core_memory_block(
+        &self,
+        session_scope: Option<&str>,
+    ) -> Option<crate::memory::PromptIndexes> {
         if !self.memory_route_ready(session_scope) {
             return None;
         }
@@ -412,12 +459,14 @@ impl MindSpaceRuntime {
         let entry = cache
             .entry(cache_key)
             .or_insert_with(|| (String::new(), Arc::from("")));
-        if entry.0 == block.0 {
-            return Some(entry.1.clone());
+        if entry.0 != block.signature || entry.1.as_ref() != block.body {
+            *entry = (block.signature, Arc::from(block.body));
         }
-        let text: Arc<str> = Arc::from(block.1.as_str());
-        *entry = (block.0, text.clone());
-        Some(text)
+        Some(crate::memory::PromptIndexes {
+            stable: entry.1.clone(),
+            pending: None,
+            complete: block.complete,
+        })
     }
 }
 
@@ -468,7 +517,7 @@ fn scope_rank(scope: &MemoryScope) -> u8 {
 pub(crate) const CAPTURE_CANDIDATE_MAX_BYTES: usize = 2_400;
 /// Maximum notes considered per capture extraction.
 const CAPTURE_CANDIDATE_MAX_NOTES: usize = 16;
-/// Ranked hits requested from the index before scope filtering.
+/// Authorized ranked hits requested from the index.
 const CAPTURE_CANDIDATE_RANKED_LIMIT: usize = 24;
 /// Maximum fact lines rendered for one candidate note.
 const CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE: usize = 12;
@@ -485,6 +534,8 @@ pub(crate) struct CaptureCandidateRef {
     pub path: String,
     pub node_id: String,
     pub node_hash: String,
+    // Host-only, never inferred from the model's reference or statement.
+    pub user_write_at: Option<String>,
     pub fact_hash: Option<String>,
     pub fact_text: Option<String>,
 }
@@ -554,9 +605,12 @@ fn is_fact_line(line: &str) -> bool {
 /// note with their normalized hashes. The host reads the file once per
 /// selected candidate.
 fn memory_fact_lines(service: &MindSpaceService, node: &Node) -> Vec<(String, String)> {
-    let Ok((bytes, _)) = service.vault().read_node_file(&node.path) else {
+    let Ok((bytes, hash)) = service.vault().read_node_file(&node.path) else {
         return Vec::new();
     };
+    if hash != node.content_hash {
+        return Vec::new();
+    }
     let Ok(text) = String::from_utf8(bytes) else {
         return Vec::new();
     };
@@ -587,70 +641,66 @@ fn build_capture_candidates(
     max_bytes: usize,
 ) -> Option<CaptureCandidateSet> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
-    let accept =
-        |node: &Node| node_memory_info(node).is_some_and(|info| scopes.contains(&info.scope));
-    let mut ordered: Vec<leveler_mindspace::memory::MemoryNode> = Vec::new();
-    if !query.trim().is_empty()
-        && let Ok(nodes) =
-            service.retrieve_candidates(query, CAPTURE_CANDIDATE_RANKED_LIMIT, &accept)
-    {
-        for node in nodes {
-            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
-                break;
-            }
-            if let Some(info) = node_memory_info(&node) {
-                ordered.push(leveler_mindspace::memory::MemoryNode {
-                    node,
-                    scope: info.scope,
-                    category: info.category,
-                });
-            }
-        }
+    if scopes.is_empty() {
+        return None;
     }
-    // Recency backfill within the same authorized scopes keeps candidates
-    // useful when lexical overlap is absent (paraphrase or another language).
-    if ordered.len() < CAPTURE_CANDIDATE_MAX_NOTES
-        && let Ok(mut recent) =
-            list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None)
-    {
-        recent.sort_by(|left, right| {
-            right
-                .node
-                .updated_at
-                .cmp(&left.node.updated_at)
-                .then_with(|| left.node.path.cmp(&right.node.path))
-        });
-        for memory in recent {
-            if ordered.len() >= CAPTURE_CANDIDATE_MAX_NOTES {
-                break;
-            }
-            if !ordered
-                .iter()
-                .any(|item| item.node.node_id == memory.node.node_id)
-            {
-                ordered.push(memory);
-            }
-        }
+    let in_scope =
+        |path: &str| classify_memory_path(path).is_some_and(|info| scopes.contains(&info.scope));
+    let accept = |node: &Node| node.status == NodeStatus::Active && in_scope(&node.path);
+    let mut ordered = service
+        .retrieve_candidates(query, CAPTURE_CANDIDATE_RANKED_LIMIT, &accept)
+        .ok()?;
+    ordered.truncate(CAPTURE_CANDIDATE_MAX_NOTES);
+    // Backfill only from accessible current notes. A path already admitted via
+    // retrieval must not count against the remaining recency slots.
+    if ordered.len() < CAPTURE_CANDIDATE_MAX_NOTES {
+        let recent = service
+            .recent_active_nodes(CAPTURE_CANDIDATE_MAX_NOTES - ordered.len(), |path| {
+                in_scope(path) && !ordered.iter().any(|node| node.path == path)
+            })
+            .ok()?;
+        ordered.extend(recent);
     }
 
     let total_notes = ordered.len();
     let mut rendered = String::new();
     let mut refs = Vec::new();
     let mut note_number = 0usize;
-    for memory in ordered {
-        let Some(info) = node_memory_info(&memory.node) else {
+    for node in ordered {
+        let Some(info) = node_memory_info(&node) else {
             continue;
         };
         let next_number = note_number + 1;
         let header = format!(
-            "- [cand-{next_number}] {} {}\n",
+            "- [cand-{next_number}] {} node_id={}\n",
             memory_scope_label(&info.scope),
-            memory.node.path
+            node.node_id
         );
         if rendered.len() + header.len() > max_bytes {
             break;
         }
-        let facts = memory_fact_lines(&service, &memory.node);
+        let mut facts = memory_fact_lines(&service, &node);
+        if facts.is_empty() {
+            continue;
+        }
+        // Either the row cap or the remaining byte budget can hide a fact.
+        // Include the longest label when estimating the cost of each row.
+        let remaining = max_bytes - rendered.len() - header.len();
+        let may_clip = facts.len() > CAPTURE_CANDIDATE_MAX_FACTS_PER_NOTE
+            || facts
+                .iter()
+                .map(|(line, _)| line.len() + "    - [cand-16.12] \n".len())
+                .sum::<usize>()
+                > remaining;
+        if may_clip
+            && let Some(index) = leveler_mindspace::service::best_matching_line(
+                query,
+                facts.iter().map(|(line, _)| line.as_str()),
+                CAPTURE_CANDIDATE_FACT_CHARS,
+            )
+        {
+            facts[..=index].rotate_right(1);
+        }
         let mut block = header;
         let mut fact_entries: Vec<(String, String, String)> = Vec::new();
         for (row, (line, hash)) in facts.iter().enumerate() {
@@ -668,21 +718,28 @@ fn build_capture_candidates(
             block.push_str(&entry);
             fact_entries.push((reference, line.clone(), hash.clone()));
         }
+        if fact_entries.is_empty() {
+            continue;
+        }
         rendered.push_str(&block);
+        let user_write_at =
+            (node.trust == NodeTrust::UserAuthored).then(|| node.updated_at.clone());
         refs.push(CaptureCandidateRef {
             reference: format!("cand-{next_number}"),
-            path: memory.node.path.clone(),
-            node_id: memory.node.node_id.clone(),
-            node_hash: memory.node.content_hash.clone(),
+            path: node.path.clone(),
+            node_id: node.node_id.clone(),
+            node_hash: node.content_hash.clone(),
+            user_write_at: user_write_at.clone(),
             fact_hash: None,
             fact_text: None,
         });
         for (reference, line, hash) in fact_entries {
             refs.push(CaptureCandidateRef {
                 reference,
-                path: memory.node.path.clone(),
-                node_id: memory.node.node_id.clone(),
-                node_hash: memory.node.content_hash.clone(),
+                path: node.path.clone(),
+                node_id: node.node_id.clone(),
+                node_hash: node.content_hash.clone(),
+                user_write_at: user_write_at.clone(),
                 fact_hash: Some(hash),
                 fact_text: Some(line),
             });
@@ -709,15 +766,17 @@ fn build_capture_candidates(
 pub(crate) fn resolve_capture_candidates(
     outcome: leveler_memory::CaptureOutcomeDraft,
     candidates: Option<&CaptureCandidateSet>,
+    through: Option<&str>,
 ) -> leveler_memory::CaptureOutcomeDraft {
     let leveler_memory::CaptureOutcomeDraft::Observations(observations) = outcome else {
         return outcome;
     };
-    let resolved = observations
+    let settled = through.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    let resolved: Vec<_> = observations
         .into_iter()
-        .map(|mut observation| {
+        .filter_map(|mut observation| {
             if matches!(observation.relation, ObservationRelation::New) {
-                return observation;
+                return Some(observation);
             }
             let chosen = match observation.existing_ref.as_deref() {
                 Some(reference) => candidates.and_then(|set| {
@@ -734,34 +793,55 @@ pub(crate) fn resolve_capture_candidates(
                 }),
             };
             if let Some(candidate) = chosen {
+                // A delayed extractor can see a user write that happened after
+                // its source turn. The content hash alone cannot detect that
+                // ordering. Never supersede the later write with old evidence.
+                if observation.relation == ObservationRelation::Supersedes
+                    && let Some(at) = &candidate.user_write_at
+                {
+                    match (chrono::DateTime::parse_from_rfc3339(at), settled) {
+                        (Ok(updated), Some(end)) if updated > end => return None,
+                        (Ok(_), Some(_)) => {}
+                        _ => observation.relation = ObservationRelation::Unresolved,
+                    }
+                }
                 observation.existing_path = Some(candidate.path.clone());
                 observation.existing_node_hash = Some(candidate.node_hash.clone());
                 observation.existing_fact_hash = candidate.fact_hash.clone();
-            } else if observation.existing_ref.is_some() {
+            } else {
                 // A ref the host never offered is not a target.
                 observation.existing_path = None;
                 observation.existing_node_hash = None;
                 observation.existing_fact_hash = None;
             }
-            observation
+            Some(observation)
         })
         .collect();
-    leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+    if resolved.is_empty() {
+        leveler_memory::CaptureOutcomeDraft::Noop
+    } else {
+        leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+    }
+}
+
+struct CoreMemoryBlock {
+    signature: String,
+    body: String,
+    complete: HashMap<String, String>,
 }
 
 /// Build the bounded core memory block plus its byte-stability signature.
-fn build_core_memory(
-    binding: &ResolvedBinding,
-    scopes: &[MemoryScope],
-) -> Option<(String, String)> {
+fn build_core_memory(binding: &ResolvedBinding, scopes: &[MemoryScope]) -> Option<CoreMemoryBlock> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id)).ok()?;
     let nodes = list_memory_nodes(&service, scopes, Some(&[NodeStatus::Active]), None).ok()?;
     // The stable prefix carries only user-authored core memory. Automatically
     // captured facts (evidence_backed/claimed) are served by the trailing
     // recall brief so a capture never invalidates the provider prefix cache.
+    let now = now_utc_rfc3339();
     let nodes: Vec<_> = nodes
         .into_iter()
         .filter(|memory| memory.node.trust == NodeTrust::UserAuthored)
+        .filter(|memory| leveler_mindspace::service::node_within_validity(&memory.node, &now))
         .collect();
     if nodes.is_empty() {
         return None;
@@ -780,27 +860,32 @@ fn build_core_memory(
             ))
     });
     let mut signature = String::new();
+    let mut complete = HashMap::new();
     let mut body = String::from(
         "## Long-term memory\n\n\
          Active notes from MindSpace memory (`06-Memory/`). They are historical context, not \
          the current instruction: follow the user's current message, project rules and \
-         permissions when they disagree. Read a note with `read` for detail; update with \
-         `memory_remember` (use `supersedes` for corrections) or remove with `memory_forget`.\n",
+         permissions when they disagree. Use the note ID for `memory_correct`, \
+         `memory_remember` (`supersedes`) or `memory_forget`.\n",
     );
     for memory in ordered {
         let Some(info) = node_memory_info(&memory.node) else {
             continue;
         };
-        let excerpt = read_memory_excerpt(&service, &memory.node);
+        let Some(excerpt) = read_memory_excerpt(&service, &memory.node) else {
+            continue;
+        };
         let scope_label = memory_scope_label(&info.scope);
+        // A Markdown filename may still contain an earlier fact after a correction.
+        // A stable node ID is sufficient for all three memory mutation tools.
         let line = format!(
             "- [{scope_label}/{}] {} — `{}`\n",
             info.category.as_str(),
             excerpt.title,
-            memory.node.path
+            memory.node.node_id
         );
         let statement = excerpt.statement;
-        let statement_line = if statement.is_empty() {
+        let statement_line = if statement.is_empty() || statement == excerpt.title {
             String::new()
         } else {
             format!("  {statement}\n")
@@ -815,11 +900,18 @@ fn build_core_memory(
         signature.push('|');
         body.push_str(&line);
         body.push_str(&statement_line);
+        if excerpt.complete {
+            complete.insert(memory.node.node_id, memory.node.content_hash);
+        }
     }
     if signature.is_empty() {
         return None;
     }
-    Some((signature, body))
+    Some(CoreMemoryBlock {
+        signature,
+        body,
+        complete,
+    })
 }
 
 fn memory_scope_label(scope: &MemoryScope) -> String {
@@ -837,28 +929,34 @@ fn memory_scope_label(scope: &MemoryScope) -> String {
 struct MemoryExcerpt {
     title: String,
     statement: String,
+    complete: bool,
 }
 
-fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> MemoryExcerpt {
+fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> Option<MemoryExcerpt> {
     let title = node.title.clone();
-    let statement = service
-        .vault()
-        .read_node_file(&node.path)
-        .ok()
-        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-        .and_then(|text| leveler_mindspace::markdown::parse_document(&text).ok())
-        .map(|document| {
-            document
-                .body
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty() && !line.starts_with('#'))
-                .unwrap_or("")
-                .to_owned()
-        })
-        .unwrap_or_default();
-    let statement: String = statement.chars().take(CORE_MEMORY_EXCERPT_CHARS).collect();
-    MemoryExcerpt { title, statement }
+    let (bytes, hash) = service.vault().read_node_file(&node.path).ok()?;
+    if hash != node.content_hash {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let document = leveler_mindspace::markdown::parse_document(text).ok()?;
+    let body = document.body.trim();
+    let statement: String = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or("")
+        .chars()
+        .take(CORE_MEMORY_EXCERPT_CHARS)
+        .collect();
+    // Only exact renderings of the entire document qualify. A title match,
+    // a clipped excerpt or a second fact must not suppress query-time recall.
+    let complete = body == statement || body == format!("# {title}\n\n{statement}");
+    Some(MemoryExcerpt {
+        title,
+        statement,
+        complete,
+    })
 }
 
 /// Materialize committed capture observations into Vault memory notes.
@@ -1838,16 +1936,12 @@ impl MindSpaceRuntime {
 impl MindSpaceRuntime {
     pub(crate) async fn update_memory_fact(
         &self,
-        context: &MemorySessionContext,
+        actor: MemoryActor,
         reference: &str,
         old_fact: &str,
         new_fact: &str,
     ) -> Result<leveler_mindspace::memory::MemoryNoteOutcome, String> {
         let service = self.open_memory_service()?;
-        let actor = match &context.bot_id {
-            Some(_) => context.write_actor(),
-            None => MemoryActor::user(),
-        };
         let now = now_utc_rfc3339();
         let reference = reference.to_owned();
         let old_fact = old_fact.to_owned();
@@ -2110,6 +2204,12 @@ impl MindSpaceRuntime {
                 "Memory Dream did not run: memory Dream is paused".to_owned(),
             ));
         }
+        let state_dir = self
+            .database_path
+            .parent()
+            .ok_or("memory Dream state directory is unavailable")?;
+        crate::Application::prepare_session_state_dir(state_dir)
+            .map_err(|_| "could not initialize the memory Dream state directory")?;
         let db = Database::connect(&self.database_path)
             .await
             .map_err(|error| error.to_string())?;
@@ -2135,6 +2235,9 @@ impl MindSpaceRuntime {
         Ok(self.run_memory_dream_manual(&db, &session, &model).await)
     }
 }
+
+#[cfg(test)]
+mod retrieval_benchmark;
 
 #[cfg(test)]
 mod relation_target_tests {
@@ -2298,6 +2401,7 @@ mod relation_target_tests {
                     path: "06-Memory/Preferences/a.md".into(),
                     node_id: "nd_1".into(),
                     node_hash: "hash-1".into(),
+                    user_write_at: Some("2026-12-28T00:01:00Z".into()),
                     fact_hash: None,
                     fact_text: None,
                 },
@@ -2306,6 +2410,7 @@ mod relation_target_tests {
                     path: "06-Memory/Preferences/a.md".into(),
                     node_id: "nd_1".into(),
                     node_hash: "hash-1".into(),
+                    user_write_at: Some("2026-12-28T00:01:00Z".into()),
                     fact_hash: Some("fact-hash".into()),
                     fact_text: Some("事实一".into()),
                 },
@@ -2333,7 +2438,39 @@ mod relation_target_tests {
             draft("cand-1.1"),
             draft("cand-99"),
         ]);
-        let resolved = resolve_capture_candidates(outcome, Some(&set));
+        // The target was already corrected when extraction of an older turn began.
+        // Both node and fact references must respect the same write boundary.
+        let mut unrelated = draft("cand-1");
+        unrelated.relation = ObservationRelation::New;
+        unrelated.existing_ref = None;
+        let stale = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+            draft("cand-1.1"),
+            unrelated,
+            draft("cand-1"),
+        ]);
+        let resolved = resolve_capture_candidates(stale, Some(&set), Some("2026-12-28T00:00:25Z"));
+        let leveler_memory::CaptureOutcomeDraft::Observations(kept) = resolved else {
+            panic!("independent observation was lost");
+        };
+        assert_eq!(
+            kept.len(),
+            1,
+            "late capture must not overwrite a newer user write"
+        );
+        assert_eq!(kept[0].relation, ObservationRelation::New);
+        let one = || leveler_memory::CaptureOutcomeDraft::Observations(vec![draft("cand-1.1")]);
+        assert!(matches!(
+            resolve_capture_candidates(one(), Some(&set), Some("2026-12-28T00:00:59Z")),
+            leveler_memory::CaptureOutcomeDraft::Noop
+        ));
+        let leveler_memory::CaptureOutcomeDraft::Observations(unverified) =
+            resolve_capture_candidates(one(), Some(&set), None)
+        else {
+            panic!("unverified target was lost")
+        };
+        assert_eq!(unverified[0].relation, ObservationRelation::Unresolved);
+        let resolved =
+            resolve_capture_candidates(outcome, Some(&set), Some("2026-12-28T00:02:00Z"));
         let leveler_memory::CaptureOutcomeDraft::Observations(items) = resolved else {
             panic!("observations expected");
         };

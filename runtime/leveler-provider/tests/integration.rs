@@ -1214,6 +1214,42 @@ async fn complete_http_invalid_json_remains_protocol_decode() {
     assert_eq!(server.request_bodies().await.len(), 1);
 }
 
+#[tokio::test]
+async fn a_decode_failure_still_reports_the_providers_own_attempt_usage() {
+    let server = MockServer::start(vec![
+        MockResponse::json_ok(
+            r#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"record","arguments":"{"}}]}}],"usage":{"prompt_tokens":1285,"completion_tokens":159,"prompt_tokens_details":{"cached_tokens":1152},"completion_tokens_details":{"reasoning_tokens":9}}}"#,
+        ),
+        MockResponse::sse(&[
+            r#"{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}"#,
+        ]),
+    ])
+    .await;
+    let probe = leveler_provider::probe_basic(
+        &registry(&server),
+        &ModelRef::new("mock", "m"),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(server.request_count(), 2);
+    assert_eq!(probe.attempts.len(), 2);
+    let first = &probe.attempts[0];
+    let error = first.error.as_ref().unwrap();
+    assert_eq!(error.kind, leveler_model::ModelErrorKind::Decode);
+    assert_eq!(error.retryability(), leveler_model::Retryability::Never);
+    assert_eq!(error.reported_usage(), Some(first.usage));
+    let serialized = serde_json::to_value(error).unwrap();
+    assert!(serialized["diagnostics"].get("reported_usage").is_none());
+    assert_eq!(
+        (first.usage.input_tokens, first.usage.output_tokens),
+        (1285, 159)
+    );
+    assert_eq!(first.usage.cached_input_tokens, 1152);
+    assert_eq!(first.usage.reasoning_tokens, Some(9));
+    assert_eq!(probe.attempts[1].usage.total(), 4);
+}
+
 /// A failed catalog lookup must not remove an explicitly configured model.
 #[tokio::test]
 async fn malformed_discovery_preserves_manual_model_requests() {
@@ -1238,6 +1274,101 @@ async fn malformed_discovery_preserves_manual_model_requests() {
     let bodies = server.request_bodies().await;
     let request: serde_json::Value = serde_json::from_str(&bodies[1]).unwrap();
     assert_eq!(request["model"], "mock-model");
+}
+
+#[tokio::test]
+async fn each_probe_attempt_keeps_its_own_request_id_even_with_equal_usage_or_failure() {
+    let normal = MockResponse::json_ok(
+        r#"{"id":"upstream","choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":1}}"#,
+    );
+    let stream = MockResponse::sse(&[
+        r#"{"id":"upstream","choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}"#,
+        r#"{"id":"upstream","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":1}}"#,
+    ]);
+    let server = MockServer::start(vec![
+        normal,
+        stream,
+        MockResponse::server_error(),
+        MockResponse::TruncatedBody {
+            body: "data: {".into(),
+            content_type: "text/event-stream".into(),
+        },
+    ])
+    .await;
+    let reg = registry(&server);
+    let model = ModelRef::new("mock", "m");
+    let good = leveler_provider::probe_basic(&reg, &model, CancellationToken::new()).await;
+    let bad = leveler_provider::probe_basic(&reg, &model, CancellationToken::new()).await;
+    assert!(good.healthy());
+    assert_eq!(good.attempts.len(), 2);
+    assert!(good.attempts.iter().all(|row| row.usage.total() == 13));
+    assert_eq!(bad.attempts.len(), 2);
+    let heads = server.request_heads().await;
+    assert_eq!(heads.len(), 4);
+    let mut seen = std::collections::BTreeSet::new();
+    for (row, head) in good.attempts.iter().chain(&bad.attempts).zip(heads) {
+        let id = row
+            .provider_request_id
+            .as_deref()
+            .expect("missing local probe request ID");
+        assert!(seen.insert(id));
+        assert!(
+            head.lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!("x-client-request-id: {id}")))
+        );
+    }
+    assert!(bad.attempts.iter().all(|row| row.error.is_some()));
+}
+
+#[tokio::test]
+async fn local_chat_gateway_observes_only_the_generated_logical_id_across_attempts() {
+    let other = MockServer::start_one(MockResponse::server_error()).await;
+    let server = MockServer::start_one(MockResponse::StatusWithHeaders {
+        code: 307,
+        body: String::new(),
+        headers: vec![("Location".into(), other.base_url())],
+    })
+    .await;
+    let reg = registry(&server);
+    let req = request();
+    let header = format!("x-client-request-id: {}", req.request_id);
+    for _ in 0..2 {
+        let error = reg
+            .stream(req.clone(), CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status, Some(307));
+    }
+    let error = reg
+        .generate(req, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, Some(307));
+    assert_eq!(other.request_count(), 0);
+    let heads = server.request_heads().await;
+    assert_eq!(heads.len(), 3);
+    for head in heads {
+        assert_eq!(
+            head.lines()
+                .filter(|line| line.eq_ignore_ascii_case(&header))
+                .count(),
+            1
+        );
+    }
+    let mut custom = request();
+    custom.request_id = leveler_core::RequestId::new("caller-supplied-context");
+    reg.generate(custom, CancellationToken::new())
+        .await
+        .unwrap_err();
+    let heads = server.request_heads().await;
+    assert!(
+        !heads
+            .last()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("x-client-request-id")
+    );
 }
 
 #[tokio::test]
@@ -1276,6 +1407,7 @@ async fn provider_refuses_redirects_for_both_clients() {
     for head in gateway.request_heads().await {
         assert!(head.contains("x-api-key: fixture-key"));
         assert!(head.contains("x-gateway-key: fixture-key"));
+        assert!(!head.to_ascii_lowercase().contains("x-client-request-id"));
     }
     for error in [stream, generate] {
         assert_eq!(error.status, Some(307));

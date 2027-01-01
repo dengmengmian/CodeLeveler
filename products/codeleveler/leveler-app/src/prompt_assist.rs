@@ -74,6 +74,7 @@ pub(crate) async fn generate(
     let max_chars = assist_char_limit(kind);
 
     let estimated_input = crate::observability::estimate_request_tokens(&request);
+    let request_id = request.request_id.clone();
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(
         ASSIST_TIMEOUT,
@@ -97,6 +98,7 @@ pub(crate) async fn generate(
         &model.provider,
         &model.model,
         Some("low"),
+        request_id.as_str(),
         &outcome,
         latency_ms,
         None,

@@ -20,7 +20,17 @@ import os from 'node:os';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoRoot = path.resolve(root, '../../..');
 const leveler = process.env.LEVELER_BINARY ?? path.join(repoRoot, `target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`);
-const outFile = process.env.LEVELER_MINDSPACE_MEMORY_OUTPUT
+// The recorded route is prepared by scripts/msm_batch/ui_memory.py. It never
+// starts the synthetic server or reads an installed provider configuration.
+const recorded = Boolean(process.env.LEVELER_MSM_CONFIG);
+const runRoot = process.env.LEVELER_MSM_RUN_DIR;
+if (recorded) {
+  assert.ok(runRoot && path.dirname(runRoot) === path.join(repoRoot, 'target/msm-batch/runs'));
+  assert.equal(process.env.LEVELER_MSM_CONFIG, path.join(runRoot, 'profile.toml'));
+  assert.equal(process.env.LEVELER_HOME, path.join(runRoot, 'msm/home/.leveler'));
+  assert.ok(!process.env.LEVELER_DESKTOP_EXE);
+}
+const outFile = recorded ? path.join(runRoot, 'desktop-proof.json') : process.env.LEVELER_MINDSPACE_MEMORY_OUTPUT
   ?? path.join(repoRoot, 'docs/dev/msm-gsa-final-execution-v3/v3.1/evidence/mindspace-memory-electron.json');
 await mkdir(path.dirname(outFile), { recursive: true });
 
@@ -108,15 +118,15 @@ const server = createServer(async (request, response) => {
   response.write(`data: ${JSON.stringify({ id: 'mspace-turn', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
   response.end('data: [DONE]\n\n');
 });
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+if (!recorded) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 
 // A non-ephemeral workspace path: project-scope memory is deliberately unavailable
 // under TMPDIR. On macOS /Users/Shared is outside the real HOME and TMPDIR; the
 // fixture removes it in `finally`.
 const sandboxBase = process.platform === 'darwin' && existsSync('/Users/Shared') ? '/Users/Shared' : os.tmpdir();
-const temporary = await mkdtemp(path.join(sandboxBase, 'leveler-v32-mindspace-memory-'));
-const userHome = path.join(temporary, 'user-home');
-const levelerHome = path.join(temporary, 'leveler-home');
+const temporary = recorded ? runRoot : await mkdtemp(path.join(sandboxBase, 'leveler-v32-mindspace-memory-'));
+const userHome = recorded ? process.env.HOME : path.join(temporary, 'user-home');
+const levelerHome = recorded ? process.env.LEVELER_HOME : path.join(temporary, 'leveler-home');
 const workspace = path.join(temporary, 'workspace');
 const profile = path.join(temporary, 'profile');
 const vault = path.join(levelerHome, 'mindspace', 'vault');
@@ -236,6 +246,86 @@ async function settleOwnRuntime() {
   for (const pid of ownRuntimePids() ?? []) { try { process.kill(pid, 'SIGKILL'); } catch { /* exited */ } }
 }
 
+async function openChat(env) {
+  app = await electron.launch(desktopLaunchOptions({ root, profile, env }));
+  chat = await app.firstWindow();
+  chat.setDefaultTimeout(30000);
+  chat.on('pageerror', error => evidence.errors.push(`chat pageerror: ${error.message}`));
+  await chat.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'), null, { timeout: 60000 });
+  await chat.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } }, null, { timeout: 60000 });
+
+  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
+  await chat.locator('#add-workspace').click();
+  const group = chat.locator(`.workspace-group[data-workspace-path="${workspace}"]`);
+  await group.waitFor({ timeout: 30000 });
+  await group.locator('.group-new').click();
+  await chat.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]') && document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…', null, { timeout: 30000 });
+}
+
+async function openMemoryPage() {
+  const windowPromise = app.waitForEvent('window');
+  await chat.locator('#nav-knowledge').click();
+  page = await Promise.race([windowPromise, new Promise((_, reject) => setTimeout(() => reject(new Error('MindSpace window did not open')), 20000))]);
+  page.setDefaultTimeout(30000);
+  page.on('pageerror', error => evidence.errors.push(`mindspace pageerror: ${error.message}`));
+  page.on('console', msg => { if (msg.type() === 'error' && !/DevTools|Autofill|Electron Security Warning/.test(msg.text())) evidence.errors.push(`mindspace console: ${msg.text()}`); });
+  await page.waitForFunction(() => document.querySelector('.ms-shell'), null, { timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('.ms-tree-row.ms-dir-row'), null, { timeout: 30000 });
+
+  await page.locator('.ms-rail-items').getByRole('button', { name: /^(记忆 · 统一记忆管理|Memory · Unified memory management)$/u }).click();
+  await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
+}
+
+async function rememberFromPage(text, marker) {
+  await page.locator('.ms-memory-actions').getByRole('button', { name: /^(新增记忆|New memory)$/u }).click();
+  const dialog = page.locator('dialog.ms-memory-dialog[open]');
+  await dialog.waitFor({ timeout: 15000 });
+  await dialog.locator('textarea').fill(text);
+  await dialog.getByRole('button', { name: /^(保存记忆|Save memory)$/u }).click();
+  await page.waitForFunction(() => (document.querySelector('.ms-banner.ms-banner-success')?.textContent ?? '').includes('Saved to memory'), null, { timeout: 30000 });
+  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), marker, { timeout: 30000 });
+}
+
+if (recorded) {
+  const proof = { tab_visible: false, reply_visible: false };
+  try {
+    const input = path.join(temporary, 'desktop-input.json');
+    const { fact, question } = JSON.parse(await readFile(input, 'utf8'));
+    await rm(input);
+    const marker = fact.match(/Aster[a-f0-9]{8}/u)?.[0];
+    assert.ok(marker && !question.includes(marker));
+    proof.step = 'connect';
+    await openChat({ ...process.env, ...baseEnv(), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '5' });
+    proof.step = 'memory';
+    await openMemoryPage();
+    proof.step = 'remember';
+    await rememberFromPage(fact, marker);
+    assert.equal((await notesWithToken(marker)).length, 1);
+    proof.tab_visible = true;
+    proof.step = 'recall';
+    await chat.bringToFront();
+    await chat.locator('#message').fill(question);
+    await chat.locator('#send').click();
+    await chat.locator('.message.assistant .markdown').filter({ hasText: marker }).first().waitFor({ timeout: 180000 });
+    await chat.waitForFunction(async () => {
+      const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+      if (!id) return false;
+      const snapshot = await window.desktop.snapshot(id);
+      return !['running', 'waiting_user'].includes(snapshot.task_status ?? snapshot.status);
+    }, null, { timeout: 90000 });
+    assert.equal(evidence.errors.length, 0);
+    proof.reply_visible = true;
+    proof.step = 'settled';
+  } catch (error) {
+    proof.failure = error?.name ?? 'Error';
+  } finally {
+    if (app) await stopOwnApp();
+    await settleOwnRuntime();
+    await writeFile(outFile, JSON.stringify(proof), { mode: 0o600 });
+  }
+  process.exit(proof.reply_visible ? 0 : 1);
+}
+
 try {
   await mkdir(userHome, { recursive: true });
   await mkdir(levelerHome, { recursive: true });
@@ -313,19 +403,7 @@ recall_max_bytes = 4096
   const env = { ...process.env, ...baseEnv() };
   delete env.LEVELER_CONFIG_DIR;
   delete env.ELECTRON_RUN_AS_NODE;
-  app = await electron.launch(desktopLaunchOptions({ root, profile, env }));
-  chat = await app.firstWindow();
-  chat.setDefaultTimeout(30000);
-  chat.on('pageerror', error => evidence.errors.push(`chat pageerror: ${error.message}`));
-  await chat.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'), null, { timeout: 60000 });
-  await chat.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } }, null, { timeout: 60000 });
-
-  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
-  await chat.locator('#add-workspace').click();
-  const group = chat.locator(`.workspace-group[data-workspace-path="${workspace}"]`);
-  await group.waitFor({ timeout: 30000 });
-  await group.locator('.group-new').click();
-  await chat.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]') && document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…', null, { timeout: 30000 });
+  await openChat(env);
   await chat.locator('#message').fill('MEMORY_PAGE_TURN');
   await chat.locator('#send').click();
   await chat.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('MEMORY_OK MEMORY_PAGE_TURN')), null, { timeout: 60000 });
@@ -338,17 +416,7 @@ recall_max_bytes = 4096
     } catch { return false; }
   }, null, { timeout: 60000 });
 
-  const windowPromise = app.waitForEvent('window');
-  await chat.locator('#nav-knowledge').click();
-  page = await Promise.race([windowPromise, new Promise((_, reject) => setTimeout(() => reject(new Error('MindSpace window did not open')), 20000))]);
-  page.setDefaultTimeout(30000);
-  page.on('pageerror', error => evidence.errors.push(`mindspace pageerror: ${error.message}`));
-  page.on('console', msg => { if (msg.type() === 'error' && !/DevTools|Autofill|Electron Security Warning/.test(msg.text())) evidence.errors.push(`mindspace console: ${msg.text()}`); });
-  await page.waitForFunction(() => document.querySelector('.ms-shell'), null, { timeout: 30000 });
-  await page.waitForFunction(() => document.querySelector('.ms-tree-row.ms-dir-row'), null, { timeout: 30000 });
-
-  await page.locator('.ms-rail-items .ms-rail-btn[aria-label="记忆 · 统一记忆管理"]').click();
-  await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
+  await openMemoryPage();
   await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 4
     && (document.querySelector('.ms-memory-summary')?.textContent ?? '').includes('已加载 4 条'), null, { timeout: 30000 });
 
@@ -406,13 +474,7 @@ recall_max_bytes = 4096
   await page.waitForSelector('.ms-memory-view', { timeout: 20000 });
   await page.waitForFunction(() => document.querySelectorAll('.ms-memory-row').length === 4, null, { timeout: 15000 });
 
-  await page.locator('.ms-memory-actions').getByRole('button', { name: '新增记忆' }).click();
-  const dialog = page.locator('dialog.ms-memory-dialog[open]');
-  await dialog.waitFor({ timeout: 15000 });
-  await dialog.locator('textarea').fill(`MindSpace 记忆页验收 ${UI_TOKEN}：回答先给结论。`);
-  await dialog.getByRole('button', { name: '保存记忆' }).click();
-  await page.waitForFunction(() => (document.querySelector('.ms-banner.ms-banner-success')?.textContent ?? '').includes('Saved to memory'), null, { timeout: 30000 });
-  await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), UI_TOKEN, { timeout: 30000 });
+  await rememberFromPage(`MindSpace 记忆页验收 ${UI_TOKEN}：回答先给结论。`, UI_TOKEN);
   const rememberedNotes = await notesWithToken(UI_TOKEN);
   check('remember writes the Markdown note through the Host authority', rememberedNotes.length === 1
     && rememberedNotes[0].relative.startsWith('06-Memory/Preferences/') && rememberedNotes[0].text.includes(UI_TOKEN), rememberedNotes.map(note => note.relative));

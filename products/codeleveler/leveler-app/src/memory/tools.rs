@@ -65,7 +65,7 @@ impl MemoryCategoryArg {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RememberInput {
-    /// The durable fact or preference to store, stated as one concise sentence.
+    /// One durable fact or preference. Store independently changeable facts in separate calls.
     content: String,
     /// Where the fact applies: `global` for cross-project personal facts,
     /// `project` for facts about this project only, `bot` for this Bot's
@@ -100,18 +100,25 @@ impl Tool for MemoryRememberTool {
     fn description(&self) -> &str {
         "Store one explicit long-term memory fact or preference the user asked you to remember, \
          corrected, or explicitly stated as a durable personal/project preference or fact for \
-         future sessions. This also applies when the user states a stable preference, habit, \
+         future sessions. Use a separate call for each independently correctable or forgettable \
+         fact, even from the same message. Never combine independent facts in a note. \
+         This also applies when the user states a stable preference, habit, \
          personal circumstance, or project decision without saying \"remember\": save it now \
-         instead of waiting for background extraction. It is saved immediately as a Markdown \
+         instead of waiting for background extraction. First compare the subject, scope and \
+         meaning against the available memory. Do not save an already recorded fact again, \
+         even when paraphrased or translated. An unresolved contradiction is not a correction: \
+         leave it for background review. Store only the current fact in a replacement, without \
+         restating the obsolete value. It is saved immediately as a Markdown \
          memory note under `06-Memory/` \
          in the MindSpace Vault and is recallable in later sessions without any \
          knowledge-document approval. Choose `scope`: `global` for personal facts that follow \
          the user across projects, `project` for facts about this project only (an ordinary \
          Agent cannot write Bot scopes; a Bot writes only its own `bot`/`bot_project` scopes). \
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
-         general). When the user corrects or replaces a stored fact, pass the old note's Vault \
-         path as `supersedes` so the previous note becomes superseded history instead of staying \
-         active. Do not use it for inferences, guesses, temporary task constraints, future \
+         general). For a change to an existing fact, perform exactly one write: use \
+         `memory_correct` for one fact within a topic, or replace the entire note here with \
+         its old node ID or Vault path as `supersedes`. Never also create a separate note \
+         for that change. Do not use it for inferences, guesses, temporary task constraints, future \
          plans, conditional or hypothetical statements, third-party reports or quotations, \
          credentials, or ordinary conversation, unless the user explicitly asks to save them; \
          background capture classifies inferred material as pending rather than active."
@@ -224,9 +231,11 @@ impl Tool for MemoryCorrectTool {
         "Correct one fact inside an existing long-term memory topic note in place when the \
          user changes a fact that shares its note with other facts. Pass the note's Vault path \
          or node id, the exact existing `fact` text (it must match one line) and the \
-         replacement `new_fact`. The note keeps its identity, frontmatter, other facts and \
+         replacement `new_fact`. The entire matching line is replaced. Preserve any unchanged \
+         information on that line. The note keeps its identity, frontmatter, other facts and \
          history; the old fact is suppressed from later automatic capture. The replacement is \
-         saved immediately. Use `memory_remember` with `supersedes` instead when the whole note \
+         saved immediately. Never also save the replacement separately. Use `memory_remember` \
+         with `supersedes` instead when the whole note \
          is replaced by a new one."
     }
 
@@ -259,9 +268,12 @@ impl Tool for MemoryCorrectTool {
                 "Memory is off in this configuration; nothing was updated.",
             ));
         }
-        match self
-            .memory
-            .update_memory_fact_for_session(session, &input.path, &input.fact, &input.new_fact)
+        // The model may request a correction, but cannot supply the human
+        // owner's authority to re-establish evidence after Markdown recovery.
+        let mindspace = self.memory.mindspace_runtime();
+        let actor = mindspace.memory_context(session).await.write_actor();
+        match mindspace
+            .update_memory_fact(actor, &input.path, &input.fact, &input.new_fact)
             .await
         {
             Ok(outcome) => {
@@ -301,8 +313,8 @@ struct ForgetInput {
     /// The Vault path (for example `06-Memory/Preferences/rust.md`) or node id
     /// of the stored memory note, as shown by recall or the memory list.
     path: String,
-    /// Optional: forget only this fact line inside a topic note, keeping the
-    /// rest of the note. When omitted the whole memory note is forgotten.
+    /// The entire matching line is removed, even for a substring match.
+    /// Omit only when the user wants the entire note forgotten.
     #[serde(default)]
     fact: Option<String>,
 }
@@ -331,7 +343,9 @@ impl Tool for MemoryForgetTool {
          `06-Memory/Preferences/rust.md`). The note is tombstoned, removed from the Vault and \
          index, and its text stays suppressed so later capture or Dream cannot resurrect it. \
          When a topic note holds several facts, pass the exact `fact` line to forget only that \
-         one. It never deletes knowledge documents outside `06-Memory/`, other memory notes or \
+         line. Omitting it or removing the last fact forgets the entire note. If the line also \
+         contains an unrelated fact to keep, leave it intact and ask the user before proceeding. \
+         It never deletes knowledge documents outside `06-Memory/`, other memory notes or \
          chat history. If the request does not identify one stored item, ask which one instead \
          of guessing."
     }

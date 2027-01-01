@@ -526,6 +526,8 @@ fn create_proposal_inner(
         )?;
     }
     crate::state::proposal_insert_conn(&tx, &proposal)?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K21");
     if let Some(operation_id) = proposal.origin.operation_id.as_deref() {
         tx.execute(
             "INSERT INTO proposal_operations(space_id, operation_id, proposal_id, content_hash) \
@@ -996,6 +998,8 @@ pub fn decide_proposal(
             reason.map(|reason| serde_json::json!({"reason": reason}).to_string())
         ],
     )?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K22");
     tx.commit()?;
     Ok(updated)
 }
@@ -1981,6 +1985,7 @@ pub(crate) fn finalize_intent_tx(
         }
         updated.commit = Some(commit);
         proposal_update_conn(tx, &updated)?;
+        crate::promotion::stage_source_archives(state, &updated, &node, &relations)?;
         tx.execute(
             "INSERT INTO proposal_events(proposal_id, action, actor, at, detail_json) \
              VALUES (?1, 'applied', 'system', ?2, ?3)",
@@ -2156,6 +2161,8 @@ fn commit_proposal_with_lease(
     blobs.put_if_absent(candidate_bytes)?;
     let absolute = vault.absolute_for_node_path(&path)?;
     vault.ensure_parent_dirs(&absolute)?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K01");
     let prepared = match exchange::prepare_candidate(&absolute, candidate_bytes) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -2205,6 +2212,8 @@ fn commit_proposal_with_lease(
         updated_at: now.to_owned(),
     };
     state.insert_commit_intent(&intent)?;
+    #[cfg(feature = "test-crash-barrier")]
+    leveler_memory::test_barrier::hit("K02");
     let mut attempting = proposal.clone();
     let mut commit = attempting.commit.clone().unwrap_or(CommitInfo {
         attempt: 0,
@@ -2228,6 +2237,11 @@ fn commit_proposal_with_lease(
             new_hash: applied_hash,
             ..
         }) if applied_hash == new_hash => {
+            #[cfg(feature = "test-crash-barrier")]
+            {
+                leveler_memory::test_barrier::hit("K03");
+                leveler_memory::test_barrier::hit("K23");
+            }
             let tx = state.begin_immediate()?;
             if !state.validate_scope_lease(scope, &lease.owner, lease.generation, now_unix)? {
                 return Err(MindSpaceError::StaleLease(format!(
@@ -2244,6 +2258,14 @@ fn commit_proposal_with_lease(
                 &candidate,
                 now,
             )?;
+            #[cfg(feature = "test-crash-barrier")]
+            {
+                leveler_memory::test_barrier::hit("K05");
+                leveler_memory::test_barrier::hit("K09");
+                if node.status == crate::model::NodeStatus::Superseded {
+                    leveler_memory::test_barrier::hit("K06");
+                }
+            }
             tx.commit()?;
             if let Some(index) = index {
                 let all_relations = state.list_relations(&space.space_id)?;
@@ -2678,6 +2700,8 @@ pub fn recover_intents(
                 &candidate_text,
                 now,
             )?;
+            #[cfg(feature = "test-crash-barrier")]
+            leveler_memory::test_barrier::hit("K30");
             tx.commit()?;
             if let Some(index) = index {
                 let all_relations = state.list_relations(space_id)?;

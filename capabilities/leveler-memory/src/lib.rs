@@ -39,6 +39,9 @@ pub mod schema;
 pub mod scope;
 pub mod sqlite_journal;
 pub mod storage;
+#[cfg(feature = "test-crash-barrier")]
+#[doc(hidden)]
+pub mod test_barrier;
 pub mod text_utils;
 mod topic_reads;
 

@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 description = "MindSpace knowledge foundation: MKP v1 objects, Obsidian-compatible Vault consistency, revisions, proposals, forget and CJK lexical search."
 
+[features]
+test-crash-barrier = ["leveler-memory/test-crash-barrier"]
+
 [dependencies]
 leveler-memory = { workspace = true }
 blake3 = "1"

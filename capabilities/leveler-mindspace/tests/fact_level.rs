@@ -449,3 +449,72 @@ fn fact_update_after_external_paragraph_reorder_targets_only_that_line() {
         "the user's paragraph order is preserved and only the targeted fact changed:\n{after}"
     );
 }
+
+#[test]
+fn fact_selector_does_not_count_a_derived_heading_twice() {
+    let (_root, config, service, _) = service();
+    let actor = MemoryActor::user();
+    let title = "My delivery depot is Hazelridge.";
+    let saved = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Preferences,
+            title,
+            title,
+        ),
+        &actor,
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = &saved.path;
+    let id = saved.node_id.unwrap();
+    let change =
+        update_memory_fact(&service, path, "Hazelridge", "Mallowford", &actor, now()).unwrap();
+    assert!(change.applied());
+    assert_eq!(
+        service.get_node(&id).unwrap().title,
+        "My delivery depot is Mallowford."
+    );
+    let body = fs::read_to_string(config.vault_path.join(path)).unwrap();
+    assert!(
+        body.ends_with("# My delivery depot is Mallowford.\n\nMy delivery depot is Mallowford.\n"),
+        "{body}"
+    );
+    leveler_mindspace::memory::forget_memory_fact(&service, path, "Mallowford", &actor, now())
+        .unwrap();
+    assert!(!config.vault_path.join(path).exists());
+}
+
+#[test]
+fn forgetting_a_title_fact_leaves_only_unrelated_content() {
+    let (_root, config, service, _) = service();
+    let actor = MemoryActor::user();
+    let title = "My office is Alderhall.";
+    let saved = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Profile,
+            title,
+            &format!("{title}\nI use a standing desk."),
+        ),
+        &actor,
+        now(),
+        false,
+    )
+    .unwrap();
+    leveler_mindspace::memory::forget_memory_fact(&service, &saved.path, title, &actor, now())
+        .unwrap();
+    let body = fs::read_to_string(config.vault_path.join(&saved.path)).unwrap();
+    assert!(body.contains("standing desk"));
+    assert!(!body.contains("Alderhall"), "{body}");
+    assert!(
+        !service
+            .get_node(saved.node_id.as_deref().unwrap())
+            .unwrap()
+            .title
+            .contains("Alderhall")
+    );
+}

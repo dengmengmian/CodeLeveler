@@ -155,9 +155,15 @@ fn events_are_state_consistent(binding: &ResolvedBinding, paths: &BTreeSet<Strin
 
 fn run_reconcile_once(
     binding: &ResolvedBinding,
-) -> Result<ReconcileReport, leveler_mindspace::MindSpaceError> {
+    path: Option<&str>,
+) -> Result<(ReconcileReport, bool), leveler_mindspace::MindSpaceError> {
     let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))?;
-    service.reconcile()
+    if let Some(path) = path
+        && let Some(report) = service.try_reconcile_changed_path(path)?
+    {
+        return Ok((report, false));
+    }
+    Ok((service.reconcile()?, true))
 }
 
 fn record_status<F: FnOnce(&mut WatcherStatus)>(status: &Arc<Mutex<WatcherStatus>>, update: F) {
@@ -172,7 +178,7 @@ async fn reconcile_with_busy_retry(
     binding: ResolvedBinding,
     cancel: CancellationToken,
     status: Arc<Mutex<WatcherStatus>>,
-    full_scan: bool,
+    single_path: Option<String>,
     overflow: bool,
 ) {
     for attempt in 0..50 {
@@ -181,9 +187,18 @@ async fn reconcile_with_busy_retry(
         }
         let binding_clone = binding.clone();
         let started = std::time::Instant::now();
-        let result = tokio::task::spawn_blocking(move || run_reconcile_once(&binding_clone)).await;
+        let path = single_path.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            run_reconcile_once(&binding_clone, path.as_deref())
+        })
+        .await;
         match result {
-            Ok(Ok(report)) => {
+            Ok(Ok((report, full_scan))) => {
+                if !full_scan && report.unchanged == 1 {
+                    record_status(&status, |status| status.self_writes_ignored += 1);
+                    runtime.notify_space_changed(&binding.space_id);
+                    return;
+                }
                 // Busy retry is not a completed reconcile; success is recorded once.
                 let elapsed = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                 let now = leveler_core::now().timestamp();
@@ -272,7 +287,7 @@ pub(crate) async fn run_watcher(
         binding.clone(),
         cancel.clone(),
         status.clone(),
-        true,
+        None,
         false,
     )
     .await;
@@ -345,7 +360,9 @@ pub(crate) async fn run_watcher(
         pending.events = 0;
         pending.full_scan = false;
         pending.overflow = false;
-        if !full_scan && events > 0 && !paths.is_empty() {
+        // The single-path fast path checks both the file and its index row
+        // under the scope lease. Do not pre-read the same Markdown here.
+        if !full_scan && events > 0 && paths.len() > 1 {
             let binding_check = binding.clone();
             let paths_check = paths.clone();
             let consistent = tokio::task::spawn_blocking(move || {
@@ -364,18 +381,22 @@ pub(crate) async fn run_watcher(
                 continue;
             }
         }
+        let single_path = if !full_scan && paths.len() == 1 {
+            paths.into_iter().next()
+        } else {
+            None
+        };
         reconcile_with_busy_retry(
             runtime.clone(),
             binding.clone(),
             cancel.clone(),
             status.clone(),
-            full_scan,
+            single_path,
             overflow,
         )
         .await;
         // Events produced by our own reconcile (adoption rewrites, index-safe
         // state changes) are drained and filtered by the next consistency pass.
-        let _ = &paths;
     }
     record_status(&status, |status| {
         status.running = false;

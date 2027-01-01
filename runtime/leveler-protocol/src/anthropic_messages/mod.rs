@@ -9,7 +9,7 @@
 //! blocks survive both decode paths and are replayed without modification.
 
 mod stream;
-mod wire;
+pub(super) mod wire;
 
 use async_stream::stream;
 use futures::StreamExt;

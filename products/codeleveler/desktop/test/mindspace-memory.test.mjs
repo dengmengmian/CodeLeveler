@@ -273,3 +273,31 @@ test('row more menu opens the governance menu for that exact item', t => {
   more.dispatch('click', { currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) } });
   assert.deepEqual(calls, [['menu', ITEMS[0].path]]);
 });
+
+test('refreshing or failed memory rows cannot start changes with the previous revision', t => {
+  const selected = [];
+  const { dom, state, controller } = mount(t, {
+    loaded: true, items: ITEMS, total: ITEMS.length, query: 'listing',
+    filters: { scope: 'global', status: 'active', category: 'all', query: '' },
+  }, {
+    openMemoryRowMenu: (_, item) => selected.push(item.content_hash),
+    forgetMemoryItem: item => selected.push(item.content_hash),
+  });
+  const controls = () => dom.live().find(node => node.className === 'ms-memory-row-actions').children;
+  assert.ok(controls().every(button => button.disabled));
+  Object.assign(state.memory, { searchText: '回答', searchHits: [ITEMS[0]] });
+  controller.repaint();
+  assert.ok(controls().every(button => button.disabled));
+  Object.assign(state.memory, { query: null, error: 'refresh failed' });
+  controller.repaint();
+  assert.ok(controls().every(button => button.disabled));
+
+  const fresh = { ...ITEMS[0], content_hash: 'c'.repeat(64) };
+  Object.assign(state.memory, { items: [fresh], searchHits: [fresh], error: null });
+  controller.repaint();
+  const [edit, more, forget] = controls();
+  assert.ok(!edit.disabled && !more.disabled && !forget.disabled);
+  more.dispatch('click');
+  forget.dispatch('click');
+  assert.deepEqual(selected, [fresh.content_hash, fresh.content_hash]);
+});

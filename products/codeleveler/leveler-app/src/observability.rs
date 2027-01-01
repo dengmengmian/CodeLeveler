@@ -40,6 +40,7 @@ pub(crate) async fn record_auxiliary_call(
     provider: &str,
     model: &str,
     reasoning_effort: Option<&str>,
+    request_id: &str,
     outcome: &Result<leveler_model::ModelResponse, leveler_model::ModelError>,
     latency_ms: u64,
     budget_scope: Option<&str>,
@@ -53,6 +54,7 @@ pub(crate) async fn record_auxiliary_call(
         provider,
         model,
         reasoning_effort,
+        request_id,
         outcome,
         latency_ms,
         budget_scope,
@@ -72,24 +74,23 @@ pub(crate) async fn record_auxiliary_call_in_registry(
     provider: &str,
     model: &str,
     reasoning_effort: Option<&str>,
+    request_id: &str,
     outcome: &Result<leveler_model::ModelResponse, leveler_model::ModelError>,
     latency_ms: u64,
     budget_scope: Option<&str>,
     estimated_tokens: Option<u64>,
 ) -> Result<(), leveler_storage::StorageError> {
-    let (usage, finish_reason, provider_request_id, error_kind, error_detail) = match outcome {
+    let (usage, finish_reason, error_kind, error_detail) = match outcome {
         Ok(response) => (
             response.usage,
             serde_json::to_value(response.finish_reason)
                 .ok()
                 .and_then(|value| value.as_str().map(ToOwned::to_owned)),
-            Some(response.request_id.to_string()),
             None,
             None,
         ),
         Err(error) => (
-            leveler_model::TokenUsage::default(),
-            None,
+            error.reported_usage().unwrap_or_default(),
             None,
             Some(auxiliary_error_kind(error)),
             error.transport_observation_json(),
@@ -131,7 +132,9 @@ pub(crate) async fn record_auxiliary_call_in_registry(
         budget_scope: budget_scope.map(str::to_string),
         estimated_tokens,
         id: leveler_core::EventId::generate().into_inner(),
-        provider_request_id,
+        // Match the main loop's local correlation ID even if transport
+        // cancelled or failed before returning a response.
+        provider_request_id: Some(request_id.to_owned()),
         session_id: session_id.clone(),
         provider: provider.to_string(),
         model: profile
@@ -1268,6 +1271,71 @@ mod tests {
     async fn persist(db: &Database, sid: &SessionId, ev: EngineEvent) {
         let (ty, payload) = ev.to_row().unwrap();
         db.append(sid, None, &ty, &payload, now()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_capture_keeps_reported_usage_instead_of_the_input_estimate() {
+        let registry =
+            leveler_provider::ProviderRegistry::build(leveler_provider::RegistryInputs {
+                providers: vec![],
+                models: vec![],
+            })
+            .unwrap();
+        let db = Database::connect_in_memory().await.unwrap();
+        let rec = SessionRecord::new("/repo", "capture", "test/model", now());
+        let sid = SessionId::new(rec.id.clone());
+        SessionRepository::new(&db).create(&rec).await.unwrap();
+        let error = leveler_model::ModelError::new(
+            leveler_model::ModelErrorKind::Decode,
+            "invalid arguments",
+        );
+        let usage = leveler_model::TokenUsage {
+            input_tokens: 1285,
+            output_tokens: 159,
+            cached_input_tokens: 1152,
+            ..Default::default()
+        };
+        for (id, failure) in [
+            ("measured", error.clone().with_reported_usage(usage)),
+            ("missing", error),
+        ] {
+            record_auxiliary_call_in_registry(
+                &registry,
+                &db,
+                &sid,
+                leveler_storage::ModelCallKind::MemoryCapture,
+                "test",
+                "model",
+                None,
+                id,
+                &Err(failure),
+                10,
+                None,
+                Some(1044),
+            )
+            .await
+            .unwrap();
+        }
+        let rows = leveler_storage::ModelRequestRepository::new(&db)
+            .load_for_session(&sid)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.error_kind.as_deref(), Some("decode"));
+            match row.provider_request_id.as_deref() {
+                Some("measured") => {
+                    assert_eq!((row.input_tokens, row.output_tokens), (1285, 159));
+                    assert_eq!(row.cached_input_tokens, Some(1152));
+                    assert_eq!(row.estimated_tokens, None);
+                }
+                Some("missing") => {
+                    assert_eq!((row.input_tokens, row.output_tokens), (0, 0));
+                    assert_eq!(row.estimated_tokens, Some(1044));
+                }
+                other => panic!("unknown request {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
