@@ -1,7 +1,7 @@
 //! `leveler-tui` — the CodeLeveler interactive terminal UI .
 //!
 //! A Ratatui/Crossterm/Tokio terminal shell built on a single-direction data
-//! flow: terminal + runtime events become [`Action`]s, the pure [`reduce`]
+//! flow: terminal + runtime events become [`Action`]s, the [`reduce`] function
 //! folds them into [`AppState`], and [`render`] draws it. The UI talks to the
 //! runtime **only** through [`leveler_client_protocol`] — never provider, tool,
 //! or storage internals .

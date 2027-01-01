@@ -78,7 +78,7 @@ fn tr<'a>(state: &AppState, en: &'a str, zh: &'a str) -> &'a str {
     }
 }
 
-fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
+pub(crate) fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
     let argument = command
         .split_once(char::is_whitespace)
         .map(|(_, rest)| rest.trim())
@@ -87,9 +87,8 @@ fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
         return Some(argument.to_owned());
     }
     state
-        .session_identity
-        .as_ref()
-        .filter(|identity| identity.kind == "bot" && !identity.id.is_empty())
+        .bot_identity()
+        .filter(|identity| !identity.id.is_empty())
         .map(|identity| identity.id.clone())
 }
 
@@ -1454,9 +1453,8 @@ pub(crate) fn bot_name(state: &AppState, id: &str) -> String {
         return bot.name.clone();
     }
     state
-        .session_identity
-        .as_ref()
-        .filter(|identity| identity.kind == "bot" && identity.id == id && !identity.name.is_empty())
+        .bot_identity()
+        .filter(|identity| identity.id == id && !identity.name.is_empty())
         .map_or_else(|| id.into(), |identity| identity.name.clone())
 }
 

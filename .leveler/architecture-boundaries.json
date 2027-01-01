@@ -59,6 +59,32 @@
   ],
   "package_allowlists": [
     {
+      "package": "leveler-tui",
+      "allowed_internal": [
+        "leveler-client-protocol",
+        "leveler-coding-core",
+        "leveler-coding-grants",
+        "leveler-core",
+        "leveler-definition-trust",
+        "leveler-extensions",
+        "leveler-lifecycle",
+        "leveler-media",
+        "leveler-model",
+        "leveler-skills",
+        "leveler-update"
+      ],
+      "allowed_direct_internal": [
+        "leveler-client-protocol",
+        "leveler-coding-core",
+        "leveler-definition-trust",
+        "leveler-lifecycle",
+        "leveler-media",
+        "leveler-model",
+        "leveler-skills",
+        "leveler-update"
+      ]
+    },
+    {
       "package": "leveler-agent-core",
       "allowed_internal": [
         "leveler-model",

@@ -627,33 +627,29 @@ fn header_status_line(state: &AppState, width: usize) -> Line<'static> {
     });
     // A Bot session keeps its identity visible: the user must be able to
     // distinguish a persistent Bot conversation from ordinary Chat.
-    let bot = state
-        .session_identity
-        .as_ref()
-        .filter(|identity| identity.kind == "bot")
-        .map(|identity| {
-            let name: String = identity
-                .name
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let name = name.trim();
-            let base = if name.is_empty() {
-                format!("bot:{}", identity.id)
-            } else {
-                format!("Bot {name}")
-            };
-            match identity.worker_title.as_deref() {
-                Some(title) if !title.trim().is_empty() => {
-                    let title: String = title
-                        .chars()
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect();
-                    format!("{base} · Worker {}", title.trim())
-                }
-                _ => base,
+    let bot = state.bot_identity().map(|identity| {
+        let name: String = identity
+            .name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let name = name.trim();
+        let base = if name.is_empty() {
+            format!("bot:{}", identity.id)
+        } else {
+            format!("Bot {name}")
+        };
+        match identity.worker_title.as_deref() {
+            Some(title) if !title.trim().is_empty() => {
+                let title: String = title
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                format!("{base} · Worker {}", title.trim())
             }
-        });
+            _ => base,
+        }
+    });
     // Richest → sparsest plain-text candidates; first that fits wins.
     let texts: Vec<String> = match (origin, bot) {
         (Some(origin), Some(bot)) => vec![

@@ -1383,6 +1383,56 @@ def shapes_edits() -> list[str]:
     ]
 
 
+def multihunk_content() -> str:
+    return shapes_content(24).replace("shape02() {}", "shape02() { left() }").replace(
+        "shape22() {}", "shape22() { right() }"
+    )
+
+
+def scenario_multihunk(report: Report, provider: str, mock):
+    """One real edit, two distant hunks, one foldable diff."""
+    env = make_env(provider, mock)
+    path = os.path.join(env.repo, "shapes.go")
+    with open(path, "w", encoding="utf-8") as seed:
+        seed.write(shapes_content(24))
+    p = boot(report, env, 120, 60)
+    try:
+        ask(p, "Edit shapes.go in one edit. Change the bodies of shape02 and shape22 to left() and right() respectively.")
+        p.wait_for("right()", 30)
+        p.wait_stable(0.5, 8)
+        with open(path, encoding="utf-8") as result:
+            report.check("G2", "the real file matches both edits", result.read() == multihunk_content())
+
+        def check_expanded(label):
+            view = p.screen.text()
+            report.dump("G2-" + label, p)
+            for number, name in ((4, "shape02"), (24, "shape22")):
+                for sign in ("+", "-"):
+                    pattern = rf"^\s*{number} │ {re.escape(sign)}\s+func {name}"
+                    report.check("G2", f"{label} {number} {sign} gutter and payload",
+                                 bool(re.search(pattern, view, re.M)), view[-1000:])
+            report.check("G2", label + " unchanged-line separator",
+                         bool(re.search(r"13 (行未变|unchanged lines)", view)), view[-1000:])
+
+        check_expanded("initial")
+        p.key("\x0f")
+        p.wait_stable(0.5, 8)
+        report.dump("G2-folded", p)
+        report.check("G2", "one fold hides both changes and retains counts",
+                     not diff_rows(p) and "+2 −2" in p.screen.text(), p.screen.text()[-600:])
+        p.key("\x0f")
+        p.wait_stable(0.5, 8)
+        check_expanded("reopened")
+        p.resize(44, 55)
+        p.wait_stable(0.5, 8)
+        check_expanded("narrow")
+        p.resize(120, 60)
+        p.wait_stable(0.5, 8)
+        check_expanded("restored")
+    finally:
+        p.close()
+
+
 def scenario_shapes(report: Report, provider: str, mock):
     """G: a modified file with two hunks, removals, a separator and a wide line."""
     env = make_env(provider, mock)
@@ -1414,7 +1464,11 @@ def scenario_shapes(report: Report, provider: str, mock):
         report.check(
             "G",
             "both change sites are reported",
-            pumped.count("shape09") >= 1 and "shape02" in pumped,
+            all(
+                any("│ " + sign in row and name in row for row in diff_rows(pty_))
+                for name in ("shape02", "shape09")
+                for sign in ("+", "-")
+            ),
             pumped[-800:],
         )
         report.check(
@@ -2441,6 +2495,14 @@ SCENARIOS = {
             text_turn("已创建 cookies_test.go，共 103 行。"),
         ],
     ),
+    "multihunk": (
+        scenario_multihunk,
+        lambda: [
+            tool_turn("edit", json.dumps({"path": "shapes.go", "old_text": shapes_content(24),
+                                         "new_text": multihunk_content()})),
+            text_turn("Done."),
+        ],
+    ),
     "shapes": (
         scenario_shapes,
         lambda: [
@@ -2611,6 +2673,9 @@ def main() -> int:
         for name in skipped:
             print("=== scenario %s SKIPPED (needs --provider real) ===" % name)
         selected = [s for s in selected if s not in ("live", "badge", "amend", "multigoal", "reconnect")]
+    if not selected or any(s not in SCENARIOS for s in selected):
+        print("No executable scenarios or unsupported scenario name", file=sys.stderr)
+        return 2
     report = Report("baseline" if args.plan_status_baseline else args.provider)
     report.baseline = args.plan_status_baseline
     for name in selected:
@@ -2638,7 +2703,7 @@ def main() -> int:
     print("evidence: %s" % path)
     if report.failures:
         return 1
-    return 3 if report.blocked else 0
+    return 3 if report.blocked or (args.only and args.provider=="mock" and skipped) or not report.results else 0
 
 
 SCENARIOS["plan-status"] = (scenario_plan_status, plan_status_turns)

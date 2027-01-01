@@ -394,8 +394,10 @@ pub async fn run_with_bot_tools(
     // immediately and the select would spin.
     let _signal_tx = signal_tx;
 
-    paint(&mut alt, &mut stdout, &mut state, &mut tab_title)?;
+    paint(&mut alt, &mut stdout, &mut state, &mut tab_title)
+        .inspect_err(|_| persist_input_before_exit(&mut state))?;
 
+    let mut clock_checked = Instant::now();
     while state.running {
         let mut effects: Vec<Effect> = std::mem::take(&mut carried_effects);
         let mut paint_now = false;
@@ -425,7 +427,7 @@ pub async fn run_with_bot_tools(
                             &mut term_events,
                             &mut pending_terminal_actions,
                         )
-                        .await?;
+                        .await.inspect_err(|_|persist_input_before_exit(&mut state))?;
                         effects = reduce(&mut state, action);
                         paint_now = true;
                         requests_since_frame += 1;
@@ -623,10 +625,13 @@ pub async fn run_with_bot_tools(
         }
 
         // Wall clock in the footer — repaint when the minute rolls over.
-        let clock = crate::status_line::fmt_clock(chrono::Local::now().time());
-        if clock != state.clock_label {
-            state.clock_label = clock;
-            paint_now = true;
+        if clock_checked.elapsed() >= Duration::from_secs(1) {
+            clock_checked = Instant::now();
+            let clock = crate::status_line::fmt_clock(chrono::Local::now().time());
+            if clock != state.clock_label {
+                state.clock_label = clock;
+                paint_now = true;
+            }
         }
 
         // Fade a stale notification so old notices don't linger forever.
@@ -688,7 +693,8 @@ pub async fn run_with_bot_tools(
                 crate::profile::record_elapsed(prev, "tui.frame_interval_ms");
             }
             let paint_start = crate::profile::start();
-            paint(&mut alt, &mut stdout, &mut state, &mut tab_title)?;
+            paint(&mut alt, &mut stdout, &mut state, &mut tab_title)
+                .inspect_err(|_| persist_input_before_exit(&mut state))?;
             crate::profile::stop(paint_start, "tui.render_ms");
             if let Some(t0) = pending_since {
                 crate::profile::record_elapsed(t0, "tui.event_to_render_end_ms");
@@ -717,29 +723,7 @@ pub async fn run_with_bot_tools(
         let _ = execute!(stdout, LeaveAlternateScreen);
     }
 
-    crate::pending_steer::restore_draft(&mut state);
-    // Persist (or clear) the owning Session's scope-qualified draft. The
-    // launch-layout single draft file belongs to the launch session only:
-    // leaving the TUI on a Bot or another project's session must never
-    // overwrite what a fresh ordinary launch would restore.
-    if let Some(path) = state.draft_path() {
-        let key = draft_key(state.repository.as_deref(), &state.session_id);
-        persist_session_draft(path, &key, &state);
-        if state.session_id == *state.boot_session_id() && state.session_identity.is_none() {
-            // An attachment is never transferable to the next fresh Session.
-            if state.pending_attachments.is_empty() {
-                persist_draft(path, &state.composer.canonical_text());
-            } else {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    // Persist the input history (last HISTORY_CAP entries) for ↑ recall. The
-    // same rule applies: every detected candidate is masked, so recall cannot
-    // replay a credential from disk.
-    if let Some(path) = state.history_path() {
-        persist_history(path, state.composer.history());
-    }
+    persist_input_before_exit(&mut state);
 
     let session_id = state.session_id.clone();
     // A completed `/update` installed a new binary; the CLI replaces this
@@ -1189,23 +1173,42 @@ fn delivery_session_id(command: &ClientCommand, current: &SessionId) -> SessionI
 fn note_disconnected(state: &mut AppState) {
     let message = state.t().connection_lost.to_string();
     state.runtime_connected = false;
+    // A disconnected view cannot keep live requests. Invalidate their
+    // identities, but do not assign an unrelated page a sticky error.
+    if state.sessions_loading || state.active_screen == Screen::Sessions {
+        state.sessions_error = Some(message.clone());
+    }
     state.sessions_loading = false;
-    state.sessions_error = Some(message.clone());
-    state.sessions.clear();
-    state.all_sessions.clear();
-    state.diff = None;
+    if state.diff_pending || state.active_screen == Screen::Diff {
+        state.diff_error = Some(message.clone());
+        state.diff = None;
+    }
     state.diff_pending = false;
-    state.diff_error = Some(message.clone());
-    state.stats_error = Some(message.clone());
-    state.context.loaded = None;
-    state.usage.loaded = None;
-    state.trace.loaded = None;
-    state.trace.error = Some(message.clone());
+    state.diff_query = None;
+    if state.context.track.in_flight()
+        || state.usage.track.in_flight()
+        || state.active_screen == Screen::Context
+    {
+        state.stats_error = Some(message.clone());
+        state.context.loaded = None;
+        state.usage.loaded = None;
+    }
+    if state.trace.track.in_flight() || state.active_screen == Screen::Trace {
+        state.trace.error = Some(message.clone());
+        state.trace.loaded = None;
+    }
     state.context.track.reset();
     state.usage.track.reset();
     state.trace.track.reset();
-    state.memory.status = None;
-    state.memory.preview = None;
+    if state.active_screen == Screen::Memory
+        || state.memory.status_query.is_some()
+        || state.memory.preview_query.is_some()
+        || state.memory.action_query.is_some()
+    {
+        state.memory.status = None;
+        state.memory.preview = None;
+        state.memory.error = Some(message.clone());
+    }
     state.memory.status_query = None;
     state.memory.preview_query = None;
     state.memory.action_query = None;
@@ -1231,12 +1234,15 @@ fn note_disconnected(state: &mut AppState) {
             state.memory.error = Some(message.clone());
         }
     }
-    state.foreign_sessions.loading = false;
-    state.foreign_sessions.importing = false;
-    state.foreign_sessions.sessions.clear();
-    if state.foreign_sessions.error.is_none() {
+    if (state.foreign_sessions.loading
+        || state.foreign_sessions.importing
+        || state.active_screen == Screen::ForeignSessions)
+        && state.foreign_sessions.error.is_none()
+    {
         state.foreign_sessions.error = Some(message.clone());
     }
+    state.foreign_sessions.loading = false;
+    state.foreign_sessions.importing = false;
     match state.active_screen {
         Screen::Mcp => crate::mcp::observe_command_failure(state, Some(&message)),
         Screen::Schedules => crate::schedules::observe_command_failure(state, Some(&message)),
@@ -1660,12 +1666,16 @@ fn dispatch_effects(
                         );
                         let cancelled =
                             outcome.status == crate::find::artifacts::ArtifactStatus::Cancelled;
-                        let _ = tx.send(Action::FindArtifactReady {
-                            generation,
-                            request,
-                            outcome,
-                        });
-                        if cancelled {
+                        if cancelled
+                            || cancel.load() != generation
+                            || tx
+                                .send(Action::FindArtifactReady {
+                                    generation,
+                                    request,
+                                    outcome,
+                                })
+                                .is_err()
+                        {
                             break;
                         }
                     }
@@ -2206,6 +2216,32 @@ fn mask_sensitive_values(text: &str) -> String {
 /// the projectless scope when absent) plus its SessionId. Two stores that
 /// reuse a SessionId never share one draft file or in-memory stash.
 type DraftKey = (Option<String>, SessionId);
+
+fn persist_input_before_exit(state: &mut AppState) {
+    crate::pending_steer::restore_draft(state);
+    // Persist (or clear) the owning Session's scope-qualified draft. The
+    // launch-layout single draft file belongs to the launch session only:
+    // leaving the TUI on a Bot or another project's session must never
+    // overwrite what a fresh ordinary launch would restore.
+    if let Some(path) = state.draft_path() {
+        let key = draft_key(state.repository.as_deref(), &state.session_id);
+        persist_session_draft(path, &key, state);
+        if state.session_id == *state.boot_session_id() && state.session_identity.is_none() {
+            // An attachment is never transferable to the next fresh Session.
+            if state.pending_attachments.is_empty() {
+                persist_draft(path, &state.composer.canonical_text());
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    // Persist the input history (last HISTORY_CAP entries) for ↑ recall. The
+    // same rule applies: every detected candidate is masked, so recall cannot
+    // replay a credential from disk.
+    if let Some(path) = state.history_path() {
+        persist_history(path, state.composer.history());
+    }
+}
 
 fn draft_key(repository: Option<&str>, session_id: &SessionId) -> DraftKey {
     (repository.map(str::to_owned), session_id.clone())
@@ -2942,6 +2978,20 @@ mod tests {
         s.workbench_focus = crate::state::WorkbenchFocus::Input;
         s.active_screen = Screen::Help;
         assert!(!super::coalescing_owns_key(&s));
+    }
+
+    #[test]
+    fn disconnect_only_attributes_errors_to_affected_views() {
+        let mut s = state();
+        s.active_screen = Screen::Conversation;
+        s.sessions_loading = true;
+        s.stats_error = Some("prior diagnostic".into());
+        super::note_disconnected(&mut s);
+        assert!(!s.runtime_connected);
+        assert!(!s.sessions_loading && s.sessions_error.is_some());
+        assert!(s.diff_error.is_none() && s.trace.error.is_none());
+        assert!(s.foreign_sessions.error.is_none());
+        assert_eq!(s.stats_error.as_deref(), Some("prior diagnostic"));
     }
 
     fn state() -> AppState {

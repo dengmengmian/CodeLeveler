@@ -1117,6 +1117,14 @@ pub struct PendingModelSwitch {
 }
 
 impl AppState {
+    /// The identity kind controls presentation. Actions still require a
+    /// nonempty target id and a label must not substitute for the id.
+    pub(crate) fn bot_identity(&self) -> Option<&leveler_client_protocol::UiSessionIdentity> {
+        self.session_identity
+            .as_ref()
+            .filter(|identity| identity.kind == "bot")
+    }
+
     /// Whether a committed switch is waiting to take effect.
     ///
     /// Only a RUNNING turn can be waiting: once it ends, the next request —
