@@ -2205,8 +2205,11 @@ mod tests {
     fn capture_prompt_skips_facts_already_handled_by_memory_tools() {
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("memory_remember"));
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("memory_forget"));
-        assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record those facts again"));
+        assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record those specific facts again"));
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record memory-management requests"));
+        assert!(super::CAPTURE_SYSTEM_PROMPT.contains(
+            "every other fact in the same turn — including other entries in the same list or table — must still be extracted"
+        ));
     }
 
     #[test]
