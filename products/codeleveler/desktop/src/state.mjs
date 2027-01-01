@@ -100,7 +100,7 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   // in-place reuse is safe and where its lookups are.
   let replay = null;
   if (history.length > 0) {
-    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set()};
+    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set(), turnMessageStart: 0, turnToolStart: 0, userTurnCount: 0};
     const times = new Map();
     const entryTime = at => {
       if (!times.has(at)) times.set(at, messageTime({time:at}));
@@ -176,9 +176,12 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   for (const tool of snapshot.active_tools ?? []) state = applyEventWithReplay(state,{type:'tool_call_started',...tool,id:tool.id ?? tool.call_id,name:tool.name,arguments:tool.arguments,snapshotContext:true},replay);
   // The durable history's turn terminal is the runtime's own fact: without it a
   // reopened turn could not tell an answer from interim narration (Contract §I9).
-  const terminalEntry = [...history].reverse().find(entry=>terminalEvents.has((entry.event??entry).type));
+  let terminalEntry = null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (terminalEvents.has((history[i].event ?? history[i]).type)) { terminalEntry = history[i]; break; }
+  }
   const terminal = terminalEntry?.event?.type;
-  if (terminal) state = {...state, lastTerminal: turnTerminalFromEvent(terminal, state.messages, state.tools)};
+  if (terminal) state = {...state, lastTerminal: turnTerminalFromEvent(terminal, replay ? state.messages.slice(replay.turnMessageStart) : state.messages, replay ? state.tools.slice(replay.turnToolStart) : state.tools)};
   // Durable goal recaps are part of a reopened session too. The history replay
   // does not carry them (a recap is a runtime projection over a checkpoint,
   // not an engine event), so the snapshot's own list is merged here. Event
@@ -557,7 +560,10 @@ function findMessage(replay, messages, id) {
 }
 function pushMessage(replay, messages, message) {
   messages.push(message);
-  if (replay) replay.messageIndex.set(message.id, message);
+  if (replay) {
+    replay.messageIndex.set(message.id, message);
+    if (message.role === 'user') replay.userTurnCount += 1;
+  }
 }
 // Private core shared by the public two-argument `applyEvent` and the replay
 // in projectSnapshot. `replay` is non-null only for a projection that owns its
@@ -585,7 +591,13 @@ function applyEventWithReplay(state,event,replay) {
   next.messages=replay?state.messages:state.messages.map(m=>({...m}));
   // Arrival order is the fact the Execution Presentation Contract groups by, so
   // every message and tool carries the same monotonic stamp.
-  if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
+  if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) {
+    pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
+    if (replay) {
+      replay.turnMessageStart = next.messages.length - 1;
+      replay.turnToolStart = next.tools.length;
+    }
+  }
   else if (event.type==='user_message_added') {const existing=findMessage(replay,next.messages,event.message.id);delete existing.snapshotContext;existing.live=true;}
   if (event.type==='assistant_message_started' && !hasMessage(replay,next.messages,event.message_id)) pushMessage(replay,next.messages,{id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true});
   else if (event.type==='assistant_message_started') {const existing=findMessage(replay,next.messages,event.message_id);delete existing.snapshotContext;existing.live=true;}
@@ -614,7 +626,7 @@ function applyEventWithReplay(state,event,replay) {
     // A stable turn identity: the count of user messages consumed so far is
     // the same live and in a replay, so the merge below can recognise the
     // same error even though the synthetic seq/id differ.
-    const turn=next.messages.filter(message=>message.role==='user').length;
+    const turn=replay?replay.userTurnCount:next.messages.filter(message=>message.role==='user').length;
     next.turnErrors=[...(state.turnErrors??[]),{
       id:`turn-error-${seq}`,text,detail,anchor,turn,seq,live:!event.historyReplay,
       // Project the structured product failure onto the row: the renderer
@@ -757,14 +769,16 @@ function applyEventWithReplay(state,event,replay) {
     let status;
     let answer;
     let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
+    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : next.messages;
+    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : next.tools;
     if (event.type === 'turn_completed' || event.type === 'turn_answered' || event.type === 'turn_completed_partially_unverified') {
-      answer = committedFinalAnswer(next.messages, next.tools, next.deliveryText);
+      answer = committedFinalAnswer(turnMsgs, turnTools, next.deliveryText);
       status = answer === null ? 'no_final_answer'
         : event.type === 'turn_answered' ? 'answered'
         : event.type === 'turn_completed' ? 'completed' : 'completed_partially_unverified';
     } else {
-      status = turnTerminalFromEvent(event.type, next.messages, next.tools, next.deliveryText);
-      answer = turnAllowsAnswer(status) ? committedFinalAnswer(next.messages, next.tools, next.deliveryText) : null;
+      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, next.deliveryText);
+      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, next.deliveryText) : null;
     }
     if (event.type === 'turn_interrupted') detail ??= '运行进程在本轮结束前停止。';
     if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}

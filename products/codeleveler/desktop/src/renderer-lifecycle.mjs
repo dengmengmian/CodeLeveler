@@ -231,10 +231,15 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
     void deps.refreshProviders({ quiet: true });
     deps.refreshContextUsage();
     scheduleBackgroundStatusRefresh();
+    const openedSessionId = deps.current?.session?.id ?? null;
     if (!deps.historyLoaded) await loadHistory();
-    setTimeout(deps.refreshRunTelemetry, 100);
+    if (version !== deps.opening || deps.current?.session?.id !== openedSessionId) return;
+    setTimeout(() => {
+      if (version === deps.opening && deps.current?.session?.id === openedSessionId) deps.refreshRunTelemetry();
+    }, 100);
     deps.restoreTranscriptScrollPosition();
     deps.closeNarrowSidebar();
+    if (deps.sideMode) deps.$('message')?.focus({ preventScroll: true });
   } finally {
     if (version === deps.opening && deps.openingTask) {
       deps.openingTask = null;
