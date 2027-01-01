@@ -80,3 +80,48 @@ fn an_unknown_shell_is_rejected_with_the_valid_list() {
         "the error must list what IS supported: {stderr}"
     );
 }
+
+/// A pipeline stage whose reader exits early is normal shell usage
+/// (`leveler completions bash | head -1`). The process must end the way a
+/// conventional Unix stage does — silently, from SIGPIPE — instead of panicking
+/// on the failed write and printing a `BrokenPipe` backtrace to stderr.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_pipe_ends_the_process_without_a_panic() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let mut child = leveler()
+        .args(["completions", "bash"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn leveler completions");
+
+    // Read one line, then drop the pipe: this is what `head -1` does.
+    {
+        let stdout = child.stdout.take().expect("stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut first = String::new();
+        reader.read_line(&mut first).expect("read first line");
+        assert!(!first.is_empty(), "the script must have output to truncate");
+    }
+
+    let out = child.wait_with_output().expect("wait for leveler");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("panicked"),
+        "a closed pipe must not panic: {stderr}"
+    );
+    assert!(
+        !stderr.contains("BrokenPipe") && !stderr.contains("Broken pipe"),
+        "the failed write must not surface as an error report: {stderr}"
+    );
+    // 141 = 128 + SIGPIPE(13) on Unix; a clean exit is acceptable too. What
+    // must not happen is the 101 a Rust panic returns.
+    let code = out.status.code();
+    assert!(
+        code != Some(101),
+        "exit code {code:?} is the panic path, stderr: {stderr}"
+    );
+}
