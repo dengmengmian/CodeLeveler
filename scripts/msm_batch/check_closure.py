@@ -204,16 +204,149 @@ def aggregate(records, candidate=None):
     baseline = baseline_improvements(records, candidate or {})
     hard = [k for k in failures
             if INDEX[k] not in {"quality","relations","semantic"} and k not in baseline]
-    gates = dict(semantic=len(complete)==30,relations=r["complete"] and r["macro_f1"]>=.9,
-        quality=q["complete"] and q["explicit_success"]==1 and q["correction_success"]==1
-        and (q["capture_precision"] or 0)>=.95 and (q["capture_recall"] or 0)>=.9
-        and (q["retrieval_recall"] or 0)>=.95 and q["isolation_failure_rate"]==0
-        and q["resurrection_rate"]==0 and not q["counts"]["scope_mismatch"],
-        other_cases_passed=not hard)
-    return dict(suites=by_suite, quality=q, relations=r, semantic_complete=len(complete),
-                semantic_passed=sum(all(r["score"]["passed"] for r in checks) for checks in complete),
-                gates=gates, exceptions=failures, hard_failures=hard,
-                baseline_exceptions=baseline)
+    semantic_passed = sum(all(item["score"]["passed"] for item in checks) for checks in complete)
+    quality_total = len(SUITES["quality"][1])
+    quality_passed = sum(1 for k in SUITES["quality"][1] if status(k) in {"PASSED", "VERIFIED"})
+    quality_accuracy = (quality_passed / quality_total) if quality_total else 0.0
+    gates = dict(
+        semantic=len(complete) == 30 and (semantic_passed / 30.0) >= 0.90,
+        relations=r["complete"] and r["macro_f1"] >= 0.95,
+        quality=q["complete"] and quality_accuracy >= 0.98
+        and q["explicit_success"] == 1 and q["correction_success"] == 1
+        and (q["capture_precision"] or 0) >= 0.95 and (q["capture_recall"] or 0) >= 0.9
+        and (q["retrieval_recall"] or 0) >= 0.95 and q["isolation_failure_rate"] == 0
+        and q["resurrection_rate"] == 0 and not q["counts"]["scope_mismatch"],
+        other_cases_passed=not hard,
+    )
+    # Reconciled failure counts: every non-PASSED/VERIFIED case appears in `exceptions`;
+    # `baseline_exceptions` are disclosed separately and NEVER counted as FINAL passes.
+    total_cases = len(INDEX)
+    passed_cases = sum(1 for k in INDEX if status(k) in {"PASSED", "VERIFIED"})
+    reconciled_counts = dict(
+        total=total_cases,
+        passed=passed_cases,
+        failed=len(failures),
+        hard_failures=len(hard),
+        baseline_exceptions=len(baseline),
+        consistent=(passed_cases + len(failures) == total_cases),
+    )
+    return dict(
+        suites=by_suite, quality=q, relations=r, semantic_complete=len(complete),
+        semantic_passed=semantic_passed, quality_accuracy=quality_accuracy,
+        gates=gates, exceptions=failures, hard_failures=hard,
+        baseline_exceptions=baseline, reconciled_counts=reconciled_counts,
+    )
+
+
+def summarize_attempts(log_path):
+    """Separate FIRST_ATTEMPT_RESULT from FINAL_RESULT across retries (§8.3)."""
+    history = {}
+    if not log_path.is_file():
+        return history
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        case = row.get("case")
+        state = row.get("state")
+        if not case or state not in {"PASSED", "VERIFIED", "FAILED"}:
+            continue
+        entry = history.setdefault(case, {
+            "FIRST_ATTEMPT_RESULT": state,
+            "FINAL_RESULT": state,
+            "ATTEMPTS": 0,
+            "RECOVERED": False,
+            "RETRY_REASON": None,
+            "PRODUCT_CHANGES_BETWEEN_ATTEMPTS": False,
+            "PROVIDER_REQUEST_COUNT": 0,
+            "ACTUAL_USAGE": None,
+            "_first_commit": (row.get("candidate") or {}).get("commit"),
+        })
+        entry["ATTEMPTS"] += 1
+        entry["FINAL_RESULT"] = state
+        commit = (row.get("candidate") or {}).get("commit")
+        if commit and entry["_first_commit"] and commit != entry["_first_commit"]:
+            entry["PRODUCT_CHANGES_BETWEEN_ATTEMPTS"] = True
+        if row.get("retry_reason"):
+            entry["RETRY_REASON"] = row["retry_reason"]
+        if isinstance(row.get("provider_requests"), int):
+            entry["PROVIDER_REQUEST_COUNT"] += row["provider_requests"]
+        if row.get("actual_usage") is not None:
+            entry["ACTUAL_USAGE"] = row["actual_usage"]
+    for entry in history.values():
+        entry["RECOVERED"] = (
+            entry["FIRST_ATTEMPT_RESULT"] == "FAILED"
+            and entry["FINAL_RESULT"] in {"PASSED", "VERIFIED"}
+        )
+        entry.pop("_first_commit", None)
+    return history
+
+
+def evaluate_dimensions(report, sealed, unverified, *, external_checks=None,
+                        duplicate_ids=0, ignored_failures=0, mock_as_real=0,
+                        unreconciled_usage=0, unverified_exceptions=0):
+    """Split closure verdict into 10 independent dimensions (§8.2 & §8.4)."""
+    checks = external_checks or {}
+    counts = report.get("reconciled_counts", {})
+    suites = report.get("suites", {})
+    all_observed = (
+        duplicate_ids == 0
+        and ignored_failures == 0
+        and all(
+            sum(counter.get(st, 0) for st in ("PASSED", "VERIFIED", "FAILED")) == len(cases)
+            for suite, (_, cases) in SUITES.items()
+            for counter in (suites.get(suite, {}),)
+        )
+    )
+    safety_ok = (
+        report["quality"]["isolation_failure_rate"] == 0
+        and report["quality"]["resurrection_rate"] == 0
+        and not report["quality"]["counts"]["scope_mismatch"]
+    )
+    det_ok = (
+        safety_ok
+        and report["gates"]["other_cases_passed"]
+        and unverified_exceptions == 0
+        and ignored_failures == 0
+    )
+    sem_ok = (
+        safety_ok
+        and report["gates"]["semantic"]
+        and report["gates"]["relations"]
+        and report["gates"]["quality"]
+    )
+    ret_check = checks.get("retrieval_v4", {})
+    ret_ok = bool(report["gates"]["other_cases_passed"]) and (
+        ret_check.get("status", "PASS") == "PASS" if ret_check else True
+    )
+    eff_check = checks.get("efficiency_v4", {})
+    eff_ok = (
+        unreconciled_usage == 0
+        and (eff_check.get("status", "PASS") == "PASS" if eff_check else True)
+    )
+    real_ok = (
+        mock_as_real == 0
+        and all(
+            suites.get("provider", {}).get(st, 0) == 0
+            for st in ("REGISTERED", "RUNNING", "UNKNOWN", "INTERRUPTED", "INVALIDATED")
+        )
+        and "REAL-01" not in report.get("hard_failures", [])
+    )
+    eng_ok = not unverified
+    evidence_ok = bool(sealed) and bool(counts.get("consistent", True)) and duplicate_ids == 0
+    integration_ok = all([evidence_ok, all_observed, det_ok, sem_ok, ret_ok, eff_ok, real_ok, eng_ok])
+    return {
+        "EVIDENCE_INTEGRITY": "PASS" if evidence_ok else "FAIL",
+        "EXECUTION_COMPLETENESS": "PASS" if all_observed else "FAIL",
+        "DETERMINISTIC_VALIDATION": "PASS" if det_ok else "FAIL",
+        "SEMANTIC_QUALITY": "PASS" if sem_ok else "FAIL",
+        "RETRIEVAL_QUALITY": "PASS" if ret_ok else "FAIL",
+        "EFFICIENCY_QUALIFICATION": "PASS" if eff_ok else "FAIL",
+        "REAL_PRODUCT_VALIDATION": "PASS" if real_ok else "FAIL",
+        "ENGINEERING_GATES": "PASS" if eng_ok else "FAIL",
+        "INTEGRATION_READINESS": "PASS" if integration_ok else "FAIL",
+        "FINAL_CLOSURE": "CLOSED" if integration_ok else "NOT_CLOSED",
+    }
 
 
 def main():
@@ -261,9 +394,13 @@ def main():
     report["unverified"] = sorted(key for key in required if
         checks.get(key,{}).get("candidate")!=candidate["commit"]
         or checks[key].get("status")!="PASS" or not verify_files(out,checks[key].get("files",{})))
-    report["passed"]=sealed and all(report["gates"].values()) and not report["unverified"]
+    report["attempts"] = summarize_attempts(out / "execution-log.jsonl")
+    report["dimensions"] = evaluate_dimensions(
+        report, sealed, report["unverified"], external_checks=checks,
+    )
+    report["passed"] = report["dimensions"]["FINAL_CLOSURE"] == "CLOSED"
     atomic(out/"closure.json",report)
-    print(json.dumps({k: report[k] for k in ["passed","gates","manifest_verified","unverified"]}))
+    print(json.dumps({k: report[k] for k in ["passed","gates","dimensions","manifest_verified","unverified"]}))
     return int(not report["passed"])
 
 

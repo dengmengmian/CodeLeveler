@@ -398,7 +398,7 @@ pub(crate) fn render_recall_brief_with_assets(
             "- node_id={} revision_id={} trust={} status={} {} title=\"{}\"\n",
             item.node_id, item.revision_id, item.trust, item.status, location, title
         );
-        for line in excerpt.lines().take(12) {
+        for line in excerpt.lines().take(24) {
             block.push_str("  ");
             block.push_str(line);
             block.push('\n');

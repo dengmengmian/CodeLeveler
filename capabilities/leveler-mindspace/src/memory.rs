@@ -948,6 +948,54 @@ pub fn create_memory_note(
     if let Some(existing) = service.state().get_node(&space_id, &node_id)? {
         return Ok(outcome_from_node(&existing, "existing"));
     }
+    // Pre-validate supersede target BEFORE committing the new active note so an
+    // invalid, deleted, cross-scope, or externally-edited target never leaves an
+    // orphaned active replacement alongside an un-superseded old fact.
+    let validated_supersedes = if let Some(old_ref) = draft.supersedes.as_deref() {
+        if old_ref == node_id {
+            None
+        } else {
+            let old_node = resolve_memory_node(service, old_ref)?;
+            let old_info = node_memory_info(&old_node).ok_or_else(|| {
+                MindSpaceError::InvalidModel(format!("{old_ref} is not a memory note"))
+            })?;
+            if !actor_may_write_scope(&actor.actor, &old_info.scope) {
+                return Err(MindSpaceError::Forbidden(format!(
+                    "actor {} may not supersede memory scope {}",
+                    actor.actor,
+                    old_info.scope.as_str()
+                )));
+            }
+            if old_info.scope != draft.scope {
+                return Err(MindSpaceError::Forbidden(format!(
+                    "cannot supersede {} note {} from scope {}",
+                    old_info.scope.as_str(),
+                    old_node.node_id,
+                    draft.scope.as_str()
+                )));
+            }
+            if old_node.status == NodeStatus::Deleted {
+                return Err(MindSpaceError::NotFound(format!(
+                    "cannot supersede deleted memory node {}",
+                    old_node.node_id
+                )));
+            }
+            let (_, disk_hash) = service.vault().read_node_file(&old_node.path)?;
+            if disk_hash != old_node.content_hash {
+                return Ok(conflict_outcome(
+                    Some(old_node.node_id),
+                    old_node.path,
+                    "superseded target was modified externally; reconcile before correcting"
+                        .to_owned(),
+                ));
+            }
+            let canonical_id = old_node.node_id.clone();
+            draft.supersedes = Some(canonical_id.clone());
+            Some((canonical_id, old_node.current_revision_id))
+        }
+    } else {
+        None
+    };
     let title = validate_title(&draft.title)?;
     let stem = match draft.filename.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -1046,11 +1094,24 @@ pub fn create_memory_note(
     // A supersede is a separate transition on the old note so the new fact is
     // durable first; the old note stays as history with its terminal status.
     // The replacement link itself is persisted on the new note as Markdown.
-    if let Some(old_id) = draft.supersedes.as_deref()
-        && old_id != node_id
-    {
-        persist_supersedes_relation(service, &space_id, &node_id, old_id, actor, now)?;
-        transition_memory_note(service, old_id, None, NodeStatus::Superseded, actor, now)?;
+    if let Some((old_id, expected_old_rev)) = validated_supersedes {
+        persist_supersedes_relation(service, &space_id, &node_id, &old_id, actor, now)?;
+        let transition = transition_memory_note(
+            service,
+            &old_id,
+            Some(&expected_old_rev),
+            NodeStatus::Superseded,
+            actor,
+            now,
+        )?;
+        if transition.status != "applied" && transition.status != "unchanged" {
+            return Err(MindSpaceError::Conflict(format!(
+                "failed to supersede old memory note {old_id}: {}",
+                transition
+                    .reason
+                    .unwrap_or_else(|| transition.status.clone())
+            )));
+        }
     }
     Ok(outcome)
 }
