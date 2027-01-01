@@ -42,6 +42,6 @@ cargo test -p leveler-execution --lib --locked
 
 ## 打包、安装与限制
 
-- Windows Desktop RC 打包脚本将 Runtime、隔离启动器与 VC 运行库随应用打包，并可生成 NSIS 当前用户安装包。
+- Windows Desktop RC 打包脚本将 Runtime、隔离启动器与 VC 运行库随应用打包，并可生成 NSIS 当前用户安装包。离线打包可通过 `--electron-zip-dir` 或 `LEVELER_ELECTRON_ZIP_DIR` 指向已由官方校验流程缓存且文件名精确匹配的 Electron zip；默认在线路径仍下载并校验 `SHASUMS256.txt`。
 - NSIS 安装/卸载器未在验收环境执行（会写真实用户注册表/开始菜单），升级/卸载数据保留未验证；构建未签名（无 Authenticode 证书）。
 - 已知限制：关闭全局长路径时超过 `MAX_PATH` 的 SQLite 状态路径；Desktop 完整审批/工具/Diff 开发旅程与 TUI/跨客户端旅程仅部分覆盖；验收机无 PowerShell 7；MCP 子进程在 Runtime 异常终止后的进程树回收未验证。

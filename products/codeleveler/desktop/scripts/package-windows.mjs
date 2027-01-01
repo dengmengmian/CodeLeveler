@@ -42,6 +42,10 @@ if (!cargoVersion) throw new Error('cannot resolve the product version from Carg
 // if it already exists as a tag.
 const nextPatch = cargoVersion.replace(/^(\d+)\.(\d+)\.(\d+).*$/, (_, major, minor, patch) => `${major}.${minor}.${Number(patch) + 1}`);
 const version = option('--version') ?? `${nextPatch}-r6b.1`;
+// Offline packaging may point at a local directory containing the exact
+// electron-v<version>-win32-x64.zip previously validated from the official
+// release cache. The default path still downloads and verifies SHASUMS256.
+const electronZipDir = option('--electron-zip-dir') ?? process.env.LEVELER_ELECTRON_ZIP_DIR;
 if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(version)) {
   throw new Error(`'${version}' is not MAJOR.MINOR.PATCH with an optional pre-release suffix`);
 }
@@ -179,6 +183,7 @@ await packager({
   overwrite: true,
   prune: true,
   asar: false,
+  ...(electronZipDir ? { electronZipDir: path.resolve(electronZipDir) } : {}),
   extraResource: [runtimeStage],
   win32metadata: {
     CompanyName: 'CodeLeveler',

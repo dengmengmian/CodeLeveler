@@ -42,6 +42,6 @@ The three permission modes (`request-approval`, `assisted`, `full-access`) follo
 
 ## Packaging, installation and limitations
 
-- The Windows Desktop RC packaging script bundles the Runtime, confinement helper and VC runtime beside the app and can produce an NSIS per-user installer.
+- The Windows Desktop RC packaging script bundles the Runtime, confinement helper and VC runtime beside the app and can produce an NSIS per-user installer. Offline packaging may pass `--electron-zip-dir` or `LEVELER_ELECTRON_ZIP_DIR` pointing at a previously verified official-cache Electron zip with the exact expected filename; the default online path still downloads and verifies `SHASUMS256.txt`.
 - The NSIS installer/uninstaller was not executed in the qualification environment because it writes per-user registry/Start Menu state; upgrade/uninstall data-preservation is not verified. Builds are unsigned (no Authenticode certificate).
 - Known limitations: SQLite state paths beyond `MAX_PATH` when global long paths are disabled; full approval/tool/diff Desktop development journey and full TUI/worker cross-client journeys are only partially covered; PowerShell 7 was unavailable on the qualification machine; MCP child process-tree cleanup after abnormal Runtime termination is not yet verified.
