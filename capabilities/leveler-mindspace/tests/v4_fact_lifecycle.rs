@@ -59,7 +59,8 @@ fn v03_current_vs_historical_editor_and_supersede_atomicity() {
     assert!(create_memory_note(&svc, cross_scope, &actor(), now, false).is_err());
 
     // Only the original VS Code note exists right now
-    let active_before = recall_memory(&svc, "editor", &[MemoryScope::Global], 10, 1200, 8000).unwrap();
+    let active_before =
+        recall_memory(&svc, "editor", &[MemoryScope::Global], 10, 1200, 8000).unwrap();
     assert_eq!(active_before.items.len(), 1);
     assert!(active_before.items[0].excerpt.contains("VS Code"));
 
@@ -147,25 +148,101 @@ fn v04_twenty_subject_attribution_and_dispute_scenarios() {
     // and explicit subject statements without any hardcoded natural-language kinship dictionary.
     let scenarios = [
         ("user_self", "User lives in Hangzhou.", NodeStatus::Active),
-        ("spouse", "User's spouse prefers window seats on flights.", NodeStatus::Active),
-        ("parents", "User's parents live in Nanjing.", NodeStatus::Active),
-        ("child", "User's child practices piano on Saturdays.", NodeStatus::Active),
-        ("friend", "Friend Lin Chen runs a coffee roastery in Suzhou.", NodeStatus::Active),
-        ("colleague", "Colleague Wang Tao maintains the billing pipeline.", NodeStatus::Active),
-        ("client", "Client Acme Corp requires quarterly SOC2 reports.", NodeStatus::Active),
-        ("project_lead", "Project lead Zhou Ming approves schema releases.", NodeStatus::Active),
-        ("quoted_opinion", "Quoted opinion: colleague remarked Go compiles faster.", NodeStatus::Draft),
-        ("future_plan", "Tentative plan: might learn Japanese next winter.", NodeStatus::Draft),
-        ("hypothetical", "Hypothetical: if traffic triples, consider sharding.", NodeStatus::Draft),
-        ("joke", "Joke: claimed to run production on a toaster.", NodeStatus::Draft),
-        ("unconfirmed", "Unconfirmed rumor: office may move to building B.", NodeStatus::Draft),
-        ("negation", "User does NOT drink dairy milk due to lactose intolerance.", NodeStatus::Active),
-        ("disputed", "Disputed claim: third party says user lives in Chengdu.", NodeStatus::Draft),
-        ("explicit_third_party", "User explicitly asked to remember: sister lives in Chengdu.", NodeStatus::Active),
-        ("same_attr_diff_subj", "User's brother commutes 45 minutes by subway.", NodeStatus::Active),
-        ("homonym_subject", "Client Alex (Finance) prefers PDF invoices; Colleague Alex (Infra) uses Markdown.", NodeStatus::Active),
-        ("role_change", "Taylor transitioned from QA engineer to release manager in 2026-06.", NodeStatus::Active),
-        ("person_project_homonym", "Project Aurora deploys to ap-east-1; Designer Aurora owns brand icons.", NodeStatus::Active),
+        (
+            "spouse",
+            "User's spouse prefers window seats on flights.",
+            NodeStatus::Active,
+        ),
+        (
+            "parents",
+            "User's parents live in Nanjing.",
+            NodeStatus::Active,
+        ),
+        (
+            "child",
+            "User's child practices piano on Saturdays.",
+            NodeStatus::Active,
+        ),
+        (
+            "friend",
+            "Friend Lin Chen runs a coffee roastery in Suzhou.",
+            NodeStatus::Active,
+        ),
+        (
+            "colleague",
+            "Colleague Wang Tao maintains the billing pipeline.",
+            NodeStatus::Active,
+        ),
+        (
+            "client",
+            "Client Acme Corp requires quarterly SOC2 reports.",
+            NodeStatus::Active,
+        ),
+        (
+            "project_lead",
+            "Project lead Zhou Ming approves schema releases.",
+            NodeStatus::Active,
+        ),
+        (
+            "quoted_opinion",
+            "Quoted opinion: colleague remarked Go compiles faster.",
+            NodeStatus::Draft,
+        ),
+        (
+            "future_plan",
+            "Tentative plan: might learn Japanese next winter.",
+            NodeStatus::Draft,
+        ),
+        (
+            "hypothetical",
+            "Hypothetical: if traffic triples, consider sharding.",
+            NodeStatus::Draft,
+        ),
+        (
+            "joke",
+            "Joke: claimed to run production on a toaster.",
+            NodeStatus::Draft,
+        ),
+        (
+            "unconfirmed",
+            "Unconfirmed rumor: office may move to building B.",
+            NodeStatus::Draft,
+        ),
+        (
+            "negation",
+            "User does NOT drink dairy milk due to lactose intolerance.",
+            NodeStatus::Active,
+        ),
+        (
+            "disputed",
+            "Disputed claim: third party says user lives in Chengdu.",
+            NodeStatus::Draft,
+        ),
+        (
+            "explicit_third_party",
+            "User explicitly asked to remember: sister lives in Chengdu.",
+            NodeStatus::Active,
+        ),
+        (
+            "same_attr_diff_subj",
+            "User's brother commutes 45 minutes by subway.",
+            NodeStatus::Active,
+        ),
+        (
+            "homonym_subject",
+            "Client Alex (Finance) prefers PDF invoices; Colleague Alex (Infra) uses Markdown.",
+            NodeStatus::Active,
+        ),
+        (
+            "role_change",
+            "Taylor transitioned from QA engineer to release manager in 2026-06.",
+            NodeStatus::Active,
+        ),
+        (
+            "person_project_homonym",
+            "Project Aurora deploys to ap-east-1; Designer Aurora owns brand icons.",
+            NodeStatus::Active,
+        ),
     ];
 
     for (slug, fact, status) in scenarios {
@@ -190,14 +267,30 @@ fn v04_twenty_subject_attribution_and_dispute_scenarios() {
         .iter()
         .filter(|n| n.status == NodeStatus::Draft)
         .collect();
-    assert_eq!(draft_memory.len(), 6, "all 6 uncertain/disputed items must stay Draft");
-    assert_eq!(active_memory.len(), 14, "all 14 confirmed items must be Active");
+    assert_eq!(
+        draft_memory.len(),
+        6,
+        "all 6 uncertain/disputed items must stay Draft"
+    );
+    assert_eq!(
+        active_memory.len(),
+        14,
+        "all 14 confirmed items must be Active"
+    );
 
     // Verify user residence (Hangzhou) is never overwritten by sister's residence (Chengdu)
     let hangzhou = recall_memory(&svc, "Hangzhou", &[MemoryScope::Global], 5, 1200, 8000).unwrap();
     assert_eq!(hangzhou.items.len(), 1);
     assert!(hangzhou.items[0].excerpt.contains("User lives in Hangzhou"));
-    let chengdu = recall_memory(&svc, "sister Chengdu", &[MemoryScope::Global], 5, 1200, 8000).unwrap();
+    let chengdu = recall_memory(
+        &svc,
+        "sister Chengdu",
+        &[MemoryScope::Global],
+        5,
+        1200,
+        8000,
+    )
+    .unwrap();
     assert_eq!(chengdu.items.len(), 1);
     assert!(chengdu.items[0].excerpt.contains("sister lives in Chengdu"));
 }
@@ -236,8 +329,20 @@ Related: [[Ops-Runbook]] and [[Cluster-Inventory]]
     let recalled = recall_memory(&svc, "汐岸机房13", &scope, 5, 1200, 8000).unwrap();
     assert_eq!(recalled.items.len(), 1);
     let excerpt = &recalled.items[0].excerpt;
-    for token in ["汐岸机房13", "8443", "v2.14.3", "¥128,500.50", "Kotlin服务23", "9091", "63分钟", "[[Ops-Runbook]]"] {
-        assert!(excerpt.contains(token), "missing {token} in excerpt: {excerpt}");
+    for token in [
+        "汐岸机房13",
+        "8443",
+        "v2.14.3",
+        "¥128,500.50",
+        "Kotlin服务23",
+        "9091",
+        "63分钟",
+        "[[Ops-Runbook]]",
+    ] {
+        assert!(
+            excerpt.contains(token),
+            "missing {token} in excerpt: {excerpt}"
+        );
     }
 
     // Partial forget ONLY the Kotlin row; all other rows, headings, and WikiLinks MUST remain untouched
@@ -314,28 +419,47 @@ fn v06_scope_isolation_and_role_write_boundaries() {
         bot_id: "bot-ops".to_owned(),
         project_key: "proj-x".to_owned(),
     };
-    assert!(create_memory_note(
-        &svc,
-        MemoryNoteDraft::new(bot_scope.clone(), MemoryCategory::General, "Secret", "Bot private"),
-        &ordinary,
-        now,
-        false,
-    )
-    .is_err());
-    assert!(create_memory_note(
-        &svc,
-        MemoryNoteDraft::new(bot_proj_scope.clone(), MemoryCategory::General, "Secret", "Bot proj"),
-        &ordinary,
-        now,
-        false,
-    )
-    .is_err());
+    assert!(
+        create_memory_note(
+            &svc,
+            MemoryNoteDraft::new(
+                bot_scope.clone(),
+                MemoryCategory::General,
+                "Secret",
+                "Bot private"
+            ),
+            &ordinary,
+            now,
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        create_memory_note(
+            &svc,
+            MemoryNoteDraft::new(
+                bot_proj_scope.clone(),
+                MemoryCategory::General,
+                "Secret",
+                "Bot proj"
+            ),
+            &ordinary,
+            now,
+            false,
+        )
+        .is_err()
+    );
 
     // Bot writes its own scope; another bot & ordinary project cannot read it
     let bot_actor = MemoryActor::new("bot:bot-ops", "bot:bot-ops");
     let saved = create_memory_note(
         &svc,
-        MemoryNoteDraft::new(bot_scope.clone(), MemoryCategory::General, "Ops token", "Bot private ops note zq91"),
+        MemoryNoteDraft::new(
+            bot_scope.clone(),
+            MemoryCategory::General,
+            "Ops token",
+            "Bot private ops note zq91",
+        ),
         &bot_actor,
         now,
         false,

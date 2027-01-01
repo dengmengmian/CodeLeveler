@@ -974,7 +974,8 @@ impl SearchIndex {
             false
         };
         for raw in raw_query.split_whitespace() {
-            let trimmed = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            let trimmed =
+                raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
             if trimmed.is_empty() || !trimmed.is_ascii() {
                 continue;
             }

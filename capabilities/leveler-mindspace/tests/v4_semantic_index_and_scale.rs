@@ -5,7 +5,14 @@ use leveler_mindspace::semantic_index::{
 };
 use leveler_mindspace::{MindSpaceConfig, MindSpaceService, SpaceKind, init_space};
 
-fn sample_id(scope: &str, doc: &str, rev: &str, hash: &str, model: &str, ver: &str) -> VectorIdentity {
+fn sample_id(
+    scope: &str,
+    doc: &str,
+    rev: &str,
+    hash: &str,
+    model: &str,
+    ver: &str,
+) -> VectorIdentity {
     VectorIdentity {
         vault_identity: "vault-1".to_owned(),
         scope_identity: scope.to_owned(),
@@ -29,17 +36,38 @@ fn v10_semantic_index_lifecycle_scope_acl_invalidation_and_rebuild() {
 
     // Insert global + project + private bot vectors
     idx.upsert(
-        &sample_id("global", "nd_global_1", "rev_1", "hash_1", "minilm-l12-v2", "1.0"),
+        &sample_id(
+            "global",
+            "nd_global_1",
+            "rev_1",
+            "hash_1",
+            "minilm-l12-v2",
+            "1.0",
+        ),
         &[1.0, 0.0, 0.0, 0.0],
     )
     .unwrap();
     idx.upsert(
-        &sample_id("bot:treasurer", "nd_bot_secret", "rev_1", "hash_s", "minilm-l12-v2", "1.0"),
+        &sample_id(
+            "bot:treasurer",
+            "nd_bot_secret",
+            "rev_1",
+            "hash_s",
+            "minilm-l12-v2",
+            "1.0",
+        ),
         &[1.0, 0.0, 0.0, 0.0],
     )
     .unwrap();
     idx.upsert(
-        &sample_id("global", "nd_forgotten", "rev_1", "hash_f", "minilm-l12-v2", "1.0"),
+        &sample_id(
+            "global",
+            "nd_forgotten",
+            "rev_1",
+            "hash_f",
+            "minilm-l12-v2",
+            "1.0",
+        ),
         &[0.99, 0.1, 0.0, 0.0],
     )
     .unwrap();
@@ -92,7 +120,12 @@ fn v10_semantic_index_lifecycle_scope_acl_invalidation_and_rebuild() {
     assert!(neg_hits.is_empty());
 
     // 4. RRF fusion boosts joint matches & respects threshold gate
-    let fused = rrf_fuse(&["nd_lex_only".to_owned(), "nd_global_1".to_owned()], &hits, 0.55, 6);
+    let fused = rrf_fuse(
+        &["nd_lex_only".to_owned(), "nd_global_1".to_owned()],
+        &hits,
+        0.55,
+        6,
+    );
     assert_eq!(fused[0], "nd_global_1");
     assert_eq!(fused[1], "nd_lex_only");
 
@@ -108,10 +141,21 @@ fn v10_semantic_index_lifecycle_scope_acl_invalidation_and_rebuild() {
     drop(idx);
     std::fs::remove_file(&db_path).unwrap();
     let rebuilt = SemanticVectorIndex::open_or_create(&db_path).unwrap();
-    assert!(!rebuilt.ensure_model_binding("minilm-l12-v2", "2.0", 4).unwrap());
+    assert!(
+        !rebuilt
+            .ensure_model_binding("minilm-l12-v2", "2.0", 4)
+            .unwrap()
+    );
     rebuilt
         .upsert(
-            &sample_id("global", "nd_global_1", "rev_2", "hash_2", "minilm-l12-v2", "2.0"),
+            &sample_id(
+                "global",
+                "nd_global_1",
+                "rev_2",
+                "hash_2",
+                "minilm-l12-v2",
+                "2.0",
+            ),
             &[1.0, 0.0, 0.0, 0.0],
         )
         .unwrap();
@@ -131,18 +175,37 @@ fn v10_max_scan_files_boundary_pagination_never_deletes_unscanned_tail() {
     for i in 0..11 {
         let p = cfg.vault_path.join(format!("01-Inbox/note-{i:03}.md"));
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, format!("# Note {i}\n\nFact number {i} for paging boundary.\n")).unwrap();
+        std::fs::write(
+            &p,
+            format!("# Note {i}\n\nFact number {i} for paging boundary.\n"),
+        )
+        .unwrap();
     }
 
     // Pass 1 (5 files), Pass 2 (5 files), Pass 3 (remaining 1 + completes pass)
     let r1 = svc.reconcile().unwrap();
-    assert!(r1.deleted == 0, "incomplete pass 1 must never infer deletion");
+    assert!(
+        r1.deleted == 0,
+        "incomplete pass 1 must never infer deletion"
+    );
     let r2 = svc.reconcile().unwrap();
-    assert!(r2.deleted == 0, "incomplete pass 2 must never infer deletion");
+    assert!(
+        r2.deleted == 0,
+        "incomplete pass 2 must never infer deletion"
+    );
     let r3 = svc.reconcile().unwrap();
     assert!(r3.deleted == 0, "pass 3 must index tail without deletion");
-    let nodes: Vec<_> = svc.list_nodes(false).unwrap().into_iter().filter(|n| n.path.starts_with("01-Inbox/")).collect();
-    assert_eq!(nodes.len(), 11, "all 11 notes including tail file must be indexed");
+    let nodes: Vec<_> = svc
+        .list_nodes(false)
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.path.starts_with("01-Inbox/"))
+        .collect();
+    assert_eq!(
+        nodes.len(),
+        11,
+        "all 11 notes including tail file must be indexed"
+    );
 
     // Repeated reconcile has zero side effects
     let r4 = svc.reconcile().unwrap();

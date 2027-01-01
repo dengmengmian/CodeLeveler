@@ -56,7 +56,10 @@ pub struct SemanticVectorIndex {
 impl SemanticVectorIndex {
     pub fn open_or_create(path: &Path) -> MindSpaceResult<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| MindSpaceError::Io { path: parent.to_path_buf(), source: e })?;
+            std::fs::create_dir_all(parent).map_err(|e| MindSpaceError::Io {
+                path: parent.to_path_buf(),
+                source: e,
+            })?;
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(
@@ -94,7 +97,8 @@ impl SemanticVectorIndex {
         model_version: &str,
         dimension: usize,
     ) -> MindSpaceResult<bool> {
-        let fingerprint = format!("{model_identity}|{model_version}|{dimension}|{SEMANTIC_INDEX_VERSION}");
+        let fingerprint =
+            format!("{model_identity}|{model_version}|{dimension}|{SEMANTIC_INDEX_VERSION}");
         let existing: Option<String> = self
             .conn
             .query_row(
@@ -147,7 +151,11 @@ impl SemanticVectorIndex {
         Ok(())
     }
 
-    pub fn remove_document(&self, vault_identity: &str, document_identity: &str) -> MindSpaceResult<usize> {
+    pub fn remove_document(
+        &self,
+        vault_identity: &str,
+        document_identity: &str,
+    ) -> MindSpaceResult<usize> {
         let removed = self.conn.execute(
             "DELETE FROM semantic_vectors WHERE vault_identity = ?1 AND document_identity = ?2",
             params![vault_identity, document_identity],
@@ -272,8 +280,7 @@ pub fn rrf_fuse(
             continue;
         }
         sem_rank += 1;
-        *scores.entry(hit.document_identity.clone()).or_insert(0.0) +=
-            1.2 / (K + sem_rank as f64);
+        *scores.entry(hit.document_identity.clone()).or_insert(0.0) += 1.2 / (K + sem_rank as f64);
     }
     let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -282,7 +289,11 @@ pub fn rrf_fuse(
 }
 
 fn normalize_l2(v: &[f32]) -> Vec<f32> {
-    let norm = v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt();
+    let norm = v
+        .iter()
+        .map(|x| (*x as f64) * (*x as f64))
+        .sum::<f64>()
+        .sqrt();
     if norm <= 1e-12 {
         return vec![0.0; v.len()];
     }
