@@ -2152,7 +2152,7 @@ fn format_resumable_hint(sessions: &[(String, String, String)]) -> Option<String
     };
     Some(format!(
         "Starting a NEW session. Unfinished work here: {id} [{status}] {goal}{more}\n  \
-         resume it with: leveler --session {id}"
+         resume it with: leveler resume {id}"
     ))
 }
 
@@ -3064,12 +3064,22 @@ mod resume_hint_tests {
 
     /// R6-P5: an interrupted goal must be visible BEFORE another session is
     /// silently created, and the notice must carry the id the user needs.
+    ///
+    /// The notice names a command the user is expected to type, so it must be a
+    /// command this binary actually accepts. `--session` is a `tui` flag, not a
+    /// root one, so the earlier `leveler --session <id>` guidance exited with
+    /// "unexpected argument". The shape is asserted here, and a test in
+    /// `cli_surface_contract.rs` runs the named command to prove it parses.
     #[test]
     fn unfinished_work_is_announced_with_the_command_to_resume() {
         let hint = format_resumable_hint(&[row("sess-1", "incomplete", "fix inherited auth")])
             .expect("an incomplete session must produce a hint");
         assert!(hint.contains("sess-1"), "{hint}");
-        assert!(hint.contains("leveler --session sess-1"), "{hint}");
+        assert!(hint.contains("leveler resume sess-1"), "{hint}");
+        assert!(
+            !hint.contains("leveler --session"),
+            "the notice must not name a flag the root command rejects: {hint}"
+        );
         assert!(hint.contains("fix inherited auth"), "{hint}");
     }
 

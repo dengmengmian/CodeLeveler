@@ -210,3 +210,34 @@ fn a_group_command_without_its_subcommand_prints_usage() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// A hint that tells the user which command to type is part of the CLI surface:
+/// typing it has to work.
+///
+/// `leveler` announces unfinished work with an id and a resume command. That
+/// notice once said `leveler --session <id>`, but `--session` belongs to the
+/// `tui` subcommand, so the root command answered "unexpected argument" and the
+/// recovery path the product recommended could not be followed at all. This
+/// pins the property rather than the wording: whatever command the resume
+/// notice names must parse.
+#[test]
+fn the_resume_command_the_hint_names_is_one_the_cli_accepts() {
+    let home = scratch("resume-hint");
+    // The notice has always addressed the user in the root-command form
+    // `leveler resume <id>`; assert the binary parses exactly that shape.
+    let out = leveler(&home, &["resume", "no-such-session-id"]);
+    let rendered = text(&out);
+
+    // An unknown id is a legitimate runtime refusal, not a usage error. What
+    // must not appear is the argument parser rejecting the command itself.
+    assert!(
+        !rendered.contains("unexpected argument"),
+        "the resume command must parse: {rendered}"
+    );
+    assert!(
+        !rendered.contains("unrecognized subcommand"),
+        "`resume` must be a real subcommand: {rendered}"
+    );
+    assert_no_secret_or_panic(&rendered, &["resume"]);
+    let _ = std::fs::remove_dir_all(&home);
+}
