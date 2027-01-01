@@ -39,7 +39,8 @@ pub(crate) const BROKEN_PIPE_EXIT: u8 = 141;
 /// to report.
 pub(crate) fn is_broken_pipe(error: &std::io::Error) -> bool {
     // Windows reports a closed pipe as ERROR_BROKEN_PIPE (109), not EPIPE.
-    matches!(error.kind(), std::io::ErrorKind::BrokenPipe) || error.raw_os_error() == Some(109)
+    error.kind() == std::io::ErrorKind::BrokenPipe
+        || (cfg!(windows) && error.raw_os_error() == Some(109))
 }
 
 /// Write `bytes` to stdout, ending the process cleanly when the reader is gone.
@@ -85,3 +86,50 @@ pub fn print_finding(finding: &DiagnosticFinding) {
         }
     }
 }
+
+/// Emit one complete JSON document with the existing pretty-printed shape.
+pub(crate) fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
+    let mut payload = serde_json::to_vec_pretty(value)?;
+    payload.push(b'\n');
+    use std::io::Write;
+    let mut stream = std::io::stdout().lock();
+    if let Err(error) = stream.write_all(&payload).and_then(|()| stream.flush()) {
+        if !is_broken_pipe(&error) {
+            return Err(error.into());
+        }
+        OUTPUT_FAILURE.store(BROKEN_PIPE_EXIT, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+// A closed stream must not unwind a running task or skip its cleanup. Keep
+// the first write failure for the CLI entry point after dispatch has returned.
+static OUTPUT_FAILURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn failure() -> Option<u8> {
+    match OUTPUT_FAILURE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        code => Some(code),
+    }
+}
+
+pub(crate) fn line(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    if failure().is_none()
+        && let Err(error) = writeln!(std::io::stdout().lock(), "{args}")
+    {
+        let code = if is_broken_pipe(&error) {
+            BROKEN_PIPE_EXIT
+        } else {
+            1
+        };
+        let _ = OUTPUT_FAILURE.compare_exchange(0, code, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+macro_rules! outln {
+    () => { $crate::output::line(format_args!("")) };
+    ($($arg:tt)*) => { $crate::output::line(format_args!($($arg)*)) };
+}
+pub(crate) use outln;

@@ -121,33 +121,37 @@ async fn render_session_show(
         EventRepository, ModelRequestRepository, SessionRepository, TurnRepository,
     };
 
-    println!("{}", Line::heading(&format!("Session {}", session.id)));
-    println!("  goal:    {}", session.goal);
-    println!("  model:   {}", session.model.as_deref().unwrap_or("—"));
-    println!(
+    crate::output::outln!("{}", Line::heading(&format!("Session {}", session.id)));
+    crate::output::outln!("  goal:    {}", session.goal);
+    crate::output::outln!("  model:   {}", session.model.as_deref().unwrap_or("—"));
+    crate::output::outln!(
         "  status:  {}  state: {}",
         session.status.as_str(),
         session.state.as_str()
     );
     if let Some((mode, sandbox, kind, outcome)) = SessionRepository::new(db).execution(sid).await? {
-        println!(
+        crate::output::outln!(
             "  kind:    {kind}   mode: {mode}   sandbox: {sandbox}   outcome: {}",
             outcome.map(|o| o.as_str()).unwrap_or("—")
         );
     }
-    println!(
+    crate::output::outln!(
         "  created: {}   updated: {}",
-        session.created_at, session.updated_at
+        session.created_at,
+        session.updated_at
     );
 
     let turns = TurnRepository::new(db).list(sid).await?;
     if !turns.is_empty() {
-        println!("\n{}", Line::heading("Turns"));
+        crate::output::outln!("\n{}", Line::heading("Turns"));
         for t in &turns {
             let detail = t.payload.as_deref().unwrap_or("");
-            println!(
+            crate::output::outln!(
                 "  {:>2}. {:<7} {:<11} {}",
-                t.ordinal, t.kind, t.status, detail
+                t.ordinal,
+                t.kind,
+                t.status,
+                detail
             );
         }
     }
@@ -157,22 +161,22 @@ async fn render_session_show(
         .await?;
     if !requests.is_empty() {
         let (count, total_in, total_out, reasoning, per_model) = summarize_usage(&requests);
-        println!("\n{}", Line::heading("Token usage"));
-        println!(
+        crate::output::outln!("\n{}", Line::heading("Token usage"));
+        crate::output::outln!(
             "  {count} request(s)   input: {total_in}   output: {total_out}   total: {}",
             total_in + total_out
         );
         match reasoning {
-            Some(reasoning) => println!(
+            Some(reasoning) => crate::output::outln!(
                 "  reasoning: {reasoning} of the output   visible output: {}",
                 total_out.saturating_sub(reasoning)
             ),
             // Unreported is not zero: say so rather than subtract a partial sum.
-            None => println!("  reasoning: not reported by every request"),
+            None => crate::output::outln!("  reasoning: not reported by every request"),
         }
         if per_model.len() > 1 {
             for (model, c, i, o) in per_model {
-                println!("    {model}: {c} req, in {i}, out {o}");
+                crate::output::outln!("    {model}: {c} req, in {i}, out {o}");
             }
         }
         // Per-lane attribution: which of a session's model calls were the
@@ -180,14 +184,14 @@ async fn render_session_show(
         // "why did that take five minutes?" answer.
         let lanes = summarize_usage_by_kind(&requests);
         if lanes.len() > 1 || lanes.first().is_some_and(|lane| lane.kind != "round") {
-            println!("\n{}", Line::heading("By call kind"));
+            crate::output::outln!("\n{}", Line::heading("By call kind"));
             for lane in lanes {
                 let cost = match lane.cost_usd_micros {
                     Some(micros) => format!("${:.4}", micros as f64 / 1_000_000.0),
                     // Unpriced is not free.
                     None => "unpriced".to_string(),
                 };
-                println!(
+                crate::output::outln!(
                     "  {:<18} {:>4} call(s)  in {:<9} out {:<8} latency {:.1}s  {cost}",
                     lane.kind,
                     lane.calls,
@@ -218,14 +222,14 @@ async fn render_session_show(
         )
         .collect();
     if !acceptance.is_empty() {
-        println!("\n{}", Line::heading("Acceptance criteria"));
+        crate::output::outln!("\n{}", Line::heading("Acceptance criteria"));
         for (id, description, status) in &acceptance {
             let mark = match status.as_str() {
                 "met" => console::style("✓").green(),
                 "unmet" => console::style("✗").red(),
                 _ => console::style("–").dim(),
             };
-            println!("  {mark} [{id}] {description}");
+            crate::output::outln!("  {mark} [{id}] {description}");
         }
     }
 
@@ -239,12 +243,12 @@ async fn render_session_show(
                 0
             }) += 1;
         }
-        println!(
+        crate::output::outln!(
             "\n{}",
             Line::heading(&format!("Event log ({})", events.len()))
         );
         let summary: Vec<String> = order.iter().map(|t| format!("{t}×{}", counts[t])).collect();
-        println!("  {}", summary.join("  "));
+        crate::output::outln!("  {}", summary.join("  "));
     }
     Ok(())
 }
@@ -289,16 +293,16 @@ pub(crate) async fn cmd_sessions(
         SessionsCommand::List => {
             let sessions = repo.list().await?;
             if sessions.is_empty() {
-                println!("{}", Line::warn("No sessions yet."));
+                crate::output::outln!("{}", Line::warn("No sessions yet."));
             } else {
-                println!("{}", Line::heading("Sessions"));
+                crate::output::outln!("{}", Line::heading("Sessions"));
                 for s in sessions {
                     let title = s
                         .title
                         .as_deref()
                         .filter(|title| !title.trim().is_empty())
                         .unwrap_or(&s.goal);
-                    println!(
+                    crate::output::outln!(
                         "  {}  [{}]  {}  ({})",
                         s.id,
                         session_list_status(&db, &s).await?,
@@ -311,11 +315,11 @@ pub(crate) async fn cmd_sessions(
         SessionsCommand::Show { id, json } => {
             let sid = leveler_core::SessionId::new(id.clone());
             let Some(session) = repo.get(&sid).await? else {
-                println!("{}", Line::warn(&format!("No session `{id}`.")));
+                crate::output::outln!("{}", Line::warn(&format!("No session `{id}`.")));
                 return Ok(std::process::ExitCode::FAILURE);
             };
             if json {
-                println!("{}", serde_json::to_string_pretty(&session)?);
+                crate::output::outln!("{}", serde_json::to_string_pretty(&session)?);
                 return Ok(std::process::ExitCode::SUCCESS);
             }
             render_session_show(&db, &sid, &session).await?;
@@ -323,19 +327,19 @@ pub(crate) async fn cmd_sessions(
         SessionsCommand::Rename { id, title } => {
             let title = title.trim();
             if title.is_empty() {
-                println!("{}", Line::warn("The display title must not be empty."));
+                crate::output::outln!("{}", Line::warn("The display title must not be empty."));
                 return Ok(std::process::ExitCode::FAILURE);
             }
             let sid = leveler_core::SessionId::new(id.clone());
             match repo.rename(&sid, title, leveler_core::now()).await? {
                 leveler_storage::SessionEditResult::Applied(_) => {
-                    println!(
+                    crate::output::outln!(
                         "{}",
                         Line::ok(&format!("Renamed session `{id}` to `{title}`."))
                     );
                 }
                 leveler_storage::SessionEditResult::Conflict(_) => {
-                    println!("{}", Line::warn(&format!("No session `{id}`.")));
+                    crate::output::outln!("{}", Line::warn(&format!("No session `{id}`.")));
                     return Ok(std::process::ExitCode::FAILURE);
                 }
             }
@@ -348,7 +352,7 @@ pub(crate) async fn cmd_sessions(
             // or deleting the row out from under the work.
             let turns = leveler_storage::TurnRepository::new(&db).list(&sid).await?;
             if turns.iter().any(|turn| turn.status == "running") {
-                println!(
+                crate::output::outln!(
                     "{}",
                     Line::warn(&format!(
                         "Session `{id}` still has a running turn; stop it before deleting."
@@ -362,7 +366,7 @@ pub(crate) async fn cmd_sessions(
                 .await
             {
                 Ok(tasks) if !tasks.is_empty() => {
-                    println!(
+                    crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Session `{id}` still has {} running background task(s); stop them before deleting.",
@@ -373,7 +377,7 @@ pub(crate) async fn cmd_sessions(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    println!(
+                    crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Cannot confirm that session `{id}` has no running background work: {error}"
@@ -383,9 +387,9 @@ pub(crate) async fn cmd_sessions(
                 }
             }
             if app.delete_session_storage(&sid).await? {
-                println!("{}", Line::ok(&format!("Deleted session `{id}`.")));
+                crate::output::outln!("{}", Line::ok(&format!("Deleted session `{id}`.")));
             } else {
-                println!("{}", Line::warn(&format!("No session `{id}`.")));
+                crate::output::outln!("{}", Line::warn(&format!("No session `{id}`.")));
                 return Ok(std::process::ExitCode::FAILURE);
             }
         }

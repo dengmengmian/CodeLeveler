@@ -135,6 +135,12 @@ Parallel runs need a clean, committed Git working tree. They create candidate br
 
 Parallel runs reject `--commit`, `--push`, `--pr`, `--branch`, and `--pr-base` before starting. For single-task runs, shipping failures return a nonzero exit code in both output formats. A candidate setup, execution, or commit failure ends the run before integration and preserves the original cause. If worktree cleanup fails, warnings and the persisted terminal record include the remaining paths. Any completed integration stays in place.
 
+Single-task delivery takes a Git baseline before execution. It creates a commit from verified task edits only. Pre-existing changes to a target, ambiguous histories or paths, unsupported hooks and edits without a complete content witness require manual review. An unrelated staged file stays staged. Push requires a single pinned destination with a published parent and an unchanged target. It never retries an uncertain write. Pull requests require a verified GitHub destination, the selected head and a matching URL.
+
+For example, run `leveler run --output jsonl --commit --branch review/my-task -- "Update the example"` in a repository with a committed HEAD. Read `shipping_completed` or `shipping_failed` before the terminal event. The error on a shipping failure is a string. The optional fields `commit_status`, `push_status`, `pr_status` distinguish confirmed results, skipped steps and unknown outcomes. A missing boolean does not mean false. Check local HEAD, the index, the remote branch and the PR before manually retrying. A hard kill may leave an index lock. Inspect its owner first.
+
+For single runs, `stop_reason` describes the agent. Use the process status and terminal `exit_code` for the command as a whole, with `shipping_status` describing delivery. An interruption may return 130 even when an earlier step succeeded. An already confirmed delivery survives a late interrupt. A closed JSONL reader may yield 141 without a terminal event. Parallel results use a separate aggregate event. Argument parsing may fail before the event stream starts.
+
 ## Scheduled automation
 
 `leveler schedule` keeps definitions in `~/.leveler/state/schedules.db`. Definitions are user-global and each runs in the workspace it names (the current repository by default). Create a daily shell run:

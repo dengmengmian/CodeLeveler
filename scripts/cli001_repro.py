@@ -22,6 +22,10 @@ import json
 import os
 import subprocess
 import sys
+import signal
+import time
+import pathlib
+import shutil
 import tempfile
 import threading
 
@@ -103,10 +107,17 @@ def setup(case: str):
     seed = git("rev-parse", "HEAD", cwd=repo)
     branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo)
 
-    if case == "control":
+    if case in ("control","cancel"):
         os.makedirs(bare)
         git("init", "-q", "--bare", cwd=bare)
         remote = bare
+        git("push",bare,"HEAD:refs/heads/base",cwd=repo)
+        if seed not in git("show-ref",cwd=bare):
+            raise RuntimeError("baseline was not published")
+        if case=="cancel":
+            hook = pathlib.Path(bare,"hooks","post-receive")
+            hook.write_text('#!/bin/sh\ntouch reached\nwhile [ ! -f release ]; do sleep .05; done\n')
+            hook.chmod(0o755)
     else:
         # A path that cannot be a git remote: it does not exist.
         remote = missing
@@ -122,6 +133,10 @@ def main() -> int:
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
+    # Inherited Git targets and credentials must not enter the fixture.
+    search_path = os.environ["PATH"]
+    os.environ.clear()
+    os.environ.update(PATH=search_path,GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL="/dev/null",GIT_ALLOW_PROTOCOL="file")
     server = http.server.HTTPServer(("127.0.0.1", 0), Provider)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -150,15 +165,36 @@ def main() -> int:
     }
 
     argv = [
-        args.bin, "--repo", repo, "run", "--output", "jsonl",
+        os.path.abspath(args.bin), "--repo", repo, "run", "--output", "jsonl",
         "--permission", "full-access", "--auto-approve",
         "--push", "--",
         "change app.rs println v1 to v2",
     ]
-    proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600)
+    child = subprocess.Popen(argv, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    cancellation = None
+    try:
+        if args.case == "cancel":
+            marker = pathlib.Path(remote, "reached")
+            deadline = time.monotonic()+40
+            while not marker.exists():
+                if child.poll() is not None or time.monotonic()>deadline:
+                    raise RuntimeError("post-receive was not reached")
+                time.sleep(.02)
+            cancellation = dict(pid=child.pid, marker="post-receive", signal="SIGINT", time=time.time())
+            child.send_signal(signal.SIGINT)
+            cancellation["sent"] = True
+        stdout, stderr = child.communicate(timeout=45)
+    finally:
+        if args.case=="cancel":
+            pathlib.Path(remote,"release").touch()
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    proc = subprocess.CompletedProcess(argv,child.returncode,stdout,stderr)
 
     facts = {
         "case": args.case,
+        "cancellation":cancellation,
         "remote": remote,
         "seed_head": seed,
         "head_after": git("rev-parse", "HEAD", cwd=repo),
@@ -170,7 +206,7 @@ def main() -> int:
         "stdout_bytes": len(proc.stdout),
         "stderr_tail": proc.stderr.strip().splitlines()[-6:],
     }
-    if args.case == "control":
+    if args.case in ("control","cancel"):
         facts["bare_refs"] = git("show-ref", cwd=remote)
 
     events = []
@@ -191,13 +227,29 @@ def main() -> int:
     facts["stop_reason"] = completed[0].get("stop_reason") if completed else None
     facts["stdout_raw_tail"] = proc.stdout.splitlines()[-3:]
 
+    shipping = [e for e in events if e.get("type") in ("shipping_completed","shipping_failed")]
+    ok = not unparsed and facts["completed_is_last"] and len(completed)==1 and len(shipping)==1 and facts["head_changed"]
+    if ok:
+        delivery=shipping[0]
+        ok = delivery.get("commit_sha")==facts["head_after"] and completed[0].get("exit_code")==proc.returncode
+        if args.case=="push-fails":
+            ok = ok and proc.returncode==1 and isinstance(delivery.get("error"),str) and delivery["type"]=="shipping_failed"
+        else:
+            ref = facts["head_after"]+" refs/heads/"+delivery["branch"]
+            ok = ok and ref in facts["bare_refs"].splitlines() and delivery.get("pushed") is True
+            if args.case=="cancel":
+                ok = ok and delivery.get("remote_verified") is True
+            else:
+                ok = ok and proc.returncode==0
+    facts["passed"]=ok
     payload = json.dumps(facts, indent=2, ensure_ascii=False)
     if args.out:
         with open(args.out, "w") as fh:
             fh.write(payload)
     print(payload)
     server.shutdown()
-    return 0
+    shutil.rmtree(root)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

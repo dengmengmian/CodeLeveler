@@ -156,6 +156,13 @@ fn fixture(provider: &ScriptedProvider, remote_is_real: bool) -> Fixture {
     if remote_is_real {
         std::fs::create_dir_all(&remote).unwrap();
         git(&remote, &["init", "-q", "--bare"]);
+        assert!(
+            git(
+                &repo,
+                &["push", remote.to_str().unwrap(), "HEAD:refs/heads/base"]
+            )
+            .contains("base")
+        );
     }
     git(
         &repo,
@@ -308,6 +315,7 @@ fn a_failed_push_still_reports_the_commit_that_already_landed() {
 
     let shipping = shipping_event(&events);
     assert_eq!(shipping["type"], "shipping_failed", "{shipping}");
+    assert!(shipping["error"].is_string(), "{shipping}");
 
     // The defect: the partial success is nowhere in the event.
     assert_eq!(
@@ -333,4 +341,36 @@ fn a_failed_push_still_reports_the_commit_that_already_landed() {
         "session_completed",
         "the terminal event must stay session_completed"
     );
+}
+
+#[test]
+fn unrelated_staged_content_never_leaves_the_machine() {
+    let provider = ScriptedProvider::start();
+    let f = fixture(&provider, true);
+    std::fs::write(f.repo.join("other.txt"), "unrelated").unwrap();
+    git(&f.repo, &["add", "other.txt"]);
+    let before = git(&f.repo, &["ls-files", "--stage", "other.txt"]);
+    let out = run_ship(&f, "--push");
+    assert_eq!(git(&f.repo, &["ls-files", "--stage", "other.txt"]), before);
+    assert_eq!(
+        git(&f.repo, &["diff", "--cached", "--name-only"]),
+        "other.txt"
+    );
+    assert!(
+        !git(&f.remote, &["rev-list", "--objects", "--all"]).contains("other.txt"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn unpublished_history_never_reaches_a_new_branch() {
+    let provider = ScriptedProvider::start();
+    let f = fixture(&provider, true);
+    std::fs::write(f.repo.join("private.txt"), "local only").unwrap();
+    git(&f.repo, &["add", "private.txt"]);
+    git(&f.repo, &["commit", "-qm", "local"]);
+    let local = git(&f.repo, &["rev-parse", "HEAD"]);
+    let out = run_ship(&f, "--push");
+    assert!(!out.status.success());
+    assert!(!git(&f.remote, &["rev-list", "--all"]).contains(&local));
 }

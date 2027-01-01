@@ -15,7 +15,7 @@ use leveler_mindspace::{
     ForgetReason, ForgetTarget, MindSpaceConfig, MindSpaceService, SearchOptions, SpaceKind,
     init_space,
 };
-use serde::Serialize;
+
 use std::path::PathBuf;
 
 use crate::cli::{
@@ -45,10 +45,7 @@ fn build_config(paths: &MindspacePaths) -> anyhow::Result<MindSpaceConfig> {
     Ok(config)
 }
 
-fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
-}
+use crate::output::print_json;
 
 #[cfg(any(unix, windows))]
 async fn knowledge_tui(layout: leveler_project::Layout) -> anyhow::Result<std::process::ExitCode> {

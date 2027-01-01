@@ -82,7 +82,8 @@ fn main() -> std::process::ExitCode {
         .thread_stack_size(WORKER_STACK_BYTES)
         .build()
         .expect("the tokio runtime must start");
-    runtime.block_on(async_main())
+    let status = runtime.block_on(async_main());
+    output::failure().map_or(status, std::process::ExitCode::from)
 }
 
 async fn async_main() -> std::process::ExitCode {
@@ -104,7 +105,7 @@ async fn async_main() -> std::process::ExitCode {
     // terminal-restore hook chains to this one.
     crash::install(env!("CARGO_PKG_VERSION"));
     if args.version {
-        println!("{}", build_provenance());
+        output::line(format_args!("{}", build_provenance()));
         return std::process::ExitCode::SUCCESS;
     }
     // Every interactive session takes over the terminal. Route logs to a

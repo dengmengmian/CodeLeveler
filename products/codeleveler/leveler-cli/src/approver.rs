@@ -121,7 +121,20 @@ impl Approver for CliApprover {
         eprint!("  Approve? {}: ", request_choices_prompt(request));
 
         reader.ready.notify_one();
-        let line = match receiver.await {
+        let reply = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            receiver.await
+        } else {
+            match tokio::time::timeout(std::time::Duration::from_secs(60), receiver).await {
+                Ok(reply) => reply,
+                Err(_) => {
+                    reader.state.lock().unwrap().closed =
+                        Some("non-interactive approval timed out".into());
+                    eprintln!("Approval timed out. Use the JSONL approval channel for automation.");
+                    return ApprovalDecision::Deny;
+                }
+            }
+        };
+        let line = match reply {
             Ok(Ok(line)) => line,
             Ok(Err(error)) => {
                 eprintln!("approval input failed: {error}");
@@ -177,10 +190,13 @@ impl Approver for JsonlApprover {
             Err(_) => return ApprovalDecision::Deny,
         };
         let event = approval_request_event(&id, request);
-        println!("{event}");
+        crate::render::emit_jsonl(event);
+        if crate::output::failure().is_some() {
+            return ApprovalDecision::Deny;
+        }
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        let line = match receiver.await {
-            Ok(Ok(line)) => line,
+        let line = match tokio::time::timeout(std::time::Duration::from_secs(300), receiver).await {
+            Ok(Ok(Ok(line))) => line,
             _ => return ApprovalDecision::Deny,
         };
         let value: serde_json::Value = match serde_json::from_str(line.trim()) {

@@ -103,7 +103,7 @@ fn render_event_text(event: AgentEvent) {
             );
         }
         AgentEvent::ToolTaskOutcome { id, outcome, .. } => {
-            println!(
+            crate::output::outln!(
                 "  {} {id} task_outcome: {}",
                 console::style("•").yellow(),
                 console::style(outcome.as_str()).dim()
@@ -123,13 +123,13 @@ fn render_event_text(event: AgentEvent) {
         AgentEvent::ToolOutput { .. } => {}
         AgentEvent::AssistantText { text, .. } => {
             if !text.trim().is_empty() {
-                println!("{} {text}", console::style("»").cyan());
+                crate::output::outln!("{} {text}", console::style("»").cyan());
             }
         }
         AgentEvent::ToolCall {
             name, arguments, ..
         } => {
-            println!(
+            crate::output::outln!(
                 "{} {} {}",
                 console::style("→").blue(),
                 console::style(&name).bold(),
@@ -147,13 +147,13 @@ fn render_event_text(event: AgentEvent) {
             } else {
                 console::style("✓").green()
             };
-            println!("  {mark} {name}: {}", console::style(preview).dim());
+            crate::output::outln!("  {mark} {name}: {}", console::style(preview).dim());
         }
         // Unknown is its own terminal state: not a failure mark, not a success
         // mark, and never a cue to retry (the call may already have taken
         // effect).
         AgentEvent::ToolOutcomeUnknown { name, preview, .. } => {
-            println!(
+            crate::output::outln!(
                 "  {} {name}: {}",
                 console::style("?").yellow(),
                 console::style(preview).dim()
@@ -162,7 +162,7 @@ fn render_event_text(event: AgentEvent) {
         AgentEvent::WorkspaceSnapshot { .. } => {}
         AgentEvent::Usage { .. } => {}
         AgentEvent::Compacted { from, to } => {
-            println!(
+            crate::output::outln!(
                 "  {} context compacted {from} → {to} messages",
                 console::style("⋯").yellow()
             );
@@ -170,14 +170,14 @@ fn render_event_text(event: AgentEvent) {
         AgentEvent::ContextCompaction { .. } => {}
         AgentEvent::ContextSnapshot { .. } => {}
         AgentEvent::PlanUpdated { steps, .. } => {
-            println!("{} plan", console::style("☰").blue());
+            crate::output::outln!("{} plan", console::style("☰").blue());
             for s in steps {
                 let mark = match s.status.as_str() {
                     "completed" => console::style("[x]").green(),
                     "in_progress" => console::style("[~]").yellow(),
                     _ => console::style("[ ]").dim(),
                 };
-                println!("  {mark} {}", s.step);
+                crate::output::outln!("  {mark} {}", s.step);
             }
         }
         AgentEvent::SubAgentStarted {
@@ -186,7 +186,7 @@ fn render_event_text(event: AgentEvent) {
             task,
             ..
         } => {
-            println!(
+            crate::output::outln!(
                 "{} sub-agent {}[{role}] started: {task}",
                 console::style("↗").magenta(),
                 console::style(&nickname).cyan().bold()
@@ -200,7 +200,7 @@ fn render_event_text(event: AgentEvent) {
             ..
         } => {
             let state = if active { "running" } else { "waiting" };
-            println!(
+            crate::output::outln!(
                 "{} sub-agent {id} {state} · ↑ {input_tokens} · ↓ {output_tokens}",
                 console::style("↻").magenta()
             );
@@ -216,7 +216,7 @@ fn render_event_text(event: AgentEvent) {
             } else {
                 console::style("↘").red()
             };
-            println!("{mark} sub-agent {nickname}: {summary}");
+            crate::output::outln!("{mark} sub-agent {nickname}: {summary}");
         }
         AgentEvent::SubAgentActivity {
             id,
@@ -235,24 +235,24 @@ fn render_event_text(event: AgentEvent) {
             } else {
                 format!(" {}", console::style(&preview).dim())
             };
-            println!("{mark} sub-agent {id} {phase} {tool}{preview}");
+            crate::output::outln!("{mark} sub-agent {id} {phase} {tool}{preview}");
         }
         AgentEvent::GoalIntercepted { kind, detail } => {
-            println!(
+            crate::output::outln!(
                 "  {} gate refused {kind}: {}",
                 console::style("⛔").yellow(),
                 console::style(detail).dim()
             );
         }
         AgentEvent::DelegationStage { action, detail } => {
-            println!(
+            crate::output::outln!(
                 "  {} delegation {action} {}",
                 console::style("⑂").cyan(),
                 console::style(detail).dim()
             );
         }
         AgentEvent::EvidenceLedgerUpdated { ledger } => {
-            println!(
+            crate::output::outln!(
                 "  {} evidence ledger · mut={} intercepts={}",
                 console::style("📒").blue(),
                 ledger.mutations.len(),
@@ -264,7 +264,7 @@ fn render_event_text(event: AgentEvent) {
         AgentEvent::CommandExecutionVersions { .. } => {}
         AgentEvent::ProgressUpdated { ledger } => {
             if ledger.closing || ledger.no_progress_streak > 0 {
-                println!(
+                crate::output::outln!(
                     "  {} progress · closing={} streak={}",
                     console::style("📈").blue(),
                     ledger.closing,
@@ -293,21 +293,21 @@ fn render_event_text(event: AgentEvent) {
                     }
                 },
             };
-            println!("  {} {label}", console::style("⋯").yellow());
+            crate::output::outln!("  {} {label}", console::style("⋯").yellow());
         }
         AgentEvent::CommandProgress { label, elapsed_ms } => {
             // Long-command heartbeat so headless runs aren't a silent wait.
-            println!(
+            crate::output::outln!(
                 "  {} 运行 {label} · {}s",
                 console::style("⋯").yellow(),
                 elapsed_ms / 1000
             );
         }
         AgentEvent::FinalizationStarted => {
-            println!("{} finalizing", console::style("⋯").yellow());
+            crate::output::outln!("{} finalizing", console::style("⋯").yellow());
         }
         AgentEvent::FinalizationPhaseStarted { phase } => {
-            println!("  {} finalizing: {phase}", console::style("⋯").yellow());
+            crate::output::outln!("  {} finalizing: {phase}", console::style("⋯").yellow());
         }
         AgentEvent::FinalizationPhaseFinished { .. } => {}
         AgentEvent::RuntimeInjection {
@@ -326,7 +326,7 @@ fn render_event_text(event: AgentEvent) {
             // Headless runs print it so a harness-bought round is visible in
             // a transcript instead of looking like the model's own cadence.
             let forced = if forces_continuation { " forced" } else { "" };
-            println!(
+            crate::output::outln!(
                 "  {} harness {kind} ({role}, step {model_step}{forced})",
                 console::style("↺").dim()
             );
@@ -660,7 +660,7 @@ fn event_jsonl(event: AgentEvent) -> serde_json::Value {
 }
 
 pub(crate) fn emit_jsonl(value: serde_json::Value) {
-    println!("{value}");
+    crate::output::line(format_args!("{value}"));
 }
 
 #[cfg(test)]
