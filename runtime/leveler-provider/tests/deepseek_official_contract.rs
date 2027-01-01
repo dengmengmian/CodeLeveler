@@ -879,6 +879,9 @@ async fn resume_and_restart_keep_route_deployment_reasoning_replay_and_usage() {
             input_tokens: 100,
             output_tokens: 20,
             cached_input_tokens: 64,
+
+            cached_input_tokens_reported: true,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(9),
         }
@@ -957,6 +960,9 @@ async fn resume_and_restart_keep_route_deployment_reasoning_replay_and_usage() {
             input_tokens: 120,
             output_tokens: 15,
             cached_input_tokens: 96,
+
+            cached_input_tokens_reported: true,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(5),
         }
@@ -1047,6 +1053,9 @@ fn official_usage_fields_map_cache_hit_miss_and_reasoning_without_double_countin
             input_tokens: 8893,
             output_tokens: 38,
             cached_input_tokens: 1280,
+
+            cached_input_tokens_reported: true,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(0),
         }
@@ -1088,6 +1097,7 @@ fn official_usage_fields_map_cache_hit_miss_and_reasoning_without_double_countin
         input_tokens: 1_000_000,
         output_tokens: 100_000,
         cached_input_tokens: 900_000,
+        cached_input_tokens_reported: true,
         cache_creation_input_tokens: 0,
         reasoning_tokens: Some(70_000),
     };

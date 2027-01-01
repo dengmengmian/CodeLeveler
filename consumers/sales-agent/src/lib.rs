@@ -443,6 +443,7 @@ impl ModelRuntime for ScriptedSalesModel {
                 input_tokens: 120,
                 output_tokens: 40,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 cache_creation_input_tokens: 0,
                 reasoning_tokens: None,
             },

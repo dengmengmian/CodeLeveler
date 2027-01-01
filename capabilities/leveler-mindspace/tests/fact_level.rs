@@ -518,3 +518,185 @@ fn forgetting_a_title_fact_leaves_only_unrelated_content() {
             .contains("Alderhall")
     );
 }
+
+#[test]
+fn partial_line_forget_requires_replacement_and_preserves_unrelated_facts() {
+    use leveler_mindspace::memory::forget_memory_fact_with_replacement;
+
+    let (_root, config, service, _space_id) = service();
+    let body = "- 我住在长沙，喜欢骑行，主要使用 Rust。";
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Profile,
+            "个人情况",
+            body,
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+    let file = config.vault_path.join(&path);
+    let before = fs::read_to_string(&file).unwrap();
+
+    // A vague substring selector on a shared line must not delete the whole line.
+    let vague = leveler_mindspace::memory::forget_memory_fact(
+        &service,
+        &path,
+        "我住在长沙",
+        &MemoryActor::user(),
+        now(),
+    );
+    assert!(
+        matches!(vague, Err(MindSpaceError::InvalidModel(_))),
+        "{vague:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+    // A replacement that drops unrelated facts is rejected without a rewrite.
+    let drops = forget_memory_fact_with_replacement(
+        &service,
+        &path,
+        "我住在长沙",
+        Some("主要使用 Rust。"),
+        &MemoryActor::user(),
+        now(),
+    );
+    assert!(
+        matches!(drops, Err(MindSpaceError::InvalidModel(_))),
+        "{drops:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+    // The safe local edit removes only the address and keeps the other facts.
+    let applied = forget_memory_fact_with_replacement(
+        &service,
+        &path,
+        "我住在长沙",
+        Some("- 喜欢骑行，主要使用 Rust。"),
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    assert!(applied.applied(), "{applied:?}");
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("长沙"), "{after}");
+    assert!(after.contains("喜欢骑行"), "{after}");
+    assert!(after.contains("主要使用 Rust"), "{after}");
+    assert!(after.contains("- "), "list marker survives: {after}");
+
+    for kept in ["骑行", "Rust"] {
+        let hits = recall_memory(&service, kept, &[MemoryScope::Global], 5, 512, 4096).unwrap();
+        assert!(!hits.items.is_empty(), "kept fact {kept} not recallable");
+    }
+    let forgotten = recall_memory(&service, "长沙", &[MemoryScope::Global], 5, 512, 4096).unwrap();
+    assert!(forgotten.items.is_empty(), "{forgotten:?}");
+    // Only the removed span is suppressed, not the remaining facts.
+    let state = service.state();
+    let space_id = &service.space().space_id;
+    assert!(leveler_mindspace::forget::is_text_suppressed(state, space_id, "我住在长沙").unwrap());
+    assert!(
+        !leveler_mindspace::forget::is_text_suppressed(
+            state,
+            space_id,
+            "喜欢骑行，主要使用 Rust。"
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn partial_line_correction_replaces_only_the_selected_span_and_keeps_other_facts() {
+    let (_root, config, service, _space_id) = service();
+    let body = "- 用户长期居住长沙，喜欢骑行，主要使用 Rust。";
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::Profile,
+            "个人情况",
+            body,
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+    let updated = update_memory_fact(
+        &service,
+        &path,
+        "用户长期居住长沙",
+        "用户长期居住成都",
+        &MemoryActor::user(),
+        now(),
+    )
+    .unwrap();
+    assert!(updated.applied(), "{updated:?}");
+    let text = fs::read_to_string(config.vault_path.join(&path)).unwrap();
+    assert!(text.contains("用户长期居住成都"), "{text}");
+    assert!(!text.contains("长沙"), "{text}");
+    assert!(text.contains("喜欢骑行"), "{text}");
+    assert!(text.contains("主要使用 Rust"), "{text}");
+    let state = service.state();
+    let space_id = &service.space().space_id;
+    assert!(
+        leveler_mindspace::forget::is_text_suppressed(state, space_id, "用户长期居住长沙").unwrap(),
+        "the replaced span is suppressed"
+    );
+    assert!(
+        !leveler_mindspace::forget::is_text_suppressed(
+            state,
+            space_id,
+            "喜欢骑行，主要使用 Rust。"
+        )
+        .unwrap(),
+        "unrelated facts sharing the line are not suppressed"
+    );
+}
+
+#[test]
+fn repeated_span_inside_one_line_conflicts_instead_of_guessing() {
+    let (_root, _config, service, _space_id) = service();
+    let outcome = create_memory_note(
+        &service,
+        MemoryNoteDraft::new(
+            MemoryScope::Global,
+            MemoryCategory::General,
+            "重复片段",
+            "项目甲使用 Rust，项目乙也使用 Rust。",
+        ),
+        &MemoryActor::user(),
+        now(),
+        false,
+    )
+    .unwrap();
+    let path = outcome.path.clone();
+    let forgotten = leveler_mindspace::memory::forget_memory_fact_with_replacement(
+        &service,
+        &path,
+        "使用 Rust",
+        Some("项目甲，项目乙也使用 Rust。"),
+        &MemoryActor::user(),
+        now(),
+    );
+    assert!(
+        matches!(forgotten, Err(MindSpaceError::Conflict(_))),
+        "{forgotten:?}"
+    );
+    let updated = update_memory_fact(
+        &service,
+        &path,
+        "使用 Rust",
+        "使用 Go",
+        &MemoryActor::user(),
+        now(),
+    );
+    assert!(
+        matches!(updated, Err(MindSpaceError::Conflict(_))),
+        "{updated:?}"
+    );
+}

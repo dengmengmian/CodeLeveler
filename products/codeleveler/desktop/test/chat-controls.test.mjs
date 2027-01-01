@@ -28,9 +28,25 @@ async function launch() {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForSelector('.session-row');
   const resize = async (width, height) => {
-    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height), { width, height });
-    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, { width, height });
+    // The window manager clamps a real BrowserWindow to the display's work
+    // area. Resolve the achievable content size from the actual work area and
+    // frame instead of assuming the request is always honored (a 900px request
+    // on an 888px work area otherwise waits forever).
+    const limits = await app.evaluate(({ BrowserWindow, screen }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const area = screen.getPrimaryDisplay().workAreaSize;
+      const bounds = win.getBounds();
+      const content = win.getContentBounds();
+      return {
+        width: Math.max(1, area.width - (bounds.width - content.width)),
+        height: Math.max(1, area.height - (bounds.height - content.height)),
+      };
+    });
+    const target = { width: Math.min(width, limits.width), height: Math.min(height, limits.height) };
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height), target);
+    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, target);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return target;
   };
   const open = async id => {
     await page.evaluate(id => document.querySelector(`.session-row[data-session-id="${id}"]`).click(), id);

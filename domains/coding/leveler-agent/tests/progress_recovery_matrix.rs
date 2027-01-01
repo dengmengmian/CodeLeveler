@@ -1241,6 +1241,7 @@ impl ModelRuntime for CompactingRuntime {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 reasoning_tokens: None,
             },
         }));

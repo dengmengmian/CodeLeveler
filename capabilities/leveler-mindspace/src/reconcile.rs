@@ -44,6 +44,16 @@ pub struct ReconcileReport {
     pub identity_conflicts: usize,
     pub pending_adoptions: usize,
     pub truncated: bool,
+    /// True when this reconcile covered the whole Vault in one page.
+    #[serde(default)]
+    pub scan_complete: bool,
+    /// Files after this page in the deterministic scan order (covered by
+    /// later reconciles through the persisted cursor).
+    #[serde(default)]
+    pub remaining_unscanned: usize,
+    /// Cursor saved for the next reconcile, when a scan pass is in progress.
+    #[serde(default)]
+    pub scan_cursor: Option<String>,
     pub index_synced: bool,
     pub index_error: Option<String>,
     pub intent_recovery: RecoveryReport,
@@ -464,15 +474,22 @@ fn reconcile_with_lease(
         ..ReconcileReport::default()
     };
 
-    let scan = vault.scan_markdown()?;
-    report.scanned_files = scan.files.len();
-    report.truncated = scan.truncated;
+    let cursor_key = format!("scan_cursor.{space_id}");
+    let cursor = state
+        .get_meta(&cursor_key)?
+        .filter(|value| !value.is_empty());
+    let page = vault.scan_markdown_page(cursor.as_deref(), vault.max_scan_files())?;
+    report.scanned_files = page.files.len();
+    report.truncated = page.truncated;
+    report.scan_complete = page.listing_complete && page.remaining == 0;
+    report.remaining_unscanned = page.remaining;
+    report.scan_cursor = page.next_cursor.clone();
 
     state.clear_vault_issues(space_id)?;
     state.clear_identity_conflicts(space_id)?;
     state.clear_pending_adoptions(space_id)?;
 
-    for issue in &scan.issues {
+    for issue in &page.issues {
         let kind = match issue.kind {
             ScanIssueKind::TooLarge => "file_too_large",
             ScanIssueKind::ReadError => "read_error",
@@ -484,6 +501,15 @@ fn reconcile_with_lease(
         if issue.kind == ScanIssueKind::ScanLimit {
             report.warnings.push(issue.detail.clone());
         }
+    }
+    if page.remaining > 0 {
+        let detail = format!(
+            "scan paused after {} file(s); {} file(s) remain for later reconciles (progress saved)",
+            page.files.len(),
+            page.remaining
+        );
+        state.upsert_vault_issue(space_id, ".", "scan_limit", &detail, None, None, now)?;
+        report.warnings.push(detail);
     }
 
     let existing_nodes = state.list_nodes(space_id, true)?;
@@ -497,12 +523,13 @@ fn reconcile_with_lease(
         .map(|node| (node.path.clone(), node.node_id.clone()))
         .collect();
 
-    let mut present_paths: HashSet<String> =
-        scan.files.iter().map(|file| file.path.clone()).collect();
+    // The complete directory listing (not only this page) proves which paths
+    // exist, so a file deferred to a later page is never mistaken for deleted.
+    let mut present_paths: HashSet<String> = page.listing_paths.iter().cloned().collect();
     let mut good_files: Vec<GoodFile> = Vec::new();
     let mut failed_paths: HashSet<String> = HashSet::new();
 
-    for scanned in &scan.files {
+    for scanned in &page.files {
         let content = match &scanned.content {
             ScannedContent::Read { bytes, hash } => (bytes.clone(), hash.clone()),
             ScannedContent::Error { .. } => {
@@ -584,7 +611,9 @@ fn reconcile_with_lease(
         });
     }
 
-    let can_infer_missing = !scan.truncated;
+    // Missing-file inference is safe only from a complete directory listing;
+    // the per-page file budget does not limit which paths exist.
+    let can_infer_missing = page.listing_complete;
     let mut path_content: HashMap<String, IndexedContent> = HashMap::new();
     let mut changed_nodes: HashSet<String> = HashSet::new();
     let mut unresolved_files: Vec<GoodFile> = Vec::new();
@@ -1122,6 +1151,10 @@ fn reconcile_with_lease(
     }
 
     record_completion(state, space_id, lease, &report, now)?;
+    state.set_meta(
+        &format!("scan_cursor.{space_id}"),
+        report.scan_cursor.as_deref().unwrap_or(""),
+    )?;
     Ok(report)
 }
 
@@ -1146,6 +1179,8 @@ fn record_completion(
             "parse_errors": report.parse_errors,
             "identity_conflicts": report.identity_conflicts,
             "truncated": report.truncated,
+            "scan_complete": report.scan_complete,
+            "remaining_unscanned": report.remaining_unscanned,
         })),
         now,
     )?;

@@ -161,7 +161,7 @@ fn stopword(token: &str) -> bool {
 /// bounded regardless of prompt length.
 const MAX_RECALL_FALLBACK_TERMS: usize = 24;
 
-fn recall_fallback_terms(query: &str) -> Vec<String> {
+pub(crate) fn recall_fallback_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for token in leveler_memory::tokenize_query(query) {
         let cleaned = token.trim().to_owned();

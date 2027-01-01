@@ -525,3 +525,129 @@ async fn model_memory_tools_replace_a_preference_without_leaving_both_active() {
         "a forgotten preference is not recalled: {newest}"
     );
 }
+
+/// Superseding a fact keeps the old note as history; a routine forget call
+/// without an explicit history-erase request must not destroy it. Explicit
+/// history erase still works when the user asks for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn supersede_keeps_history_and_blocks_accidental_forget_until_explicit_erase() {
+    let harness = harness(vec![]).await;
+    let old = harness
+        .app
+        .memory()
+        .remember_outcome_in_scope_for_session(
+            Some(harness.session.as_str()),
+            "global",
+            Some("profile"),
+            "User lives in Hazelvale.",
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("old note");
+    let old_path = old.path.clone();
+
+    harness
+        .server
+        .push(tool_call_response(
+            "call_update",
+            "memory_remember",
+            serde_json::json!({
+                "content": "User lives in Mallowbrook.",
+                "scope": "global",
+                "category": "profile",
+                "supersedes": old_path
+            }),
+        ))
+        .await;
+    // A model that tries to "clean up" by forgetting the replaced note without
+    // a user request must be refused by the Host.
+    harness
+        .server
+        .push(tool_call_response(
+            "call_accidental_forget",
+            "memory_forget",
+            serde_json::json!({ "path": old_path }),
+        ))
+        .await;
+    harness.server.push(text_response("Updated.")).await;
+    harness
+        .submit(&harness.session, "I moved to Mallowbrook.")
+        .await;
+
+    let files = harness.memory_files();
+    let old_note = files
+        .iter()
+        .find(|(path, _)| path == &old_path)
+        .expect("the previous note remains as superseded history");
+    assert!(
+        old_note.1.contains("mkp_status: superseded"),
+        "{}",
+        old_note.1
+    );
+    let new_note = files
+        .iter()
+        .find(|(_, content)| content.contains("User lives in Mallowbrook."))
+        .expect("new current fact");
+    assert!(new_note.1.contains("mkp_status: active"), "{}", new_note.1);
+    assert_ne!(new_note.0, old_path);
+
+    // Ordinary recall/search sees only the current fact; explicit history
+    // search sees the superseded note labelled with its status.
+    let active = harness
+        .app
+        .memory()
+        .memory_search(Some(&harness.session), "Hazelvale", 5)
+        .await
+        .unwrap();
+    assert!(
+        active.is_empty(),
+        "superseded history is not current: {active:?}"
+    );
+    let history = harness
+        .app
+        .memory()
+        .memory_search_with_history(Some(&harness.session), "Hazelvale", 5, true)
+        .await
+        .unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|hit| hit.path == old_path && hit.status == "superseded"),
+        "explicit history search returns the superseded note: {history:?}"
+    );
+
+    // Explicit user request to erase the historical fact is allowed through
+    // the typed confirmation and is tombstoned afterwards.
+    harness.server.clear().await;
+    harness
+        .server
+        .push(tool_call_response(
+            "call_erase_history",
+            "memory_forget",
+            serde_json::json!({ "path": old_path, "erase_history": true }),
+        ))
+        .await;
+    harness.server.push(text_response("Forgotten.")).await;
+    harness
+        .submit(&harness.session, "Forget my previous address for good.")
+        .await;
+    assert!(
+        harness
+            .memory_files()
+            .iter()
+            .all(|(path, _)| path != &old_path),
+        "explicit history erase removes the old note: {:?}",
+        harness.memory_files()
+    );
+    let history = harness
+        .app
+        .memory()
+        .memory_search_with_history(Some(&harness.session), "Hazelvale", 5, true)
+        .await
+        .unwrap();
+    assert!(
+        history.iter().all(|hit| hit.path != old_path),
+        "a forgotten note never returns even in history search: {history:?}"
+    );
+}

@@ -198,11 +198,11 @@ pub struct Usage {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
-    /// Prompt-cache hits (Anthropic's spelling).
+    /// Prompt-cache hits (Anthropic's spelling). `None` = unreported.
     #[serde(default)]
-    pub cache_read_input_tokens: u64,
+    pub cache_read_input_tokens: Option<u64>,
     #[serde(default)]
-    pub cache_creation_input_tokens: u64,
+    pub cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     pub output_tokens_details: Option<OutputTokensDetails>,
 }
@@ -288,14 +288,17 @@ pub struct MessageDeltaBody {
 
 impl Usage {
     pub fn canonical(self) -> leveler_model::TokenUsage {
+        let cache_read = self.cache_read_input_tokens.unwrap_or(0);
+        let cache_creation = self.cache_creation_input_tokens.unwrap_or(0);
         leveler_model::TokenUsage {
             input_tokens: self
                 .input_tokens
-                .saturating_add(self.cache_read_input_tokens)
-                .saturating_add(self.cache_creation_input_tokens),
+                .saturating_add(cache_read)
+                .saturating_add(cache_creation),
             output_tokens: self.output_tokens,
-            cached_input_tokens: self.cache_read_input_tokens,
-            cache_creation_input_tokens: self.cache_creation_input_tokens,
+            cached_input_tokens: cache_read,
+            cached_input_tokens_reported: self.cache_read_input_tokens.is_some(),
+            cache_creation_input_tokens: cache_creation,
             reasoning_tokens: self
                 .output_tokens_details
                 .and_then(|details| details.thinking_tokens),

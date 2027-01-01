@@ -726,6 +726,9 @@ mod priced_tests {
             input_tokens: 1_000,
             output_tokens: 1_000,
             cached_input_tokens: 900,
+
+            cached_input_tokens_reported: true,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: None,
         })
@@ -734,6 +737,9 @@ mod priced_tests {
             input_tokens: 1_000,
             output_tokens: 1_000,
             cached_input_tokens: 900,
+
+            cached_input_tokens_reported: true,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(700),
         })
@@ -754,6 +760,9 @@ mod priced_tests {
             input_tokens: 10,
             output_tokens: 10,
             cached_input_tokens: 0,
+
+            cached_input_tokens_reported: false,
+
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(7),
         })

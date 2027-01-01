@@ -161,7 +161,9 @@ pub fn storage_model_request<K: Copy + Into<ModelCallKind>>(
         input_tokens: record.usage.input_tokens,
         output_tokens: record.usage.output_tokens,
         // An attempt with no usage measurement does not establish zero cache use.
-        cached_input_tokens: (record.usage.total() > 0).then_some(record.usage.cached_input_tokens),
+        cached_input_tokens: (record.usage.total() > 0
+            && record.usage.cached_input_tokens_reported)
+            .then_some(record.usage.cached_input_tokens),
         // Likewise recorded, never inferred: `None` here means the provider
         // reported no reasoning breakdown on this call.
         reasoning_tokens: record.usage.reasoning_tokens,
@@ -229,6 +231,7 @@ mod tests {
             input_tokens: 211,
             output_tokens: 110,
             cached_input_tokens: 100,
+            cached_input_tokens_reported: true,
             reasoning_tokens: Some(90),
             ..TokenUsage::default()
         });
@@ -239,5 +242,29 @@ mod tests {
         assert_eq!(observed.reasoning_tokens, Some(90));
         assert_eq!(observed.estimated_tokens, None);
         assert_eq!(observed.finish_reason.as_deref(), Some("stop"));
+
+        // A provider that omits cache counters entirely leaves the product
+        // cache field unknown (None), never a measured zero.
+        attempt.usage = Some(TokenUsage {
+            input_tokens: 211,
+            output_tokens: 110,
+            cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
+            reasoning_tokens: None,
+            ..TokenUsage::default()
+        });
+        let unreported = row(&attempt);
+        assert_eq!(unreported.cached_input_tokens, None);
+
+        // A reported zero is a real measurement and stays Some(0).
+        attempt.usage = Some(TokenUsage {
+            input_tokens: 211,
+            output_tokens: 110,
+            cached_input_tokens: 0,
+            cached_input_tokens_reported: true,
+            reasoning_tokens: None,
+            ..TokenUsage::default()
+        });
+        assert_eq!(row(&attempt).cached_input_tokens, Some(0));
     }
 }

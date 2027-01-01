@@ -1975,6 +1975,7 @@ mod retry_decision_tests {
                         input_tokens: 100,
                         output_tokens: output,
                         cached_input_tokens: 0,
+                        cached_input_tokens_reported: false,
                         cache_creation_input_tokens: 0,
                         reasoning_tokens: Some(reasoning),
                     },
@@ -2810,6 +2811,7 @@ mod attempt_contract_tests {
                 input_tokens: input,
                 output_tokens: output,
                 cached_input_tokens: cached,
+                cached_input_tokens_reported: true,
                 ..Default::default()
             },
         }
