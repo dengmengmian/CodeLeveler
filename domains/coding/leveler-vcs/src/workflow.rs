@@ -27,6 +27,34 @@ pub enum VcsError {
     NotARepo(String),
 }
 
+/// A workflow that stopped partway, carrying what it had already done.
+///
+/// Shipping is a sequence (branch → commit → push → PR) and a later step can
+/// fail after an earlier one succeeded. Returning only [`VcsError`] threw away
+/// that earlier work: a failed push reported nothing, so a caller could not tell
+/// "nothing happened" from "the commit is on disk and only the remote copy is
+/// missing" — a difference the person and every machine consumer needs.
+///
+/// `steps` is DONE WORK, never a prediction: each field is set only after the
+/// corresponding git command reported success.
+#[derive(Debug)]
+pub struct PartialShip {
+    pub steps: WorkflowOutcome,
+    pub error: VcsError,
+}
+
+impl std::fmt::Display for PartialShip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for PartialShip {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// What the workflow should do after a successful agent run.
 #[derive(Debug, Clone)]
 pub struct WorkflowOptions {
@@ -291,22 +319,42 @@ impl GitWorkflow {
 
     /// Execute the workflow. Branch/commit/push failures are fatal; PR failures
     /// (e.g. `gh` unauthenticated) are recorded as notes, not errors.
+    ///
+    /// A fatal failure returns [`PartialShip`] rather than a bare [`VcsError`]:
+    /// the steps that already succeeded stay attached to the error. A commit is
+    /// a real, durable effect, and losing that fact on a later push failure
+    /// understates what happened to the repository.
     pub async fn run(
         &self,
         options: &WorkflowOptions,
         cancellation: &CancellationToken,
-    ) -> Result<WorkflowOutcome, VcsError> {
+    ) -> Result<WorkflowOutcome, PartialShip> {
         // Confirm we're in a git repo.
         self.git(&["rev-parse", "--is-inside-work-tree"], cancellation)
             .await
-            .map_err(|_| VcsError::NotARepo(self.repo_root.display().to_string()))?;
+            .map_err(|_| PartialShip {
+                steps: WorkflowOutcome::default(),
+                error: VcsError::NotARepo(self.repo_root.display().to_string()),
+            })?;
 
         let mut outcome = WorkflowOutcome::default();
+        // Every `?` below goes through this so the caller always receives the
+        // work that had already landed. A helper keeps the body readable while
+        // making the "attach, don't discard" rule impossible to forget.
+        let attach = |steps: &WorkflowOutcome, error: VcsError| PartialShip {
+            steps: steps.clone(),
+            error,
+        };
 
         if let Some(branch) = &options.branch {
-            self.switch_branch(branch, cancellation).await?;
+            self.switch_branch(branch, cancellation)
+                .await
+                .map_err(|e| attach(&outcome, e))?;
         }
-        outcome.branch = self.current_branch(cancellation).await?;
+        outcome.branch = self
+            .current_branch(cancellation)
+            .await
+            .map_err(|e| attach(&outcome, e))?;
 
         if options.commit {
             // Stage exactly what the agent changed (never .leveler/ or artifacts).
@@ -315,23 +363,30 @@ impl GitWorkflow {
                     &["add", "-A", "--", ".", ":(exclude).leveler"],
                     cancellation,
                 )
-                .await?;
+                .await
+                .map_err(|e| attach(&outcome, e))?;
             } else {
                 let mut args: Vec<&str> = vec!["add", "--"];
                 args.extend(options.stage_paths.iter().map(String::as_str));
-                self.git(&args, cancellation).await?;
+                self.git(&args, cancellation)
+                    .await
+                    .map_err(|e| attach(&outcome, e))?;
             }
 
             // Commit only if something was actually staged.
             let staged = self
                 .git(&["diff", "--cached", "--name-only"], cancellation)
-                .await?;
+                .await
+                .map_err(|e| attach(&outcome, e))?;
             if staged.trim().is_empty() {
                 outcome.notes.push("nothing to commit".to_string());
             } else {
                 self.git(&["commit", "-m", &options.commit_message], cancellation)
-                    .await?;
+                    .await
+                    .map_err(|e| attach(&outcome, e))?;
                 outcome.committed = true;
+                // Best-effort: a missing sha does not undo the commit, and the
+                // `committed` flag above already says the step succeeded.
                 outcome.commit_sha = self.git(&["rev-parse", "HEAD"], cancellation).await.ok();
             }
         }
@@ -341,7 +396,8 @@ impl GitWorkflow {
                 &["push", "--set-upstream", &options.remote, &outcome.branch],
                 cancellation,
             )
-            .await?;
+            .await
+            .map_err(|e| attach(&outcome, e))?;
             outcome.pushed = true;
         }
 
@@ -557,6 +613,63 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A failed push must not erase the commit that already landed.
+    ///
+    /// The commit is a durable effect on disk. Returning only the git error made
+    /// it invisible, so a caller could not tell "nothing happened" from "the work
+    /// is committed and only the remote copy is missing".
+    #[tokio::test]
+    async fn a_failed_push_still_reports_the_commit_it_made() {
+        let dir = tmp("partial-ship");
+        init_repo(&dir);
+        // A branch must already exist: `current_branch` reads HEAD before any
+        // step runs, and an unborn HEAD is a different failure than the one
+        // under test.
+        std::fs::write(dir.join("seed.rs"), "fn seed() {}").unwrap();
+        crate::test_util::run_git(&dir, &["add", "seed.rs"]);
+        crate::test_util::run_git(&dir, &["commit", "-qm", "seed"]);
+        std::fs::write(dir.join("code.rs"), "fn main() {}").unwrap();
+        // `origin` is a path that cannot be a git remote.
+        let missing = dir.join("no-such-remote");
+        crate::test_util::run_git(
+            &dir,
+            &["remote", "add", "origin", &missing.display().to_string()],
+        );
+
+        let wf = GitWorkflow::new(&dir);
+        let opts = WorkflowOptions {
+            commit: true,
+            push: true,
+            stage_paths: vec!["code.rs".to_string()],
+            commit_message: "test commit".to_string(),
+            ..WorkflowOptions::default()
+        };
+        let err = wf
+            .run(&opts, &CancellationToken::new())
+            .await
+            .expect_err("push to a missing remote must fail");
+
+        // The push failed...
+        assert!(matches!(err.error, VcsError::Git { .. }), "got {err:?}");
+        assert!(!err.steps.pushed, "the push did not happen: {err:?}");
+        // ...but the commit did, and the error says so with the real sha.
+        assert!(err.steps.committed, "the commit must be reported: {err:?}");
+        // Compare against the repository itself, not against our own report.
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&dir)
+            .output()
+            .expect("git rev-parse");
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert!(!head.is_empty(), "a commit must actually exist");
+        assert_eq!(
+            err.steps.commit_sha.as_deref(),
+            Some(head.as_str()),
+            "the reported sha must be the real HEAD"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn non_git_directory_reports_not_a_repo() {
         let dir = tmp("norepo");
@@ -565,7 +678,10 @@ mod tests {
             .run(&WorkflowOptions::default(), &CancellationToken::new())
             .await
             .unwrap_err();
-        assert!(matches!(err, VcsError::NotARepo(_)), "got {err:?}");
+        assert!(matches!(err.error, VcsError::NotARepo(_)), "got {err:?}");
+        // Nothing ran, so nothing is reported as done. The error still carries
+        // an outcome value, and it must not claim any step succeeded.
+        assert!(!err.steps.committed && !err.steps.pushed, "{err:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -2385,51 +2385,85 @@ async fn ship_changes_and_print(
     if output == OutputFormat::Text {
         println!("{}", Line::heading("Shipping changes"));
     }
-    match app
+    let leveler_app::ShipReport { steps, failure } = app
         .ship_changes(goal, modified, model, ship, cancellation)
-        .await
-    {
-        Ok(out) => {
-            let missing_pr = ship.open_pr && out.pr_url.is_none();
-            if output == OutputFormat::Jsonl {
-                emit_jsonl(
-                    serde_json::json!({"type": if missing_pr { "shipping_failed" } else { "shipping_completed" }, "branch":out.branch,"committed":out.committed,"commit_sha":out.commit_sha,"pushed":out.pushed,"pr_url":out.pr_url,"notes":out.notes}),
-                );
-                if missing_pr {
-                    anyhow::bail!("ship failed: the requested pull request was not created");
-                }
-                return Ok(());
-            }
-            if out.committed {
-                let sha = out
-                    .commit_sha
-                    .as_deref()
-                    .map(|s| format!(" ({})", &s[..s.len().min(8)]))
-                    .unwrap_or_default();
-                println!("{}", Line::ok(&format!("committed to {}{sha}", out.branch)));
-            }
-            if out.pushed {
-                println!("{}", Line::ok(&format!("pushed {}", out.branch)));
-            }
-            if let Some(url) = &out.pr_url {
-                println!("{}", Line::ok(&format!("pull request: {url}")));
-            }
-            for note in &out.notes {
-                println!("{}", Line::warn(note));
-            }
-            if missing_pr {
-                anyhow::bail!("ship failed: the requested pull request was not created");
-            }
+        .await;
+    let out = &steps;
+
+    if output == OutputFormat::Jsonl {
+        // Exactly one delivery event, always carrying the steps that are known
+        // to have happened. A consumer must be able to tell "the commit landed,
+        // the push did not" from "nothing happened" without parsing prose, so a
+        // failure adds `error` to the SAME shape a success uses instead of
+        // replacing it with an error-only object.
+        let mut event = serde_json::json!({
+            "type": if failure.is_none() { "shipping_completed" } else { "shipping_failed" },
+            "branch": out.branch,
+            "committed": out.committed,
+            "commit_sha": out.commit_sha,
+            "pushed": out.pushed,
+            "pr_url": out.pr_url,
+            "notes": out.notes,
+        });
+        if let Some(failed) = &failure {
+            event["error"] = serde_json::json!({
+                "message": failed.message,
+                // A missing PR after a successful push is a different outcome
+                // from a git failure; the flag says which without the reader
+                // having to match text.
+                "missing_pull_request": failed.missing_pull_request,
+            });
         }
-        Err(error) => {
-            if output == OutputFormat::Jsonl {
-                emit_jsonl(serde_json::json!({"type":"shipping_failed","error":error.to_string()}));
-            }
-            return Err(anyhow::anyhow!("ship failed: {error}"));
+        emit_jsonl(event);
+        return match failure {
+            Some(failed) => Err(anyhow::anyhow!("ship failed: {}", failed.message)),
+            None => Ok(()),
+        };
+    }
+
+    // Human output has to survive the same failure. The old code printed the
+    // steps only on success, so a failed push looked like a bare error under a
+    // "Modified files" list with nothing saying the commit had landed.
+    if out.committed {
+        let sha = out
+            .commit_sha
+            .as_deref()
+            .map(|s| format!(" ({})", &s[..s.len().min(8)]))
+            .unwrap_or_default();
+        println!("{}", Line::ok(&format!("committed to {}{sha}", out.branch)));
+    }
+    if out.pushed {
+        println!("{}", Line::ok(&format!("pushed {}", out.branch)));
+    }
+    if let Some(url) = &out.pr_url {
+        println!("{}", Line::ok(&format!("pull request: {url}")));
+    }
+    for note in &out.notes {
+        println!("{}", Line::warn(note));
+    }
+    match failure {
+        Some(failed) => {
+            let message = failed.message;
+            // One line here, the full text on the error path. The git stderr is
+            // multi-line and used to be printed inline, which pushed the
+            // actionable summary ("the commit is on disk") away from the step it
+            // describes. The top-level handler still reports the whole cause.
+            let first_line = message.lines().next().unwrap_or(&message);
+            let summary: String = first_line.chars().take(160).collect();
+            let detail = if out.committed {
+                "the commit is on disk; only the step above failed"
+            } else {
+                "no commit was created"
+            };
+            println!("{}", Line::warn(&format!("ship failed: {summary}")));
+            println!("  {detail}");
+            Err(anyhow::anyhow!("ship failed: {message}"))
+        }
+        None => {
+            println!();
+            Ok(())
         }
     }
-    println!();
-    Ok(())
 }
 
 /// The terminal line for a run that ended honestly without a verified

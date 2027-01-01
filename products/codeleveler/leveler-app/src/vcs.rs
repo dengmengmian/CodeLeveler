@@ -25,8 +25,55 @@ impl ShipOptions {
     }
 }
 
+/// The result of a delivery attempt, success or not.
+///
+/// Delivery is a sequence, and a later step can fail after an earlier one
+/// landed. Reporting only an error discarded that: a failed push looked
+/// identical to a run that never committed, even though the commit was on disk.
+/// Every caller — the JSONL stream, the terminal summary and the exit code — now
+/// reads this one value, so they cannot disagree about what happened.
+#[derive(Debug)]
+pub struct ShipReport {
+    /// Work that actually completed. Always present, possibly all-default.
+    pub steps: WorkflowOutcome,
+    /// `None` when every requested step succeeded.
+    pub failure: Option<ShipFailure>,
+}
+
+/// Where delivery stopped, and why.
+#[derive(Debug)]
+pub struct ShipFailure {
+    /// Human-readable cause for the terminal and the event stream.
+    pub message: String,
+    /// The requested PR was never created even though every earlier step
+    /// succeeded. This is a distinct outcome from a git error: the push is
+    /// known to have happened, only the PR is missing.
+    pub missing_pull_request: bool,
+}
+
+impl ShipReport {
+    /// True when every requested step completed.
+    pub fn succeeded(&self) -> bool {
+        self.failure.is_none()
+    }
+
+    /// Turn a failed report into the error the caller propagates.
+    ///
+    /// Returns `None` for a successful report, so a caller cannot accidentally
+    /// fail a run that delivered.
+    pub fn into_error(self) -> Option<String> {
+        self.failure.map(|failure| failure.message)
+    }
+}
+
 impl Application {
     /// Commit / push / open a PR for the changes produced by a run.
+    ///
+    /// Returns [`ShipReport`] rather than `Result`: a delivery that failed
+    /// halfway still has facts worth keeping, and the caller decides what to do
+    /// with them. A repository that cannot be reached at all is reported as a
+    /// `ShipFailure` with default steps, not as an `AppError` — it is a delivery
+    /// outcome, not a broken application.
     pub async fn ship_changes(
         &self,
         goal: &str,
@@ -34,7 +81,7 @@ impl Application {
         _model: &ModelRef,
         options: &ShipOptions,
         cancellation: CancellationToken,
-    ) -> Result<WorkflowOutcome, AppError> {
+    ) -> ShipReport {
         let title = commit_title(goal);
         let body = commit_body(goal, modified_files);
 
@@ -61,13 +108,48 @@ impl Application {
             pr_base: options.pr_base.clone(),
         };
 
-        let workflow = GitWorkflow::with_environment(
-            self.layout
-                .require_workspace()
-                .map_err(|error| AppError::NotFound(error.to_string()))?,
-            self.environment.clone(),
-        );
-        Ok(workflow.run(&workflow_options, &cancellation).await?)
+        let workspace = match self.layout.require_workspace() {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return ShipReport {
+                    steps: WorkflowOutcome::default(),
+                    failure: Some(ShipFailure {
+                        message: AppError::NotFound(error.to_string()).to_string(),
+                        missing_pull_request: false,
+                    }),
+                };
+            }
+        };
+        let workflow = GitWorkflow::with_environment(workspace, self.environment.clone());
+
+        let report = match workflow.run(&workflow_options, &cancellation).await {
+            Ok(steps) => ShipReport {
+                steps,
+                failure: None,
+            },
+            Err(partial) => ShipReport {
+                steps: partial.steps,
+                failure: Some(ShipFailure {
+                    message: partial.error.to_string(),
+                    missing_pull_request: false,
+                }),
+            },
+        };
+
+        // A push that succeeded without the requested PR is a failure of the PR
+        // step alone. It is detected HERE because the workflow treats a missing
+        // `gh`/PR as a note rather than an error — the earlier steps are known
+        // to have succeeded, so this is evidence, not a guess about the network.
+        if report.failure.is_none() && options.open_pr && report.steps.pr_url.is_none() {
+            return ShipReport {
+                steps: report.steps,
+                failure: Some(ShipFailure {
+                    message: "ship failed: the requested pull request was not created".to_string(),
+                    missing_pull_request: true,
+                }),
+            };
+        }
+        report
     }
 }
 
