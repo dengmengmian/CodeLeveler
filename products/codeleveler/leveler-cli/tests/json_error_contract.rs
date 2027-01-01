@@ -74,3 +74,23 @@ fn a_missing_session_without_json_still_reads_as_prose() {
         "without --json the output stays prose: {stdout}"
     );
 }
+
+/// `memory show` had the same defect as `sessions show`: a missing note under
+/// `--json` produced an `error:` prose line instead of a document.
+#[test]
+fn a_missing_memory_note_under_json_reports_structured_error() {
+    let home = scratch();
+    let out = leveler(home.path(), &["memory", "show", "no-such-note", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.trim().is_empty(),
+        "a failed --json call must not write prose to stdout: {stdout:?}"
+    );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let document: serde_json::Value = serde_json::from_str(stderr.trim())
+        .unwrap_or_else(|error| panic!("stderr must be JSON ({error}): {stderr:?}"));
+    assert_eq!(document["type"], "error", "{document}");
+}

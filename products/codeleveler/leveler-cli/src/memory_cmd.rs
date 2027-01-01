@@ -74,6 +74,22 @@ pub async fn cmd_memory(
         MemoryCommand::Show { path, json } => {
             let file = runtime.read_ui_file("", &path).await;
             if let Some(error) = file.error.as_deref() {
+                // `--json` promises a machine-readable stream on every path,
+                // including this one. A prose `error:` line makes a consumer's
+                // parse fail exactly when it is trying to learn what went wrong,
+                // so a JSON caller gets one structured document on stderr and
+                // stdout stays empty.
+                if json {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "type": "error",
+                            "code": "not_found",
+                            "message": error,
+                        })
+                    );
+                    return Ok(std::process::ExitCode::FAILURE);
+                }
                 anyhow::bail!("{error}");
             }
             if json {
