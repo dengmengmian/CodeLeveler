@@ -5,6 +5,15 @@
 //! here .
 #![forbid(unsafe_code)]
 
+// Route human-readable output through the same fallible sink as JSONL.
+// Keep this before all command modules so a closed reader cannot unwind them.
+macro_rules! println {
+    ($($arg:tt)*) => { $crate::output::outln!($($arg)*) };
+}
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::output::write_args(format_args!($($arg)*)) };
+}
+
 mod approver;
 mod background_cmd;
 mod bot_cmd;
@@ -87,7 +96,17 @@ fn main() -> std::process::ExitCode {
 }
 
 async fn async_main() -> std::process::ExitCode {
-    let args = Cli::parse();
+    let args = match Cli::try_parse() {
+        Ok(args) => args,
+        Err(error) if !error.use_stderr() => {
+            return match error.print() {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) if output::is_broken_pipe(&e) => output::BROKEN_PIPE_EXIT.into(),
+                Err(_) => std::process::ExitCode::FAILURE,
+            };
+        }
+        Err(error) => error.exit(),
+    };
     let mut values: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
     if let Some(home) = args.home.as_ref() {
         values.retain(|(key, _)| key != "LEVELER_HOME");

@@ -801,6 +801,10 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
         let mut hits = Vec::new();
         if crate::runtime_status::status_focus(state)
             == crate::runtime_status::StatusFocus::TurnFailed
+            || (crate::runtime_status::status_focus(state)
+                == crate::runtime_status::StatusFocus::LinkBlocked
+                && state.link_status.build_mismatch()
+                && state.runtime_version_mismatch)
         {
             let first_w = lines.first().map(Line::width).unwrap_or(0);
             if first_w > 0 {
@@ -5091,6 +5095,27 @@ mod tests {
 
     /// A failed turn is the blocking cell: red, named with the failure's own
     /// summary — never hidden behind a bare count.
+    #[test]
+    fn blocked_version_mismatch_keeps_issue_details_reachable() {
+        let mut state = test_state();
+        state.runtime_version_mismatch = true;
+        state.link_status = crate::state::RuntimeLinkView::Incompatible {
+            failure: leveler_client_protocol::RuntimeLinkFailure {
+                kind: leveler_client_protocol::RuntimeLinkFailureKind::BuildMismatch,
+                detail: String::new(),
+                expected_build: None,
+                observed_build: None,
+                observed_protocol: None,
+            },
+        };
+        let rows = strip_rows(&mut state, None, 120);
+        assert!(
+            rows.join(" ")
+                .contains(&state.t().issue_count.replace("{}", "1"))
+        );
+        assert!(state.issue_hit.is_some());
+    }
+
     #[test]
     fn a_blocking_turn_failure_is_named_on_the_strip() {
         let mut state = test_state();

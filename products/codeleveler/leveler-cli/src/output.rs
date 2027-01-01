@@ -114,10 +114,14 @@ pub(crate) fn failure() -> Option<u8> {
 }
 
 pub(crate) fn line(args: std::fmt::Arguments<'_>) {
+    write_args(format_args!("{args}\n"));
+}
+
+pub(crate) fn write_args(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     use std::sync::atomic::Ordering;
     if failure().is_none()
-        && let Err(error) = writeln!(std::io::stdout().lock(), "{args}")
+        && let Err(error) = std::io::stdout().lock().write_fmt(args)
     {
         let code = if is_broken_pipe(&error) {
             BROKEN_PIPE_EXIT
