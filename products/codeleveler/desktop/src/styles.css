@@ -7240,3 +7240,39 @@ dialog.bot-manager-dialog > .bot-page,
 .ms-memory-dream-title { font-size: var(--text-caption); font-weight: 600; color: var(--text-secondary); }
 .ms-memory-dream-state { font-size: var(--text-caption); color: var(--text-tertiary); overflow-wrap: anywhere; }
 .ms-memory-dream-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+
+/* DUX v1.0: Alignment consistency, tool failure visibility, and header terminal affordance */
+.header-terminal.is-unavailable { opacity: .45; }
+.header-terminal.active { color: var(--accent); background: var(--hover); }
+.execution-summary,
+.thought-summary,
+.tool-summary {
+  padding-inline: 2px 6px;
+  min-height: calc(26px + var(--content-font-delta));
+}
+.execution-glyph,
+.tool-status,
+.execution-chevron-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.execution-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.execution-status .execution-failure {
+  color: var(--error);
+  font-weight: 500;
+}
+.tool-row[data-status="failed"] > .tool-summary {
+  color: var(--text-secondary);
+  box-shadow: inset 2px 0 0 var(--error);
+  padding-left: 8px;
+}
+.message.assistant .message-actions {
+  align-items: center;
+  margin-left: -4px;
+}
