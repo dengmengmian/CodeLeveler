@@ -8,6 +8,28 @@ use leveler_storage::SessionRepository;
 use crate::cli::SessionsCommand;
 use crate::output::Line;
 
+/// Report a session that is not there, in whichever language the caller asked
+/// for.
+///
+/// `--json` promises a machine-readable stream. Printing a decorated prose line
+/// into it makes every downstream parse fail on the failure path only — the
+/// path a consumer most needs to read. Prose goes to stdout as before; a JSON
+/// caller gets one `{"type":"error",...}` document on stderr, the same shape the
+/// other JSON commands already emit, with stdout left empty.
+fn report_missing_session(json: bool, id: &str) -> std::process::ExitCode {
+    if json {
+        let document = serde_json::json!({
+            "type": "error",
+            "code": "not_found",
+            "message": format!("no session `{id}`"),
+        });
+        eprintln!("{document}");
+    } else {
+        crate::output::outln!("{}", Line::warn(&format!("No session `{id}`.")));
+    }
+    std::process::ExitCode::FAILURE
+}
+
 /// Aggregate token usage across a session's model requests: total requests,
 /// summed input/output tokens, the reasoning share of the output, and a
 /// per-model breakdown (model → (count, input, output)), ordered by first
@@ -315,8 +337,7 @@ pub(crate) async fn cmd_sessions(
         SessionsCommand::Show { id, json } => {
             let sid = leveler_core::SessionId::new(id.clone());
             let Some(session) = repo.get(&sid).await? else {
-                crate::output::outln!("{}", Line::warn(&format!("No session `{id}`.")));
-                return Ok(std::process::ExitCode::FAILURE);
+                return Ok(report_missing_session(json, &id));
             };
             if json {
                 crate::output::outln!("{}", serde_json::to_string_pretty(&session)?);

@@ -659,7 +659,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             };
             if parallel > 1 {
                 if control_channel.is_some() {
-                    anyhow::bail!("--control-channel is not supported with --parallel");
+                    return Err(crate::output::usage(
+                        "--control-channel is not supported with --parallel",
+                    ));
                 }
                 cmd_run_parallel(
                     layout,
