@@ -67,21 +67,12 @@ impl ShipReport {
 }
 
 impl Application {
-    /// Commit / push / open a PR for the changes produced by a run.
-    ///
-    /// Returns [`ShipReport`] rather than `Result`: a delivery that failed
-    /// halfway still has facts worth keeping, and the caller decides what to do
-    /// with them. A repository that cannot be reached at all is reported as a
-    /// `ShipFailure` with default steps, not as an `AppError` — it is a delivery
-    /// outcome, not a broken application.
-    pub async fn ship_changes(
+    fn delivery_options(
         &self,
         goal: &str,
         modified_files: &[String],
-        _model: &ModelRef,
         options: &ShipOptions,
-        cancellation: CancellationToken,
-    ) -> ShipReport {
+    ) -> WorkflowOptions {
         let title = commit_title(goal);
         let body = commit_body(goal, modified_files);
 
@@ -91,7 +82,7 @@ impl Application {
             .clone()
             .or_else(|| options.any().then(|| format!("leveler/{}", slugify(goal))));
 
-        let workflow_options = WorkflowOptions {
+        WorkflowOptions {
             branch,
             commit_message: commit_message(
                 &title,
@@ -106,7 +97,81 @@ impl Application {
             pr_title: title,
             pr_body: body,
             pr_base: options.pr_base.clone(),
+        }
+    }
+
+    /// Explicit local paths only. Automatic publication needs a pre-task
+    /// baseline and the tool witnesses supplied to deliver_changes.
+    pub async fn ship_changes(
+        &self,
+        goal: &str,
+        modified_files: &[String],
+        _model: &ModelRef,
+        options: &ShipOptions,
+        cancellation: CancellationToken,
+    ) -> Result<WorkflowOutcome, AppError> {
+        let workflow_options = self.delivery_options(goal, modified_files, options);
+
+        let workflow = GitWorkflow::with_environment(
+            self.layout
+                .require_workspace()
+                .map_err(|error| AppError::NotFound(error.to_string()))?,
+            self.environment.clone(),
+        );
+        Ok(workflow.run(&workflow_options, &cancellation).await?)
+    }
+}
+
+pub use leveler_vcs::{DeliveryBase, DeliveryFacts, Effect};
+
+impl Application {
+    pub async fn begin_delivery(
+        &self,
+        options: &ShipOptions,
+        cancel: &CancellationToken,
+    ) -> Result<DeliveryBase, String> {
+        let root = self
+            .layout
+            .require_workspace()
+            .map_err(|_| "delivery requires a workspace")?;
+        GitWorkflow::with_environment(root, self.environment.clone())
+            .delivery_base(options.push.then_some("origin"), cancel)
+            .await
+            .map_err(|_| "cannot establish a clean Git delivery baseline".to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn deliver_changes(
+        &self,
+        goal: &str,
+        modified_files: &[String],
+        options: &ShipOptions,
+        base: Result<DeliveryBase, String>,
+        diffs: &[String],
+        facts: &mut DeliveryFacts,
+        cancellation: CancellationToken,
+    ) -> ShipReport {
+        facts.commit = Effect::Skipped;
+        if options.push {
+            facts.push = Effect::Skipped;
+        }
+        if options.open_pr {
+            facts.pr = Effect::Skipped;
+        }
+        let base = match base {
+            Ok(base) => base,
+            Err(message) => {
+                facts.interrupted = cancellation.is_cancelled();
+                return ShipReport {
+                    steps: WorkflowOutcome::default(),
+                    failure: Some(ShipFailure {
+                        message,
+                        missing_pull_request: false,
+                    }),
+                };
+            }
         };
+        let workflow_options = self.delivery_options(goal, modified_files, options);
 
         let workspace = match self.layout.require_workspace() {
             Ok(workspace) => workspace,
@@ -122,7 +187,17 @@ impl Application {
         };
         let workflow = GitWorkflow::with_environment(workspace, self.environment.clone());
 
-        let report = match workflow.run(&workflow_options, &cancellation).await {
+        let verify = |path: &str, before: &str, after: &str| {
+            // Match the exact host-generated diff against the staged objects.
+            // Unknown mutations and multi-step edits without an exact witness
+            // require review; a modified path alone is never sufficient.
+            leveler_tools::tools::applied_diff::file_diff(path, before, after)
+                .is_some_and(|actual| diffs.contains(&actual))
+        };
+        match workflow
+            .deliver(&base, &workflow_options, &cancellation, facts, verify)
+            .await
+        {
             Ok(steps) => ShipReport {
                 steps,
                 failure: None,
@@ -130,26 +205,19 @@ impl Application {
             Err(partial) => ShipReport {
                 steps: partial.steps,
                 failure: Some(ShipFailure {
-                    message: partial.error.to_string(),
-                    missing_pull_request: false,
+                    message: match partial.error {
+                        leveler_vcs::VcsError::Delivery(reason) => {
+                            format!("automatic delivery stopped: {reason}")
+                        }
+                        _ => String::from(concat!(
+                            "Git delivery was not confirmed. ",
+                            "Inspect the local branch and remote before retrying."
+                        )),
+                    },
+                    missing_pull_request: options.open_pr && facts.push == Effect::Succeeded,
                 }),
             },
-        };
-
-        // A push that succeeded without the requested PR is a failure of the PR
-        // step alone. It is detected HERE because the workflow treats a missing
-        // `gh`/PR as a note rather than an error — the earlier steps are known
-        // to have succeeded, so this is evidence, not a guess about the network.
-        if report.failure.is_none() && options.open_pr && report.steps.pr_url.is_none() {
-            return ShipReport {
-                steps: report.steps,
-                failure: Some(ShipFailure {
-                    message: "ship failed: the requested pull request was not created".to_string(),
-                    missing_pull_request: true,
-                }),
-            };
         }
-        report
     }
 }
 
