@@ -881,8 +881,24 @@ export function projectTurn(messages,tools,turnEnded,deliveredText=null){
  /** @type {Array<{seq:number,message?:ProjectionMessage,tool?:ExecutionToolRow}>} */ const entries=[];
  let start=0;
  for(let i=messages.length-1;i>=0;i-=1){if(messageKind(messages[i])==='user'){start=i;break;}}
- messages.slice(start).forEach((message,index)=>entries.push({seq:message.seq??index,message}));
- tools.forEach((tool,index)=>entries.push({seq:toolOrder(tool,messages,index),tool}));
+ const turnMessages=start>0?messages.slice(start):messages;
+ const rawStartSeq=start>0?messages[start]?.seq:undefined;
+ const startSeq=typeof rawStartSeq==='number'?rawStartSeq:null;
+ let turnMsgIds=null;
+ turnMessages.forEach((message,index)=>entries.push({seq:message.seq??index,message}));
+ for(let index=0;index<tools.length;index+=1){
+  const tool=tools[index];
+  if(startSeq!==null){
+   if(typeof tool.seq==='number'){
+    if(tool.seq<startSeq)continue;
+   }else{
+    if(!turnMsgIds)turnMsgIds=new Set(turnMessages.map(message=>message.id).filter(Boolean));
+    const anchor=/** @type {{anchor?:string}} */(tool).anchor;
+    if(anchor&&!turnMsgIds.has(anchor))continue;
+   }
+  }
+  entries.push({seq:toolOrder(tool,messages,index),tool});
+ }
  entries.sort((a,b)=>a.seq-b.seq);
  /** @type {any[]} */ const nodes=[];
  for(const entry of entries){

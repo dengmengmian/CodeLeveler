@@ -128,17 +128,29 @@ async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
   const owner = sideQuestionOwnerNow();
   if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
   const quote = message ? sideQuestionQuote(message) : null;
-  return sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
+  const tab = sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
+  if (tab) {
+    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+    focusSideChat(tab);
+  }
+  return tab;
 }
 function focusSideChat(tab) {
   if (!tab || !sideChats) return;
+  const chatTab = sideQuestionChatTabFor(tab);
+  let attempts = 0;
   const run = () => {
-    if (!tab || !sideChats) return;
-    sideChats.focus(sideQuestionChatTabFor(tab));
+    if (!tab || !sideChats || !rightbarOpen) return;
+    if (activePane()?.activeId !== tab.id) return;
+    if (sideChats.focus(chatTab)) {
+      setTimeout(() => { if (rightbarOpen && activePane()?.activeId === tab.id) sideChats?.focus(chatTab); }, 280);
+      return;
+    }
+    attempts += 1;
+    if (attempts < 25) setTimeout(run, 50);
   };
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => { run(); requestAnimationFrame(run); });
-  } else run();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else run();
 }
 function openSideChat() {
   if (deps.sideMode) return null;
@@ -1175,6 +1187,35 @@ function openRightbar(kind = null) {
   renderRightbar();
   deps.layout();
 }
+function openTerminalEntry() {
+  if (deps.sideMode) return null;
+  if (!deps.current) { toast('请先打开有工作区的会话', { tone: 'warning' }); return null; }
+  const workspace = typeof deps.sessionFileRoot(deps.current.session) === 'string' && deps.sessionFileRoot(deps.current.session) !== '';
+  if (!workspace) { toast('当前会话没有工作区，无法打开终端', { tone: 'warning' }); return null; }
+  ensureRightbarSession();
+  const existing = Object.values(rightbarTabs).find(tab => tab.kind === 'terminal' && tab.mode !== 'user-shell');
+  if (existing) {
+    const ownerPane = rightbarPanes.find(pane => pane.tabs.includes(existing.id));
+    if (ownerPane) {
+      ownerPane.activeId = existing.id;
+      rightbarActivePane = ownerPane.id;
+    } else {
+      const floating = rightbarFloats.find(item => item.tabId === existing.id);
+      if (floating) dockFloat(floating);
+    }
+    noteTabVisit(existing.id);
+    rightbarOpen = true;
+    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+    persistRightbar();
+    renderRightbar();
+    deps.layout();
+    return existing;
+  }
+  const created = openRightbarTab('terminal');
+  if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
+  return created;
+}
+
 function closeRightbar() {
   rightbarOpen = false;
   rightbarExpanded = false;
@@ -2592,6 +2633,7 @@ function previewUnavailable(label, path) {
     releaseSideChatOnOwnerChange,
     openSideQuestionTab,
     openSideChat,
+    openTerminalEntry,
     get sideChats() { return sideChats; },
     get browserData() { return browserData; },
     set browserData(nextValue) { browserData = nextValue; },
