@@ -124,7 +124,10 @@ impl Tool for MemoryRememberTool {
          Choose `category` (profile, preferences, relationships, experiences, decisions, daily, \
          general). For a change to an existing fact, perform exactly one write: use \
          Use `memory_correct` for one fact within a topic, or replace the entire note here with \
-         its old node ID or Vault path as `supersedes`. Never also create a separate note \
+         its old node ID or Vault path as `supersedes`. Whenever current memory already \
+         records the previous value the user is changing (even if worded differently or \
+         the old value looked unusual), supersede that note in the same call instead of \
+         leaving both notes active. Never also create a separate note \
          for that change, and never also call `memory_forget` for the replaced note: it stays \
          as superseded history unless the user explicitly asked to erase that history."
     }
@@ -244,7 +247,10 @@ impl Tool for MemoryCorrectTool {
          user changes a fact that shares its note with other facts. Pass the note's Vault path \
          or node id, the exact existing `fact` text (it must match one line) and the \
          replacement `new_fact`. The entire matching line is replaced. Preserve any unchanged \
-         information on that line. The note keeps its identity, frontmatter, other facts and \
+         information on that line. `new_fact` states only the current value: do not repeat \
+         the obsolete value inside it, not even as past background; the Host records the \
+         previous value as history separately. The note keeps its identity, frontmatter, \
+         other facts and \
          history; the old fact is suppressed from later automatic capture. When the replaced \
          fact is a whole line of its own, the Host keeps the previous value as a superseded \
          history note that `memory_search` can open with `include_history: true`; ordinary \
