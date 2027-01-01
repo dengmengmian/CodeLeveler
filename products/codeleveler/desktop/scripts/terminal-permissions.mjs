@@ -81,7 +81,11 @@ async function waitMode(mode) {
   throw new Error(`permission ${mode} was not confirmed`);
 }
 async function newTerminal() {
-  await page.getByRole('button', { name: '新建终端' }).click();
+  const startBtn = page.getByRole('button', { name: '新建终端' });
+  if (!(await startBtn.isVisible().catch(() => false))) {
+    await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').click();
+  }
+  await startBtn.click();
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 15000 });
   return page.locator('.terminal-view').getAttribute('data-terminal-id');
 }

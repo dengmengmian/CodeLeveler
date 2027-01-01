@@ -28,9 +28,21 @@ async function launch() {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForSelector('.session-row');
   const resize = async (width, height) => {
-    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height), { width, height });
-    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, { width, height });
+    const target = await app.evaluate(({ BrowserWindow, screen }, size) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const wa = screen.getDisplayMatching(win.getBounds()).workAreaSize;
+      const outer = win.getBounds();
+      const inner = win.getContentBounds();
+      const chromeW = Math.max(0, outer.width - inner.width);
+      const chromeH = Math.max(0, outer.height - inner.height);
+      const targetW = Math.min(size.width, Math.max(320, wa.width - chromeW));
+      const targetH = Math.min(size.height, Math.max(480, wa.height - chromeH));
+      win.setContentSize(targetW, targetH);
+      return { requested: size, workArea: wa, width: targetW, height: targetH };
+    }, { width, height });
+    await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, { width: target.width, height: target.height });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return target;
   };
   const open = async id => {
     await page.evaluate(id => document.querySelector(`.session-row[data-session-id="${id}"]`).click(), id);
