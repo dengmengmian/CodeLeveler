@@ -106,7 +106,8 @@ impl Tool for MemoryRememberTool {
          a durable fact without saying \"remember\": save it now instead of waiting for \
          background extraction. First compare the subject, scope and meaning against the \
          available memory. Do not save an already recorded fact again, even when paraphrased or \
-         translated. An unresolved contradiction is not a correction: leave it for background \
+         translated. Preserve proper names, identifiers, numbers and units exactly as the user \
+         wrote them; do not translate or romanize them. An unresolved contradiction is not a correction: leave it for background \
          review. Store only the current fact in a replacement, without restating the obsolete \
          value; the superseded note itself keeps the history, so never repeat the old value \
          in the new content, not even in parentheses as past background. Only save statements the user presents as true, current and durable about \
@@ -253,7 +254,7 @@ impl Tool for MemoryCorrectTool {
          other facts and \
          history; the old fact is suppressed from later automatic capture. When the replaced \
          fact is a whole line of its own, the Host keeps the previous value as a superseded \
-         history note that `memory_search` can open with `include_history: true`; ordinary \
+         history note that a history search with `include_history: true` can open; ordinary \
          recall shows only the current value. The replacement is saved immediately. Never \
          also save the replacement separately. Use `memory_remember` with `supersedes` \
          instead when the whole note is replaced by a new one."
@@ -518,7 +519,9 @@ impl Tool for MemorySearchTool {
          fact that is not in the current recall block. Set `include_history` to true only when \
          the user asks about a former fact, an earlier state or how something changed: \
          superseded/archived/expired notes return with their lifecycle status and are dated \
-         history, not current truth. Forgotten notes never return. Results stay within the \
+         history, not current truth. When the user asks about a past state and the active \
+         context has no answer, search with include_history: true before saying there is no \
+         record. Forgotten notes never return. Results stay within the \
          caller's authorized scopes."
     }
 

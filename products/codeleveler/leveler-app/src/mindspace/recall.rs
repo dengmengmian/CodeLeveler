@@ -370,7 +370,9 @@ pub(crate) fn render_recall_brief_with_assets(
          question. If no item actually answers the current request, say you have no reliable stored \
          information for it instead of presenting an item as the user's fact (ask for clarification \
          when the request itself is ambiguous). Cite node_id/revision_id/source_id/asset_id and page or \
-         paragraph locators when relying on an item.\n",
+         paragraph locators when relying on an item. When answering from an item, reproduce its \
+         names, identifiers, numbers, units and suffixes exactly as stored; do not translate, \
+         romanize, shorten or reinterpret them.\n",
     );
     // A single verified fact can occupy only one line. Count actual emitted
     // blocks rather than inferring their presence from framing line counts.

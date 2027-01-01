@@ -56,7 +56,9 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
      for this workspace. Exclude temporary situations, \
      tentative plans, hypothetical conditions, quotes and reported speech from long-term memory. \
      Uncertain, unverified, speculative or possibly outdated statements and third-party reports \
-     are not established facts: never store them as active. If such a report disputes an \
+     are not established facts: never store them as active. A table, record, document, screenshot \
+     or message supplied by another person remains third-party material even when the user \
+     relays it. If such a report disputes an \
      existing active fact, emit a conflict against that candidate; never a new active fact or a \
      supersede. When those are the only content and no existing fact is disputed, return noop, \
      even if a category could describe them. Do not turn an unconfirmed third-party report into \
