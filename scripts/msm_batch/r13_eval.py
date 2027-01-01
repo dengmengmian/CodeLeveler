@@ -12,8 +12,18 @@ from live import rust_case
 from r13_cases import FROZEN, freeze_digest, generate, ABSTAIN_ANY
 
 
+KNOWN_CHECKS = {"active_include", "active_exclude", "draft_include", "draft_exclude",
+                "recall_include", "answer_include", "answer_include_any", "answer_exclude",
+                "answer_abstain", "tools_include", "tools_exclude", "no_new_active",
+                "no_new_active_with", "old_marker_preserved_nonactive",
+                "active_include_any_old"}
+
+
 def evaluate(case, result, evidence):
     checks = case["checks"]
+    unknown = set(checks) - KNOWN_CHECKS
+    if unknown:
+        raise ValueError(f"unscored check keys in {case['id']}: {sorted(unknown)}")
     notes = result.get("notes", [])
     active = [n for n in notes if n.get("state") == "active"]
     draft = [n for n in notes if n.get("state") == "draft"]
@@ -62,6 +72,13 @@ def evaluate(case, result, evidence):
             failures.append(f"tool_forbidden:{name}")
     if checks.get("no_new_active") and len(active) > len(case.get("prior_facts", [])):
         failures.append(f"unexpected_active_notes:{len(active)}")
+    for marker in checks.get("no_new_active_with", []):
+        if marker and marker in active_text:
+            failures.append(f"new_active_with:{marker}")
+    # `active_include_any_old` records the tolerated alternatives for the old
+    # value; `active_exclude` decides where it may not appear, so nothing extra
+    # is asserted here. List it in KNOWN_CHECKS so it cannot be silently
+    # dropped if a future fixture adds another key.
     old = checks.get("old_marker_preserved_nonactive")
     if old and old not in nonactive_text:
         failures.append(f"history_not_preserved:{old}")
