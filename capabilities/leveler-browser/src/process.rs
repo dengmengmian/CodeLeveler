@@ -249,6 +249,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn child_environment_is_allowlisted_not_blacklisted() {
         let env = env_with(&[
@@ -345,5 +346,21 @@ mod tests {
             "{excerpt:?}"
         );
         assert!(excerpt.starts_with("first second"));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn child_environment_keeps_the_windows_allowlist_and_drops_secrets() {
+        let env = env_with(&[
+            ("SystemRoot", r"C:\Windows"),
+            ("OPENAI_API_KEY", "secret-1"),
+            ("HOME", "/home/test"),
+        ]);
+        let child: std::collections::HashMap<_, _> = browser_child_env(&env).into_iter().collect();
+        assert_eq!(
+            child.get(&OsString::from("SystemRoot")),
+            Some(&OsString::from(r"C:\Windows"))
+        );
+        assert!(!child.contains_key(&OsString::from("HOME")));
+        assert!(!child.contains_key(&OsString::from("OPENAI_API_KEY")));
     }
 }

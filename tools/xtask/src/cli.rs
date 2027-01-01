@@ -44,6 +44,7 @@ pub fn dispatch_with(repo: &Path, args: &[String], env: &Env, host: &dyn Host) -
     let result = match command {
         "arch" => arch::dispatch(host, &repo, rest),
         "fmt" => cmd_fmt(host, &repo, env, rest),
+        "fmt-check" => cmd_fmt_check(host, &repo, rest),
         "check" => cmd_cargo(host, &repo, env, rest, false),
         "test" => cmd_cargo(host, &repo, env, rest, true),
         "verify" => cmd_verify(host, &repo, env, rest),
@@ -66,6 +67,17 @@ fn cmd_fmt(host: &dyn Host, repo: &Path, env: &Env, args: &[String]) -> Result<R
     }
     fmt::format_files(host, repo, &files)?;
     Ok(Report::ok(format!("fmt: PASS\nfiles: {}", files.len())))
+}
+
+fn cmd_fmt_check(host: &dyn Host, repo: &Path, args: &[String]) -> Result<Report, Fail> {
+    if let Some(extra) = args.first() {
+        return Err(Fail::new(
+            "FMT_CHECK_USAGE",
+            format!("unexpected argument: {extra}; usage: ./dev fmt-check"),
+        ));
+    }
+    let packages = fmt::check_workspace(host, repo)?;
+    Ok(Report::ok(format!("fmt-check: PASS\npackages: {packages}")))
 }
 
 fn cmd_cargo(
@@ -222,6 +234,7 @@ Usage: ./dev <command>
 Development
   arch [--json]     architecture boundary gate (deps, features, symbols, assets, ratchet)
   fmt [path...]     rustfmt this task's Rust files
+  fmt-check         check formatting for every workspace package (Windows-safe)
   check [path...]   cargo check the affected packages
   test [path...]    cargo test the affected packages
   verify [path...]  fmt, then check, then affected tests, then local version consistency

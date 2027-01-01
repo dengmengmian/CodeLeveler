@@ -6,7 +6,62 @@
 //! using the original path for I/O, identity checks, and child processes.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Return a path spelling that Windows file APIs accept beyond `MAX_PATH`.
+///
+/// `std::fs` normalizes paths internally, but some lower-level callers (for
+/// example `tempfile::NamedTempFile::persist`, which calls `MoveFileExW`
+/// directly) do not. Formatting the path as a verbatim drive or UNC path at
+/// the call boundary keeps atomic replacement working when a state directory
+/// or workspace path is deep, even with `LongPathsEnabled` disabled. Other
+/// platforms return the path unchanged.
+pub fn extended_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return path.to_path_buf();
+        };
+        match prefix.kind() {
+            Prefix::VerbatimDisk(_)
+            | Prefix::VerbatimUNC(..)
+            | Prefix::Verbatim(_)
+            | Prefix::DeviceNS(_) => path.to_path_buf(),
+            Prefix::Disk(drive) => {
+                let mut out = PathBuf::from(format!(r"\\?\{}:\", char::from(drive)));
+                for component in components {
+                    match component {
+                        Component::RootDir | Component::CurDir => {}
+                        Component::ParentDir => out.push(".."),
+                        Component::Normal(part) => out.push(part),
+                        Component::Prefix(_) => {}
+                    }
+                }
+                out
+            }
+            Prefix::UNC(server, share) => {
+                let mut out = PathBuf::from(r"\\?\UNC\");
+                out.push(server);
+                out.push(share);
+                for component in components {
+                    match component {
+                        Component::RootDir | Component::CurDir => {}
+                        Component::ParentDir => out.push(".."),
+                        Component::Normal(part) => out.push(part),
+                        Component::Prefix(_) => {}
+                    }
+                }
+                out
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
 
 /// Render a path for humans without changing its filesystem meaning.
 ///
@@ -103,5 +158,26 @@ mod tests {
     fn display_path_keeps_non_verbatim_input_identical() {
         assert_eq!(display_path(Path::new("relative/repo")), "relative/repo");
         assert_eq!(display_path(Path::new("/tmp/repo")), "/tmp/repo");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extended_path_wraps_drive_and_unc_without_changing_already_verbatim_paths() {
+        assert_eq!(
+            extended_path(Path::new(r"C:\Users\张三\a b\file.txt")),
+            PathBuf::from(r"\\?\C:\Users\张三\a b\file.txt")
+        );
+        assert_eq!(
+            extended_path(Path::new(r"\\server\share\dir\file.txt")),
+            PathBuf::from(r"\\?\UNC\server\share\dir\file.txt")
+        );
+        assert_eq!(
+            extended_path(Path::new(r"\\?\C:\already\verbatim")),
+            PathBuf::from(r"\\?\C:\already\verbatim")
+        );
+        assert_eq!(
+            extended_path(Path::new(r"relative\path")),
+            PathBuf::from(r"relative\path")
+        );
     }
 }

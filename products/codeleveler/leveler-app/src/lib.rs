@@ -3873,7 +3873,8 @@ impl Application {
             .require_workspace()
             .map_err(|error| AppError::NotFound(error.to_string()))?
             .to_path_buf();
-        let mut request = leveler_execution::ProcessRequest::new(shell, vec!["-l".into()], cwd);
+        let mut request =
+            leveler_execution::ProcessRequest::new(shell.clone(), terminal_shell_args(&shell), cwd);
         request.timeout = std::time::Duration::from_secs(7 * 24 * 3600);
         request.deny_network = false;
         request.write_scope = leveler_execution::WriteScope::Unrestricted;
@@ -3884,6 +3885,84 @@ impl Application {
         // The persistent Execution Host rebuilds the child environment from its
         // own snapshot; no app-side CommandRunner is involved in this path.
         Ok(request)
+    }
+}
+
+/// The shell the integrated terminal starts when the environment does not name
+/// an existing absolute `SHELL`.
+pub(crate) fn default_terminal_shell(environment: &leveler_core::EnvSnapshot) -> String {
+    #[cfg(windows)]
+    {
+        // Git Bash, MSYS and some IDEs export a POSIX SHELL on Windows. It is
+        // not a native console shell, so prefer the Windows shells and only
+        // accept SHELL when it names an existing native shell.
+        if let Some(shell) = environment.var("SHELL").filter(|shell| {
+            let path = std::path::Path::new(shell);
+            let native = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| {
+                    matches!(
+                        stem.to_ascii_lowercase().as_str(),
+                        "powershell" | "pwsh" | "cmd"
+                    )
+                });
+            path.is_absolute() && path.is_file() && native
+        }) {
+            return shell;
+        }
+        let system_root = environment
+            .var_os_case_insensitive("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let powershell = system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        if powershell.is_file() {
+            return powershell.to_string_lossy().into_owned();
+        }
+        if let Some(comspec) = environment
+            .var_os_case_insensitive("COMSPEC")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_file())
+        {
+            return comspec.to_string_lossy().into_owned();
+        }
+        system_root
+            .join(r"System32\cmd.exe")
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(shell) = environment.var("SHELL").filter(|shell| {
+            std::path::Path::new(shell).is_absolute() && std::path::Path::new(shell).is_file()
+        }) {
+            return shell;
+        }
+        "/bin/zsh".into()
+    }
+}
+
+/// Arguments for the integrated terminal's shell. POSIX login shells take
+/// `-l`; Windows shells use their own native interactive flags.
+fn terminal_shell_args(shell: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let stem = std::path::Path::new(shell)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match stem.as_str() {
+            "cmd" => Vec::new(),
+            "powershell" | "pwsh" => vec!["-NoLogo".into()],
+            "bash" | "sh" | "zsh" | "fish" => vec!["-l".into()],
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shell;
+        vec!["-l".into()]
     }
 }
 
@@ -4397,6 +4476,71 @@ mod user_terminal_execution_tests {
                 .deny_env
                 .iter()
                 .any(|name| name == "LEVELER_SEARCH_API_KEY")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_terminal_selects_powershell_with_native_args_and_falls_back() {
+        use super::{default_terminal_shell, terminal_shell_args};
+        use leveler_core::EnvSnapshot;
+        use std::ffi::OsString;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("Windows");
+        let powershell = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        std::fs::create_dir_all(powershell.parent().unwrap()).unwrap();
+        std::fs::write(&powershell, b"fixture").unwrap();
+        let cmd = root.join(r"System32\cmd.exe");
+        std::fs::write(&cmd, b"fixture").unwrap();
+        let snapshot = |root: &std::path::Path, extra: Vec<(OsString, OsString)>| {
+            let mut pairs = vec![
+                (
+                    OsString::from("SystemRoot"),
+                    root.as_os_str().to_os_string(),
+                ),
+                (OsString::from("COMSPEC"), cmd.as_os_str().to_os_string()),
+            ];
+            pairs.extend(extra);
+            EnvSnapshot::new(pairs, directory.path().to_path_buf(), std::env::temp_dir())
+        };
+        let env = snapshot(&root, vec![]);
+        let selected = default_terminal_shell(&env);
+        assert_eq!(selected, powershell.to_string_lossy());
+        assert_eq!(terminal_shell_args(&selected), vec!["-NoLogo".to_string()]);
+        assert!(terminal_shell_args(&cmd.to_string_lossy()).is_empty());
+
+        std::fs::remove_file(&powershell).unwrap();
+        let env = snapshot(&root, vec![]);
+        assert_eq!(
+            default_terminal_shell(&env),
+            cmd.to_string_lossy(),
+            "without Windows PowerShell the shell falls back to COMSPEC"
+        );
+
+        std::fs::write(&powershell, b"fixture").unwrap();
+        let custom = root.join("custom-shell.exe");
+        std::fs::write(&custom, b"fixture").unwrap();
+        let env = snapshot(
+            &root,
+            vec![(OsString::from("SHELL"), custom.as_os_str().to_os_string())],
+        );
+        assert_eq!(
+            default_terminal_shell(&env),
+            powershell.to_string_lossy(),
+            "a non-native SHELL override (Git Bash/MSYS) must not replace the Windows shell"
+        );
+
+        let pwsh = root.join("pwsh.exe");
+        std::fs::write(&pwsh, b"fixture").unwrap();
+        let env = snapshot(
+            &root,
+            vec![(OsString::from("SHELL"), pwsh.as_os_str().to_os_string())],
+        );
+        assert_eq!(
+            default_terminal_shell(&env),
+            pwsh.to_string_lossy(),
+            "an existing native SHELL override is honoured"
         );
     }
 }

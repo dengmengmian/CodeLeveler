@@ -1283,6 +1283,11 @@ mod windows_canaries {
         request.write_scope = WriteScope::Workspace {
             root: workspace.to_path_buf(),
         };
+        // The fixture proves the build writes into the workspace's own
+        // target directory; an ambient CARGO_TARGET_DIR (for example from a
+        // developer's shared target cache) would point the sandboxed child at
+        // a directory outside its write scope.
+        request.deny_env.push("CARGO_TARGET_DIR".to_string());
         request
     }
 

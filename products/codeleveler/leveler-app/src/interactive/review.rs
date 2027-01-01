@@ -2917,6 +2917,7 @@ fn parse_nul_paths(bytes: &[u8]) -> ParsedPaths {
     parsed
 }
 
+#[cfg(not(windows))]
 fn parse_name_status_z(bytes: &[u8]) -> ParsedPaths {
     let tokens: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
     let mut parsed = ParsedPaths::default();
@@ -4058,6 +4059,7 @@ impl Drop for ReviewObjectWorktree {
     }
 }
 
+#[cfg(not(windows))]
 fn safe_git_text(git: &SafeGit, args: &[&str]) -> Result<String, String> {
     let output = git.run_str(args)?;
     if !output.status.success() {
@@ -4070,12 +4072,14 @@ fn safe_git_text(git: &SafeGit, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[cfg(not(windows))]
 fn safe_git_trimmed(git: &SafeGit, args: &[&str]) -> Result<Option<String>, String> {
     let text = safe_git_text(git, args)?;
     let trimmed = text.trim().to_string();
     Ok((!trimmed.is_empty()).then_some(trimmed))
 }
 
+#[cfg(not(windows))]
 fn fixed_object_notes(diff: &str, files: &ParsedPaths, mut notes: Vec<String>) -> Vec<String> {
     if files.undecodable > 0 {
         notes.push(format!(

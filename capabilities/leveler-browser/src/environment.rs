@@ -758,6 +758,7 @@ mod tests {
         let target = tmp.join("outside");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("keep"), b"keep").unwrap();
+        #[cfg(unix)]
         let link = root.join("tmp_link");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();

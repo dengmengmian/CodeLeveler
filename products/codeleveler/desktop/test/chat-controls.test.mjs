@@ -15,8 +15,12 @@ const fixture = path.resolve(fileURLToPath(new URL('./fixtures/chat-controls.cjs
 async function launch() {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-chat-controls-'));
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  const wrapper = path.join(temporary, 'bridge');
-  await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+  const wrapper = path.join(temporary, process.platform === 'win32' ? 'bridge.cmd' : 'bridge');
+  if (process.platform === 'win32') {
+    await writeFile(wrapper, `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\n`, { mode: 0o700 });
+  } else {
+    await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+  }
   await chmod(wrapper, 0o700);
   const app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],

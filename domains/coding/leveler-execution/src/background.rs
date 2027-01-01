@@ -485,9 +485,21 @@ struct TerminalIo {
     output_error: Option<String>,
 }
 
+/// Windows terminal state: bytes come from the ConPTY driver's output pump;
+/// input and resize travel to that driver over `TaskInner::terminal_input`.
+#[cfg(windows)]
+struct TerminalIo {
+    size: crate::command::PtySize,
+    bytes: std::collections::VecDeque<u8>,
+    end: u64,
+    output_error: Option<String>,
+}
+
 struct TaskInner {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     terminal: Option<TerminalIo>,
+    #[cfg(windows)]
+    terminal_input: Option<tokio::sync::mpsc::Sender<crate::command::PtyInput>>,
     id: String,
     /// Which session started this task, when known. Daemon-scoped tasks have
     /// no owner. Session-owned task cleanup follows `lifetime`; runtime shutdown
@@ -1783,7 +1795,34 @@ impl BackgroundTaskRegistry {
                 .await
                 .map_err(|e| TerminalError::from(format!("terminal input outcome unknown: {e}")));
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let sender = {
+                let state = self.inner.lock().await;
+                let task = state.tasks.get(id).ok_or_else(|| {
+                    TerminalError::coded("terminal_not_found", "unknown terminal")
+                })?;
+                if task.owner_scope.as_deref() != Some(owner) {
+                    return Err("terminal belongs to another session".into());
+                }
+                if task.status != BackgroundTaskStatus::Running {
+                    return Err("terminal is not running".into());
+                }
+                if task.terminal.is_none() {
+                    return Err("task is not a terminal".into());
+                }
+                task.terminal_input.clone().ok_or_else(|| {
+                    TerminalError::coded("terminal_not_found", "terminal is not running")
+                })?
+            };
+            return sender
+                .send(crate::command::PtyInput::Write(data))
+                .await
+                .map_err(|_| {
+                    TerminalError::coded("terminal_not_found", "terminal is not running")
+                });
+        }
+        #[cfg(not(any(unix, windows)))]
         Err("Unsupported: PTY terminals on this platform".into())
     }
 
@@ -1821,7 +1860,42 @@ impl BackgroundTaskRegistry {
             terminal.size = size;
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let sender = {
+                let state = self.inner.lock().await;
+                let task = state.tasks.get(id).ok_or_else(|| {
+                    TerminalError::coded("terminal_not_found", "unknown terminal")
+                })?;
+                if task.owner_scope.as_deref() != Some(owner) {
+                    return Err("terminal belongs to another session".into());
+                }
+                if task.status != BackgroundTaskStatus::Running {
+                    return Err("terminal is not running".into());
+                }
+                if task.terminal.is_none() {
+                    return Err("task is not a terminal".into());
+                }
+                task.terminal_input.clone().ok_or_else(|| {
+                    TerminalError::coded("terminal_not_found", "terminal is not running")
+                })?
+            };
+            sender
+                .send(crate::command::PtyInput::Resize(size))
+                .await
+                .map_err(|_| {
+                    TerminalError::coded("terminal_not_found", "terminal is not running")
+                })?;
+            let mut state = self.inner.lock().await;
+            if let Some(task) = state.tasks.get_mut(id) {
+                if let Some(terminal) = task.terminal.as_mut() {
+                    terminal.size = size;
+                }
+                task.changed.notify_waiters();
+            }
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         Err("Unsupported: PTY terminals on this platform".into())
     }
 
@@ -1842,7 +1916,7 @@ impl BackgroundTaskRegistry {
                 .terminal_observe(id, owner, cursor, max_bytes)
                 .await;
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let state = self.inner.lock().await;
             let task = state
@@ -1877,7 +1951,7 @@ impl BackgroundTaskRegistry {
                 output_error: terminal.output_error.clone(),
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         Err("Unsupported: PTY terminals on this platform".into())
     }
 
@@ -2050,6 +2124,206 @@ impl BackgroundTaskRegistry {
         Ok(())
     }
 
+    /// Spawn an interactive terminal on Windows through ConPTY and supervise
+    /// it in the same task registry as every other process. The driver reuses
+    /// the one ConPTY implementation in `CommandRunner`; terminal input and
+    /// resize travel over a bounded channel, and output bytes feed the same
+    /// retained terminal ring as the Unix PTY path.
+    #[cfg(windows)]
+    async fn spawn_windows_terminal(
+        &self,
+        request: ProcessRequest,
+        mutation_baseline: Option<MutationBaseline>,
+        owner_scope: Option<&str>,
+        writer_scope: &str,
+        lifetime: BackgroundTaskLifetime,
+        origin: BackgroundTaskOrigin,
+    ) -> Result<String, String> {
+        let Some(size) = request.pty else {
+            return Err("terminal requires PTY dimensions".into());
+        };
+        let program = request.program.clone();
+        let (id, reservation) = {
+            let mut st = self.inner.lock().await;
+            if !self.retain_process_facts {
+                prune_terminal_tasks(&mut st);
+            }
+            let running = st.tasks.values().filter(|t| t.status.is_active()).count();
+            if running + self.pending_spawns.load(Ordering::Acquire) >= MAX_CONCURRENT {
+                return Err(format!(
+                    "background task limit reached ({MAX_CONCURRENT} concurrent)"
+                ));
+            }
+            self.pending_spawns.fetch_add(1, Ordering::AcqRel);
+            (
+                self.next_local_task_id(&mut st),
+                SpawnReservation::new(self.pending_spawns.clone()),
+            )
+        };
+        let runner = self.runner.clone();
+        let cancel = CancellationToken::new();
+        let driver_cancel = cancel.clone();
+        let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<u32>();
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel::<crate::command::PtyInput>(64);
+        let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+        let driver_request = request.clone();
+        let mut driver = tokio::spawn(async move {
+            let guard = Box::new(
+                move |identity: crate::command::ProcessIdentity| -> Result<(), String> {
+                    let _ = pid_tx.send(identity.pid());
+                    Ok(())
+                },
+            );
+            runner
+                .run_pty_streaming_guarded(
+                    driver_request,
+                    driver_cancel,
+                    chunks_tx,
+                    input_rx,
+                    Some(guard),
+                )
+                .await
+        });
+        let pid = match tokio::time::timeout(Duration::from_secs(15), pid_rx).await {
+            Ok(Ok(pid)) => pid,
+            Ok(Err(_)) => {
+                let failure = match tokio::time::timeout(Duration::from_secs(5), &mut driver).await
+                {
+                    Ok(Ok(Err(error))) => error.to_string(),
+                    Ok(Ok(Ok(_))) => "the terminal exited before admission".to_string(),
+                    Ok(Err(error)) => format!("PTY driver failed: {error}"),
+                    Err(_) => "the PTY driver did not report a spawn failure".to_string(),
+                };
+                return Err(format!("spawn terminal {program}: {failure}"));
+            }
+            Err(_) => {
+                cancel.cancel();
+                let _ = tokio::time::timeout(Duration::from_secs(5), &mut driver).await;
+                return Err(format!(
+                    "spawn terminal {program}: timed out waiting for ConPTY admission"
+                ));
+            }
+        };
+        let identity = crate::command::ProcessIdentity::for_pid(pid);
+        let start_identity = crate::process_identity::process_start_identity(pid);
+        let done = Arc::new(Notify::new());
+        let kill_on_drop = Arc::downgrade(&self.kill_on_drop);
+        let events = self.lifecycle_events.clone();
+        let reg = self.inner.clone();
+        let tid = id.clone();
+        {
+            let mut st = self.inner.lock().await;
+            self.kill_on_drop.insert(id.clone(), identity);
+            st.tasks.insert(
+                id.clone(),
+                TaskInner {
+                    terminal: Some(TerminalIo {
+                        size,
+                        bytes: Default::default(),
+                        end: 0,
+                        output_error: None,
+                    }),
+                    terminal_input: Some(input_tx),
+                    id: id.clone(),
+                    owner_scope: owner_scope.map(str::to_string),
+                    origin,
+                    writer_scope: writer_scope.to_string(),
+                    write_scope: request.write_scope.clone(),
+                    lifetime,
+                    program: request.program.clone(),
+                    args: request.args.clone(),
+                    cwd: request.cwd.clone(),
+                    status: BackgroundTaskStatus::Running,
+                    exit_code: None,
+                    signal: None,
+                    start_identity,
+                    pid: Some(pid),
+                    log: String::new(),
+                    log_end: 0,
+                    log_prefix_len: 0,
+                    default_log_cursor: 0,
+                    started: Instant::now(),
+                    finished: None,
+                    last_output: Instant::now(),
+                    expired_exit_waits: 0,
+                    child: None,
+                    identity: Some(identity),
+                    done: done.clone(),
+                    changed: Arc::new(Notify::new()),
+                    adopted_cancel: Some(cancel.clone()),
+                    process_done: false,
+                    log_pumps_remaining: 1,
+                    group_reaped: false,
+                    mutation_baseline,
+                    settlement: None,
+                    settlement_reported: false,
+                    sandbox_scratch: None,
+                },
+            );
+            if let Some(task) = st.tasks.get(&id) {
+                let _ = events.send(BackgroundTaskEvent::Started {
+                    owner_scope: task.owner_scope.clone(),
+                    task: snapshot(task),
+                });
+            }
+        }
+        reservation.commit();
+        spawn_windows_terminal_pump(reg.clone(), tid.clone(), chunks_rx, events.clone());
+        tokio::spawn(async move {
+            let result = (&mut driver).await;
+            let mut announced: Option<BackgroundTaskSnapshot> = None;
+            {
+                let mut st = reg.lock().await;
+                if let Some(task) = st.tasks.get_mut(&tid) {
+                    task.process_done = true;
+                    task.identity = None;
+                    task.terminal_input = None;
+                    task.adopted_cancel = None;
+                    match result {
+                        Ok(Ok(output)) => {
+                            task.group_reaped = true;
+                            task.exit_code = output.exit_code;
+                        }
+                        Ok(Err(crate::command::ProcessError::Cancelled)) => {
+                            task.group_reaped = true;
+                            if task.status == BackgroundTaskStatus::Running {
+                                task.status = BackgroundTaskStatus::Killing;
+                            }
+                        }
+                        other => {
+                            let message = match other {
+                                Ok(Err(error)) => error.to_string(),
+                                Ok(Ok(_)) => unreachable!(),
+                                Err(error) => format!("PTY driver failed: {error}"),
+                            };
+                            task.status = BackgroundTaskStatus::Unknown;
+                            task.finished = Some(Instant::now());
+                            if let Some(terminal) = task.terminal.as_mut() {
+                                terminal.output_error = Some(message);
+                            }
+                            task.done.notify_waiters();
+                            task.changed.notify_waiters();
+                            announced = Some(snapshot(task));
+                        }
+                    }
+                    if announced.is_none() && finalize_if_drained(task) {
+                        announced = Some(snapshot(task));
+                    }
+                }
+            }
+            if let Some(task) = announced {
+                let _ = events.send(BackgroundTaskEvent::Exited {
+                    owner_scope: task.owner_scope.clone(),
+                    task,
+                });
+            }
+            if let Some(kod) = kill_on_drop.upgrade() {
+                kod.remove(&tid);
+            }
+        });
+        Ok(id)
+    }
+
     pub async fn spawn(
         &self,
         request: ProcessRequest,
@@ -2202,6 +2476,20 @@ impl BackgroundTaskRegistry {
                 }
             }
         }
+        #[cfg(windows)]
+        if request.pty.is_some() {
+            return self
+                .spawn_windows_terminal(
+                    request,
+                    mutation_baseline,
+                    owner_scope,
+                    writer_scope,
+                    lifetime,
+                    origin,
+                )
+                .await;
+        }
+
         let (id, mut reservation) = {
             let mut st = self.inner.lock().await;
             if !self.retain_process_facts {
@@ -2266,8 +2554,10 @@ impl BackgroundTaskRegistry {
         st.tasks.insert(
             id.clone(),
             TaskInner {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 terminal: None,
+                #[cfg(windows)]
+                terminal_input: None,
                 id: id.clone(),
                 owner_scope: owner_scope.map(str::to_string),
                 origin,
@@ -2555,8 +2845,10 @@ impl BackgroundTaskRegistry {
             st.tasks.insert(
                 id.clone(),
                 TaskInner {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     terminal: None,
+                    #[cfg(windows)]
+                    terminal_input: None,
                     id: id.clone(),
                     owner_scope: spec.owner_scope.clone(),
                     origin: BackgroundTaskOrigin {
@@ -4246,6 +4538,39 @@ fn prune_terminal_tasks(state: &mut RegistryState) {
     }
 }
 
+#[cfg(windows)]
+fn spawn_windows_terminal_pump(
+    reg: Arc<Mutex<RegistryState>>,
+    id: String,
+    mut chunks: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    events: broadcast::Sender<BackgroundTaskEvent>,
+) {
+    tokio::spawn(async move {
+        while let Some(chunk) = chunks.recv().await {
+            let mut state = reg.lock().await;
+            if let Some(task) = state.tasks.get_mut(&id) {
+                if let Some(terminal) = task.terminal.as_mut() {
+                    terminal.bytes.extend(&chunk);
+                    terminal.end += chunk.len() as u64;
+                    let excess = terminal.bytes.len().saturating_sub(MAX_LOG_BYTES);
+                    terminal.bytes.drain(..excess);
+                }
+                task.changed.notify_waiters();
+            }
+        }
+        let mut state = reg.lock().await;
+        if let Some(task) = state.tasks.get_mut(&id) {
+            task.log_pumps_remaining = task.log_pumps_remaining.saturating_sub(1);
+            if finalize_if_drained(task) {
+                let _ = events.send(BackgroundTaskEvent::Exited {
+                    owner_scope: task.owner_scope.clone(),
+                    task: snapshot(task),
+                });
+            }
+        }
+    });
+}
+
 #[cfg(unix)]
 fn spawn_terminal_pump(
     reg: Arc<Mutex<RegistryState>>,
@@ -5404,8 +5729,10 @@ mod tests {
             state.tasks.insert(
                 id.clone(),
                 TaskInner {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     terminal: None,
+                    #[cfg(windows)]
+                    terminal_input: None,
                     id,
                     owner_scope: None,
                     origin: BackgroundTaskOrigin::default(),
@@ -5450,8 +5777,10 @@ mod tests {
             state.tasks.insert(
                 id.into(),
                 TaskInner {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     terminal: None,
+                    #[cfg(windows)]
+                    terminal_input: None,
                     id: id.into(),
                     owner_scope: None,
                     origin: BackgroundTaskOrigin::default(),
@@ -5511,8 +5840,10 @@ mod tests {
         let scratch = tempfile::tempdir().expect("scratch");
         let scratch_path = scratch.path().to_path_buf();
         let mut task = TaskInner {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             terminal: None,
+            #[cfg(windows)]
+            terminal_input: None,
             id: "done".into(),
             owner_scope: None,
             origin: BackgroundTaskOrigin::default(),
@@ -5559,8 +5890,10 @@ mod tests {
     #[tokio::test]
     async fn killing_a_reaped_group_waits_for_settlement_without_signalling() {
         let task = TaskInner {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             terminal: None,
+            #[cfg(windows)]
+            terminal_input: None,
             id: "done".into(),
             owner_scope: Some("owner".into()),
             origin: BackgroundTaskOrigin::default(),

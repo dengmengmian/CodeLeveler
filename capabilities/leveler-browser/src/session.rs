@@ -4940,7 +4940,6 @@ mod tests {
     }
 
     fn capability_fixture_env(name: &str) -> (std::path::PathBuf, EnvSnapshot) {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!(
             "leveler-browser-fact-{}-{name}",
             std::process::id()
@@ -4961,16 +4960,23 @@ mod tests {
             root.clone(),
             root.clone(),
         );
-        let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        }
         (root, env)
     }
 
     fn capability_fake_exe(root: &std::path::Path, rel: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let exe = root.join(rel);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         exe
     }
 

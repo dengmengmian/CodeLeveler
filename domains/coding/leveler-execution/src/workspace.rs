@@ -416,7 +416,8 @@ impl Workspace {
     /// is outside the workspace or could not be opened; a search must skip it
     /// rather than surface it to the model.
     pub fn open_confined(&self, path: &Path) -> Option<std::fs::File> {
-        let relative = path.strip_prefix(&self.root).ok()?;
+        let aligned = self.align_to_root(path);
+        let relative = aligned.strip_prefix(&self.root).ok()?;
         let relative = if relative.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -772,12 +773,33 @@ impl Workspace {
 
     fn normalize(&self, input: &Path) -> PathBuf {
         let joined = if input.is_absolute() {
-            input.to_path_buf()
+            // Windows canonicalization yields a verbatim root while callers
+            // holding canonical-for-display paths pass the plain spelling.
+            // Spell absolute inputs the same way so containment and gates
+            // compare like with like.
+            self.align_to_root(input)
         } else {
             // Relative paths always anchor on the primary root.
             self.root.join(input)
         };
         lexical_normalize(&joined)
+    }
+
+    /// Align an absolute path with the canonical root spelling.
+    ///
+    /// On Windows, `std::fs::canonicalize` returns a verbatim path
+    /// (`\\?\C:\...`) while `dunce`/display callers keep `C:\...`. Both name
+    /// the same directory; the verbatim spelling is the one the root's
+    /// capability handle and every internal canonical comparison use.
+    fn align_to_root(&self, path: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            if path.is_absolute() {
+                return leveler_core::path::extended_path(path);
+            }
+        }
+        let _ = self;
+        path.to_path_buf()
     }
 
     /// Resolve `input`, refusing any canonical location outside `bound` when
@@ -1474,6 +1496,42 @@ mod tests {
             );
         } else {
             assert!(ws.path_case_insensitive());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Windows canonicalization yields a verbatim workspace root while callers
+    /// that canonicalize for display (dunce) pass the plain spelling. Both
+    /// name the same directory: confined opens must succeed, and the plain
+    /// spelling must not skip the skill-definition write gate.
+    #[cfg(windows)]
+    #[test]
+    fn plain_windows_paths_are_aligned_with_the_verbatim_root() {
+        let dir = std::env::temp_dir().join(format!("leveler-ws-plain-{}", ordinal()));
+        std::fs::create_dir_all(dir.join(".leveler/skills/existing")).unwrap();
+        std::fs::write(dir.join("deliverable.txt"), "evidence").unwrap();
+        let ws = Workspace::new(&dir).unwrap();
+        assert!(
+            ws.root().to_string_lossy().starts_with("\\\\?\\"),
+            "std canonicalize returns a verbatim Windows root: {}",
+            ws.root().display()
+        );
+        let plain_file = dir.join("deliverable.txt");
+        let mut file = ws
+            .open_confined(&plain_file)
+            .expect("a plain canonical path inside the root opens through the verbatim root");
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+        assert_eq!(text, "evidence");
+        let skill = dir.join(".leveler/skills/new/SKILL.md");
+        match ws.resolve_for_write(
+            &skill,
+            &WriteScope::Workspace {
+                root: ws.root().to_path_buf(),
+            },
+        ) {
+            Err(WorkspaceError::SkillDefinition(_)) => {}
+            other => panic!("plain absolute skill path must not be writable: {other:?}"),
         }
         std::fs::remove_dir_all(&dir).ok();
     }

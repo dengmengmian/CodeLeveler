@@ -111,7 +111,7 @@ api_key_env = "A2AGENT_API_KEY"
 
 ## 会话与后台运行
 
-`leveler resume` 继续已有会话。macOS 和 Linux 还可以用 `leveler serve` 保持后台运行；Windows 暂不支持本地后台服务。
+`leveler resume` 继续已有会话。Windows、macOS 和 Linux 均可用 `leveler serve` 保持后台运行；Windows 上它监听仅当前用户可访问的本地 Named Pipe，并可用 `leveler runtime stop` 请求干净退出。
 
 如果持有后台服务的进程异常退出（崩溃或被终止），`leveler tui` 仍可启动：受影响的任务会标记为 `unknown`，启动提示会说明其进程是否仍然存在。此时 CodeLeveler 不会终止或重新执行这些任务；用 `leveler background list` 查看遗留任务，用 `leveler background logs` 查看保留的输出，用 `leveler background journal list` 查看仍未解决的写入预留。无法读取的预留记录会让写入保持 fail-closed；在确认它所描述的进程已经结束后，可用 `leveler background journal quarantine <path>` 将其移出日志（原始记录保存在 `settlement-quarantine/`，不会被删除）。
 

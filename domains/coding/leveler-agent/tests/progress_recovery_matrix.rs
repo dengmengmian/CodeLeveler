@@ -22,6 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -118,6 +119,7 @@ impl MockRuntime {
         }
     }
 
+    #[cfg(unix)]
     fn with_substitutions(mut self, substitutions: Arc<Mutex<HashMap<String, String>>>) -> Self {
         self.substitutions = substitutions;
         self
@@ -381,6 +383,7 @@ fn count_progress_notes(text: &str) -> usize {
 }
 
 /// The `[progress]` lines/paragraphs appended to one tool result.
+#[cfg(unix)]
 fn progress_notes_in(text: &str) -> Vec<String> {
     text.lines()
         .filter(|line| line.starts_with("[progress]"))

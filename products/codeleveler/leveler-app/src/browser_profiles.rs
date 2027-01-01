@@ -1425,6 +1425,7 @@ pub fn profile_data_present(home: &LevelerHome, profile: &StoredProfile) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use leveler_browser::cleanup_managed_profile;
 
     fn fixture_home(label: &str) -> (PathBuf, LevelerHome) {
@@ -1625,6 +1626,9 @@ mod tests {
             },
         )
         .unwrap();
+        #[cfg(not(unix))]
+        let _ = &created;
+        #[cfg(unix)]
         let container = persistent_root(&home).join(&created.id);
         #[cfg(unix)]
         {

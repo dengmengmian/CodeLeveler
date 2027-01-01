@@ -11,9 +11,10 @@ mod isolated_env;
 use std::ffi::OsStr;
 use std::path::Path;
 
+#[cfg(unix)]
+use isolated_env::validate_child_environment;
 use isolated_env::{
-    IsolatedTestEnv, IsolationError, REAL_VAULT_RELATIVE, has_parent_redirect,
-    validate_child_environment, validate_target,
+    IsolatedTestEnv, IsolationError, REAL_VAULT_RELATIVE, has_parent_redirect, validate_target,
 };
 
 fn outside_dir(prefix: &str) -> tempfile::TempDir {

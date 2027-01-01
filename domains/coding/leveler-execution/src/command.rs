@@ -3591,6 +3591,13 @@ impl ProcessIdentity {
         self.pid
     }
 
+    /// Identity of a process whose handle is owned elsewhere (a ConPTY
+    /// session's kill-on-close job). Only the pid is needed for tree kill.
+    #[cfg(windows)]
+    pub(crate) fn for_pid(pid: u32) -> Self {
+        Self { pid }
+    }
+
     /// Immediate tree kill (drop path / hard kill).
     ///
     /// Unix: `killpg(SIGKILL)` on the group. Windows: `taskkill /T /F` by pid
@@ -4314,7 +4321,8 @@ fn apply_arguments(cmd: &mut Command, program: &str, args: &[String]) {
             for argument in &args[..tail] {
                 cmd.arg(argument);
             }
-            cmd.as_std_mut().raw_arg(args[tail..].join(" "));
+            cmd.as_std_mut()
+                .raw_arg(leveler_win_confine::cmd_tail_script(&args[tail..]));
             return;
         }
     }
@@ -10327,6 +10335,27 @@ mod windows_pty_tests {
             output.extend(chunk);
         }
         output
+    }
+
+    #[tokio::test]
+    async fn quoted_absolute_program_line_is_invoked_by_cmd() {
+        let dir = ws();
+        let program = system_root().join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let line = format!(
+            "\"{}\" -NoProfile -NonInteractive -Command \"Write-Output QUOTED-OK\"",
+            program.display()
+        );
+        let (shell, args) = shell_invocation(&line);
+        let mut req = ProcessRequest::new(shell, args, dir.path().to_path_buf());
+        req.unrestricted_execution = true;
+        req.timeout = Duration::from_secs(30);
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let output = windows_runner()
+            .run_streaming(req, CancellationToken::new(), tx)
+            .await
+            .expect("quoted program line runs through cmd");
+        assert_eq!(output.exit_code, Some(0), "{output:?}");
+        assert!(output.stdout.contains("QUOTED-OK"), "{output:?}");
     }
 
     #[tokio::test]
