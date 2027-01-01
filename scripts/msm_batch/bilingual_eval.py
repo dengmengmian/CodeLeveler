@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from engine import atomic, build_tests, identity
-from retrieval import BRIEF_ID, blocks, exercise
+from retrieval import BRIEF_ID, exercise
 from bilingual_cases import FROZEN, digest as dataset_digest, generate
 
 TEST = "mindspace::memory::retrieval_benchmark::msm_retrieval_benchmark"
@@ -31,7 +31,8 @@ def main():
     results = []
     for case, raw in zip(dataset["cases"], rows[1:-1], strict=True):
         assert case["id"] == raw["id"]
-        found = [key for key, _ in blocks(raw["brief"], BRIEF_ID, by_id)]
+        found = [by_id.get(m.group(1), "unmapped:" + m.group(1))
+                 for m in BRIEF_ID.finditer(raw.get("brief") or "")]
         hit = case["target"] in found
         results.append({
             "id": case["id"], "category": case["category"], "language": case["language"],
