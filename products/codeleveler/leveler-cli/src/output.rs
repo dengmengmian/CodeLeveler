@@ -32,6 +32,41 @@ pub fn error_prefix() -> String {
 /// dead from SIGPIPE, 128 + 13.
 pub(crate) const BROKEN_PIPE_EXIT: u8 = 141;
 
+/// Exit status for a command line the user has to fix.
+///
+/// Matches what clap already returns for its own rejections, so the same class
+/// of mistake reports the same way whether the parser or a post-parse check
+/// caught it. Without this, `run --nope` exited 2 while
+/// `run --control-channel bogus` exited 1 — indistinguishable from a failed run.
+pub(crate) const USAGE_EXIT: u8 = 2;
+
+/// A command-line mistake found after parsing.
+///
+/// A distinct type, not a message shape: `main` decides the exit status by
+/// looking for it in the error chain, never by reading the text. Validation
+/// sites raise it with [`usage`]; every other `anyhow::bail!` keeps meaning
+/// "the run failed".
+#[derive(Debug)]
+pub(crate) struct UsageError(pub String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+/// Reject a command line the user must correct.
+pub(crate) fn usage(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(UsageError(message.into()))
+}
+
+/// Whether this error is a command-line mistake rather than a failed run.
+pub(crate) fn is_usage(error: &anyhow::Error) -> bool {
+    error.chain().any(|source| source.is::<UsageError>())
+}
+
 /// Whether this error is a closed downstream reader rather than a real failure.
 ///
 /// Rust ignores SIGPIPE, so a command whose reader stopped early (`… | head -1`)

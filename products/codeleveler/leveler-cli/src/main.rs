@@ -144,6 +144,13 @@ async fn async_main() -> std::process::ExitCode {
         Ok(code) => code,
         Err(e) => {
             crash::report_fatal(&output::error_prefix(), &render_error_chain(&e));
+            // A command line the user must fix is not a failed run. clap already
+            // answers 2 for its own rejections; the post-parse checks agree so a
+            // script sees one meaning per class of mistake. Decided by type, not
+            // by reading the message.
+            if output::is_usage(&e) {
+                return std::process::ExitCode::from(output::USAGE_EXIT);
+            }
             std::process::ExitCode::FAILURE
         }
     }
@@ -571,14 +578,16 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             if let Some(channel) = approval_channel.as_deref()
                 && !matches!(channel, "prompt" | "jsonl")
             {
-                anyhow::bail!(
+                return Err(crate::output::usage(format!(
                     "--approval-channel `{channel}` is not supported (expected `prompt` or `jsonl`)"
-                );
+                )));
             }
             if let Some(channel) = control_channel.as_deref()
                 && channel != "jsonl"
             {
-                anyhow::bail!("--control-channel `{channel}` is not supported (expected `jsonl`)");
+                return Err(crate::output::usage(format!(
+                    "--control-channel `{channel}` is not supported (expected `jsonl`)"
+                )));
             }
             let approval_channel = approval_channel.as_deref();
             let control_channel = control_channel.as_deref();
@@ -586,13 +595,15 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 && !auto_approve
                 && approval_channel != Some("jsonl")
             {
-                anyhow::bail!(
-                    "--control-channel jsonl shares stdin with approvals; also pass --approval-channel jsonl or --auto-approve"
-                );
+                return Err(crate::output::usage(
+                    "--control-channel jsonl shares stdin with approvals; also pass --approval-channel jsonl or --auto-approve",
+                ));
             }
             let task = match (task, task_file) {
                 (Some(_), Some(_)) => {
-                    anyhow::bail!("provide either a positional task or --task-file, not both")
+                    return Err(crate::output::usage(
+                        "provide either a positional task or --task-file, not both",
+                    ));
                 }
                 (None, Some(path)) => {
                     let text = std::fs::read_to_string(&path).map_err(|e| {
