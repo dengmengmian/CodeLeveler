@@ -252,7 +252,9 @@ pub(crate) fn key(state: &mut AppState, key: KeyEvent) -> Option<Vec<Effect>> {
         let lease_id = edit.lease_id.clone();
         let revision = edit.revision;
         let action = if key.code == KeyCode::Enter {
-            let content = state.composer.text().trim().to_string();
+            // `text()` keeps a large paste as a chip. The saved message is the
+            // expanded draft, the same form every other submit path sends.
+            let content = state.composer.canonical_text().trim().to_string();
             if content.is_empty() {
                 return Some(Vec::new());
             }

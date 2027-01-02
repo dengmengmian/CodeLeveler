@@ -125,10 +125,14 @@ async fn resource_grants_are_listed_and_revoked_on_windows() {
         resource,
     };
 
-    // The CLI resolves the project from the same environment, minus the
-    // inherited editor override that the identity gate refuses.
+    // The identity gate refuses any inherited GIT_* override. Drop the whole
+    // prefix here, including GIT_EDITOR and GIT_SEQUENCE_EDITOR, so the
+    // fixture is the same on a machine that sets either one.
     let values: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| key != "GIT_EDITOR")
+        .filter(|(key, _)| {
+            key.to_str()
+                .is_none_or(|key| !key.to_ascii_uppercase().starts_with("GIT_"))
+        })
         .collect();
     let environment =
         leveler_core::EnvSnapshot::new(values, repo.path().to_path_buf(), std::env::temp_dir());
@@ -153,9 +157,17 @@ async fn resource_grants_are_listed_and_revoked_on_windows() {
     drop(db);
 
     let run = |args: &[&str]| {
-        leveler()
-            .env("LEVELER_HOME", home.path())
-            .env_remove("GIT_EDITOR")
+        let mut command = leveler();
+        command.env("LEVELER_HOME", home.path());
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(|key| key.to_ascii_uppercase().starts_with("GIT_"))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
             .args(["--repo"])
             .arg(repo.path())
             .args(args)

@@ -891,8 +891,11 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             // issued: a failure leaves the picker usable and says why, rather
             // than writing a command-rejection row into the conversation.
             let scope_facts_error = matches!(command, ClientCommand::QueryReviewScopes { .. });
-            if let Some(snapshot) = snapshot {
-                runtime_apply::apply_session_confirmation(state, *snapshot, false);
+            // A settle can arrive after the user moved to another session.
+            // Applying that snapshot would retarget the view and the unsent
+            // draft. Only the session currently on screen may be confirmed.
+            if let Some(snapshot) = snapshot_for_current_session(state, snapshot) {
+                runtime_apply::apply_session_confirmation(state, snapshot, false);
             }
             // A rejected switch is a definite answer only for the command
             // that carried it. Clearing on ANY rejection let an unrelated
@@ -945,9 +948,13 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             command_id,
             snapshot,
         } => {
-            let resynced = snapshot.is_some();
-            if let Some(snapshot) = snapshot {
-                runtime_apply::apply_session_confirmation(state, *snapshot, false);
+            // Same session gate as a rejection: an uncertain result for a
+            // session the user has already left must not count as a resync
+            // of the session now on screen.
+            let current = snapshot_for_current_session(state, snapshot);
+            let resynced = current.is_some();
+            if let Some(snapshot) = current {
+                runtime_apply::apply_session_confirmation(state, snapshot, false);
             }
             // A switch with no definite answer is reported as unknown — never
             // as applied. Only the command that carried THIS choice speaks for
@@ -1319,9 +1326,19 @@ fn snapshot_for_current_session(
     state: &AppState,
     snapshot: Option<Box<leveler_client_protocol::UiSessionSnapshot>>,
 ) -> Option<leveler_client_protocol::UiSessionSnapshot> {
-    snapshot
-        .map(|snapshot| *snapshot)
-        .filter(|snapshot| snapshot.id == state.session_id)
+    snapshot.map(|snapshot| *snapshot).filter(|snapshot| {
+        if snapshot.id != state.session_id {
+            return false;
+        }
+        // The draft key is the repository plus the session id. A late settle
+        // for the same id in another repository must not retarget the view
+        // or the unsent draft. An unbound view can still take its first
+        // snapshot.
+        match (&state.repository, &snapshot.repository) {
+            (Some(current), Some(incoming)) => current == incoming,
+            _ => true,
+        }
+    })
 }
 
 fn take_pending_submission(

@@ -766,7 +766,25 @@ impl Composer {
     /// that submission paths must use — a placeholder is never user content.
     /// Each pending paste replaces its chip once, oldest first.
     pub fn canonical_text(&self) -> String {
-        let mut text = self.buffer.clone();
+        self.expand_placeholders(&self.buffer)
+    }
+
+    /// Draft that belongs on disk while ↑ may be showing an older line.
+    ///
+    /// Submission keeps using [`Self::canonical_text`], which is the visible
+    /// buffer, so Enter during history browse still sends that history line.
+    /// Quit and session-draft persistence use this instead: the unsent draft
+    /// was stashed when browse started, and a paste chip in that stash has to
+    /// expand to the text the user actually holds.
+    pub fn persisted_text(&self) -> String {
+        match self.history_index {
+            Some(_) => self.expand_placeholders(self.stash.as_deref().unwrap_or("")),
+            None => self.canonical_text(),
+        }
+    }
+
+    fn expand_placeholders(&self, source: &str) -> String {
+        let mut text = source.to_string();
         for paste in &self.pending_pastes {
             text = text.replacen(&paste.placeholder, &paste.content, 1);
         }
@@ -1670,6 +1688,22 @@ mod history_tests {
             "{:?}",
             c.text()
         );
+    }
+
+    /// ↑ shows a history line. Quit must keep the unsent draft, including a
+    /// paste that the editor is showing as a chip. Enter still submits the
+    /// visible history line.
+    #[test]
+    fn history_browse_persists_the_stashed_draft_not_the_visible_line() {
+        let mut c = Composer::new();
+        c.set_history(vec!["older".into(), "newer".into()]);
+        let pasted = "one\ntwo\nthree\nfour\nfive";
+        c.insert_paste(pasted);
+        c.insert_str(" tail");
+        c.history_prev();
+        assert_eq!(c.text(), "newer");
+        assert_eq!(c.canonical_text(), "newer");
+        assert_eq!(c.persisted_text(), format!("{pasted} tail"));
     }
 
     #[test]

@@ -137,7 +137,7 @@ impl Application {
         GitWorkflow::with_environment(root, self.environment.clone())
             .delivery_base(options.push.then_some("origin"), cancel)
             .await
-            .map_err(|_| "cannot establish a clean Git delivery baseline".to_string())
+            .map_err(delivery_baseline_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -224,6 +224,13 @@ impl Application {
 }
 
 /// A concise, imperative commit title from the goal (<= 72 chars).
+/// Keep the typed delivery reason. Replacing every baseline failure with one
+/// generic sentence hid a detached HEAD, a busy repository, and an ambiguous
+/// remote from both the operator and the JSONL error field.
+pub(crate) fn delivery_baseline_error(error: leveler_vcs::VcsError) -> String {
+    error.to_string()
+}
+
 fn commit_title(goal: &str) -> String {
     let first = goal
         .lines()
@@ -268,6 +275,21 @@ fn commit_message(title: &str, body: &str, co_author: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_failure_keeps_the_coded_delivery_reason() {
+        let message = delivery_baseline_error(leveler_vcs::VcsError::Delivery(
+            "ambiguous remote configuration".to_owned(),
+        ));
+        assert!(
+            message.contains("ambiguous remote configuration"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("cannot establish a clean Git delivery baseline"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn title_takes_first_sentence_and_bounds_length() {

@@ -122,6 +122,12 @@ pub struct GitWorkflow {
     runner: Arc<CommandRunner>,
     repo_root: PathBuf,
     environment: Arc<leveler_core::EnvSnapshot>,
+    /// Test builds only. When set, `ls-remote` and `push` send a GitHub-shaped
+    /// destination to this local path after the production checks have run.
+    /// The release binary does not contain the field. Unset test builds refuse
+    /// a live GitHub transport instead of contacting the network.
+    #[cfg(test)]
+    push_sink: Option<PathBuf>,
 }
 
 impl GitWorkflow {
@@ -156,7 +162,20 @@ impl GitWorkflow {
             runner,
             repo_root: repo_root.into(),
             environment,
+            #[cfg(test)]
+            push_sink: None,
         }
+    }
+
+    /// Point a GitHub-shaped destination at a local repository for tests.
+    ///
+    /// Production checks still see the configured URL. Only the transport
+    /// arguments of `ls-remote` and `push` are redirected, and only in a test
+    /// build. This is not available to the release binary.
+    #[cfg(test)]
+    pub fn redirect_github_transport_for_test(mut self, sink: impl Into<PathBuf>) -> Self {
+        self.push_sink = Some(sink.into());
+        self
     }
 
     /// Run a READ-ONLY git command and hand back the raw process result.

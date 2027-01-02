@@ -364,23 +364,88 @@ async fn shipping_failure_is_reported_for_text_and_jsonl() {
             "missing origin must fail shipping: {}",
             read_log(&log)
         );
-        assert!(read_log(&log).contains("ship"), "{}", read_log(&log));
-        if format == "jsonl" {
-            for line in read_stdout(&log).lines() {
-                serde_json::from_str::<serde_json::Value>(line).unwrap();
-            }
+        assert_eq!(status.code(), Some(1), "{}", read_log(&log));
+        // Text says "Delivery failed". JSONL names the same fact as
+        // `shipping_failed`. Neither surface is allowed to look successful.
+        if format == "text" {
+            assert!(
+                read_stdout(&log).contains("Delivery failed"),
+                "{}",
+                read_log(&log)
+            );
+            assert!(
+                std::fs::read_to_string(&log)
+                    .unwrap()
+                    .contains("Git evidence unavailable or incomplete"),
+                "{}",
+                read_log(&log)
+            );
+        } else {
+            assert_shipping_failure_jsonl(&read_stdout(&log));
         }
     }
 }
 
+fn assert_shipping_failure_jsonl(stdout: &str) {
+    let mut shipping = None;
+    let mut terminals = 0;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+        match value.get("type").and_then(|kind| kind.as_str()) {
+            Some("shipping_failed") => {
+                assert!(shipping.is_none(), "duplicate shipping event: {stdout}");
+                assert!(
+                    value["error"].as_str().is_some_and(
+                        |error| error.contains("Git evidence unavailable or incomplete")
+                    ),
+                    "{value}"
+                );
+                assert_eq!(value["push_status"], "skipped", "{value}");
+                shipping = Some(value);
+            }
+            Some("session_completed" | "session_failed" | "session_interrupted") => {
+                terminals += 1;
+                assert_eq!(value["exit_code"], 1, "{value}");
+                assert_eq!(value["shipping_status"], "failed", "{value}");
+                assert_eq!(value["stop_reason"], "Answered", "{value}");
+            }
+            _ => {}
+        }
+    }
+    assert!(shipping.is_some(), "missing shipping_failed:\n{stdout}");
+    assert_eq!(terminals, 1, "expected one terminal event:\n{stdout}");
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// `--pr` on a branch whose parent is not on the remote must stop before
+/// `gh`. The refusal is a failed delivery, and the private commit stays local.
 #[cfg(unix)]
 #[tokio::test]
-async fn requested_pr_failure_does_not_become_a_successful_shipping_note() {
+async fn requested_pr_does_not_publish_unpublished_history() {
     use std::os::unix::fs::PermissionsExt;
     let server = MockServer::start(vec![edit_response(), text_response("done")]).await;
     let env = test_env(&server.base_url());
     let remote = env.tmp.path().join("origin.git");
-    git::run(&env.repo, &["init", "--bare", remote.to_str().unwrap()]);
+    git::run(
+        &env.repo,
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+    );
     git::run(
         &env.repo,
         &["remote", "add", "origin", remote.to_str().unwrap()],
@@ -390,10 +455,91 @@ async fn requested_pr_failure_does_not_become_a_successful_shipping_note() {
     let gh = bin.join("gh");
     std::fs::write(&gh, "#!/bin/sh\necho 'synthetic PR failure' >&2\nexit 42\n").unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let paths = std::iter::once(bin).chain(
+    let log = env.tmp.path().join("pr.log");
+    let status = run_pr(&env, &bin, &log).await;
+    let rendered = read_log(&log);
+    assert_eq!(
+        std::fs::read_to_string(env.repo.join("seed.txt")).unwrap(),
+        "changed\n",
+        "{rendered}"
+    );
+    assert_eq!(status.code(), Some(1), "{rendered}");
+    assert!(
+        rendered.contains("local_history_not_published"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("synthetic PR failure"),
+        "gh must not start when publication is refused: {rendered}"
+    );
+    let head = git_stdout(&env.repo, &["rev-parse", "HEAD"]);
+    let published = git_stdout(&remote, &["rev-list", "--all"]);
+    assert!(
+        !published.contains(head.trim()),
+        "private history was published\nhead={head}remote=\n{published}"
+    );
+}
+
+/// A published parent may be pushed to a local remote. `--pr` then stops
+/// because that remote is not GitHub, and the failing `gh` stub never runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn requested_pr_on_a_non_github_remote_does_not_start_gh() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = MockServer::start(vec![edit_response(), text_response("done")]).await;
+    let env = test_env(&server.base_url());
+    let remote = env.tmp.path().join("origin.git");
+    git::run(
+        &env.repo,
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+    );
+    git::run(
+        &env.repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git::run(&env.repo, &["push", "origin", "HEAD:refs/heads/main"]);
+    let bin = env.tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\necho 'synthetic PR failure' >&2\nexit 42\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = env.tmp.path().join("pr.log");
+    let before = git_stdout(&env.repo, &["rev-parse", "HEAD"]);
+    let status = run_pr(&env, &bin, &log).await;
+    let rendered = read_log(&log);
+    assert_eq!(
+        std::fs::read_to_string(env.repo.join("seed.txt")).unwrap(),
+        "changed\n",
+        "{rendered}"
+    );
+    assert_eq!(status.code(), Some(1), "{rendered}");
+    assert!(
+        rendered.contains("PR requires a verified GitHub destination"),
+        "{rendered}"
+    );
+    assert!(read_stdout(&log).contains("Delivery failed"), "{rendered}");
+    assert!(
+        !rendered.contains("synthetic PR failure"),
+        "gh must not start for a non-GitHub remote: {rendered}"
+    );
+    let head = git_stdout(&env.repo, &["rev-parse", "HEAD"]);
+    assert_ne!(head, before, "the agent commit must land locally");
+    let published = git_stdout(&remote, &["rev-list", "--all"]);
+    assert!(
+        published.contains(head.trim()),
+        "the agent commit must be the object that was pushed\nhead={head}remote=\n{published}"
+    );
+    assert!(
+        published.contains(before.trim()),
+        "the already published parent must stay on the remote"
+    );
+}
+
+#[cfg(unix)]
+async fn run_pr(env: &TestEnv, bin: &Path, log: &Path) -> std::process::ExitStatus {
+    let paths = std::iter::once(bin.to_path_buf()).chain(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>(),
     );
-    let log = env.tmp.path().join("pr.log");
     let child = Command::new(env!("CARGO_BIN_EXE_leveler"))
         .arg("--repo")
         .arg(&env.repo)
@@ -410,20 +556,10 @@ async fn requested_pr_failure_does_not_become_a_successful_shipping_note() {
         .env("PATH", std::env::join_paths(paths).unwrap())
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(log.with_extension("out")).unwrap())
-        .stderr(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(log).unwrap())
         .spawn()
         .unwrap();
-    let status = wait_for(child, &log, Duration::from_secs(30)).await;
-    assert!(
-        read_log(&log).contains("synthetic PR failure"),
-        "PR creation must have been attempted: {}",
-        read_log(&log)
-    );
-    assert!(
-        !status.success(),
-        "a requested PR was not delivered: {}",
-        read_log(&log)
-    );
+    wait_for(child, log, Duration::from_secs(60)).await
 }
 
 #[tokio::test]

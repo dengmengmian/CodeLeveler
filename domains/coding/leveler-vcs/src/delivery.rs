@@ -65,6 +65,20 @@ fn refuse(reason: &str) -> VcsError {
     VcsError::Delivery(reason.to_owned())
 }
 
+fn coded(code: &str, detail: &str) -> VcsError {
+    VcsError::Delivery(format!("{code}: {detail}"))
+}
+
+/// A GitHub-shaped transport URL. This is a scheme and host check, not a
+/// guess about what the user meant to publish. Release builds never rewrite
+/// or special-case that URL; only the test transport stand-in reads it.
+#[cfg(test)]
+fn github_transport(value: &str) -> bool {
+    value.starts_with("https://github.com/")
+        || value.starts_with("git@github.com:")
+        || value.starts_with("ssh://git@github.com/")
+}
+
 fn require(ok: bool, reason: &str) -> Result<(), VcsError> {
     if ok { Ok(()) } else { Err(refuse(reason)) }
 }
@@ -82,7 +96,7 @@ impl GitWorkflow {
     fn git_request(&self, args: &[&str], index: Option<&Path>) -> Result<ProcessRequest, VcsError> {
         let mut request = ProcessRequest::new(
             "git",
-            args.iter().map(|s| s.to_string()).collect(),
+            args.iter().map(|arg| self.transport_target(arg)).collect(),
             self.repo_root.clone(),
         );
         request.timeout = INSPECT_TIMEOUT;
@@ -102,6 +116,39 @@ impl GitWorkflow {
             ));
         }
         Ok(request)
+    }
+
+    /// Test builds may retarget a GitHub URL at a local sink. Release builds
+    /// pass the argument through unchanged.
+    fn transport_target(&self, value: &str) -> String {
+        #[cfg(test)]
+        if github_transport(value)
+            && let Some(sink) = &self.push_sink
+        {
+            return sink.display().to_string();
+        }
+        // `self` stays in the signature so the test build can read `push_sink`.
+        let _ = self.repo_root.as_os_str();
+        value.to_string()
+    }
+
+    async fn ancestor(
+        &self,
+        ancestor: &str,
+        descendant: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, VcsError> {
+        let output = self
+            .inspect(
+                &["merge-base", "--is-ancestor", ancestor, descendant],
+                cancel.child_token(),
+            )
+            .await?;
+        match output.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(refuse("could not compare commit history")),
+        }
     }
 
     async fn checked(
@@ -504,6 +551,119 @@ impl GitWorkflow {
             .collect()
     }
 
+    async fn hook_installed(
+        &self,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, VcsError> {
+        let path = self
+            .git(
+                &["rev-parse", "--git-path", &format!("hooks/{name}")],
+                cancel,
+            )
+            .await?;
+        Ok(self.repo_root.join(path).exists())
+    }
+
+    /// Explain a refusal that exact tip equality has already decided.
+    /// Ancestor checks never authorize a push.
+    async fn blocked_parent(
+        &self,
+        head: &str,
+        prior: Option<&str>,
+        refs: &[(String, String)],
+        url: &str,
+        target: &str,
+        cancel: &CancellationToken,
+    ) -> VcsError {
+        const LOCAL: &str = "the current branch contains local commits that are not on the remote. Automatic push stopped so those commits are not published. Local changes were kept; inspect the history and the target branch before publishing";
+        // The refusal is already decided. Fetching the target ref only loads
+        // objects so the message can name the topology. It stores no local
+        // branch and it cannot make the push legal.
+        if prior.is_some() {
+            let _ = self
+                .checked(
+                    &[
+                        "fetch",
+                        "--no-tags",
+                        "--no-write-fetch-head",
+                        "--recurse-submodules=no",
+                        "--",
+                        url,
+                        target,
+                    ],
+                    None,
+                    cancel,
+                )
+                .await;
+        }
+        if let Some(old) = prior {
+            let old_before_head = self.ancestor(old, head, cancel).await;
+            let head_before_old = self.ancestor(head, old, cancel).await;
+            return match (old_before_head, head_before_old) {
+                (Ok(true), _) => coded("local_history_not_published", LOCAL),
+                (_, Ok(true)) => coded(
+                    "remote_ahead",
+                    "the remote branch contains commits that are not in the local delivery parent. Automatic push stopped. Local changes were kept",
+                ),
+                (Ok(false), Ok(false)) => coded(
+                    "remote_diverged",
+                    "local history and the remote branch have diverged. Automatic push stopped. Local changes were kept",
+                ),
+                _ => coded(
+                    "delivery_base_mismatch",
+                    "the delivery parent is not the published tip of the target ref. Automatic push stopped. Local changes were kept",
+                ),
+            };
+        }
+        let mut contained = false;
+        let mut unknown = false;
+        for (oid, _) in refs {
+            match self.ancestor(head, oid, cancel).await {
+                Ok(true) => contained = true,
+                Ok(false) => {}
+                Err(_) => unknown = true,
+            }
+        }
+        if contained {
+            return coded(
+                "delivery_base_mismatch",
+                "automatic publication only fast-forwards a remote branch from its current tip. The delivery parent is not that tip. Local changes were kept",
+            );
+        }
+        if !unknown {
+            return coded("local_history_not_published", LOCAL);
+        }
+        coded(
+            "delivery_base_mismatch",
+            "the delivery parent is not the published tip of the target ref. Automatic push stopped. Local changes were kept",
+        )
+    }
+
+    async fn confirm_published(
+        &self,
+        url: &str,
+        sha: &str,
+        target: &str,
+        out: &mut WorkflowOutcome,
+        facts: &mut DeliveryFacts,
+    ) -> Result<(), VcsError> {
+        // A late cancellation must not erase a push that already completed.
+        // This read uses its own token and never starts another push.
+        let now = self.remote_refs(url, &CancellationToken::new()).await.ok();
+        if now.is_some_and(|refs| refs.iter().any(|(id, name)| id == sha && name == target)) {
+            out.pushed = true;
+            facts.remote_verified = true;
+            facts.push = Effect::Succeeded;
+            return Ok(());
+        }
+        facts.push = Effect::Unknown;
+        Err(coded(
+            "push_unconfirmed",
+            "the push result could not be checked against the remote ref. Inspect that ref before pushing again. The local commit was kept",
+        ))
+    }
+
     async fn publish(
         &self,
         base: &DeliveryBase,
@@ -513,30 +673,49 @@ impl GitWorkflow {
         cancel: &CancellationToken,
     ) -> Result<(), VcsError> {
         let url = self.destination(&options.remote, cancel).await?;
-        require(base.destination.as_ref() == Some(&url), "remote changed")?;
+        if base.destination.as_deref() != Some(url.as_str()) {
+            return Err(coded(
+                "remote_destination_changed",
+                "the push URL changed after the delivery baseline. Automatic push stopped. Local changes were kept",
+            ));
+        }
+        #[cfg(test)]
+        if github_transport(&url) && self.push_sink.is_none() {
+            return Err(refuse("refusing a live GitHub push from a test build"));
+        }
+        if self.hook_installed("pre-push", cancel).await? {
+            return Err(coded(
+                "pre_push_hook",
+                "a pre-push hook is installed, so automatic push stopped before it could change the published result. The local commit was kept",
+            ));
+        }
         let sha = out
             .commit_sha
-            .as_deref()
+            .clone()
             .ok_or_else(|| refuse("no verified task commit"))?;
         let target = format!("refs/heads/{}", out.branch);
         let refs = self.remote_refs(&url, cancel).await?;
         let prior = refs
             .iter()
             .find(|(_, name)| *name == target)
-            .map(|(oid, _)| oid.as_str());
-        if prior == Some(sha) {
+            .map(|(oid, _)| oid.clone());
+        if prior.as_deref() == Some(sha.as_str()) {
             out.pushed = true;
             facts.remote_verified = true;
             facts.push = Effect::Succeeded;
             return Ok(());
         }
-        require(
-            match prior {
-                Some(old) => old == base.head,
-                None => refs.iter().any(|(id, _)| *id == base.head),
-            },
-            "parent not published at the required remote reference",
-        )?;
+        // Exact tip equality is the authorization check. History shape only
+        // chooses the explanation after the push has already been refused.
+        let parent_is_tip = match prior.as_deref() {
+            Some(old) => old == base.head,
+            None => refs.iter().any(|(id, _)| id == &base.head),
+        };
+        if !parent_is_tip {
+            return Err(self
+                .blocked_parent(&base.head, prior.as_deref(), &refs, &url, &target, cancel)
+                .await);
+        }
         require(
             self.git(&["rev-parse", "HEAD"], cancel).await? == sha
                 && self.git(&["symbolic-ref", "HEAD"], cancel).await? == target,
@@ -545,7 +724,10 @@ impl GitWorkflow {
         require(!cancel.is_cancelled(), "cancelled before push")?;
         // Exact lease only after proving a one-parent fast-forward or creation.
         // Pin the source object too, so local branch movement cannot expand it.
-        let lease = format!("--force-with-lease={target}:{}", prior.unwrap_or(""));
+        let lease = format!(
+            "--force-with-lease={target}:{}",
+            prior.as_deref().unwrap_or("")
+        );
         let spec = format!("{sha}:{target}");
         facts.push = Effect::InProgress;
         let mut request = self.git_request(
@@ -582,21 +764,13 @@ impl GitWorkflow {
             .as_ref()
             .is_ok_and(|output| output.success() && !output.truncated)
         {
-            out.pushed = true;
-            facts.push = Effect::Succeeded;
-            return Ok(());
+            return self
+                .confirm_published(&url, &sha, &target, out, facts)
+                .await;
         }
         facts.push = Effect::Unknown;
-        let now = self.remote_refs(&url, &CancellationToken::new()).await?;
-        if now.iter().any(|(id, name)| id == sha && name == &target) {
-            out.pushed = true;
-            facts.remote_verified = true;
-            facts.push = Effect::Succeeded;
-            return Ok(());
-        }
-        Err(refuse(
-            "push not confirmed; check the exact remote branch before retrying",
-        ))
+        self.confirm_published(&url, &sha, &target, out, facts)
+            .await
     }
 
     pub async fn deliver(
@@ -648,7 +822,12 @@ impl GitWorkflow {
                     steps.pushed && !cancel.is_cancelled(),
                     "PR requires confirmed push",
                 )?;
-                require(self.gh_available(), "gh unavailable")?;
+                if !self.gh_available() {
+                    return Err(coded(
+                        "gh_unavailable",
+                        "gh is not on PATH, so pull request creation was skipped",
+                    ));
+                }
                 let url = self
                     .open_pr(
                         options,
@@ -705,3 +884,7 @@ mod tests {
         assert!(!push_rejected("fatal: disconnected", spec));
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "delivery_safety_tests.rs"]
+mod delivery_safety_tests;
