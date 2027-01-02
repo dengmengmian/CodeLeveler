@@ -7,7 +7,7 @@ export const PREFERENCES_CHANGED_EVENT = 'codeleveler:preferences-changed';
 const DEFAULT_SIDEBAR_WORKSPACES = [{ id: 'default', name: '默认分区' }];
 
 export const PREFERENCE_DEFAULTS = Object.freeze({
-  theme: 'system', fontSize: 14, codeFontSize: 11, terminalFontSize: 13,
+  theme: 'system', fontSize: 14, codeFontSize: 11, terminalFontSize: 14, terminalGpu: true,
   textFontFamily: '', codeFontFamily: '', terminalFontFamily: '',
   linkOpen: 'side', busySend: 'queue', performance: 'detailed', codingView: true,
   defaultPermission: 'assisted', archivedFilter: 'default', groupMode: 'workspace',
@@ -69,7 +69,8 @@ export function normalizeSettings(input) {
   merged.theme = ['light', 'dark', 'system'].includes(merged.theme) ? merged.theme : 'system';
   merged.fontSize = clampNumber(merged.fontSize, 10, 22, 14);
   merged.codeFontSize = clampNumber(merged.codeFontSize, 10, 16, 11);
-  merged.terminalFontSize = clampNumber(merged.terminalFontSize, 10, 20, 13);
+  merged.terminalFontSize = clampNumber(merged.terminalFontSize, 10, 20, 14);
+  merged.terminalGpu = merged.terminalGpu !== false;
   merged.textFontFamily = fontFamily(merged.textFontFamily);
   merged.codeFontFamily = fontFamily(merged.codeFontFamily);
   merged.terminalFontFamily = fontFamily(merged.terminalFontFamily);
@@ -160,7 +161,8 @@ export function contentFontVariables(settings, defaultFonts = {}) {
     '--content-font-size': `${size}px`,
     '--content-font-delta': `${size - 14}px`,
     '--code-font-size': `${Number(source.codeFontSize) || 11}px`,
-    '--terminal-font-size': `${Number(source.terminalFontSize) || 13}px`,
+    '--terminal-gpu': source.terminalGpu ? '1' : '0',
+    '--terminal-font-size': `${Number(source.terminalFontSize) || 14}px`,
     '--font-text': family(source.textFontFamily, defaultFonts.text),
     '--font-code': family(source.codeFontFamily, defaultFonts.code),
     '--terminal-font': family(source.terminalFontFamily, defaultFonts.terminal),

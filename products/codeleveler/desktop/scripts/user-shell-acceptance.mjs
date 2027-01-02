@@ -4,6 +4,7 @@
 // test-only provider proves the zero-model claim: every expected provider
 // request is counted. Model replies are synthetic; the user shell processes
 // are real host processes.
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -138,6 +139,7 @@ try {
     env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
+  await useTerminalDom(page);
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));

@@ -4,6 +4,7 @@
 // orchestrator owns the real TUI (PTY) and the model server; this process only
 // types into the real composer and reports what the real renderer shows. No
 // DOM injection: inputs go through the same elements a person uses.
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { _electron as electron } from 'playwright';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -406,6 +407,7 @@ async function main() {
       : { args: [root, profile], env: { ...process.env } },
   );
   page = await app.firstWindow();
+  await useTerminalDom(page);
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
   try {

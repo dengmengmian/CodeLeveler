@@ -924,6 +924,11 @@ function renderGeneralSettings(content) {
     appearance.append(settingRow('终端字号', '仅影响侧边栏终端', fontSizeControl(deps.settings.terminalFontSize, 10, 20, value => {
       deps.settings.terminalFontSize = value; deps.saveSettings(); deps.applyContentFont();
     }, { read: () => deps.settings.terminalFontSize })));
+    appearance.append(settingRow('终端 GPU 加速', '自动使用 WebGL。遇到显示异常时可关闭。', menuControl(deps.settings.terminalGpu ? 'auto' : 'off', [
+      { value: 'auto', label: '自动' }, { value: 'off', label: '关闭' },
+    ], value => {
+      deps.settings.terminalGpu = value === 'auto'; deps.saveSettings(); deps.applyContentFont();
+    }, { label: '终端 GPU 加速', read: () => deps.settings.terminalGpu ? 'auto' : 'off' })));
   }
 
   const session = settingsBlock('会话');

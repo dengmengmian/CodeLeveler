@@ -8,9 +8,9 @@
   /* typography */
   --font-text: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-code: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", monospace;
-  --terminal-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --terminal-font: ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", "PingFang SC", "Microsoft YaHei", monospace;
   --code-font-size: 12px;
-  --terminal-font-size: 13px;
+  --terminal-font-size: 14px;
   --content-font-size: 14px;
   --content-font-delta: 0px;
   --text-display: 22px;
@@ -319,9 +319,9 @@
   /* typography */
   --font-text: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-code: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans Mono CJK SC", monospace;
-  --terminal-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --terminal-font: ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", "PingFang SC", "Microsoft YaHei", monospace;
   --code-font-size: 12px;
-  --terminal-font-size: 13px;
+  --terminal-font-size: 14px;
   --content-font-size: 14px;
   --content-font-delta: 0px;
   --text-display: 22px;

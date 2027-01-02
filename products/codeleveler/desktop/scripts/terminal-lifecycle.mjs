@@ -49,8 +49,11 @@ try {
     await tick(); third.setStatus(e3, 'running');
     third.write(e3, new TextEncoder().encode('first\r')); third.write(e3, new TextEncoder().encode('second\r')); await e3.writes;
     if (writes !== 1 || e3.status !== 'unknown') throw new Error('unknown input replayed');
-    e3.term.write('STALE_TEXT\x1b[31m'); await tick();
-    third.apply(e3, { ...running, truncated: true, data_base64: btoa('FRESH_OUTPUT') }); await tick(); await tick();
+    // Data can still be queued when the runtime reports a gap. Wait for
+    // parsing itself instead of relying on a particular animation frame.
+    e3.term.write('STALE_TEXT\x1b[31m');
+    third.apply(e3, { ...running, truncated: true, data_base64: btoa('FRESH_OUTPUT') });
+    await new Promise(resolve => e3.term.write('', resolve));
     const buffer = Array.from({ length: e3.term.buffer.active.length }, (_, i) => e3.term.buffer.active.getLine(i)?.translateToString()).join('\n');
     if (buffer.includes('STALE_TEXT') || !buffer.includes('FRESH_OUTPUT')) throw new Error('truncation retained stale terminal state');
     third.apply(e3, { ...running, output_error: 'terminal output read failed: injected capture fault' });

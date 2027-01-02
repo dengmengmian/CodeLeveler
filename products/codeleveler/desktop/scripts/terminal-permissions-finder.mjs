@@ -4,6 +4,7 @@
 // It uses the real LEVELER_HOME and an existing session so the native folder
 // picker is not required; the terminal command only creates and removes a
 // probe file under HOME.
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -65,6 +66,7 @@ try {
     if (!page) await new Promise(resolve => setTimeout(resolve, 200));
   }
   assert.ok(page, 'the desktop renderer did not appear');
+  await useTerminalDom(page);
   page.setDefaultTimeout(20000);
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
   await page.waitForFunction(() => document.querySelectorAll('.session-row').length > 0, null, { timeout: 30000 });

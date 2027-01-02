@@ -1,4 +1,6 @@
 // Real Electron + Runtime PTY acceptance; no provider or simulated terminal.
+import { verifyTerminalFeatures } from './terminal-features.mjs';
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { _electron as electron } from 'playwright';
 import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
@@ -47,6 +49,8 @@ try {
   await page.getByRole('button', { name: '新建终端' }).click();
   await page.locator('.xterm-helper-textarea').waitFor({ state: 'attached', timeout: 5000 });
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, {timeout:10000}).catch(async error => { console.error('TERMINAL STATUS', await page.locator('.terminal-status').innerText()); throw error; });
+  await verifyTerminalFeatures(page);
+  await useTerminalDom(page);
   const input = page.locator('.xterm-helper-textarea');
   await input.focus();
   await page.keyboard.type("printf 'TERMINAL_REAL_%s\\n' OK; printf 'CWD_BEGIN%sCWD_END\\n' \"$(pwd)\"; echo $$"); await page.keyboard.press('Enter');

@@ -74,6 +74,12 @@ configured. The complete Apache License 2.0 text and notices are in
 `pdfjs-dist` declares an optional `@napi-rs/canvas` dependency intended for
 Node.js raster use; it is not imported by the MindSpace browser reader.
 
+## Desktop terminal add-ons
+
+`@xterm/addon-search` 0.16.0, `@xterm/addon-unicode11` 0.9.0 and
+`@xterm/addon-webgl` 0.19.0 are distributed under the MIT license.
+Each package includes its copyright and license in `node_modules/@xterm/<package>/LICENSE`.
+
 ## Pre-existing Desktop dependencies
 
 `marked` (MIT), `@xterm/xterm` and `@xterm/addon-fit` (MIT) remain as declared

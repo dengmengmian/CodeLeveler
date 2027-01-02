@@ -1930,6 +1930,22 @@ function filesView() {
 }
 
 const terminals = new DesktopTerminals(deps.api, () => { persistRightbar(); renderRightbar(); }, {
+  openUrl: url => deps.openMessageLink(url),
+  openFile: (path, line) => openPreviewForPath(path, null, { line }),
+  currentOwner: () => ({ session: deps.current?.session?.id, source: deps.currentSource, root: deps.sessionFileRoot() }),
+  addQuote: (text, command = false) => {
+    const field = deps.$('message');
+    if (deps.loading || deps.uncertain || agentDrilldown || field.disabled || field.readOnly || document.body.classList.contains('composer-takeover')) {
+      throw new Error('当前会话暂时无法接收引用，请稍后再试');
+    }
+    if (command && field.value) throw new Error('请先处理输入框中已有的草稿');
+    if (/^[!\/]/.test(field.value.trimStart())) throw new Error('请先处理输入框中已有的命令');
+    field.value += (field.value ? '\n\n' : '') + text;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    if (rightbarExpanded || document.body.classList.contains('rightbar-overlay')) closeRightbar();
+    // Focus after the review dialog closes, before a later user action can take focus.
+    queueMicrotask(() => field.focus());
+  },
   startExecution: (tab, cols, rows) => deps.startUserShellTerminalExecution(tab, cols, rows),
   // A finished interactive command returns the person to the composer, but
   // only when the terminal was where their focus actually was.

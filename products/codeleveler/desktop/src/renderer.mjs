@@ -619,7 +619,7 @@ const rightbarModule = createRightbarModule(moduleDeps([
   '$', 'TAB_ICON', 'action', 'activeView', 'api', 'backgroundTasksView', 'botNav', 'botTasks', 'childIsSettled', 'clearedJobsFor', 'connectionState',
   'controls', 'current', 'currentSource', 'deliver', 'displayedConversationPlan', 'draftKey', 'hasWorkspace', 'historyLoaded', 'isHome', 'layout',
   'loading', 'planView', 'previewView', 'render', 'renderAttachments', 'renderConversation', 'renderConversationPlan', 'renderFileDirectoryControl',
-  'renderOpenInAppInto', 'resizeComposer', 'reviewDetailView', 'sessionDraft', 'sessionFileRoot', 'sideMode', 'startUserShellTerminalExecution',
+  'openMessageLink', 'renderOpenInAppInto', 'resizeComposer', 'reviewDetailView', 'sessionDraft', 'sessionFileRoot', 'sideMode', 'startUserShellTerminalExecution',
   'stashDraft', 'subagentView', 'toolOutputView', 'toolOutputViews', 'turnDeliveryPanel', 'uncertain', 'updateBackgroundClock',
   'wideSidebarCollapsed', 'workspaceDisplayName',
 ]));

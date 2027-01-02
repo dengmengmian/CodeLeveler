@@ -3,6 +3,7 @@
 // One real Desktop window, isolated LEVELER_HOME/workspace/profile. Uses
 // Windows PowerShell commands (not POSIX shell tools) so the integrated
 // terminal path is verified on its native console substrate.
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises';
@@ -30,6 +31,7 @@ try {
     env: { ...process.env, LEVELER_BINARY: binary, LEVELER_HOME: home, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '25' },
   });
   page = await app.firstWindow();
+  await useTerminalDom(page);
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });

@@ -3,6 +3,7 @@
 // system user's file permissions regardless of the Agent Permission Mode. The
 // Agent's own commands keep their confinement; that half is covered by the
 // execution-crate seatbelt tests and by the tool-path acceptance.
+import { useTerminalDom } from './terminal-renderer.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -92,6 +93,7 @@ async function newTerminal() {
 try {
   app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler') } });
   page = await app.firstWindow();
+  await useTerminalDom(page);
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => console.error('PAGE ERROR', error));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.includes('v'));

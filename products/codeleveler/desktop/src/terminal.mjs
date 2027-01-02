@@ -1,11 +1,15 @@
 import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 
+import { styleTerminal, enhanceTerminal } from './terminal-rendering.mjs';
+import { installNavigation } from './terminal-navigation.mjs';
+import { installTerminalActions } from './terminal-actions.mjs';
+
 // Each tab owns one emulator; DOM redraws only move this node. Processes and
 // their lifecycle remain exclusively owned by the existing ExecutionHost.
 export class DesktopTerminals {
   constructor(api, onTitle, options = {}) {
-    this.api = api; this.onTitle = onTitle; this.entries = new Map();
+    this.options = options; this.api = api; this.onTitle = onTitle; this.entries = new Map();
     // One delivery callback owns the transition from "tab mounted" to "user
     // shell admitted". The Runtime still owns the PTY; this class only binds
     // an existing execution id to a view, or asks the renderer to start one.
@@ -54,11 +58,11 @@ export class DesktopTerminals {
     const errorCopy = document.createElement('button'); errorCopy.type = 'button'; errorCopy.className = 'terminal-error-copy'; errorCopy.textContent = '复制错误信息';
     errorBox.append(errorSummary, errorPre, errorCopy);
     status.append(detail, retry); view.append(screen, status, errorBox);
-    const term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: false, allowTransparency: false });
+    const term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: true, allowTransparency: false });
     const fit = new FitAddon(); term.loadAddon(fit);
     const entry = { tab, view, screen, detail, retry, errorBox, errorPre, term, fit, status: 'starting', cursor: 0, closed: false, shell: '', created: false, createFailed: false, createRejected: false, params: { session_id: session.id, terminal_id: tab.terminalId }, writes: Promise.resolve() };
     this.setStatus(entry, 'starting');
-    term.open(screen); this.style(entry);
+    this.mount(entry);
     // Keep terminal keys (Ctrl+C, arrows, Escape) inside the terminal. Native
     // copy/paste still works through xterm's textarea and Electron's menu.
     screen.addEventListener('keydown', event => event.stopPropagation());
@@ -91,12 +95,17 @@ export class DesktopTerminals {
     entry.createRejected = false;
     entry.started = new Promise(resolve => requestAnimationFrame(resolve)).then(() => {
       this.fit(entry);
-      return this.api.createTerminal({ ...entry.params, cols: entry.term.cols, rows: entry.term.rows }).then(result => {
+      const { cols, rows } = entry.term;
+      return this.api.createTerminal({ ...entry.params, cols, rows }).then(result => {
         const wasStarting = entry.status === 'starting';
         entry.created = true;
         this.apply(entry, result);
-        if (wasStarting && entry.status === 'running' && !entry.closed && !entry.closing && entry.view.isConnected && !document.querySelector('dialog[open]')) {
-          entry.term.focus();
+        if (entry.status === 'running' && !entry.closed && !entry.closing) {
+          if (entry.term.cols !== cols || entry.term.rows !== rows) {
+            this.api.resizeTerminal({ ...entry.params, cols: entry.term.cols, rows: entry.term.rows })
+              .catch(error => this.unknown(entry, error));
+          }
+          if (wasStarting && entry.view.isConnected && !document.querySelector('dialog[open]')) entry.term.focus();
         }
         if (!entry.closed && !entry.closing) void this.observe(entry);
       }).catch(error => {
@@ -125,7 +134,12 @@ export class DesktopTerminals {
     entry.retry.textContent = entry.createFailed ? '重试创建终端' : '重新查询状态';
   }
   apply(entry, result) {
-    if (result.truncated) { entry.term.reset(); entry.term.writeln('[较早的终端输出已超出保留范围，已重置显示]\r\n'); }
+    if (result.truncated) {
+      // Queue CAN + RIS after pending writes. A synchronous reset would let
+      // older, not-yet-parsed text reappear in the freshly reset buffer.
+      entry.term.write('\x18\x1bc', () => entry.actions?.reset());
+      entry.term.writeln('[较早的终端输出已超出保留范围，已重置显示]\r\n');
+    }
     if (result.data_base64) entry.term.write(Uint8Array.from(atob(result.data_base64), char => char.charCodeAt(0)));
     if (Number.isSafeInteger(result.next_cursor)) entry.cursor = result.next_cursor;
     if (result.shell) {
@@ -205,7 +219,7 @@ export class DesktopTerminals {
     const errorCopy = document.createElement('button'); errorCopy.type = 'button'; errorCopy.className = 'terminal-error-copy'; errorCopy.textContent = '复制错误信息';
     errorBox.append(errorSummary, errorPre, errorCopy);
     status.append(detail, retry); view.append(screen, status, errorBox);
-    const term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: false, allowTransparency: false });
+    const term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: true, allowTransparency: false });
     const fit = new FitAddon(); term.loadAddon(fit);
     const entry = {
       tab, view, screen, detail, retry, errorBox, errorPre, term, fit,
@@ -221,7 +235,7 @@ export class DesktopTerminals {
     const initial = tab.finished ? (tab.finishedStatus ?? 'unknown')
       : (tab.running ? 'running' : 'starting');
     this.setExecutionStatus(entry, initial, tab.finishedDetail ?? '');
-    term.open(screen); this.style(entry);
+    this.mount(entry);
     screen.addEventListener('keydown', event => event.stopPropagation());
     screen.addEventListener('pointerdown', () => term.focus());
     term.onData(data => this.executionWrite(entry, new TextEncoder().encode(data)));
@@ -366,15 +380,27 @@ export class DesktopTerminals {
   disposeExecution(entry) {
     entry.closed = true;
     entry.observer?.disconnect();
+    entry.actions?.dispose();
+    entry.navigation?.dispose();
+    entry.rendering?.dispose();
     entry.term.dispose();
     this.entries.delete(`${entry.params.session_id}:exec:${entry.tab.terminalId}`);
   }
 
+  mount(entry) {
+    const { term, screen, view } = entry;
+    const gpu = this.style(entry);
+    term.open(screen);
+    entry.rendering = enhanceTerminal(term, screen, gpu, () => this.fit(entry));
+    entry.actions = installTerminalActions(entry, this.api, this.options);
+    entry.navigation = installNavigation({ term, screen, view, openFile: entry.actions.openFile, openUrl: entry.actions.openUrl });
+  }
   style(entry) {
     const css = getComputedStyle(document.documentElement);
-    entry.term.options.fontFamily = css.getPropertyValue('--terminal-font').trim();
-    entry.term.options.fontSize = parseFloat(css.getPropertyValue('--terminal-font-size')) || 13;
-    entry.term.options.theme = { background: css.getPropertyValue('--bg-base').trim(), foreground: css.getPropertyValue('--text-primary').trim(), cursor: css.getPropertyValue('--text-primary').trim(), selectionBackground: '#4488cc66' };
+    styleTerminal(entry.term, css);
+    const gpu = css.getPropertyValue('--terminal-gpu').trim() !== '0';
+    entry.rendering?.setGpu(gpu);
+    return gpu;
   }
   fit(entry) {
     if (!entry.screen.isConnected || !entry.screen.clientWidth || !entry.screen.clientHeight || entry.closed) return;
@@ -398,8 +424,7 @@ export class DesktopTerminals {
         const result = await this.api.closeTerminal(entry.params);
         this.apply(entry, result);
         if (!['exited', 'killed'].includes(result.status)) throw new Error('尚未确认终端进程退出');
-        entry.closed = true; entry.observer.disconnect(); entry.term.dispose();
-        this.entries.delete(`${sessionId}:${tab.terminalId}`);
+        this.dispose(entry, sessionId, tab.terminalId);
       } catch (error) {
         // The host authoritatively has no such process: there is nothing left
         // to stop, so the tab closes instead of keeping a dead id.
@@ -417,6 +442,9 @@ export class DesktopTerminals {
     clearTimeout(entry.timer);
     entry.closed = true;
     entry.observer?.disconnect();
+    entry.actions?.dispose();
+    entry.navigation?.dispose();
+    entry.rendering?.dispose();
     entry.term.dispose();
     this.entries.delete(`${sessionId}:${terminalId}`);
   }

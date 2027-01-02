@@ -30,6 +30,12 @@ const asStructuredFailure = error => {
   }
   return { __levelerIpcError: info };
 };
+// Preserve typed terminal failures across contextBridge. Error instances
+// retain only their message there, whereas a rejected plain object keeps code
+// and kind (needed for refused creates and reconnects).
+const terminalInvoke = (channel, request) => invoke(channel, request).catch(error => {
+  throw asStructuredFailure(error).__levelerIpcError;
+});
 // No generic invoke/send or Electron event is exposed to the page.
 contextBridge.exposeInMainWorld('desktop',Object.freeze({
   // Static host fact for platform chrome (traffic-light clearance, vibrancy).
@@ -56,11 +62,11 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   quitInspectResult:running=>ipcRenderer.send('desktop:quit-inspect-result',{running:running===true}),
   copyText:text=>invoke('desktop:copy-text',text),
   scanSecrets:content=>invoke('desktop:secret-scan',content),
-  createTerminal:request=>invoke('desktop:terminal-create',request),
-  writeTerminal:request=>invoke('desktop:terminal-write',request),
-  resizeTerminal:request=>invoke('desktop:terminal-resize',request),
-  closeTerminal:request=>invoke('desktop:terminal-close',request),
-  observeTerminal:request=>invoke('desktop:terminal-observe',request),
+  createTerminal:request=>terminalInvoke('desktop:terminal-create',request),
+  writeTerminal:request=>terminalInvoke('desktop:terminal-write',request),
+  resizeTerminal:request=>terminalInvoke('desktop:terminal-resize',request),
+  closeTerminal:request=>terminalInvoke('desktop:terminal-close',request),
+  observeTerminal:request=>terminalInvoke('desktop:terminal-observe',request),
   userShellInput:request=>invoke('desktop:user-shell-input',request),
   cancelUserShell:request=>invoke('desktop:cancel-user-shell',request),
   filesList:request=>invoke('desktop:files-list',request),
