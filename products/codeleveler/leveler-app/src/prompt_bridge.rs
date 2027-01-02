@@ -654,6 +654,14 @@ fn consent_bullets(request: &ApprovalRequest) -> Vec<String> {
     }
     if let Some(grant) = &request.grant {
         for binding in &grant.bindings {
+            // The human-only stop summary already names the terminal and
+            // explains the risk. Keep its binding for execution and audit.
+            if request.reason_code.as_deref()
+                == Some(leveler_execution::approval::USER_TERMINAL_STOP)
+                && binding.capability == Capability::BackgroundTaskControl
+            {
+                continue;
+            }
             bullets.extend(effect_lines(binding));
         }
     }
@@ -791,6 +799,55 @@ fn capability_line(capability: Capability) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_terminal_stop_names_the_target_once_and_accepts_only_local_consent() {
+        let mut request = approval_request();
+        request.tool = "kill_task".into();
+        request.command = None;
+        request.reason_code = Some(leveler_execution::approval::USER_TERMINAL_STOP.into());
+        request.risk = RiskLevel::WorkspaceWrite;
+        request.description = "将停止当前会话的用户终端 host-test，可能丢失未保存的工作。".into();
+        request.grant = Some(leveler_coding_grants::GrantRequest {
+            project_identity: String::new(),
+            bindings: vec![GrantBinding {
+                capability: Capability::BackgroundTaskControl,
+                resource: ResourceIdentity::BackgroundTask {
+                    runtime: "fixture".into(),
+                    owner: "owner".into(),
+                    task_id: "host-test".into(),
+                    process_identity: "fixture-process".into(),
+                },
+            }],
+        });
+        let ui = ui_approval_request(&request);
+        assert!(ui.requires_human_consent);
+        assert!(!ui.project_available() && !ui.always_persists);
+        assert!(ui.summary.contains("host-test"));
+        assert!(
+            ui.risks.is_empty(),
+            "the summary already names this terminal"
+        );
+        for decision in [ApprovalDecision::ApproveOnce, ApprovalDecision::Deny] {
+            assert!(
+                approval_decision_allowed(&ui, decision, CommandSource::TrustedLocalInteractive)
+                    .is_ok()
+            );
+            assert!(
+                approval_decision_allowed(&ui, decision, CommandSource::RemoteService).is_err()
+            );
+        }
+        for decision in [
+            ApprovalDecision::ApproveProject,
+            ApprovalDecision::ApproveSession,
+            ApprovalDecision::ApproveAlways,
+        ] {
+            assert!(
+                approval_decision_allowed(&ui, decision, CommandSource::TrustedLocalInteractive)
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn approval_projection_preserves_typed_resource_and_human_only_semantics() {

@@ -17,9 +17,11 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_grants::{Capability, GrantBinding, GrantRequest};
 use leveler_coding_workflow::PlanStep;
 use leveler_core::ApprovalId;
 use leveler_engine_core::tool_host::{Access, DispatchPermit, OperationScope, ResourceAction};
+use leveler_execution::approval::USER_TERMINAL_STOP;
 use leveler_execution::{
     ApprovalDecision, ApprovalOutcome, ApprovalRequest, AuthorizationEvidence, CommandView,
     PendingApproval, PolicyDenial, PolicyResolution, Requirement, ResolvedExecutionPolicy,
@@ -496,7 +498,18 @@ impl Executor {
             return Err(AdmitError::Fatal(error.into()));
         }
         if let Some(expected) = resolved.resource_grant() {
-            match WebPhase::result("resource_revalidation", self.resolve_resource_request(&call, &ctx)).await {
+            let revalidate = async {
+                // A one-time PTY binding has no reusable project scope, even
+                // for sessions that have no project or use a managed root.
+                if expected.project_identity.is_empty() {
+                    let tool = self.tool(&call.name).ok_or("tool is no longer available")?;
+                    return admission_details(tool.as_ref(), &call, &ctx)
+                        .await
+                        .map(|(_, grant)| grant);
+                }
+                self.resolve_resource_request(&call, &ctx).await
+            };
+            match WebPhase::result("resource_revalidation", revalidate).await {
                 Ok(Some(current)) if &current == expected => {},
                 _ => return Err(AdmitError::Refused {
                     call,
@@ -879,6 +892,23 @@ impl Executor {
         if hits.is_empty() {
             return None;
         }
+        // The journal proves a write conflict, not permission to stop the
+        // writer. Only the process host can identify a user's live PTY.
+        for reservation in &hits {
+            if !reservation.recovered
+                && let Ok((_, Some(_))) = registry.peek_task_control(&reservation.task_id).await
+            {
+                return Some(RuntimeSafetyDenial::new(
+                    RuntimeSafetyCode::WriteReservationConflict,
+                    format!(
+                        "User terminal {} (session {}) holds an overlapping write reservation. \
+                         Leave it running. Ask the user to finish their work and close the \
+                         terminal before retrying this write.",
+                        reservation.task_id, reservation.owner
+                    ),
+                ));
+            }
+        }
         let detail = hits
             .iter()
             .map(|reservation| {
@@ -897,9 +927,9 @@ impl Executor {
             RuntimeSafetyCode::WriteReservationConflict,
             format!(
                 "background write reservation(s) {detail} still overlap this call and may still \
-                 be running or unsettled. Use get_task, wait_task, or kill_task with that exact \
-                 task_id to inspect or stop it; controlling a task owned by another session \
-                 requires the user's approval, and a proven exit settles its reservation. A \
+                 be running or unsettled. Use get_task or wait_task with that exact task_id. \
+                 Only use kill_task for a confirmed background job the user wants stopped. \
+                 A proven exit settles its reservation. A \
                  reservation whose process is gone can only be released by the operator from \
                  outside the sandboxed command environment (`leveler background journal list`). \
                  No approval or permission rule can bypass this fence in this mode; a recovered \
@@ -1252,15 +1282,23 @@ impl Executor {
             leveler_execution::PreHookResult::Deny(reason) => return deny(reason),
         }
 
-        let approval_reason = if let Some(tool) = tool.filter(|_| !desktop_system_admission) {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return deny("cancelled".into()),
-                reason = tool.admission_reason(&call.arguments, ctx) => reason,
-            }
-        } else {
-            None
-        };
+        let (approval_reason, terminal) =
+            if let Some(tool) = tool.filter(|_| !desktop_system_admission) {
+                tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => return deny("cancelled".into()),
+                    result = admission_details(tool.as_ref(), call, ctx) => match result {
+                        Ok(details) => details,
+                        Err(error) => return PolicyResolution::BoundaryFailure(error),
+                    },
+                }
+            } else {
+                (None, None)
+            };
+        let human_only = terminal.is_some()
+            || effect_fact
+                .as_ref()
+                .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent);
         // Structural ownership refusals are decisions the MODEL resolves, not
         // questions for the user. A user approval here would be the only path
         // that lets a delegated call bypass the claim (or the delegation
@@ -1410,11 +1448,7 @@ impl Executor {
             // A standing rule is the user's consent; where the network cannot
             // be denied it is also consent to run the command open. It can
             // never answer a host-assigned human-only boundary.
-            leveler_execution::RuleDecision::Allow
-                if effect_fact
-                    .as_ref()
-                    .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent) =>
-            {
+            leveler_execution::RuleDecision::Allow if human_only => {
                 approval_reason.get_or_insert_with(|| "该操作需要真人在交互界面中确认".to_string());
             }
             leveler_execution::RuleDecision::Allow => {
@@ -1496,7 +1530,9 @@ impl Executor {
             approval_risk,
             command_view,
         ) {
-            Requirement::Auto if effect_fact.is_some() => Requirement::NeedApproval,
+            Requirement::Auto if effect_fact.is_some() || terminal.is_some() => {
+                Requirement::NeedApproval
+            }
             Requirement::Auto if network_unenforceable || approval_reason.is_some() => {
                 Requirement::NeedApproval
             }
@@ -1566,16 +1602,18 @@ impl Executor {
             Requirement::Auto => allow(AuthorizationEvidence::Policy { profile }),
             Requirement::Forbidden => deny("forbidden by policy".to_string()),
             Requirement::NeedApproval => {
-                let grant = match self.resolve_resource_request(call, ctx).await {
-                    Ok(request) => request,
-                    Err(reason) => {
-                        tracing::debug!(tool = %call.name, %reason, "resource identity unavailable; reusable authorization disabled");
-                        None
+                let terminal_stop = terminal.is_some();
+                let grant = if terminal_stop {
+                    terminal
+                } else {
+                    match self.resolve_resource_request(call, ctx).await {
+                        Ok(request) => request,
+                        Err(reason) => {
+                            tracing::debug!(tool = %call.name, %reason, "resource identity unavailable; reusable authorization disabled");
+                            None
+                        }
                     }
                 };
-                let human_only = effect_fact
-                    .as_ref()
-                    .is_some_and(leveler_execution::IrreversibleFact::requires_human_consent);
                 if let Some(request) = grant.as_ref().filter(|_| !human_only) {
                     match self
                         .resource_grants
@@ -1665,7 +1703,9 @@ impl Executor {
                         paths: rule_paths,
                         grant,
                         write_scope_expanded: widens_write,
-                        reason_code: Some(
+                        reason_code: Some(if terminal_stop {
+                            USER_TERMINAL_STOP.to_string()
+                        } else {
                             effect_fact
                                 .as_ref()
                                 .map(|fact| fact.code())
@@ -1677,9 +1717,9 @@ impl Executor {
                                     leveler_execution::PolicyKind::EffectAuto => "effect.auto",
                                     leveler_execution::PolicyKind::Full => "full",
                                 })
-                                .to_string(),
-                        ),
-                        exact_call_only,
+                                .to_string()
+                        }),
+                        exact_call_only: terminal_stop || exact_call_only,
                     },
                     signature: approval_signature(call),
                     write,
@@ -1898,6 +1938,20 @@ impl Executor {
             // the caller's job, and on Full it will resolve to Allow.
             ApprovalOutcome::Superseded => return AskOutcome::Superseded,
         };
+        if pending.request.reason_code.as_deref() == Some(USER_TERMINAL_STOP) {
+            return match (decision, &pending.request.grant) {
+                (ApprovalDecision::ApproveOnce, Some(request)) => {
+                    AskOutcome::Allowed(AuthorizationEvidence::ResourceGrant {
+                        request: request.clone(),
+                        scope: leveler_coding_grants::GrantScope::Once,
+                    })
+                }
+                (ApprovalDecision::Deny, _) => AskOutcome::DeniedByUser,
+                _ => AskOutcome::DeniedUnattended(
+                    "user terminal requires exact one-time consent".into(),
+                ),
+            };
+        }
         if human_only {
             return match decision {
                 ApprovalDecision::Deny => AskOutcome::DeniedByUser,
@@ -2566,6 +2620,31 @@ async fn settle_dispatch(
     .map_err(operation_error("tool operation settlement"))
 }
 
+/// Stop consent is bound to the host's live process identity. It must
+/// never be entered in the reusable project or session grant store.
+async fn admission_details(
+    tool: &dyn leveler_tools::tool::Tool,
+    call: &ToolCall,
+    ctx: &ToolContext,
+) -> Result<(Option<String>, Option<GrantRequest>), String> {
+    let Some(stop) =
+        (tool as &dyn std::any::Any).downcast_ref::<leveler_tools::tools::KillTaskTool>()
+    else {
+        return Ok((tool.admission_reason(&call.arguments, ctx).await, None));
+    };
+    let (reason, terminal) = stop.control_admission(&call.arguments, ctx).await?;
+    Ok((
+        reason,
+        terminal.map(|resource| GrantRequest {
+            project_identity: String::new(),
+            bindings: vec![GrantBinding {
+                capability: Capability::BackgroundTaskControl,
+                resource,
+            }],
+        }),
+    ))
+}
+
 /// Tool output often arrives as a JSON document. Parse it first so a
 /// multi-line key/value pair is one structured value; fall back to the text
 /// pass for logs and JSONL. Formatting is preserved when nothing was found.
@@ -2663,6 +2742,14 @@ mod authorize_tests {
 
         async fn profile(&self, _model: &ModelRef) -> Result<ModelProfile, ModelError> {
             unreachable!("authorize never queries the model")
+        }
+    }
+
+    struct AllowAll;
+    #[async_trait::async_trait]
+    impl leveler_execution::AutoReviewer for AllowAll {
+        async fn review(&self, _request: &ApprovalRequest) -> ReviewVerdict {
+            ReviewVerdict::Allow
         }
     }
 
@@ -5073,6 +5160,109 @@ mod authorize_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn user_terminal_stop_is_personal_once_only_even_with_standing_allow() {
+        use leveler_execution::{PermissionRule, PermissionRuleSet, RuleEffect, RuleMatch};
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Arc::new(leveler_execution::BackgroundTaskRegistry::new());
+        let mut request = leveler_execution::ProcessRequest::new(
+            "/bin/sh",
+            vec!["-c".into(), "read line".into()],
+            dir.path().to_path_buf(),
+        );
+        request.unrestricted_execution = true;
+        request.pty = Some(leveler_execution::command::PtySize { cols: 80, rows: 24 });
+        let id = tasks
+            .spawn_owned(request, None, Some("creator"))
+            .await
+            .unwrap();
+        let action = call("kill_task", serde_json::json!({"task_id":id}));
+        let setup = |mut exec: Executor, owner: &str| {
+            let mut registry = default_registry();
+            registry.register(Arc::new(leveler_tools::tools::KillTaskTool::new(
+                tasks.clone(),
+            )));
+            exec.registry = Arc::new(registry);
+            exec.tool_context = exec.tool_context.clone().with_session_scope(owner);
+            exec.with_permission_rules(PermissionRuleSet::from_rules(vec![PermissionRule {
+                match_: RuleMatch {
+                    tool: Some("kill_task".into()),
+                    command_prefix: None,
+                    command_exact: None,
+                    write_path_glob: None,
+                },
+                effect: RuleEffect::Allow,
+            }]))
+        };
+        let deny = Arc::new(FixedApprover::new(ApprovalDecision::Deny));
+        for profile in [
+            PermissionProfile::Assisted,
+            PermissionProfile::RequestApproval,
+        ] {
+            for owner in ["creator", "other"] {
+                let exec = setup(executor_at(dir.path(), profile, deny.clone()), owner)
+                    .with_auto_reviewer(Arc::new(AllowAll));
+                let PolicyResolution::Ask(pending) = resolve(&exec, &action).await else {
+                    panic!("{profile:?} must ask before stopping a user terminal");
+                };
+                assert!(pending.request.requires_human_consent());
+                assert_eq!(
+                    pending.request.decisions(),
+                    vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny]
+                );
+                assert!(!pending.widens_write);
+                let mut remembered = HashSet::from([pending.signature.clone()]);
+                assert!(matches!(
+                    exec.ask(
+                        &pending,
+                        Some(&mut remembered),
+                        None,
+                        &CancellationToken::new()
+                    )
+                    .await,
+                    AskOutcome::DeniedByUser
+                ));
+            }
+        }
+        assert_eq!(deny.asks(), 4);
+        let full = setup(
+            executor_at(dir.path(), PermissionProfile::FullAccess, deny.clone()),
+            "creator",
+        );
+        assert!(matches!(
+            resolve(&full, &action).await,
+            PolicyResolution::Allow(_)
+        ));
+        assert_eq!(deny.asks(), 4);
+        let yes = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let unattended = setup(executor_effect_auto(dir.path(), deny.clone()), "creator")
+            .with_approver(Arc::new(leveler_execution::AutoApprove));
+        assert!(admit_call(&unattended, action.clone()).await.is_err());
+        let store = Arc::new(PoisonedResourceStore::default());
+        let exec = setup(executor_effect_auto(dir.path(), yes.clone()), "creator")
+            .with_resource_grants(store.clone());
+        let admitted = admit_resource(&exec, action.clone()).await;
+        assert_eq!(yes.asks(), 1);
+        assert_eq!(store.covers.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(store.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!admitted.resolved().unrestricted_execution());
+        assert!(admitted.resolved().resource_grant().is_some());
+        assert!(matches!(
+            resolve(&exec, &action).await,
+            PolicyResolution::Ask(_)
+        ));
+        let (content, failed, _) = exec
+            .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
+            .await
+            .unwrap();
+        assert!(!failed, "{content}");
+        assert_eq!(
+            tasks.get(&id).await.unwrap().status,
+            leveler_execution::BackgroundTaskStatus::Killed
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn auto_foreign_task_asks_once_and_approved_stop_executes() {
@@ -6239,13 +6429,6 @@ mod authorize_tests {
     /// direct-to-approver bypass the migration plan pointed at.
     #[tokio::test]
     async fn request_permissions_is_settled_by_the_same_ask_path_as_tool_calls() {
-        struct AllowAll;
-        #[async_trait::async_trait]
-        impl leveler_execution::AutoReviewer for AllowAll {
-            async fn review(&self, _request: &ApprovalRequest) -> ReviewVerdict {
-                ReviewVerdict::Allow
-            }
-        }
         let dir = tempfile::tempdir().unwrap();
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::Deny));
         let exec =

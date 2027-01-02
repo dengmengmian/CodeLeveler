@@ -109,6 +109,7 @@ LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-graph-10
 
 - 会话引用尚未接入；插件系统未开放。Skills 只读取已有文件，不提供商店、自动安装或启用/停用开关；外部修改在下一次刷新/查询时可见，没有文件系统 watcher。反馈会复制到剪贴板并打开 GitHub Issues，由用户自行提交，不会自动上传日志。
 - 文件预览暂不支持 PDF 和 Office。工具卡的长输出预览可打开 Runtime 记录的完整结果；大输出与命令流按页读取，引用文件被清理或历史被压缩时明确显示不可用，不会把截断预览当成全文。
+- 在 Auto 和 Restricted 下，Agent 请求停止你打开的终端时，你只能选择「允许一次」或「拒绝」。审批只对当前终端实例生效。拒绝后终端继续运行。FullAccess 仍可直接停止终端。
 - 内置终端按当前系统用户权限运行，不受 Agent 权限模式的写入和网络限制，也不会请求审批。Windows 上由 Execution Host 通过 ConPTY 提供内置终端（默认 PowerShell）。
 - 切换会话期间的后台输出不会补回，任务状态仍会保留。
 - 子 Agent 状态可查看，子会话打开和输入暂未接入。

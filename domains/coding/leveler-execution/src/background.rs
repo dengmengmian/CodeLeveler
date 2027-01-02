@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use leveler_coding_grants::{Capability, GrantScope, ResourceIdentity};
 use leveler_core::{BootId, BootLiveness, BootLivenessProbe, GoalId};
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::sync::{Mutex, Notify, broadcast};
@@ -603,6 +604,27 @@ impl From<&str> for TerminalError {
 impl From<TerminalError> for String {
     fn from(error: TerminalError) -> Self {
         error.message
+    }
+}
+
+/// Only the runtime constructs these from a frozen call. The Execution Host
+/// compares any one-shot binding with its own live task at the signal boundary.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum StopAuthority {
+    #[default]
+    Direct,
+    BackgroundOnly,
+    Once(ResourceIdentity),
+}
+
+impl TaskInner {
+    fn is_user_terminal(&self) -> bool {
+        // Only direct user execution attaches an interactive PTY. Neither a
+        // session lifetime nor a particular shell executable implies one.
+        #[cfg(any(unix, windows))]
+        return self.terminal.is_some();
+        #[cfg(not(any(unix, windows)))]
+        false
     }
 }
 
@@ -2554,7 +2576,16 @@ impl BackgroundTaskRegistry {
         st.tasks.insert(
             id.clone(),
             TaskInner {
-                #[cfg(any(unix, windows))]
+                // Publish the PTY and the task together, before the Started event.
+                #[cfg(unix)]
+                terminal: pty.as_ref().map(|master| TerminalIo {
+                    master: master.clone(),
+                    size: request.pty.expect("PTY size"),
+                    bytes: Default::default(),
+                    end: 0,
+                    output_error: None,
+                }),
+                #[cfg(windows)]
                 terminal: None,
                 #[cfg(windows)]
                 terminal_input: None,
@@ -2606,15 +2637,6 @@ impl BackgroundTaskRegistry {
         let log_cancel = CancellationToken::new();
         #[cfg(unix)]
         if let Some(master) = pty {
-            if let Some(task) = self.inner.lock().await.tasks.get_mut(&id) {
-                task.terminal = Some(TerminalIo {
-                    master: master.clone(),
-                    size: request.pty.expect("PTY size"),
-                    bytes: Default::default(),
-                    end: 0,
-                    output_error: None,
-                });
-            }
             spawn_terminal_pump(
                 reg.clone(),
                 tid.clone(),
@@ -3167,6 +3189,38 @@ impl BackgroundTaskRegistry {
             .ok_or_else(|| format!("unknown task `{id}`"))
     }
 
+    /// Inspect ownership and any active user terminal without consuming output.
+    pub async fn peek_task_control(
+        &self,
+        id: &str,
+    ) -> Result<(Option<String>, Option<ResourceIdentity>), String> {
+        if id.starts_with("host-") {
+            return self.host_client().await?.peek_task_control(id).await;
+        }
+        self.peek_local_control(id, id).await
+    }
+
+    pub(crate) async fn peek_local_control(
+        &self,
+        id: &str,
+        public_id: &str,
+    ) -> Result<(Option<String>, Option<ResourceIdentity>), String> {
+        let state = self.inner.lock().await;
+        let task = state
+            .tasks
+            .get(id)
+            .ok_or_else(|| format!("unknown task `{public_id}`"))?;
+        let terminal = if task.status.is_active() && task.is_user_terminal() {
+            Some(
+                self.task_identity(task, public_id)
+                    .ok_or("terminal has no process identity")?,
+            )
+        } else {
+            None
+        };
+        Ok((task.owner_scope.clone(), terminal))
+    }
+
     /// Resolve local task creation and ownership proof without consuming output.
     /// Hosted tasks require host incarnation proof and currently earn no grant.
     pub async fn resource_identity(
@@ -3181,20 +3235,24 @@ impl BackgroundTaskRegistry {
             .tasks
             .get(id)
             .ok_or_else(|| format!("unknown task `{id}`"))?;
-        let Some(pid) = task.pid else {
+        // A user PTY must never earn a reusable control grant.
+        if task.is_user_terminal() {
             return Ok(None);
-        };
-        Ok(Some(
-            leveler_coding_grants::ResourceIdentity::BackgroundTask {
-                runtime: self.instance_identity.to_string(),
-                task_id: task.id.clone(),
-                owner: task
-                    .owner_scope
-                    .clone()
-                    .unwrap_or_else(|| format!("runtime:{}", self.instance_identity)),
-                process_identity: format!("{}:{}:{pid}", self.instance_identity, task.id),
-            },
-        ))
+        }
+        Ok(self.task_identity(task, id))
+    }
+
+    fn task_identity(&self, task: &TaskInner, public_id: &str) -> Option<ResourceIdentity> {
+        let pid = task.pid?;
+        Some(ResourceIdentity::BackgroundTask {
+            runtime: self.instance_identity.to_string(),
+            task_id: public_id.to_owned(),
+            owner: task
+                .owner_scope
+                .clone()
+                .unwrap_or_else(|| format!("runtime:{}", self.instance_identity)),
+            process_identity: format!("{}:{}:{pid}", self.instance_identity, task.id),
+        })
     }
 
     pub async fn get_owned(&self, id: &str, owner: &str) -> Result<BackgroundTaskSnapshot, String> {
@@ -4313,7 +4371,7 @@ impl BackgroundTaskRegistry {
     }
 
     pub async fn kill(&self, id: &str) -> Result<BackgroundTaskSnapshot, String> {
-        self.kill_scoped(id, None).await
+        self.kill_scoped(id, None, StopAuthority::Direct).await
     }
 
     pub async fn kill_owned(
@@ -4321,7 +4379,8 @@ impl BackgroundTaskRegistry {
         id: &str,
         owner: &str,
     ) -> Result<BackgroundTaskSnapshot, String> {
-        self.kill_scoped(id, Some(owner)).await
+        self.kill_scoped(id, Some(owner), StopAuthority::Direct)
+            .await
     }
 
     pub async fn kill_authorized(
@@ -4330,7 +4389,48 @@ impl BackgroundTaskRegistry {
         owner: &str,
         unrestricted: bool,
     ) -> Result<BackgroundTaskSnapshot, String> {
-        self.kill_scoped(id, if unrestricted { None } else { Some(owner) })
+        self.kill_scoped(
+            id,
+            if unrestricted { None } else { Some(owner) },
+            StopAuthority::Direct,
+        )
+        .await
+    }
+
+    /// An ownership exemption for ordinary tasks never implies authority over
+    /// an interactive terminal, even when the caller owns the same session.
+    pub async fn kill_for_agent(
+        &self,
+        id: &str,
+        owner: &str,
+        unrestricted: bool,
+        policy: Option<&crate::ResolvedExecutionPolicy>,
+    ) -> Result<BackgroundTaskSnapshot, String> {
+        use crate::{AuthorizationEvidence, PermissionProfile};
+        let authority = match policy.map(|policy| &policy.authorization) {
+            Some(AuthorizationEvidence::Policy {
+                profile: PermissionProfile::FullAccess,
+            }) => {
+                return self.kill_authorized(id, owner, unrestricted).await;
+            }
+            Some(AuthorizationEvidence::ResourceGrant {
+                scope: GrantScope::Once,
+                request,
+            }) => {
+                let [binding] = request.bindings.as_slice() else {
+                    return Err("expected a single task control binding".into());
+                };
+                if binding.capability != Capability::BackgroundTaskControl
+                    || !matches!(&binding.resource, ResourceIdentity::BackgroundTask { task_id, .. } if task_id == id)
+                {
+                    return Err("task control binding does not match the requested task".into());
+                }
+                StopAuthority::Once(binding.resource.clone())
+            }
+            _ => StopAuthority::BackgroundOnly,
+        };
+        let check_owner = !unrestricted && matches!(authority, StopAuthority::BackgroundOnly);
+        self.kill_scoped(id, check_owner.then_some(owner), authority)
             .await
     }
 
@@ -4338,13 +4438,11 @@ impl BackgroundTaskRegistry {
         &self,
         id: &str,
         owner: Option<&str>,
+        authority: StopAuthority,
     ) -> Result<BackgroundTaskSnapshot, String> {
         if id.starts_with("host-") {
             let client = self.host_client().await?;
-            let task = match owner {
-                Some(owner) => client.kill_owned(id, owner).await?,
-                None => client.kill_unrestricted(id).await?,
-            };
+            let task = client.stop(id, owner, authority).await?;
             if task.status.is_terminal() {
                 match self.settle_hosted_terminal(id).await {
                     Ok(true) => match owner {
@@ -4369,6 +4467,16 @@ impl BackgroundTaskRegistry {
             }
             return Ok(task);
         }
+        self.kill_local(id, id, owner, authority).await
+    }
+
+    pub(crate) async fn kill_local(
+        &self,
+        id: &str,
+        public_id: &str,
+        owner: Option<&str>,
+        authority: StopAuthority,
+    ) -> Result<BackgroundTaskSnapshot, String> {
         let identity = {
             let mut st = self.inner.lock().await;
             let task = st
@@ -4377,6 +4485,22 @@ impl BackgroundTaskRegistry {
                 .ok_or_else(|| format!("unknown task `{id}`"))?;
             if let Some(owner) = owner {
                 check_owner(task, owner)?;
+            }
+            match authority {
+                StopAuthority::Once(expected)
+                    if self.task_identity(task, public_id).as_ref() != Some(&expected) =>
+                {
+                    return Err("task control identity changed; request fresh approval".into());
+                }
+                StopAuthority::BackgroundOnly
+                    if task.status.is_active() && task.is_user_terminal() =>
+                {
+                    return Err(
+                        "stopping a user terminal requires one-time approval for this terminal"
+                            .into(),
+                    );
+                }
+                _ => {}
             }
             if task.status.is_terminal() {
                 return Ok(snapshot(task));
@@ -8203,6 +8327,36 @@ mod terminal_acceptance_tests {
         })
         .await
         .expect("observable terminal condition deadline");
+    }
+
+    #[tokio::test]
+    async fn agent_stop_requires_exact_user_terminal_consent_even_for_owner() {
+        let workspace = tempfile::tempdir().unwrap();
+        let registry = BackgroundTaskRegistry::new();
+        let mut request = ProcessRequest::new(
+            "/bin/sh",
+            vec!["-c".into(), "read line".into()],
+            workspace.path().into(),
+        );
+        request.unrestricted_execution = true;
+        request.pty = Some(crate::command::PtySize { cols: 80, rows: 24 });
+        let id = registry
+            .spawn_owned(request, None, Some("owner"))
+            .await
+            .unwrap();
+        let pid = registry.get_owned(&id, "owner").await.unwrap().pid.unwrap();
+        let result = registry.kill_for_agent(&id, "owner", false, None).await;
+        assert!(
+            result.is_err(),
+            "same-session stop without consent: {result:?}"
+        );
+        let (owner, terminal) = registry.peek_task_control(&id).await.unwrap();
+        assert_eq!(owner.as_deref(), Some("owner"));
+        assert!(terminal.is_some());
+        assert!(registry.resource_identity(&id).await.unwrap().is_none());
+        kill(Pid::from_raw(pid as i32), None).unwrap();
+        registry.kill_owned(&id, "owner").await.unwrap();
+        wait_until(|| kill(Pid::from_raw(pid as i32), None).is_err()).await;
     }
 
     #[tokio::test]
