@@ -2608,6 +2608,12 @@ impl<'a> Drive<'a> {
             ));
             self.flush_epoch(rt);
         }
+        // Drain any trailing child progress or model-request usage events emitted
+        // right before `handle.await` completed so cancellation exits never lose
+        // late child spend records.
+        while let Ok(event) = self.bg_progress_rx.try_recv() {
+            self.forward_child_event(rt, event).await?;
+        }
         Ok(())
     }
 
@@ -2786,10 +2792,25 @@ impl<'a> Drive<'a> {
     /// after it has stopped. Best effort on the durable side — the run is
     /// already failing, and that original error is what the caller gets.
     async fn stop_background_children(&mut self) -> Result<(), AgentError> {
-        if self.background_children.children.is_empty() {
-            return Ok(());
-        }
         let mut settlement_error = None;
+        if self.background_children.children.is_empty() {
+            while let Ok(event) = self.bg_progress_rx.try_recv() {
+                match event {
+                    AgentEvent::SubAgentModelRequest { record } => {
+                        if self.executor.model_request_store.is_none()
+                            && let Err(error) = self.persist_request(*record).await
+                        {
+                            settlement_error = Some(error);
+                        }
+                    }
+                    other => (self.observer)(other),
+                }
+            }
+            return match settlement_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
         for child in &self.background_children.children {
             child.token.cancel();
         }
@@ -12230,6 +12251,9 @@ impl AgentHarness for Drive<'_> {
         // Batch was cancelled: the round is durable (results paired, spend
         // flushed above) — exit now instead of starting another model round.
         if cancelled_mid_batch {
+            for child in &self.background_children.children {
+                child.token.cancel();
+            }
             self.drain_background_children(rt, messages).await?;
             return Err(AgentError::Cancelled);
         }
@@ -12764,6 +12788,9 @@ impl AgentHarness for Drive<'_> {
                 // Flush epoch spend before Cancelled so resume/event-log keep
                 // command/file/token totals (including absorbed children).
                 self.flush_epoch(rt);
+                for child in &self.background_children.children {
+                    child.token.cancel();
+                }
                 self.drain_background_children(rt, &mut messages).await?;
                 Err(AgentError::Cancelled)
             }

@@ -301,7 +301,22 @@ def main() -> int:
                 raise RuntimeError(f"correction result missing:\n{pty.screen.text()}")
             pty.wait_stable(0.8, 10)
             note = (vault / global_rel).read_text()
-            check("fact-level correction replaces one line in Vault Markdown", NEW_FACT in note and GLOBAL_TEXT not in note, note[-300:])
+            superseded_notes = [
+                f.read_text() for f in (vault / "06-Memory").rglob("*.md")
+                if f.resolve() != (vault / global_rel).resolve()
+                and "mkp_status: superseded" in f.read_text()
+                and GLOBAL_TEXT in f.read_text()
+            ]
+            check("fact-level correction replaces one line in active Markdown and preserves superseded history",
+                  "mkp_status: active" in note and NEW_FACT in note and GLOBAL_TEXT not in note and len(superseded_notes) == 1,
+                  json.dumps({"active_tail": note[-300:], "superseded_count": len(superseded_notes)}, ensure_ascii=False))
+
+            # Narrow to active status so subsequent actions target the active note
+            # rather than the newly created Superseded history note.
+            pty.key("t")
+            if not pty.wait_for("status=active", timeout=10):
+                raise RuntimeError(f"status=active filter did not apply:\n{pty.screen.text()}")
+            pty.wait_stable(0.6, 8)
 
             # Escape cancels an open prompt without sending.
             pty.key("f")
@@ -310,6 +325,22 @@ def main() -> int:
             pty.key("\x1b")
             pty.wait_stable(0.5, 5)
             check("Esc cancels the fact-forget prompt", "Fact line to forget" not in pty.screen.text(), pty.screen.text())
+
+            # Switch status filter back to all so archived note stays visible for restore,
+            # while selecting the updated active note by search token.
+            for _ in range(10):
+                if "status=all" in pty.screen.text():
+                    break
+                pty.key("t")
+                time.sleep(0.15)
+            if not pty.wait_for("status=all", timeout=10):
+                raise RuntimeError(f"could not return to status=all:\n{pty.screen.text()}")
+            pty.key("/")
+            time.sleep(0.2)
+            pty.write("先给结论再解释")
+            time.sleep(0.3)
+            pty.key("\r")
+            pty.wait_stable(0.6, 8)
 
             # Archive and restore the selected global note against real frontmatter.
             pty.key("a")
@@ -365,6 +396,12 @@ def main() -> int:
 
             # Preview detail shows the corrected fact, Esc closes it.
             pty.key("\r")
+            pty.wait_for("mkp_status: active", timeout=15)
+            for _ in range(12):
+                if NEW_FACT in pty.screen.text():
+                    break
+                pty.key("\x1b[B")
+                time.sleep(0.05)
             if not pty.wait_for(NEW_FACT, timeout=20):
                 raise RuntimeError(f"note detail did not show the fact:\n{pty.screen.text()}")
             detail_text = pty.screen.text()

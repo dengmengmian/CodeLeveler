@@ -987,12 +987,19 @@ impl SearchIndex {
                     return true;
                 }
             } else if has_alpha && has_sep {
+                let has_underscore = trimmed.contains('_');
                 let parts: Vec<String> = trimmed
                     .split(['-', '_'])
                     .filter(|p| !p.is_empty())
                     .map(|p| p.to_ascii_lowercase())
                     .collect();
-                if parts.len() >= 2 && parts.iter().any(|p| token_absent(p)) {
+                // Distinguish structured code identifiers (e.g. `model-9`, `team-q`,
+                // `ZZZ-999`, `proj_beta`) from ordinary hyphenated English compounds
+                // (e.g. `long-term`, `follow-up`, `real-time`) so natural prose never
+                // falsely short-circuits recall.
+                let is_structured_code =
+                    has_digit || has_underscore || parts.iter().any(|p| p.len() == 1);
+                if is_structured_code && parts.len() >= 2 && parts.iter().any(|p| token_absent(p)) {
                     return true;
                 }
             }
