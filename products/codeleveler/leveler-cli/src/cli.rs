@@ -248,7 +248,7 @@ pub enum Command {
     #[command(subcommand)]
     Sessions(SessionsCommand),
 
-    /// Inspect and manage durable cross-session memory.
+    /// Inspect and manage cross-session memory in the MindSpace Markdown vault.
     ///
     /// These commands read the same store the agent and the TUI use; they do
     /// not start a model or a session.
@@ -327,7 +327,7 @@ pub enum Command {
         /// The natural-language task. Omit only with `--resume`.
         task: Option<String>,
         /// Read the task (or `--resume` continuation instruction) from a
-        /// protected file instead of argv/stdin, so the prompt text never
+        /// protected file instead of command arguments, so the prompt text never
         /// appears in process arguments. Mutually exclusive with the positional task.
         #[arg(long = "task-file", value_name = "PATH", conflicts_with = "task")]
         task_file: Option<std::path::PathBuf>,
@@ -3733,7 +3733,7 @@ pub enum BotCommand {
         #[arg(long = "no-project")]
         no_project: bool,
         /// Permission ceiling for this Bot (default request-approval).
-        #[arg(long, value_enum)]
+        #[arg(long, visible_alias = "permission", value_enum)]
         mode: Option<RunMode>,
         #[arg(long)]
         json: bool,
@@ -3773,7 +3773,7 @@ pub enum BotCommand {
         /// Clear the default project (new sessions become projectless).
         #[arg(long = "clear-default-workspace")]
         clear_default_workspace: bool,
-        #[arg(long, value_enum)]
+        #[arg(long, visible_alias = "permission", value_enum)]
         mode: Option<RunMode>,
         /// Required observed config version for optimistic concurrency.
         #[arg(long = "expected-version")]

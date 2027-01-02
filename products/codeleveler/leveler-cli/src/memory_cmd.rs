@@ -72,10 +72,25 @@ pub async fn cmd_memory(
             }
         }
         MemoryCommand::Show { path, json } => {
-            let file = runtime.read_ui_file("", &path).await;
-            if let Some(error) = file.error.as_deref() {
-                anyhow::bail!("{error}");
-            }
+            use leveler_app::memory::MemoryReadFailure;
+            let file = match runtime.read_note(&path).await {
+                Ok(file) => file,
+                Err((kind, error)) if json => {
+                    let code = match kind {
+                        MemoryReadFailure::Disabled => "disabled",
+                        MemoryReadFailure::InvalidPath => "invalid_path",
+                        MemoryReadFailure::Unavailable => "unavailable",
+                        MemoryReadFailure::NotFound => "not_found",
+                        MemoryReadFailure::ReadFailed => "read_failed",
+                    };
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({"type":"error", "code":code, "message":error})
+                    );
+                    return Ok(std::process::ExitCode::FAILURE);
+                }
+                Err((_, error)) => anyhow::bail!("{error}"),
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&file)?);
             } else {

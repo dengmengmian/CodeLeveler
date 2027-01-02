@@ -1609,66 +1609,84 @@ impl MindSpaceRuntime {
 
     /// Read one memory note for the preview pane. `path` is the Vault
     /// Markdown path shown by the memory list (`06-Memory/...`).
-    pub(crate) async fn read_memory_file(&self, path: &str) -> UiMemoryFileContent {
+    pub(crate) async fn read_memory_file(
+        &self,
+        path: &str,
+    ) -> (
+        UiMemoryFileContent,
+        Option<crate::memory::MemoryReadFailure>,
+    ) {
+        use crate::memory::MemoryReadFailure;
         let mut content = UiMemoryFileContent {
             path: path.to_owned(),
             ..Default::default()
         };
         if self.memory.config().rollout == MemoryRollout::Off {
             content.error = Some("memory is off for this configuration".to_owned());
-            return content;
+            return (content, Some(MemoryReadFailure::Disabled));
         }
         if classify_memory_path(path).is_none() {
             content.error = Some(format!("{path} is not a memory note"));
-            return content;
+            return (content, Some(MemoryReadFailure::InvalidPath));
         }
         content.scope = classify_memory_path(path)
             .map(|info| scope_bucket(&info.scope, None))
             .unwrap_or_else(|| "global".to_owned());
         let Ok(binding) = self.resolve_binding() else {
             content.error = Some("MindSpace binding is unavailable".to_owned());
-            return content;
+            return (content, Some(MemoryReadFailure::Unavailable));
         };
         let Some(binding) = binding else {
             content.error = Some("MindSpace is disabled or not initialized".to_owned());
-            return content;
+            return (content, Some(MemoryReadFailure::Unavailable));
         };
         let path_owned = path.to_owned();
-        let read = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
-            let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
-                .map_err(|error| error.to_string())?;
-            let node = service
-                .state()
-                .get_node_by_path(&binding.space_id, &path_owned)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| format!("{path_owned} is not indexed in MindSpace"))?;
-            let absolute = service
-                .vault()
-                .absolute_for_node_path(&node.path)
-                .map_err(|error| error.to_string())?;
-            let metadata = std::fs::symlink_metadata(&absolute)
-                .map_err(|error| format!("{path_owned} is unreadable: {error}"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(format!("{path_owned} is not a regular file"));
-            }
-            let bounded = metadata.len().min(MEMORY_PREVIEW_BYTES_MAX) as usize;
-            let bytes = leveler_memory::path_safety::read_regular_nofollow(
-                &absolute,
-                MEMORY_PREVIEW_BYTES_MAX,
-            )
-            .map_err(|error| match error {
-                leveler_memory::path_safety::PathSafetyError::TooLarge { limit_bytes, .. } => {
-                    format!("{path_owned} exceeds {limit_bytes} bytes")
+        let read =
+            tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, String)>, String> {
+                let service =
+                    MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+                        .map_err(|error| error.to_string())?;
+                let Some(node) = service
+                    .state()
+                    .get_node_by_path(&binding.space_id, &path_owned)
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                let absolute = service
+                    .vault()
+                    .absolute_for_node_path(&node.path)
+                    .map_err(|error| error.to_string())?;
+                let metadata = std::fs::symlink_metadata(&absolute)
+                    .map_err(|error| format!("{path_owned} is unreadable: {error}"))?;
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(format!("{path_owned} is not a regular file"));
                 }
-                other => other.to_string(),
-            })?;
-            let total = metadata.len();
-            let truncated = total > bounded as u64 || bytes.len() as u64 > MEMORY_PREVIEW_BYTES_MAX;
-            Ok((bytes, format!("{total}:{truncated}")))
-        })
-        .await;
+                let bounded = metadata.len().min(MEMORY_PREVIEW_BYTES_MAX) as usize;
+                let bytes = leveler_memory::path_safety::read_regular_nofollow(
+                    &absolute,
+                    MEMORY_PREVIEW_BYTES_MAX,
+                )
+                .map_err(|error| match error {
+                    leveler_memory::path_safety::PathSafetyError::TooLarge {
+                        limit_bytes, ..
+                    } => {
+                        format!("{path_owned} exceeds {limit_bytes} bytes")
+                    }
+                    other => other.to_string(),
+                })?;
+                let total = metadata.len();
+                let truncated =
+                    total > bounded as u64 || bytes.len() as u64 > MEMORY_PREVIEW_BYTES_MAX;
+                Ok(Some((bytes, format!("{total}:{truncated}"))))
+            })
+            .await;
         match read {
-            Ok(Ok((bytes, meta))) => {
+            Ok(Ok(None)) => {
+                content.error = Some(format!("{path} is not indexed in MindSpace"));
+                return (content, Some(MemoryReadFailure::NotFound));
+            }
+            Ok(Ok(Some((bytes, meta)))) => {
                 content.total_bytes = meta
                     .split(':')
                     .next()
@@ -1681,7 +1699,7 @@ impl MindSpaceRuntime {
             Ok(Err(error)) => content.error = Some(error),
             Err(error) => content.error = Some(format!("memory read task failed: {error}")),
         }
-        content
+        (content, None)
     }
 
     /// Forget the previewed memory note, bound to the hash the user saw.

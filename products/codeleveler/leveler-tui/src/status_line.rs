@@ -518,7 +518,13 @@ fn status_lines_with(state: &AppState, width: usize, stats: bool) -> Vec<Line<'s
                 | crate::state::RuntimeLinkView::Unavailable { failure } => failure,
                 _ => return vec![Line::from("")],
             };
-            let body = crate::runtime_status::link_blocked_body(failure, t);
+            let mut body = crate::runtime_status::link_blocked_body(failure, t);
+            // Keep diagnostics reachable after the transient build warning expires.
+            if state.link_status.build_mismatch() && state.runtime_version_mismatch {
+                let count = crate::issue::issue_summary(state).total;
+                let label = t.issue_count.replace("{}", &count.to_string());
+                body = format!("{label} ↗ · {body}");
+            }
             return exclusive_lines("✕ ", &body, theme.status.error, width);
         }
         StatusFocus::LinkReconnect => {

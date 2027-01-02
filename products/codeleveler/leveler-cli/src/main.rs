@@ -5,6 +5,15 @@
 //! here .
 #![forbid(unsafe_code)]
 
+// Route human-readable output through the same fallible sink as JSONL.
+// Keep this before all command modules so a closed reader cannot unwind them.
+macro_rules! println {
+    ($($arg:tt)*) => { $crate::output::outln!($($arg)*) };
+}
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::output::write_args(format_args!($($arg)*)) };
+}
+
 mod approver;
 mod background_cmd;
 mod bot_cmd;
@@ -82,11 +91,22 @@ fn main() -> std::process::ExitCode {
         .thread_stack_size(WORKER_STACK_BYTES)
         .build()
         .expect("the tokio runtime must start");
-    runtime.block_on(async_main())
+    let status = runtime.block_on(async_main());
+    output::failure().map_or(status, std::process::ExitCode::from)
 }
 
 async fn async_main() -> std::process::ExitCode {
-    let args = Cli::parse();
+    let args = match Cli::try_parse() {
+        Ok(args) => args,
+        Err(error) if !error.use_stderr() => {
+            return match error.print() {
+                Ok(()) => std::process::ExitCode::SUCCESS,
+                Err(e) if output::is_broken_pipe(&e) => output::BROKEN_PIPE_EXIT.into(),
+                Err(_) => std::process::ExitCode::FAILURE,
+            };
+        }
+        Err(error) => error.exit(),
+    };
     let mut values: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
     if let Some(home) = args.home.as_ref() {
         values.retain(|(key, _)| key != "LEVELER_HOME");
@@ -104,7 +124,7 @@ async fn async_main() -> std::process::ExitCode {
     // terminal-restore hook chains to this one.
     crash::install(env!("CARGO_PKG_VERSION"));
     if args.version {
-        println!("{}", build_provenance());
+        output::line(format_args!("{}", build_provenance()));
         return std::process::ExitCode::SUCCESS;
     }
     // Every interactive session takes over the terminal. Route logs to a
@@ -124,6 +144,13 @@ async fn async_main() -> std::process::ExitCode {
         Ok(code) => code,
         Err(e) => {
             crash::report_fatal(&output::error_prefix(), &render_error_chain(&e));
+            // A command line the user must fix is not a failed run. clap already
+            // answers 2 for its own rejections; the post-parse checks agree so a
+            // script sees one meaning per class of mistake. Decided by type, not
+            // by reading the message.
+            if output::is_usage(&e) {
+                return std::process::ExitCode::from(output::USAGE_EXIT);
+            }
             std::process::ExitCode::FAILURE
         }
     }
@@ -551,14 +578,16 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             if let Some(channel) = approval_channel.as_deref()
                 && !matches!(channel, "prompt" | "jsonl")
             {
-                anyhow::bail!(
+                return Err(crate::output::usage(format!(
                     "--approval-channel `{channel}` is not supported (expected `prompt` or `jsonl`)"
-                );
+                )));
             }
             if let Some(channel) = control_channel.as_deref()
                 && channel != "jsonl"
             {
-                anyhow::bail!("--control-channel `{channel}` is not supported (expected `jsonl`)");
+                return Err(crate::output::usage(format!(
+                    "--control-channel `{channel}` is not supported (expected `jsonl`)"
+                )));
             }
             let approval_channel = approval_channel.as_deref();
             let control_channel = control_channel.as_deref();
@@ -566,20 +595,25 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 && !auto_approve
                 && approval_channel != Some("jsonl")
             {
-                anyhow::bail!(
-                    "--control-channel jsonl shares stdin with approvals; also pass --approval-channel jsonl or --auto-approve"
-                );
+                return Err(crate::output::usage(
+                    "--control-channel jsonl shares stdin with approvals; also pass --approval-channel jsonl or --auto-approve",
+                ));
             }
             let task = match (task, task_file) {
                 (Some(_), Some(_)) => {
-                    anyhow::bail!("provide either a positional task or --task-file, not both")
+                    return Err(crate::output::usage(
+                        "provide either a positional task or --task-file, not both",
+                    ));
                 }
                 (None, Some(path)) => {
                     let text = std::fs::read_to_string(&path).map_err(|e| {
                         anyhow::anyhow!("cannot read --task-file {}: {e}", path.display())
                     })?;
                     if text.trim().is_empty() {
-                        anyhow::bail!("--task-file {} is empty", path.display());
+                        return Err(output::usage(format!(
+                            "--task-file {} is empty",
+                            path.display()
+                        )));
                     }
                     Some(text)
                 }
@@ -589,9 +623,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             // (headless event stream); it does not take a fresh task.
             if let Some(id) = resume {
                 if model.is_some() {
-                    anyhow::bail!(
-                        "--model cannot be combined with --resume; the resumed session keeps its persisted model"
-                    );
+                    return Err(output::usage(
+                        "--model cannot be combined with --resume; the resumed session keeps its persisted model",
+                    ));
                 }
                 // A task alongside `--resume` is the user's continuation /
                 // goal-revision instruction; it must reach the durable turn and
@@ -614,10 +648,11 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 .await;
             }
             let task = task.ok_or_else(|| {
-                anyhow::anyhow!("a task is required (or pass --resume <id> to continue a run)")
+                output::usage("a task is required (or pass --resume <id> to continue a run)")
             })?;
-            let collab: leveler_coding_workflow::CollaborationMode =
-                collaboration.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let collab: leveler_coding_workflow::CollaborationMode = collaboration
+                .parse()
+                .map_err(|e| output::usage(format!("{e}")))?;
             // pr implies push implies commit.
             let ship = leveler_app::ShipOptions {
                 branch,
@@ -628,7 +663,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             };
             if parallel > 1 {
                 if control_channel.is_some() {
-                    anyhow::bail!("--control-channel is not supported with --parallel");
+                    return Err(crate::output::usage(
+                        "--control-channel is not supported with --parallel",
+                    ));
                 }
                 cmd_run_parallel(
                     layout,

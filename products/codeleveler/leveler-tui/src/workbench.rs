@@ -627,33 +627,29 @@ fn header_status_line(state: &AppState, width: usize) -> Line<'static> {
     });
     // A Bot session keeps its identity visible: the user must be able to
     // distinguish a persistent Bot conversation from ordinary Chat.
-    let bot = state
-        .session_identity
-        .as_ref()
-        .filter(|identity| identity.kind == "bot")
-        .map(|identity| {
-            let name: String = identity
-                .name
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let name = name.trim();
-            let base = if name.is_empty() {
-                format!("bot:{}", identity.id)
-            } else {
-                format!("Bot {name}")
-            };
-            match identity.worker_title.as_deref() {
-                Some(title) if !title.trim().is_empty() => {
-                    let title: String = title
-                        .chars()
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect();
-                    format!("{base} · Worker {}", title.trim())
-                }
-                _ => base,
+    let bot = state.bot_identity().map(|identity| {
+        let name: String = identity
+            .name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let name = name.trim();
+        let base = if name.is_empty() {
+            format!("bot:{}", identity.id)
+        } else {
+            format!("Bot {name}")
+        };
+        match identity.worker_title.as_deref() {
+            Some(title) if !title.trim().is_empty() => {
+                let title: String = title
+                    .chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                format!("{base} · Worker {}", title.trim())
             }
-        });
+            _ => base,
+        }
+    });
     // Richest → sparsest plain-text candidates; first that fits wins.
     let texts: Vec<String> = match (origin, bot) {
         (Some(origin), Some(bot)) => vec![
@@ -805,6 +801,10 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
         let mut hits = Vec::new();
         if crate::runtime_status::status_focus(state)
             == crate::runtime_status::StatusFocus::TurnFailed
+            || (crate::runtime_status::status_focus(state)
+                == crate::runtime_status::StatusFocus::LinkBlocked
+                && state.link_status.build_mismatch()
+                && state.runtime_version_mismatch)
         {
             let first_w = lines.first().map(Line::width).unwrap_or(0);
             if first_w > 0 {
@@ -1466,24 +1466,28 @@ fn render_notice(frame: &mut Frame, area: Rect, state: &AppState) {
 ///
 /// The box is a top border, the content rows, then the bottom border. A short
 /// slot used to keep the prefix (`take(height)`), which deletes the bottom
-/// border and leaves the footer painted through an open frame. Keep the tail
-/// so the closing border survives.
-fn clip_composer_box(lines: Vec<Line<'static>>, height: usize) -> (Vec<Line<'static>>, usize) {
+/// border and leaves the footer painted through an open frame. Preserve the
+/// closing border only when the cursor row also fits.
+fn clip_composer_box(
+    lines: Vec<Line<'static>>,
+    height: usize,
+    cursor: usize,
+) -> (Vec<Line<'static>>, usize) {
     if height == 0 {
         return (Vec::new(), 0);
     }
     if lines.len() <= height {
         return (lines, 0);
     }
-    let skip = lines.len() - height;
-    let shown: Vec<Line<'static>> = lines.into_iter().skip(skip).collect();
+    let skip = (lines.len() - height).min(cursor);
+    let shown = lines.into_iter().skip(skip).take(height).collect();
     (shown, skip)
 }
 
 fn render_input(frame: &mut Frame, area: Rect, state: &mut AppState) {
     state.input_rect = Some((area.x, area.y, area.width, area.height));
     let (lines, (cx, cy)) = composer_box_lines(state, area.width as usize);
-    let (shown, skip) = clip_composer_box(lines, area.height as usize);
+    let (shown, skip) = clip_composer_box(lines, area.height as usize, cy as usize);
     publish_image_chip_hits(state, area, skip);
     let cy = cy.saturating_sub(skip as u16);
     frame.render_widget(Paragraph::new(shown), area);
@@ -1621,13 +1625,21 @@ mod tests {
     use leveler_client_protocol::{SessionId, UiPlan, UiPlanStep};
 
     #[test]
+    fn a_single_composer_row_displays_the_draft() {
+        let lines = vec![Line::from("TOP"), Line::from("草稿"), Line::from("BOTTOM")];
+        let (shown, skip) = clip_composer_box(lines, 1, 1);
+        assert_eq!(shown, vec![Line::from("草稿")]);
+        assert_eq!(skip, 1);
+    }
+
+    #[test]
     fn a_short_composer_slot_keeps_the_bottom_border() {
         let lines = vec![
             Line::from("TOP"),
             Line::from("CONTENT"),
             Line::from("BOTTOM"),
         ];
-        let (shown, skip) = clip_composer_box(lines, 2);
+        let (shown, skip) = clip_composer_box(lines, 2, 1);
         assert_eq!(skip, 1, "drop the top border, not the closing one");
         assert_eq!(line_text(&shown[0]), "CONTENT");
         assert_eq!(line_text(&shown[1]), "BOTTOM");
@@ -1636,7 +1648,7 @@ mod tests {
     #[test]
     fn a_composer_slot_that_fits_drops_nothing() {
         let lines = vec![Line::from("TOP"), Line::from("BOTTOM")];
-        let (shown, skip) = clip_composer_box(lines, 4);
+        let (shown, skip) = clip_composer_box(lines, 4, 1);
         assert_eq!(skip, 0);
         assert_eq!(shown.len(), 2);
         assert_eq!(line_text(&shown[1]), "BOTTOM");
@@ -1644,7 +1656,7 @@ mod tests {
 
     #[test]
     fn a_zero_height_composer_slot_draws_nothing() {
-        let (shown, skip) = clip_composer_box(vec![Line::from("TOP")], 0);
+        let (shown, skip) = clip_composer_box(vec![Line::from("TOP")], 0, 0);
         assert!(shown.is_empty());
         assert_eq!(skip, 0);
     }
@@ -5095,6 +5107,27 @@ mod tests {
 
     /// A failed turn is the blocking cell: red, named with the failure's own
     /// summary — never hidden behind a bare count.
+    #[test]
+    fn blocked_version_mismatch_keeps_issue_details_reachable() {
+        let mut state = test_state();
+        state.runtime_version_mismatch = true;
+        state.link_status = crate::state::RuntimeLinkView::Incompatible {
+            failure: leveler_client_protocol::RuntimeLinkFailure {
+                kind: leveler_client_protocol::RuntimeLinkFailureKind::BuildMismatch,
+                detail: String::new(),
+                expected_build: None,
+                observed_build: None,
+                observed_protocol: None,
+            },
+        };
+        let rows = strip_rows(&mut state, None, 120);
+        assert!(
+            rows.join(" ")
+                .contains(&state.t().issue_count.replace("{}", "1"))
+        );
+        assert!(state.issue_hit.is_some());
+    }
+
     #[test]
     fn a_blocking_turn_failure_is_named_on_the_strip() {
         let mut state = test_state();

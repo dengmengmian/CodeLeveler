@@ -40,6 +40,7 @@ use crate::common::{
 };
 use crate::output::Line;
 use crate::render::{TextMessage, emit_jsonl};
+use leveler_app::DeliveryEffect;
 
 fn jsonl_failure(output: OutputFormat, session_id: Option<&str>, code: &str, message: &str) {
     if output != OutputFormat::Jsonl {
@@ -51,6 +52,7 @@ fn jsonl_failure(output: OutputFormat, session_id: Option<&str>, code: &str, mes
         .collect();
     let mut event = serde_json::json!({
         "type": "session_failed",
+        "exit_code": 1,
         "error": {"code": code, "message": message},
     });
     if let Some(id) = session_id {
@@ -247,13 +249,13 @@ pub(crate) async fn cmd_run(
     }
 
     if output == OutputFormat::Text {
-        println!(
+        crate::output::outln!(
             "{}",
             Line::heading(&format!("Running task with {model_ref}"))
         );
-        println!("  session: {session_id}");
-        println!("  mode: {execution_mode:?}");
-        println!("  task: {task}\n");
+        crate::output::outln!("  session: {session_id}");
+        crate::output::outln!("  mode: {execution_mode:?}");
+        crate::output::outln!("  task: {task}\n");
     } else {
         emit_jsonl(serde_json::json!({
             "type": "session_started",
@@ -263,12 +265,22 @@ pub(crate) async fn cmd_run(
         }));
     }
 
+    if let Some(code) = crate::output::failure() {
+        app.browser().shutdown().await;
+        return Ok(std::process::ExitCode::from(code));
+    }
     let approver = build_approver(auto_approve, approval_channel);
     let cancellation = CancellationToken::new();
     spawn_interrupt_handler(cancellation.clone());
     let control_steering =
         control_steering_source(control_channel, &cancellation, allow_plaintext_secrets);
 
+    let baseline = if ship.any() {
+        Some(app.begin_delivery(&ship, &cancellation).await)
+    } else {
+        None
+    };
+    let mut applied = Vec::new();
     let mut message = TextMessage::default();
     let result = app
         .run_in_session_with_steering(
@@ -279,41 +291,58 @@ pub(crate) async fn cmd_run(
             approver,
             sandbox,
             control_steering,
-            &mut |e| message.render(e, output),
+            &mut |e| {
+                if baseline.is_some()
+                    && let leveler_agent::AgentEvent::ToolResult {
+                        name,
+                        is_error: false,
+                        applied_diff: Some(diff),
+                        ..
+                    } = &e
+                    && matches!(name.as_str(), "edit" | "write")
+                {
+                    applied.push(diff.clone());
+                }
+                message.render(e, output)
+            },
             cancellation.clone(),
         )
         .await;
 
     message.finish();
-    let ship_result = if ship.any()
-        && let Ok(outcome) = &result
-        && (outcome.stop_reason == StopReason::Completed
-            || (outcome.stop_reason == StopReason::Answered && execution.answer_is_the_terminal()))
-        && !outcome.modified_files.is_empty()
-    {
-        ship_changes_and_print(
-            &app,
-            &model_ref,
-            &task,
-            &outcome.modified_files,
-            &ship,
-            output,
-            cancellation.clone(),
-        )
-        .await
-    } else {
-        Ok(())
-    };
-
-    // Headless run owns the browser for this process only: close it and reap
-    // its process tree before reporting the result or exiting.
-    app.browser().shutdown().await;
-    let code = finish(result, &session_id.to_string(), output, execution)?;
-    if cancellation.is_cancelled() {
-        return Ok(std::process::ExitCode::from(130));
+    let mut delivery = DeliverySummary::default();
+    if let Some(base) = baseline {
+        delivery.status = DeliveryEffect::Skipped;
+        if crate::output::failure().is_none()
+            && let Ok(outcome) = &result
+            && (outcome.stop_reason == StopReason::Completed
+                || (outcome.stop_reason == StopReason::Answered
+                    && execution.answer_is_the_terminal()))
+            && !outcome.modified_files.is_empty()
+        {
+            let report = app
+                .deliver_changes(
+                    &task,
+                    &outcome.modified_files,
+                    &ship,
+                    base,
+                    &applied,
+                    &mut delivery.facts,
+                    cancellation.clone(),
+                )
+                .await;
+            delivery.status = if report.succeeded() {
+                DeliveryEffect::Succeeded
+            } else if delivery.facts.interrupted {
+                DeliveryEffect::Cancelled
+            } else {
+                DeliveryEffect::Failed
+            };
+            print_shipping(&report, &delivery.facts, output);
+        }
     }
-    ship_result?;
-    Ok(code)
+    app.browser().shutdown().await;
+    finish(result, &session_id.to_string(), output, execution, delivery)
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn cmd_run_parallel(
@@ -334,9 +363,9 @@ pub(crate) async fn cmd_run_parallel(
     leveler_app::secret_input::admit_uninteractive_input(&task, allow_plaintext_secrets)
         .map_err(anyhow::Error::msg)?;
     if ship.any() || ship.branch.is_some() || ship.pr_base.is_some() {
-        anyhow::bail!(
-            "parallel shipping is unsupported; integrate candidates first, then push the reviewed result explicitly"
-        );
+        return Err(crate::output::usage(
+            "parallel shipping is unsupported; integrate candidates first, then push the reviewed result explicitly",
+        ));
     }
     // The explicit CLI axis wins over the product default here exactly as it
     // does on the single-agent path: `parallel_edit` reads this Application's
@@ -350,15 +379,15 @@ pub(crate) async fn cmd_run_parallel(
     let execution_mode = resolve_mode(mode, project_default_mode(&app.layout));
 
     if output == OutputFormat::Text {
-        println!(
+        crate::output::outln!(
             "{}",
             Line::heading(&format!(
                 "Parallel edit: {parallel} agents with {model_ref}"
             ))
         );
-        println!("  mode: {execution_mode:?}");
-        println!("  task: {task}\n");
-        println!(
+        crate::output::outln!("  mode: {execution_mode:?}");
+        crate::output::outln!("  task: {task}\n");
+        crate::output::outln!(
             "{}",
             Line::warn("Running agents concurrently in isolated worktrees…")
         );
@@ -396,38 +425,39 @@ pub(crate) async fn cmd_run_parallel(
             std::process::ExitCode::SUCCESS
         });
     }
-    println!();
-    println!("{}", Line::heading("Parallel result"));
-    println!(
+    crate::output::outln!();
+    crate::output::outln!("{}", Line::heading("Parallel result"));
+    crate::output::outln!(
         "  {} candidate(s), {} verified",
-        outcome.candidates, outcome.verified
+        outcome.candidates,
+        outcome.verified
     );
-    println!("  session: {}", outcome.session);
+    crate::output::outln!("  session: {}", outcome.session);
     for warning in &outcome.warnings {
-        println!("{}", Line::warn(warning));
+        crate::output::outln!("{}", Line::warn(warning));
     }
     if !outcome.integrated.is_empty() {
-        println!(
+        crate::output::outln!(
             "  {} integrated: {}",
             console::style("✓").green(),
             outcome.integrated.join(", ")
         );
     }
     if !outcome.conflicted.is_empty() {
-        println!(
+        crate::output::outln!(
             "  {} skipped (conflicted with integrated edits): {}",
             console::style("!").yellow(),
             outcome.conflicted.join(", ")
         );
     }
     if outcome.integrated.is_empty() {
-        println!(
+        crate::output::outln!(
             "{}",
             Line::warn("No candidate produced integrable changes.")
         );
         Ok(std::process::ExitCode::FAILURE)
     } else {
-        println!("{}", Line::ok("Integrated into the current branch."));
+        crate::output::outln!("{}", Line::ok("Integrated into the current branch."));
         Ok(std::process::ExitCode::SUCCESS)
     }
 }
@@ -1955,24 +1985,24 @@ pub(crate) async fn cmd_serve(
         app.recover_memory_captures(model).await;
     }
 
-    println!("{}", Line::heading("Local runtime ready"));
+    crate::output::outln!("{}", Line::heading("Local runtime ready"));
     if let Some(server) = &bound.unix {
-        println!("  socket: {}", server.path().display());
+        crate::output::outln!("  socket: {}", server.path().display());
     }
     if let Some((server, token)) = &bound.tcp {
-        println!("  tcp: {}", server.local_addr()?);
+        crate::output::outln!("  tcp: {}", server.local_addr()?);
         // Printed once to the operator's own terminal: this is how an
         // external client authenticates. Not logged elsewhere.
-        println!("  token: {token}");
+        crate::output::outln!("  token: {token}");
     }
     match &model_ref {
-        Some(model) => println!("  model: {model}"),
-        None => println!(
+        Some(model) => crate::output::outln!("  model: {model}"),
+        None => crate::output::outln!(
             "  model: none (deterministic tasks only; run `leveler init` and /model to add one)"
         ),
     }
-    println!("  runtime: {runtime_id}");
-    println!("  press Ctrl+C to stop the daemon");
+    crate::output::outln!("  runtime: {runtime_id}");
+    crate::output::outln!("  press Ctrl+C to stop the daemon");
 
     let signal_shutdown = shutdown.clone();
     let signalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2094,18 +2124,18 @@ async fn list_sessions_for_resume(layout: Layout) -> anyhow::Result<std::process
     let db = app.open_database().await?;
     let sessions = leveler_storage::SessionRepository::new(&db).list().await?;
     if sessions.is_empty() {
-        println!(
+        crate::output::outln!(
             "{}",
             Line::warn("No sessions yet. Start one with `leveler`.")
         );
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    println!(
+    crate::output::outln!(
         "{}",
         Line::heading("Recent sessions — reopen with `leveler resume <id>`")
     );
     for s in sessions.iter().take(20) {
-        println!("  {}  [{}]  {}", s.id, s.status.as_str(), s.goal);
+        crate::output::outln!("  {}  [{}]  {}", s.id, s.status.as_str(), s.goal);
     }
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -2152,7 +2182,7 @@ fn format_resumable_hint(sessions: &[(String, String, String)]) -> Option<String
     };
     Some(format!(
         "Starting a NEW session. Unfinished work here: {id} [{status}] {goal}{more}\n  \
-         resume it with: leveler --session {id}"
+         resume it with: leveler resume {id}"
     ))
 }
 
@@ -2301,7 +2331,7 @@ pub(crate) async fn cmd_run_resume(
             }
         };
         if output == OutputFormat::Text {
-            println!(
+            crate::output::outln!(
                 "{}",
                 Line::warn(&format!(
                     "Acknowledged {closed} interrupted tool call(s); they were NOT replayed."
@@ -2311,8 +2341,8 @@ pub(crate) async fn cmd_run_resume(
     }
 
     if output == OutputFormat::Text {
-        println!("{}", Line::heading(&format!("Resuming session {id}")));
-        println!("  collab: {}", collaboration.as_str());
+        crate::output::outln!("{}", Line::heading(&format!("Resuming session {id}")));
+        crate::output::outln!("  collab: {}", collaboration.as_str());
     }
 
     if instruction
@@ -2369,67 +2399,73 @@ pub(crate) async fn cmd_run_resume(
 
     message.finish();
     app.browser().shutdown().await;
-    finish(result, &id, output, execution)
+    finish(result, &id, output, execution, DeliverySummary::default())
 }
 
 /// Run the git/GitHub workflow for the produced changes and print the result.
-async fn ship_changes_and_print(
-    app: &Application,
-    model: &leveler_model::ModelRef,
-    goal: &str,
-    modified: &[String],
-    ship: &leveler_app::ShipOptions,
+struct DeliverySummary {
+    status: DeliveryEffect,
+    facts: leveler_app::DeliveryFacts,
+}
+impl Default for DeliverySummary {
+    fn default() -> Self {
+        Self {
+            status: DeliveryEffect::NotRequested,
+            facts: Default::default(),
+        }
+    }
+}
+
+fn print_shipping(
+    report: &leveler_app::ShipReport,
+    facts: &leveler_app::DeliveryFacts,
     output: OutputFormat,
-    cancellation: CancellationToken,
-) -> anyhow::Result<()> {
-    if output == OutputFormat::Text {
-        println!("{}", Line::heading("Shipping changes"));
-    }
-    match app
-        .ship_changes(goal, modified, model, ship, cancellation)
-        .await
-    {
-        Ok(out) => {
-            let missing_pr = ship.open_pr && out.pr_url.is_none();
-            if output == OutputFormat::Jsonl {
-                emit_jsonl(
-                    serde_json::json!({"type": if missing_pr { "shipping_failed" } else { "shipping_completed" }, "branch":out.branch,"committed":out.committed,"commit_sha":out.commit_sha,"pushed":out.pushed,"pr_url":out.pr_url,"notes":out.notes}),
-                );
-                if missing_pr {
-                    anyhow::bail!("ship failed: the requested pull request was not created");
-                }
-                return Ok(());
-            }
-            if out.committed {
-                let sha = out
-                    .commit_sha
-                    .as_deref()
-                    .map(|s| format!(" ({})", &s[..s.len().min(8)]))
-                    .unwrap_or_default();
-                println!("{}", Line::ok(&format!("committed to {}{sha}", out.branch)));
-            }
-            if out.pushed {
-                println!("{}", Line::ok(&format!("pushed {}", out.branch)));
-            }
-            if let Some(url) = &out.pr_url {
-                println!("{}", Line::ok(&format!("pull request: {url}")));
-            }
-            for note in &out.notes {
-                println!("{}", Line::warn(note));
-            }
-            if missing_pr {
-                anyhow::bail!("ship failed: the requested pull request was not created");
+) {
+    use leveler_app::DeliveryEffect as Effect;
+    let out = &report.steps;
+    if output == OutputFormat::Jsonl {
+        let mut event = serde_json::json!({
+          "type":if report.succeeded(){"shipping_completed"}else{"shipping_failed"},
+          "branch":out.branch,"commit_sha":out.commit_sha,"pr_url":out.pr_url,"notes":out.notes,
+          "commit_status":facts.commit.label(),"push_status":facts.push.label(),"pr_status":facts.pr.label(),
+          "remote_verified":facts.remote_verified
+        });
+        if facts.commit != Effect::Unknown {
+            event["committed"] = out.committed.into();
+        }
+        if facts.push != Effect::Unknown {
+            event["pushed"] = out.pushed.into();
+        }
+        if let Some(error) = &report.failure {
+            event["error"] = error.message.clone().into();
+            if facts.pr != Effect::Unknown {
+                event["missing_pull_request"] = error.missing_pull_request.into();
             }
         }
-        Err(error) => {
-            if output == OutputFormat::Jsonl {
-                emit_jsonl(serde_json::json!({"type":"shipping_failed","error":error.to_string()}));
-            }
-            return Err(anyhow::anyhow!("ship failed: {error}"));
+        emit_jsonl(event);
+    } else {
+        if out.committed {
+            crate::output::outln!(
+                "Committed to {} {}",
+                out.branch,
+                out.commit_sha.as_deref().unwrap_or("")
+            );
+        }
+        if out.pushed {
+            crate::output::outln!("Pushed {}", out.branch);
+        }
+        if let Some(url) = &out.pr_url {
+            crate::output::outln!("Pull request: {url}");
         }
     }
-    println!();
-    Ok(())
+    if let Some(error) = &report.failure {
+        eprintln!("Delivery failed: {}", error.message);
+        if [facts.commit, facts.push, facts.pr].contains(&Effect::Unknown) {
+            eprintln!(
+                "Delivery receipt missing. Check the branch, remote ref and PR before retrying."
+            );
+        }
+    }
 }
 
 /// The terminal line for a run that ended honestly without a verified
@@ -2509,20 +2545,43 @@ fn finish(
     session_id: &str,
     output: OutputFormat,
     execution: CollaborationExecution,
+    delivery: DeliverySummary,
 ) -> anyhow::Result<std::process::ExitCode> {
     match result {
         Ok(outcome) => {
+            let code = match delivery.status {
+                DeliveryEffect::Cancelled => 130,
+                DeliveryEffect::Failed => 1,
+                _ if outcome.stop_reason == StopReason::Cancelled => 130,
+                _ if outcome_exit_code(outcome.stop_reason, execution)
+                    == std::process::ExitCode::SUCCESS =>
+                {
+                    0
+                }
+                _ => NOT_COMPLETED_EXIT_CODE,
+            };
             if output == OutputFormat::Text {
-                println!();
+                crate::output::outln!();
                 if !outcome.modified_files.is_empty() {
-                    println!("{}", Line::heading("Modified files"));
+                    crate::output::outln!("{}", Line::heading("Modified files"));
                     for f in &outcome.modified_files {
-                        println!("  {f}");
+                        crate::output::outln!("  {f}");
                     }
-                    println!();
+                    crate::output::outln!();
+                }
+                if matches!(
+                    delivery.status,
+                    DeliveryEffect::Failed | DeliveryEffect::Cancelled
+                ) {
+                    crate::output::outln!(
+                        "Agent {:?}. Delivery {}.",
+                        outcome.stop_reason,
+                        delivery.status.label()
+                    );
+                    return Ok(std::process::ExitCode::from(code));
                 }
                 match outcome.stop_reason {
-                    StopReason::Completed => println!(
+                    StopReason::Completed => crate::output::outln!(
                         "{}",
                         Line::ok(&format!(
                             "Completed in {} model step(s).",
@@ -2531,7 +2590,7 @@ fn finish(
                     ),
                     StopReason::Answered => {
                         if execution.answer_is_the_terminal() {
-                            println!(
+                            crate::output::outln!(
                                 "{}",
                                 Line::ok(&format!(
                                     "Answered in {} model step(s).",
@@ -2539,7 +2598,7 @@ fn finish(
                                 ))
                             )
                         } else {
-                            println!(
+                            crate::output::outln!(
                                 "{}",
                                 Line::warn(&format!(
                                     "Answer ended after {} model step(s); task completion was not independently verified.",
@@ -2548,7 +2607,7 @@ fn finish(
                             )
                         }
                     }
-                    StopReason::Yielded => println!(
+                    StopReason::Yielded => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "The model yielded this work window after {} model step(s); \
@@ -2556,21 +2615,21 @@ fn finish(
                             outcome.model_steps
                         ))
                     ),
-                    StopReason::Incomplete => println!(
+                    StopReason::Incomplete => crate::output::outln!(
                         "{}",
                         Line::warn(&incomplete_line(
                             outcome.model_steps,
                             outcome.stop_detail.as_deref()
                         ))
                     ),
-                    StopReason::BudgetExhausted => println!(
+                    StopReason::BudgetExhausted => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Stopped after {} model step(s): {} Resume with: leveler resume {session_id}",
                             outcome.model_steps, outcome.final_text
                         ))
                     ),
-                    StopReason::TurnLimitReached => println!(
+                    StopReason::TurnLimitReached => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Hit the model-step safety ceiling after {} model step(s). \
@@ -2579,14 +2638,14 @@ fn finish(
                             outcome.model_steps
                         ))
                     ),
-                    StopReason::Blocked => println!(
+                    StopReason::Blocked => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Stopped: the model reported the goal blocked after {} model step(s).",
                             outcome.model_steps
                         ))
                     ),
-                    StopReason::Stalled => println!(
+                    StopReason::Stalled => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Stopped: the model went quiet without resolving the goal \
@@ -2594,7 +2653,7 @@ fn finish(
                             outcome.model_steps
                         ))
                     ),
-                    StopReason::Cancelled => println!(
+                    StopReason::Cancelled => crate::output::outln!(
                         "{}",
                         Line::warn(&format!(
                             "Cancelled after {} model step(s); the work is not finished.",
@@ -2605,6 +2664,8 @@ fn finish(
             } else {
                 emit_jsonl(serde_json::json!({
                     "type": "session_completed",
+                    "exit_code":code,
+                    "shipping_status":delivery.status.label(),
                     "session_id": session_id,
                     "stop_reason": format!("{:?}", outcome.stop_reason),
                     // Wire/CLI key kept as `rounds` for existing consumers; the
@@ -2615,11 +2676,11 @@ fn finish(
                     "modified_files": outcome.modified_files,
                 }));
             }
-            Ok(outcome_exit_code(outcome.stop_reason, execution))
+            Ok(std::process::ExitCode::from(code))
         }
         Err(leveler_app::AppError::Agent(leveler_agent::AgentError::Cancelled)) => {
             if output == OutputFormat::Text {
-                println!(
+                crate::output::outln!(
                     "\n{}",
                     Line::warn(&format!(
                         "Interrupted. Resume with: leveler resume {session_id}"
@@ -2628,6 +2689,8 @@ fn finish(
             } else {
                 emit_jsonl(serde_json::json!({
                     "type": "session_interrupted",
+                    "exit_code": 130,
+                    "shipping_status":delivery.status.label(),
                     "session_id": session_id,
                 }));
             }
@@ -3064,12 +3127,22 @@ mod resume_hint_tests {
 
     /// R6-P5: an interrupted goal must be visible BEFORE another session is
     /// silently created, and the notice must carry the id the user needs.
+    ///
+    /// The notice names a command the user is expected to type, so it must be a
+    /// command this binary actually accepts. `--session` is a `tui` flag, not a
+    /// root one, so the earlier `leveler --session <id>` guidance exited with
+    /// "unexpected argument". The shape is asserted here, and a test in
+    /// `cli_surface_contract.rs` runs the named command to prove it parses.
     #[test]
     fn unfinished_work_is_announced_with_the_command_to_resume() {
         let hint = format_resumable_hint(&[row("sess-1", "incomplete", "fix inherited auth")])
             .expect("an incomplete session must produce a hint");
         assert!(hint.contains("sess-1"), "{hint}");
-        assert!(hint.contains("leveler --session sess-1"), "{hint}");
+        assert!(hint.contains("leveler resume sess-1"), "{hint}");
+        assert!(
+            !hint.contains("leveler --session"),
+            "the notice must not name a flag the root command rejects: {hint}"
+        );
         assert!(hint.contains("fix inherited auth"), "{hint}");
     }
 

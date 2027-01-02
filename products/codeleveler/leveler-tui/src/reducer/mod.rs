@@ -86,6 +86,14 @@ fn insert_file_references(state: &mut AppState, text: &str) -> bool {
 /// means no second path can observe the same ready state and submit the item
 /// again.
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
+    if state.terminal_lost {
+        if let Action::EffectCompleted(done @ EffectCompletion::TerminalLostCleanupFinished(_)) =
+            action
+        {
+            apply_effect_completion(state, done);
+        }
+        return Vec::new();
+    }
     if state.update.is_some() {
         state.history_search = None;
     }
@@ -106,6 +114,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     let busy_before = state.is_busy();
     let session_before = state.session_id.clone();
     let mut effects = reduce_action(state, action);
+    if state.terminal_lost {
+        return effects;
+    }
     if grouped {
         state.composer.end_edit_group();
     }
@@ -383,10 +394,7 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             // History owns the restored transcript; ask only after its matching
             // response, while the user has left this input window untouched.
-            let bot_session = state
-                .session_identity
-                .as_ref()
-                .is_some_and(|identity| identity.kind == "bot");
+            let bot_session = state.bot_identity().is_some();
             if restored_history
                 && !bot_session
                 && state.status == RuntimeStatus::Idle

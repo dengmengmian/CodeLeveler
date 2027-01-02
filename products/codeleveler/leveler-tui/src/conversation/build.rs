@@ -1304,8 +1304,7 @@ fn render_cacheable_unit(
     Vec<crate::selection::PlainRow>,
 ) {
     use crate::render::transcript_lines::{
-        assistant_render_with_copy, prefixed_copy_rows, push_user_turn, thought_lines_with_copy,
-        user_copy_rows,
+        prefixed_copy_rows, push_user_turn, thought_lines_with_copy, user_copy_rows,
     };
     let theme = &state.theme;
     let t = state.t();
@@ -1313,6 +1312,8 @@ fn render_cacheable_unit(
     let mut commands: Vec<super::view::CachedCommand> = Vec::new();
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut copy: Vec<crate::selection::PlainRow> = Vec::new();
+    // Prefix rows a live assistant message proved final this pass. Returned to
+    // the caller, which owns the mutable transcript.
     match item {
         TranscriptItem::User(text) => {
             push_user_turn(text, theme, width, &mut out);
@@ -1324,7 +1325,23 @@ fn render_cacheable_unit(
         }
         TranscriptItem::Assistant(block) => {
             // Prose is communication: always in full, never a click target.
-            let (lines, rows) = assistant_render_with_copy(block, theme, width);
+            //
+            // A live message also yields the prefix rows this pass proved
+            // final. Installing them on the block lets the next delta wrap only
+            // the unstable tail instead of the whole accumulated answer; see
+            // `AssistantBlock::stream_prefix`. The caller does the write because
+            // this function only borrows the state.
+            let (lines, rows, prefix) =
+                crate::render::transcript_lines::assistant_render_with_copy_and_prefix(
+                    block, theme, width,
+                );
+            if let Some(prefix) = prefix {
+                state
+                    .conv
+                    .pending_prefixes
+                    .borrow_mut()
+                    .push((block.id.clone(), prefix));
+            }
             out.extend(lines);
             copy = rows;
         }

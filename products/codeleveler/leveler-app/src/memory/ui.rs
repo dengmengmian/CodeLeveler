@@ -9,7 +9,28 @@ use leveler_core::SessionId;
 
 use super::MemoryRuntime;
 
+/// Failure category for local clients. The existing preview wire shape stays intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryReadFailure {
+    Disabled,
+    InvalidPath,
+    Unavailable,
+    NotFound,
+    ReadFailed,
+}
+
 impl MemoryRuntime {
+    pub async fn read_note(
+        &self,
+        relative: &str,
+    ) -> Result<UiMemoryFileContent, (MemoryReadFailure, String)> {
+        let (mut file, failure) = self.mindspace_runtime().read_memory_file(relative).await;
+        if let Some(error) = file.error.take() {
+            return Err((failure.unwrap_or(MemoryReadFailure::ReadFailed), error));
+        }
+        Ok(file)
+    }
+
     /// Project the unified memory state plus one session's capture cursors.
     pub async fn ui_status(&self, session: Option<&SessionId>) -> UiMemoryStatus {
         self.mindspace_runtime().ui_memory_status(session).await
@@ -20,7 +41,7 @@ impl MemoryRuntime {
     /// compatibility and ignored: scope is derived from the path.
     pub async fn read_ui_file(&self, scope: &str, relative: &str) -> UiMemoryFileContent {
         let _ = scope;
-        let mut content = self.mindspace_runtime().read_memory_file(relative).await;
+        let (mut content, _) = self.mindspace_runtime().read_memory_file(relative).await;
         if content.scope.is_empty() {
             content.scope = scope.to_owned();
         }

@@ -12,7 +12,10 @@ mod workflow;
 
 pub use history::{CommitView, HistoryError, RepositoryHistory};
 pub use parallel::{MergeCandidate, MergeOutcome, worktree_path};
-pub use workflow::{GitWorkflow, VcsError, WorkflowOptions, WorkflowOutcome, slugify};
+pub use workflow::{
+    DeliveryBase, DeliveryFacts, Effect, GitWorkflow, PartialShip, VcsError, WorkflowOptions,
+    WorkflowOutcome, slugify,
+};
 
 /// Shared fixtures for this crate's unit tests: temp repo dirs and git setup.
 #[cfg(test)]

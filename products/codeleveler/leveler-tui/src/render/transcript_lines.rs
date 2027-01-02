@@ -39,12 +39,17 @@ fn assistant_body_with_copy(
     theme: &Theme,
     wrap_width: usize,
 ) -> (Vec<Line<'static>>, usize, Vec<crate::selection::PlainRow>) {
-    // Prose uses the full conversation width without a role gutter.
-    let inner = wrap_width.max(1);
-    // Use the cached parse when done, else parse the partial text this frame so
-    // formatting appears as it streams (spec §62).
+    layout_assistant(block, theme, wrap_width, None)
+}
+
+fn layout_assistant(
+    block: &AssistantBlock,
+    theme: &Theme,
+    wrap_width: usize,
+    save: Option<&mut Option<crate::transcript::StreamPrefix>>,
+) -> (Vec<Line<'static>>, usize, Vec<crate::selection::PlainRow>) {
     let parsed;
-    let doc: &crate::markdown::MdDoc = match &block.rendered {
+    let doc = match &block.rendered {
         Some(doc) => doc,
         None => {
             parsed = crate::markdown::MdDoc::parse(&block.text);
@@ -57,7 +62,11 @@ fn assistant_body_with_copy(
             crate::markdown::AssistantTone::Progress
         }
     };
-    let (mut lines, mut copy, mut stable) = doc.to_lines_with_copy(inner, theme, tone);
+    let (mut lines, mut copy, mut stable) = if block.done {
+        doc.to_lines_with_copy(wrap_width, theme, tone)
+    } else {
+        doc.layout_with_cache(wrap_width, theme, tone, block.stream_prefix.as_ref(), save)
+    };
     if block.done {
         // A finished message is fully stable.
         stable = lines.len();
@@ -88,6 +97,25 @@ pub fn assistant_render(
     wrap_width: usize,
 ) -> Vec<Line<'static>> {
     assistant_split(block, theme, wrap_width).0
+}
+
+/// [`assistant_render_with_copy`] plus the prefix rows this pass proved final,
+/// for the caller to install on the block once it holds a mutable transcript.
+///
+/// Returns `None` for a finished message: it keeps `rendered` and never streams
+/// again, so there is nothing to remember.
+pub(crate) fn assistant_render_with_copy_and_prefix(
+    block: &AssistantBlock,
+    theme: &Theme,
+    wrap_width: usize,
+) -> (
+    Vec<Line<'static>>,
+    Vec<crate::selection::PlainRow>,
+    Option<crate::transcript::StreamPrefix>,
+) {
+    let mut prefix = None;
+    let (lines, _, copy) = layout_assistant(block, theme, wrap_width, Some(&mut prefix));
+    (lines, copy, prefix)
 }
 
 /// [`assistant_render`] plus the copy policy produced by the same layout pass.
@@ -2823,6 +2851,7 @@ mod tests {
             rendered: Some(crate::markdown::MdDoc::parse(text)),
             kind,
             reply_phase: Default::default(),
+            stream_prefix: None,
         }
     }
 
@@ -2831,6 +2860,200 @@ mod tests {
             .iter()
             .map(line_text)
             .collect()
+    }
+
+    // ---- Streaming prefix reuse ----
+    //
+    // A live answer wraps only the tail after the prefix an earlier pass proved
+    // final. These pin the two things that makes safe: the rows are identical
+    // to a full re-render, and the cache is dropped when it stops describing
+    // the text or the width.
+
+    fn live(text: &str) -> AssistantBlock {
+        AssistantBlock {
+            id: leveler_client_protocol::MessageId::new("m1"),
+            text: text.to_string(),
+            done: false,
+            rendered: None,
+            kind: AssistantKind::Final,
+            reply_phase: Default::default(),
+            stream_prefix: None,
+        }
+    }
+
+    /// Render `block` the way a frame does, install the prefix it yields, and
+    /// return the rows. Mirrors `install_pending_prefixes`.
+    fn render_installing_prefix(block: &mut AssistantBlock, width: usize) -> Vec<String> {
+        let (lines, _, prefix) =
+            assistant_render_with_copy_and_prefix(block, &Theme::no_color(), width);
+        if let Some(prefix) = prefix {
+            block.stream_prefix = Some(prefix);
+        }
+        lines.iter().map(line_text).collect()
+    }
+
+    fn compare_frames(input: &str, stride: usize) {
+        let mut b = live("");
+        let mut theme = Theme::no_color();
+        for (i, ch) in input.char_indices() {
+            let end = i + ch.len_utf8();
+            if end != input.len() && i % stride != 0 {
+                continue;
+            }
+            b.text = input[..end].to_string();
+            if i > 20 {
+                theme = Theme::dark();
+            }
+            let width = if i % 17 == 0 { 24 } else { 60 };
+            let (lines, copy, prefix) = assistant_render_with_copy_and_prefix(&b, &theme, width);
+            let expected = assistant_body_with_copy(&live(&b.text), &theme, width);
+            assert_eq!(
+                (&lines, &copy),
+                (&expected.0, &expected.2),
+                "frame {:?}",
+                b.text
+            );
+            b.stream_prefix = prefix;
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local corpus of historical Markdown samples"]
+    fn historical_streaming_layout_oracle() {
+        let dir = std::path::PathBuf::from(std::env::var_os("LEVELER_MARKDOWN_CORPUS").unwrap());
+        for index in 0..30 {
+            let text = std::fs::read_to_string(dir.join(format!("{index}.md"))).unwrap();
+            assert!(!text.is_empty());
+            compare_frames(&text, 37);
+            compare_frames(&text, 101);
+        }
+    }
+
+    #[test]
+    fn streaming_layout_oracle() {
+        let cases = [
+            "~~~js\na\n\nb\n~~~",
+            "~~~\nopen",
+            "    indented\n\n    code",
+            "[later][a]\n\n[a]: https://example.org",
+            "> quote\n>\n> line",
+            "* a\n  * b\n\n  continued",
+            "a | b\n---|---\n1 | 2",
+            "title\n===",
+            "---",
+            "\\*escaped\\*",
+            "中文🐱e\u{301}",
+            "**strong\n\nagain**",
+            "[^1]\n\n[^1]: foot",
+            "1. a\n2. b",
+            "## title",
+            "~~gone~~",
+            "inline \t tab",
+            "<u>html</u>",
+            "~~~rust\n~~~\n\n~~~py\n~~~",
+            "a\n---\n",
+        ];
+        for opening in ["# X", "首段", "- item", "> q", "[later][a]"] {
+            for part in cases {
+                compare_frames(&format!("{opening}\n\nBody\n\n{part}\n\nLast"), 1);
+            }
+        }
+        let mut seed = 123456789u64;
+        for _ in 0..500 {
+            let mut input = String::new();
+            for _ in 0..6 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                input.push_str(cases[(seed >> 32) as usize % cases.len()]);
+                input.push_str("\n\n");
+            }
+            compare_frames(&input, 7);
+        }
+    }
+    #[test]
+    fn streaming_fenced_blank_lines_match_full_layout() {
+        compare_frames("Intro\n\n~~~rust\nlet a=1;\n\nlet b=2;\n~~~\n", 1);
+    }
+
+    #[test]
+    fn a_reused_prefix_paints_the_same_rows_as_a_full_render() {
+        let full_text = "# 标题\n\n第一段内容，会折行到多行以便观察前缀边界。\n\n\
+                         - 列表项一\n- 列表项二\n\n```rust\nfn main() {}\n```\n\n收尾段落。\n";
+        let mut streamed = live("");
+        let mut rendered: Vec<String> = Vec::new();
+        // Feed the text the way a stream does: a few characters at a time, one
+        // render per delta, each delta installing the prefix it proves final.
+        for (i, ch) in full_text.char_indices() {
+            let end = i + ch.len_utf8();
+            streamed.text = full_text[..end].to_string();
+            rendered = render_installing_prefix(&mut streamed, 60);
+        }
+        // At least one frame must have used a cached prefix, else this test can
+        // pass while proving nothing.
+        assert!(
+            streamed
+                .stream_prefix
+                .as_ref()
+                .is_some_and(|p| !p.blocks.is_empty()),
+            "the stream should have committed a block prefix"
+        );
+        // The streamed result equals a one-shot render of the same text.
+        let one_shot = rows(&live(full_text), 60);
+        assert_eq!(
+            rendered, one_shot,
+            "reusing a prefix must not change a single painted row"
+        );
+    }
+
+    #[test]
+    fn a_prefix_is_not_reused_at_another_width() {
+        let text =
+            "前言。\n\n第一段很长很长的中文内容，用来在多列宽度下折出不同的行数。\n\n第二段。\n";
+        let mut streamed = live(text);
+        let wide = render_installing_prefix(&mut streamed, 100);
+        let narrowed = assistant_split(&streamed, &Theme::no_color(), 40);
+        let narrow_text: Vec<String> = narrowed.0.iter().map(line_text).collect();
+        let expected: Vec<String> = assistant_split(&live(text), &Theme::no_color(), 40)
+            .0
+            .iter()
+            .map(line_text)
+            .collect();
+        assert_eq!(
+            narrow_text, expected,
+            "a narrower frame must re-wrap, not stitch rows from the wider cache"
+        );
+        assert_ne!(wide, narrow_text, "the two widths really do differ");
+    }
+
+    #[test]
+    fn a_reopened_message_drops_its_prefix() {
+        // A late delta reopens a finished message. The prefix committed for the
+        // shorter text must not survive into text it never described, and a
+        // finished message must paint exactly what a one-shot parse paints.
+        let first = "第一段完整内容。\n\n第二段完整内容。\n\n第三段";
+        let mut b = live(first);
+        render_installing_prefix(&mut b, 60);
+        assert!(
+            b.stream_prefix.is_some(),
+            "two closed blocks and a growing third should commit the first two"
+        );
+        let committed = b.stream_prefix.clone().unwrap();
+        // Reopen with more text, as `append_assistant` does: text grows and
+        // `rendered` is cleared, but the committed prefix stays valid because it
+        // still covers the same closed blocks.
+        b.text = format!("{first}在继续增长。\n");
+        b.done = true;
+        b.rendered = Some(crate::markdown::MdDoc::parse(&b.text));
+        let rendered = rows(&b, 60);
+        // Compare against a finished message: `b` is done, so no cursor row.
+        let mut reference = live(&b.text);
+        reference.done = true;
+        reference.rendered = Some(crate::markdown::MdDoc::parse(&b.text));
+        let expected = rows(&reference, 60);
+        assert_eq!(
+            rendered, expected,
+            "a reopened message must paint the same rows as a full parse"
+        );
+        assert!(!committed.blocks.is_empty());
     }
 
     // ---- Reasoning is a Thought: real text, honest state, never invented ----

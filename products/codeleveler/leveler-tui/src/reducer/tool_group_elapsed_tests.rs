@@ -442,3 +442,25 @@ fn elapsed_resume_waiting_for_next_dispatch_omits_unknown_current_coordinate() {
     s.elapsed_secs += 5;
     assert!(receipts(&s, 120)[0].ends_with(" · 45s"));
 }
+
+#[test]
+fn terminal_loss_ignores_late_ui_updates_but_accepts_cleanup() {
+    let mut app = state();
+    let _ = reduce(&mut app, Action::TerminalLost);
+    let _ = reduce(
+        &mut app,
+        Action::EffectCompleted(super::EffectCompletion::QuitFinished(Ok(()))),
+    );
+    assert!(app.running);
+    let _ = reduce(
+        &mut app,
+        Action::EffectCompleted(super::EffectCompletion::TerminalLostCleanupFinished(Err(
+            "stop unconfirmed".into(),
+        ))),
+    );
+    assert!(!app.running);
+    assert_eq!(
+        app.exit.stop_unconfirmed.as_deref(),
+        Some("stop unconfirmed")
+    );
+}

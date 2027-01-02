@@ -67,7 +67,7 @@ pub struct MdDoc {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum MdBlock {
+pub(crate) enum MdBlock {
     Heading {
         level: u8,
         spans: Vec<MdSpan>,
@@ -98,7 +98,7 @@ enum MdBlock {
 
 /// Column alignment for GFM tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum ColAlign {
+pub(crate) enum ColAlign {
     #[default]
     None,
     Left,
@@ -119,7 +119,7 @@ impl From<Alignment> for ColAlign {
 
 /// An inline run with its markdown emphasis.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MdSpan {
+pub(crate) struct MdSpan {
     text: String,
     bold: bool,
     italic: bool,
@@ -443,7 +443,7 @@ impl MdDoc {
         theme: &Theme,
         tone: AssistantTone,
     ) -> (Vec<Line<'static>>, Vec<crate::selection::PlainRow>, usize) {
-        self.to_lines_split_with_copy_inner(width, theme, tone)
+        self.layout_with_cache(width, theme, tone, None, None)
     }
 
     /// Flatten parsed Markdown into readable plain text for compact UI chrome.
@@ -492,11 +492,16 @@ impl MdDoc {
         self.to_lines_split_with_tone(width, theme, AssistantTone::Plain)
     }
 
-    fn to_lines_split_with_copy_inner(
+    /// Reparse first: a later reference definition can change earlier blocks.
+    /// Reuse only an exactly matching prefix of the parsed document. Keep the
+    /// last two blocks live for the streaming table and stability rules.
+    pub(crate) fn layout_with_cache(
         &self,
         width: usize,
         theme: &Theme,
         tone: AssistantTone,
+        previous: Option<&crate::transcript::StreamPrefix>,
+        save: Option<&mut Option<crate::transcript::StreamPrefix>>,
     ) -> (Vec<Line<'static>>, Vec<crate::selection::PlainRow>, usize) {
         let width = width.max(1);
         let mut out: Vec<Line<'static>> = Vec::new();
@@ -508,7 +513,39 @@ impl MdDoc {
         // heading precedes it. This is structural (block type + position), never
         // text matching: nothing here reads the words.
         let mut lead_pending = tone == AssistantTone::Final;
-        for (i, block) in self.blocks.iter().enumerate() {
+        let keep = self.blocks.len().saturating_sub(2);
+        let mut start = 0;
+        if let Some(prefix) = previous
+            && prefix.blocks.len() <= keep
+            && prefix.render.render_width == width
+            && prefix.render.render_theme == theme.id
+            && prefix.render.tone == tone
+            && self.blocks.starts_with(&prefix.blocks)
+        {
+            out.clone_from(&prefix.render.lines);
+            copy.clone_from(&prefix.render.copy);
+            start = prefix.blocks.len();
+            lead_pending = prefix.lead_pending;
+            block_starts.resize(start, 0);
+        }
+        let mut save = save;
+        for (i, block) in self.blocks.iter().enumerate().skip(start) {
+            if i == keep
+                && keep > 0
+                && let Some(slot) = save.take()
+            {
+                *slot = Some(crate::transcript::StreamPrefix {
+                    blocks: self.blocks[..keep].to_vec(),
+                    lead_pending,
+                    render: crate::transcript::StreamPrefixRender {
+                        render_width: width,
+                        render_theme: theme.id,
+                        tone,
+                        lines: out.clone(),
+                        copy: copy.clone(),
+                    },
+                });
+            }
             if i > 0 {
                 out.push(Line::from(""));
                 // A block boundary is a real paragraph break in the source.

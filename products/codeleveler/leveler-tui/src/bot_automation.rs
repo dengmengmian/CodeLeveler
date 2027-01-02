@@ -197,23 +197,8 @@ fn tr<'a>(state: &AppState, en: &'a str, zh: &'a str) -> &'a str {
     }
 }
 
-fn bot_ref_from_command(state: &AppState, command: &str) -> Option<String> {
-    let argument = command
-        .split_once(char::is_whitespace)
-        .map(|(_, rest)| rest.trim())
-        .unwrap_or("");
-    if !argument.is_empty() {
-        return Some(argument.to_owned());
-    }
-    state
-        .session_identity
-        .as_ref()
-        .filter(|identity| identity.kind == "bot" && !identity.id.is_empty())
-        .map(|identity| identity.id.clone())
-}
-
 pub fn open_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
-    let Some(bot_ref) = bot_ref_from_command(state, command) else {
+    let Some(bot_ref) = crate::bot_work::bot_ref_from_command(state, command) else {
         return crate::bots::open_picker(state, Screen::BotAutomations);
     };
     open_for_bot(state, &bot_ref)

@@ -55,7 +55,39 @@ pub struct AssistantBlock {
     /// Progress vs. answer, assigned retroactively from event order.
     pub kind: AssistantKind,
     pub(crate) reply_phase: ReplyPhase,
+    /// Derived rows, checked against the current parsed document before use.
+    pub(crate) stream_prefix: Option<StreamPrefix>,
 }
+
+#[derive(Debug, Clone)]
+pub(crate) struct StreamPrefix {
+    pub(crate) blocks: Vec<crate::markdown::MdBlock>,
+    pub(crate) lead_pending: bool,
+    pub(crate) render: StreamPrefixRender,
+}
+
+/// Laid-out rows of a committed block prefix.
+#[derive(Debug, Clone)]
+pub(crate) struct StreamPrefixRender {
+    pub(crate) render_width: usize,
+    pub(crate) render_theme: crate::theme::ThemeId,
+    pub(crate) tone: crate::markdown::AssistantTone,
+    /// Rows for `blocks`, blank-line separated the same way a full layout is.
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+    /// Copy policy aligned 1:1 with `lines`.
+    pub(crate) copy: Vec<crate::selection::PlainRow>,
+}
+
+impl PartialEq for StreamPrefix {
+    fn eq(&self, other: &Self) -> bool {
+        self.blocks == other.blocks
+            && self.render.render_width == other.render.render_width
+            && self.render.render_theme == other.render.render_theme
+            && self.render.tone == other.render.tone
+    }
+}
+
+impl Eq for StreamPrefix {}
 
 impl AssistantBlock {
     pub(crate) fn is_copyable_reply(&self) -> bool {
@@ -835,6 +867,7 @@ fn review_result_block(
             done: true,
             kind: AssistantKind::Final,
             reply_phase: ReplyPhase::Unfinished,
+            stream_prefix: None,
         },
         summary,
         report: report.map(Box::new),
@@ -861,6 +894,22 @@ impl TranscriptState {
         &self.items
     }
 
+    /// Record the prefix rows a render pass proved final for one streaming
+    /// assistant message.
+    ///
+    /// Deliberately does NOT call [`Self::bump`]: this is a render-side cache
+    /// write, not a content change. Bumping here would invalidate the very
+    /// conversation projection that just computed these rows and make every
+    /// streaming frame rebuild from scratch — the cost this cache exists to
+    /// remove.
+    pub(crate) fn remember_assistant_prefix(&mut self, id: &MessageId, prefix: StreamPrefix) {
+        if let Some(block) = self.items.iter_mut().rev().find_map(|item| match item {
+            TranscriptItem::Assistant(b) if &b.id == id && !b.done => Some(b),
+            _ => None,
+        }) {
+            block.stream_prefix = Some(prefix);
+        }
+    }
     /// Take `other`'s content as this transcript's, keeping the version
     /// moving forward so no cached render of the old content is reused.
     pub fn replace_with(&mut self, other: TranscriptState) {
@@ -1809,6 +1858,7 @@ impl TranscriptState {
                 rendered: None,
                 kind: AssistantKind::Pending,
                 reply_phase: ReplyPhase::Unfinished,
+                stream_prefix: None,
             }));
         }
     }
@@ -1843,6 +1893,7 @@ impl TranscriptState {
                     rendered: None,
                     kind: AssistantKind::Pending,
                     reply_phase: ReplyPhase::Unfinished,
+                    stream_prefix: None,
                 }));
             }
         }
@@ -1862,6 +1913,7 @@ impl TranscriptState {
             if block.reply_phase == ReplyPhase::Unfinished {
                 block.reply_phase = ReplyPhase::MessageComplete;
             }
+            block.stream_prefix = None;
             block.rendered = Some(MdDoc::parse(&block.text));
         }
         // The answer closed: a review that settled while it streamed can take

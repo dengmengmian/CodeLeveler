@@ -12,9 +12,15 @@ use leveler_execution::{CommandRunner, ProcessOutput, ProcessRequest};
 /// in 30 seconds is a repository problem, not something to keep waiting on.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[path = "delivery.rs"]
+mod delivery;
+pub use delivery::{DeliveryBase, DeliveryFacts, Effect};
+
 /// Errors from the VCS workflow.
 #[derive(Debug, thiserror::Error)]
 pub enum VcsError {
+    #[error("automatic delivery stopped: {0}")]
+    Delivery(String),
     #[error("git {args:?} failed (exit {code:?}): {stderr}")]
     Git {
         args: Vec<String>,
@@ -25,6 +31,34 @@ pub enum VcsError {
     Spawn(String),
     #[error("not a git repository: {0}")]
     NotARepo(String),
+}
+
+/// A workflow that stopped partway, carrying what it had already done.
+///
+/// Shipping is a sequence (branch → commit → push → PR) and a later step can
+/// fail after an earlier one succeeded. Returning only [`VcsError`] threw away
+/// that earlier work: a failed push reported nothing, so a caller could not tell
+/// "nothing happened" from "the commit is on disk and only the remote copy is
+/// missing" — a difference the person and every machine consumer needs.
+///
+/// `steps` is DONE WORK, never a prediction: each field is set only after the
+/// corresponding git command reported success.
+#[derive(Debug)]
+pub struct PartialShip {
+    pub steps: WorkflowOutcome,
+    pub error: VcsError,
+}
+
+impl std::fmt::Display for PartialShip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for PartialShip {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
 }
 
 /// What the workflow should do after a successful agent run.
@@ -38,7 +72,7 @@ pub struct WorkflowOptions {
     pub commit: bool,
     /// Exact paths to stage. When non-empty, only these are committed (so the
     /// agent never commits stray artifacts or CodeLeveler's own state). Empty
-    /// falls back to everything except `.leveler/`.
+    /// path lists cannot authorize a commit.
     pub stage_paths: Vec<String>,
     /// Whether to push the branch.
     pub push: bool,
@@ -289,81 +323,66 @@ impl GitWorkflow {
         find_in_path("gh", &self.environment).is_some()
     }
 
-    /// Execute the workflow. Branch/commit/push failures are fatal; PR failures
-    /// (e.g. `gh` unauthenticated) are recorded as notes, not errors.
+    /// Legacy low-level entry. A caller without a pre-run baseline can
+    /// explicitly commit local paths, but cannot authorize publishing ancestry.
     pub async fn run(
         &self,
         options: &WorkflowOptions,
         cancellation: &CancellationToken,
     ) -> Result<WorkflowOutcome, VcsError> {
-        // Confirm we're in a git repo.
-        self.git(&["rev-parse", "--is-inside-work-tree"], cancellation)
-            .await
-            .map_err(|_| VcsError::NotARepo(self.repo_root.display().to_string()))?;
-
-        let mut outcome = WorkflowOutcome::default();
-
-        if let Some(branch) = &options.branch {
-            self.switch_branch(branch, cancellation).await?;
-        }
-        outcome.branch = self.current_branch(cancellation).await?;
-
-        if options.commit {
-            // Stage exactly what the agent changed (never .leveler/ or artifacts).
-            if options.stage_paths.is_empty() {
-                self.git(
-                    &["add", "-A", "--", ".", ":(exclude).leveler"],
-                    cancellation,
-                )
-                .await?;
-            } else {
-                let mut args: Vec<&str> = vec!["add", "--"];
-                args.extend(options.stage_paths.iter().map(String::as_str));
-                self.git(&args, cancellation).await?;
+        let mut out = WorkflowOutcome::default();
+        if !options.commit {
+            if options.push || options.open_pr {
+                return Err(VcsError::Spawn(
+                    "publication requires an owned task commit".into(),
+                ));
             }
-
-            // Commit only if something was actually staged.
-            let staged = self
-                .git(&["diff", "--cached", "--name-only"], cancellation)
-                .await?;
-            if staged.trim().is_empty() {
-                outcome.notes.push("nothing to commit".to_string());
-            } else {
-                self.git(&["commit", "-m", &options.commit_message], cancellation)
-                    .await?;
-                outcome.committed = true;
-                outcome.commit_sha = self.git(&["rev-parse", "HEAD"], cancellation).await.ok();
+            if let Some(name) = &options.branch {
+                self.switch_branch(name, cancellation).await?;
             }
+            out.branch = self.current_branch(cancellation).await?;
+            return Ok(out);
         }
-
-        if options.push {
-            self.git(
-                &["push", "--set-upstream", &options.remote, &outcome.branch],
+        let base = self
+            .delivery_base(
+                options.push.then_some(options.remote.as_str()),
                 cancellation,
             )
             .await?;
-            outcome.pushed = true;
+        if options.stage_paths.is_empty() || options.push || options.open_pr {
+            return Err(VcsError::Spawn(
+                "delivery requires explicit paths and task evidence".into(),
+            ));
         }
-
-        if options.open_pr {
-            if !self.gh_available() {
-                outcome
-                    .notes
-                    .push("`gh` CLI not found; skipped PR creation".to_string());
-            } else {
-                match self.open_pr(options, cancellation).await {
-                    Ok(url) => outcome.pr_url = Some(url),
-                    Err(e) => outcome.notes.push(format!("PR creation failed: {e}")),
-                }
-            }
+        let mut base = base;
+        // Explicit local caller owns the listed changes, never index contents.
+        if !self
+            .git(&["diff", "--cached", "--name-only"], cancellation)
+            .await?
+            .is_empty()
+        {
+            return Err(VcsError::Spawn(
+                "staged changes require manual review".into(),
+            ));
         }
-
-        Ok(outcome)
+        base.dirty.clear();
+        self.deliver(
+            &base,
+            options,
+            cancellation,
+            &mut DeliveryFacts::default(),
+            |_, _, _| true,
+        )
+        .await
+        .map_err(|e| e.error)
     }
 
     async fn open_pr(
         &self,
         options: &WorkflowOptions,
+        branch: &str,
+        destination: &str,
+        pr: &mut Effect,
         cancellation: &CancellationToken,
     ) -> Result<String, VcsError> {
         let mut args: Vec<String> = vec![
@@ -378,25 +397,64 @@ impl GitWorkflow {
             args.push("--base".into());
             args.push(base.clone());
         }
+        // Never allow gh to infer another fork, host or branch from local config.
+        let slug = destination
+            .strip_prefix("https://github.com/")
+            .or_else(|| destination.strip_prefix("git@github.com:"))
+            .or_else(|| destination.strip_prefix("ssh://git@github.com/"))
+            .map(|s| s.strip_suffix(".git").unwrap_or(s))
+            .filter(|s| {
+                s.split('/').count() == 2
+                    && s.split('/').all(|v| {
+                        !matches!(v, "" | "." | "..")
+                            && v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    })
+            })
+            .ok_or_else(|| {
+                VcsError::Delivery("PR requires a verified GitHub destination".into())
+            })?;
+        args.extend([
+            "--head".into(),
+            branch.into(),
+            "--repo".into(),
+            format!("github.com/{slug}"),
+        ]);
         let mut request = ProcessRequest::new("gh", args, self.repo_root.clone());
         request.timeout = Duration::from_secs(120);
         // `gh` is the one trusted adapter that intentionally receives its own
         // authentication variables. Provider/model secrets remain scrubbed.
         request.allow_env = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
+        *pr = Effect::Unknown;
         let output = self
             .runner
             .run(request, cancellation.child_token())
             .await
-            .map_err(|e| VcsError::Spawn(e.to_string()))?;
+            .map_err(|e| {
+                if matches!(e, leveler_execution::ProcessError::Spawn { .. }) {
+                    *pr = Effect::Failed;
+                    return VcsError::Delivery("could not start gh pr create".into());
+                }
+                VcsError::Spawn(e.to_string())
+            })?;
         if output.success() {
             // `gh pr create` prints the PR URL as its last line.
-            let url = output
-                .stdout
-                .lines()
-                .rev()
-                .find(|l| l.starts_with("http"))
-                .unwrap_or(output.stdout.trim())
-                .to_string();
+            let url = output.stdout.trim().to_string();
+            let valid = url
+                .strip_prefix("https://")
+                .and_then(|s| s.rsplit_once("/pull/"))
+                .is_some_and(|(repo, id)| {
+                    repo.eq_ignore_ascii_case(&format!("github.com/{slug}"))
+                        && repo.split('/').all(|s| {
+                            !s.is_empty()
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        })
+                        && id.parse::<u64>().is_ok_and(|id| id > 0)
+                });
+            if !valid || output.truncated {
+                return Err(VcsError::Spawn("PR receipt unavailable".into()));
+            }
             Ok(url)
         } else {
             Err(VcsError::Git {
@@ -503,6 +561,7 @@ mod tests {
         let opts = WorkflowOptions {
             branch: Some("leveler/test".into()),
             commit_message: "agent change".into(),
+            stage_paths: vec!["a.txt".into()],
             commit: true,
             ..Default::default()
         };
@@ -557,6 +616,70 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A failed push must not erase the commit that already landed.
+    ///
+    /// The commit is a durable effect on disk. Returning only the git error made
+    /// it invisible, so a caller could not tell "nothing happened" from "the work
+    /// is committed and only the remote copy is missing".
+    #[tokio::test]
+    async fn a_failed_push_still_reports_the_commit_it_made() {
+        let dir = tmp("partial-ship");
+        init_repo(&dir);
+        // A branch must already exist: `current_branch` reads HEAD before any
+        // step runs, and an unborn HEAD is a different failure than the one
+        // under test.
+        std::fs::write(dir.join("seed.rs"), "fn seed() {}").unwrap();
+        crate::test_util::run_git(&dir, &["add", "seed.rs"]);
+        crate::test_util::run_git(&dir, &["commit", "-qm", "seed"]);
+        // `origin` is a path that cannot be a git remote.
+        let missing = dir.join("no-such-remote");
+        crate::test_util::run_git(
+            &dir,
+            &["remote", "add", "origin", &missing.display().to_string()],
+        );
+
+        let wf = GitWorkflow::new(&dir);
+        let opts = WorkflowOptions {
+            commit: true,
+            push: true,
+            stage_paths: vec!["code.rs".to_string()],
+            commit_message: "test commit".to_string(),
+            ..WorkflowOptions::default()
+        };
+        let base = wf
+            .delivery_base(Some("origin"), &CancellationToken::new())
+            .await
+            .unwrap();
+        std::fs::write(dir.join("code.rs"), "fn main() {}").unwrap();
+        let err = wf
+            .deliver(
+                &base,
+                &opts,
+                &CancellationToken::new(),
+                &mut DeliveryFacts::default(),
+                |_, _, _| true,
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.steps.pushed, "the push did not happen: {err:?}");
+        // ...but the commit did, and the error says so with the real sha.
+        assert!(err.steps.committed, "the commit must be reported: {err:?}");
+        // Compare against the repository itself, not against our own report.
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&dir)
+            .output()
+            .expect("git rev-parse");
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert!(!head.is_empty(), "a commit must actually exist");
+        assert_eq!(
+            err.steps.commit_sha.as_deref(),
+            Some(head.as_str()),
+            "the reported sha must be the real HEAD"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[tokio::test]
     async fn non_git_directory_reports_not_a_repo() {
         let dir = tmp("norepo");
@@ -565,7 +688,10 @@ mod tests {
             .run(&WorkflowOptions::default(), &CancellationToken::new())
             .await
             .unwrap_err();
-        assert!(matches!(err, VcsError::NotARepo(_)), "got {err:?}");
+        assert!(matches!(err, VcsError::Git { .. } | VcsError::NotARepo(_)));
+        // Nothing ran, so nothing is reported as done. The error still carries
+        // an outcome value, and it must not claim any step succeeded.
+
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -661,15 +787,31 @@ mod tests {
             .unwrap();
 
         let wf = GitWorkflow::new(&dir);
+        crate::test_util::run_git(&dir, &["push", "origin", "HEAD:refs/heads/base"]);
+        let base = wf
+            .delivery_base(Some("origin"), &CancellationToken::new())
+            .await
+            .unwrap();
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
         let opts = WorkflowOptions {
             branch: Some("feature/x".into()),
             commit_message: "c".into(),
-            commit: false,
+            commit: true,
+            stage_paths: vec!["a.txt".into()],
             push: true,
             remote: "origin".into(),
             ..Default::default()
         };
-        let out = wf.run(&opts, &CancellationToken::new()).await.unwrap();
+        let out = wf
+            .deliver(
+                &base,
+                &opts,
+                &CancellationToken::new(),
+                &mut DeliveryFacts::default(),
+                |_, _, _| true,
+            )
+            .await
+            .unwrap();
         assert!(out.pushed);
 
         // The branch should now exist in the bare remote.

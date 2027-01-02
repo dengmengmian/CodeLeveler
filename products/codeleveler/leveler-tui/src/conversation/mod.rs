@@ -45,6 +45,12 @@ pub fn sync_scroll(state: &mut AppState) -> bool {
     let width = geometry::content_width(state);
     let height = geometry::viewport_height(state);
     let total = crate::conversation::build::conversation_line_count(state, width);
+    // Install the prefix rows the build just proved final for any live answer.
+    // Done after the projection (which parks them) and before the next delta
+    // arrives, so the next frame wraps only the unstable tail.
+    for (id, prefix) in state.conv.pending_prefixes.take() {
+        state.transcript.remember_assistant_prefix(&id, prefix);
+    }
     let max_scroll = geometry::max_scroll(total, height);
     let mut changed = false;
 

@@ -54,6 +54,13 @@ pub struct ScanOutcome {
 
 /// Search one artifact without loading it whole.
 pub fn scan_file(path: &Path, query: &str, cancel: &AtomicU64, generation: u64) -> ScanOutcome {
+    if cancel.load(Ordering::Relaxed) != generation {
+        return ScanOutcome {
+            hits: Vec::new(),
+            status: ArtifactStatus::Cancelled,
+            bytes_scanned: 0,
+        };
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) => {
@@ -302,6 +309,16 @@ mod tests {
         assert_eq!(outcome.hits[0].line, 5001);
     }
 
+    #[test]
+    fn stale_artifact_scan_skips_even_opening_the_file() {
+        let stale = scan_file(
+            std::path::Path::new("does-not-exist"),
+            "query",
+            &AtomicU64::new(3),
+            2,
+        );
+        assert_eq!(stale.status, ArtifactStatus::Cancelled);
+    }
     #[test]
     fn a_missing_file_is_a_read_error_not_an_empty_result() {
         let cancel = AtomicU64::new(1);

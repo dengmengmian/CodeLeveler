@@ -30,7 +30,10 @@ pub async fn cmd_native(command: NativeCommand) -> ExitCode {
         NativeCommand::Capabilities { json } => {
             let report = native.discover(&runner).await;
             if json {
-                print_json(&report);
+                if let Err(error) = print_json(&report) {
+                    eprintln!("JSON output failed: {error}");
+                    return ExitCode::from(EXIT_FAILED);
+                }
             } else {
                 print_report(&report);
             }
@@ -141,7 +144,10 @@ async fn run_action(
         eprintln!("{} was not started: {}", action.as_str(), outcome.detail);
     }
     if json {
-        print_json(&outcome);
+        if let Err(error) = print_json(&outcome) {
+            eprintln!("JSON output failed: {error}");
+            return ExitCode::from(EXIT_FAILED);
+        }
     } else {
         print_outcome(&outcome);
     }
@@ -155,12 +161,7 @@ async fn run_action(
     })
 }
 
-fn print_json<T: serde::Serialize>(value: &T) {
-    match serde_json::to_string_pretty(value) {
-        Ok(json) => println!("{json}"),
-        Err(error) => eprintln!("could not render JSON: {error}"),
-    }
-}
+use crate::output::print_json;
 
 fn print_report(report: &DiscoveryReport) {
     println!(
