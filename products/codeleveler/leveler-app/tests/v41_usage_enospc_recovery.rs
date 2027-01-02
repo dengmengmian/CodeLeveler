@@ -232,7 +232,6 @@ async fn r34_usage_ledger_fault_injection_u01_to_u07_and_u16_to_u20() {
     // U01 / U02 / U04 / U05 / U11 / U12: Make SQLite ledger file read-only (isolated ENOSPC/unwritable simulation).
     // Verify writes fail closed cleanly, zero existing rows are corrupted, and U16/U20 recover after writable.
     // Close live handle first so POSIX permission change applies on next open (and walk app.home recursively).
-    drop(repo);
     drop(db);
     let mut db_files = Vec::new();
     let mut stack = vec![app.home.clone()];
