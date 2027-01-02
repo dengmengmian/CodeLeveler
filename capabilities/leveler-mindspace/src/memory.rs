@@ -1239,7 +1239,7 @@ pub fn list_memory_nodes(
 ) -> MindSpaceResult<Vec<MemoryNode>> {
     let space_id = service.space().space_id.clone();
     let mut nodes = Vec::new();
-    for node in service.state().list_nodes(&space_id, true)? {
+    for node in service.state().list_memory_nodes_sql(&space_id, states)? {
         let Some(info) = node_memory_info(&node) else {
             continue;
         };

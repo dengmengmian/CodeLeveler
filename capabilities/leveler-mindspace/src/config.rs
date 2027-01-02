@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{MindSpaceError, MindSpaceResult};
+use crate::local_embedding::{DEFAULT_EMBEDDING_MODEL_ID, RetrievalMode};
 
 pub const DEFAULT_MAX_MARKDOWN_BYTES: u64 = 256 * 1024;
 pub const DEFAULT_MAX_OBSERVATION_BYTES: u64 = 16 * 1024;
@@ -39,6 +40,15 @@ pub struct MindSpaceConfig {
     pub commit_lease_secs: i64,
     pub max_graph_depth: u32,
     pub max_graph_nodes: usize,
+    /// Retrieval mode: `Lexical` (FTS5 only, zero model load), `Auto` (hybrid when
+    /// a verified local embedding model is present, otherwise lexical), `Hybrid`
+    /// (require local embedding model + RRF fusion, falling back gracefully if absent).
+    pub retrieval_mode: RetrievalMode,
+    /// Canonical local embedding model identifier (e.g. `paraphrase-multilingual-MiniLM-L12-v2`).
+    pub embedding_model_id: String,
+    /// Optional explicit directory containing `config.json`, `tokenizer.json`,
+    /// and `model.safetensors`. When `None`, looks under `<state_path>/models/<embedding_model_id>`.
+    pub embedding_model_dir: Option<PathBuf>,
 }
 
 impl Default for MindSpaceConfig {
@@ -58,6 +68,9 @@ impl Default for MindSpaceConfig {
             commit_lease_secs: DEFAULT_COMMIT_LEASE_SECS,
             max_graph_depth: DEFAULT_MAX_GRAPH_DEPTH,
             max_graph_nodes: DEFAULT_MAX_GRAPH_NODES,
+            retrieval_mode: RetrievalMode::Auto,
+            embedding_model_id: DEFAULT_EMBEDDING_MODEL_ID.to_owned(),
+            embedding_model_dir: None,
         }
     }
 }
@@ -93,6 +106,34 @@ impl MindSpaceConfig {
 
     pub fn index_db_path(&self) -> PathBuf {
         self.state_path.join("index.sqlite")
+    }
+
+    pub fn semantic_db_path(&self) -> PathBuf {
+        self.state_path.join("semantic.sqlite")
+    }
+
+    /// Resolve the local embedding model directory if retrieval mode permits hybrid
+    /// retrieval. Returns `None` immediately when `retrieval_mode == RetrievalMode::Lexical`
+    /// so lexical-only sessions never probe or load model weights.
+    pub fn effective_embedding_model_dir(&self) -> Option<PathBuf> {
+        if self.retrieval_mode == RetrievalMode::Lexical {
+            return None;
+        }
+        if let Some(dir) = &self.embedding_model_dir {
+            return Some(dir.clone());
+        }
+        if let Some(env_dir) = std::env::var_os("LEVELER_MINDSPACE_EMBEDDING_MODEL_DIR") {
+            let p = PathBuf::from(env_dir);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        let default_dir = self.state_path.join("models").join(&self.embedding_model_id);
+        if default_dir.is_dir() {
+            Some(default_dir)
+        } else {
+            None
+        }
     }
 
     pub fn revisions_dir(&self) -> PathBuf {

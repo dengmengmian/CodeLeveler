@@ -102,6 +102,8 @@ pub(crate) struct MindSpaceSettings {
     pub idle_secs: u64,
     pub recall_limit: usize,
     pub recall_max_bytes: usize,
+    pub retrieval_mode: leveler_mindspace::RetrievalMode,
+    pub embedding_model_dir: Option<PathBuf>,
 }
 
 impl Default for MindSpaceSettings {
@@ -121,6 +123,8 @@ impl Default for MindSpaceSettings {
             idle_secs: 180,
             recall_limit: 6,
             recall_max_bytes: 6 * 1024,
+            retrieval_mode: leveler_mindspace::RetrievalMode::Auto,
+            embedding_model_dir: None,
         }
     }
 }
@@ -391,6 +395,8 @@ impl MindSpaceRuntime {
             enabled: true,
             vault_path,
             state_path,
+            retrieval_mode: settings.retrieval_mode,
+            embedding_model_dir: settings.embedding_model_dir.clone(),
             ..MindSpaceConfig::default()
         };
         config

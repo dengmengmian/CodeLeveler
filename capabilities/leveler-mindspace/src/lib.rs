@@ -27,6 +27,7 @@ pub mod proposal;
 pub mod reconcile;
 pub mod recovery;
 pub mod secret;
+pub mod local_embedding;
 pub mod semantic_index;
 pub mod service;
 pub mod state;
@@ -40,6 +41,7 @@ pub use asset::{
     ParseStatus,
 };
 pub use config::MindSpaceConfig;
+pub use local_embedding::{CandleBertEmbedder, LocalEmbeddingIdentity, RetrievalMode};
 pub use error::{MindSpaceError, MindSpaceResult};
 pub use forget::{ForgetOutcome, ForgetReason, ForgetTarget};
 pub use layout::{

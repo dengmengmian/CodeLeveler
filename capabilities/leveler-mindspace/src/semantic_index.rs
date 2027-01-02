@@ -151,6 +151,44 @@ impl SemanticVectorIndex {
         Ok(())
     }
 
+    /// Check whether `(vault, doc_id, revision, content_hash, model, version)` is
+    /// already indexed so incremental hybrid recall skips unchanged notes in O(1).
+    pub fn has_current_vector(
+        &self,
+        vault_identity: &str,
+        doc_id: &str,
+        revision: &str,
+        content_hash: &str,
+        model_identity: &str,
+        model_version: &str,
+    ) -> MindSpaceResult<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM semantic_vectors
+                 WHERE vault_identity = ?1
+                   AND document_identity = ?2
+                   AND revision = ?3
+                   AND content_hash = ?4
+                   AND embedding_model_identity = ?5
+                   AND embedding_model_version = ?6
+                   AND index_version = ?7
+                 LIMIT 1",
+                params![
+                    vault_identity,
+                    doc_id,
+                    revision,
+                    content_hash,
+                    model_identity,
+                    model_version,
+                    SEMANTIC_INDEX_VERSION as i64
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn remove_document(
         &self,
         vault_identity: &str,

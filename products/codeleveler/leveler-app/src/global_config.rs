@@ -321,6 +321,10 @@ struct GlobalMindspace {
     recall_limit: Option<usize>,
     #[serde(default)]
     recall_max_bytes: Option<usize>,
+    #[serde(default)]
+    retrieval_mode: Option<leveler_mindspace::RetrievalMode>,
+    #[serde(default)]
+    embedding_model_dir: Option<std::path::PathBuf>,
 }
 
 impl GlobalMindspace {
@@ -341,6 +345,8 @@ impl GlobalMindspace {
             idle_secs: self.idle_secs.unwrap_or(defaults.idle_secs),
             recall_limit: self.recall_limit.unwrap_or(defaults.recall_limit),
             recall_max_bytes: self.recall_max_bytes.unwrap_or(defaults.recall_max_bytes),
+            retrieval_mode: self.retrieval_mode.unwrap_or(defaults.retrieval_mode),
+            embedding_model_dir: self.embedding_model_dir,
         }
     }
 }

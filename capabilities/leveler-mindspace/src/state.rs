@@ -1416,6 +1416,36 @@ impl StateStore {
         Ok(exists.is_some())
     }
 
+    /// Scoped SQL query for `06-Memory/` nodes filtered by status directly in
+    /// SQLite so `build_core_memory` and `list_memory_nodes` never full-scan
+    /// non-memory knowledge or deleted/archived Vault nodes (V17 / M09).
+    pub fn list_memory_nodes_sql(
+        &self,
+        space_id: &str,
+        states: Option<&[NodeStatus]>,
+    ) -> MindSpaceResult<Vec<Node>> {
+        let mut sql = format!(
+            "{NODE_SELECT} WHERE space_id = ?1 AND path LIKE '06-Memory/%'"
+        );
+        let mut bind: Vec<rusqlite::types::Value> = vec![space_id.to_owned().into()];
+        if let Some(statuses) = states {
+            if statuses.is_empty() {
+                return Ok(Vec::new());
+            }
+            let placeholders = vec!["?"; statuses.len()].join(", ");
+            sql.push_str(&format!(" AND status IN ({placeholders})"));
+            for status in statuses {
+                bind.push(status.as_str().to_owned().into());
+            }
+        }
+        sql.push_str(" ORDER BY path, node_id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(bind), node_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_nodes(&self, space_id: &str, include_deleted: bool) -> MindSpaceResult<Vec<Node>> {
         let sql = if include_deleted {
             format!("{NODE_SELECT} WHERE space_id = ?1 ORDER BY path, node_id")
