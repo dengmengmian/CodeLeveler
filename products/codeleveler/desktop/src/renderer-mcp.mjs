@@ -104,8 +104,12 @@ function resetMcpForSessionChange() {
   }
 }
 
+function mcpPageOpen() {
+  return deps.$('settings-dialog').open && deps.settingsSection === 'mcp';
+}
+
 function paintMcp() {
-  if (deps.$('settings-dialog').open && deps.settingsSection === 'mcp') deps.renderSettings();
+  if (mcpPageOpen()) deps.renderSettings();
 }
 
 function stopMcpPolling() {
@@ -166,8 +170,8 @@ function mcpSendFailure(queryId, message) {
   if (mutation) {
     deps.mcpMutation = null;
     deps.mcpBoard.busy = null;
-    deps.mcpBoard.actionError = message;
-    mutation.reject(new Error(message));
+    deps.mcpBoard.actionError = new Error(message);
+    mutation.reject(deps.mcpBoard.actionError);
   }
   if (pending?.kind === 'list') {
     deps.mcpBoard.listOutstanding = Math.max(0, deps.mcpBoard.listOutstanding - 1);
@@ -291,10 +295,10 @@ function consumeMcpEvent(frame) {
     deps.mcpMutation = null;
     deps.mcpBoard.busy = null;
     if (responseError) {
-      deps.mcpBoard.actionError = responseError;
+      deps.mcpBoard.actionError = new Error(responseError);
       invalidateMcpCatalog();
       invalidated = true;
-      mutation.reject(new Error(responseError));
+      mutation.reject(deps.mcpBoard.actionError);
     } else {
       const target = mutation.intent === 'reconnect' && mutation.target
         ? mcpServerByName(rows, mutation.target)
@@ -306,10 +310,10 @@ function consumeMcpEvent(frame) {
       if (target && target.state !== 'connected') {
         // The management action completed, but the connection it asked for did
         // not. The runtime's row is the fact; never toast a failure as success.
-        deps.mcpBoard.actionError = target.last_error
+        deps.mcpBoard.actionError = new Error(target.last_error
           ? `连接测试失败：${target.last_error}`
-          : '连接测试失败：Runtime 没有建立连接';
-        mutation.reject(new Error(deps.mcpBoard.actionError));
+          : '连接测试失败：Runtime 没有建立连接');
+        mutation.reject(deps.mcpBoard.actionError);
       } else {
         deps.mcpBoard.actionError = null;
         deps.mcpBoard.notice = mcpIntentLabel(mutation.intent);
@@ -317,7 +321,7 @@ function consumeMcpEvent(frame) {
       }
     }
   } else if (responseError) {
-    deps.mcpBoard.actionError = responseError;
+    deps.mcpBoard.actionError = new Error(responseError);
     invalidateMcpCatalog();
     invalidated = true;
   } else {
@@ -356,11 +360,12 @@ function mcpTransportLost() {
   deps.mcpBoard.refreshQueued = false;
   invalidateMcpCatalog();
   if (mutation) {
-    deps.mcpBoard.actionError = 'Runtime 连接中断；MCP 操作结果未确认。';
-    mutation.reject(new Error('Runtime 连接中断，MCP 操作结果未知'));
+    deps.mcpBoard.actionError = new Error('Runtime 连接中断；MCP 操作结果未确认。重新连接后会重新读取。');
+    mutation.reject(deps.mcpBoard.actionError);
   }
   if (hadWork || hadCatalog) {
-    deps.mcpBoard.error = 'Runtime 连接中断；MCP 状态与操作结果未确认。重新连接后会重新读取。';
+    deps.mcpBoard.notice = null;
+    deps.mcpBoard.error = mutation ? null : 'Runtime 连接中断；MCP 状态未确认。重新连接后会重新读取。';
     paintMcp();
   }
 }
@@ -395,8 +400,8 @@ function renderMcpSettings(content) {
   reload.disabled = !mcpSession() || Boolean(deps.mcpBoard.busy);
   reload.addEventListener('click', () => {
     manageMcp({ action: 'reload' }, 'reload')
-      .then(() => toast('已请求 Runtime 重新加载 MCP 配置', { tone: 'success', holdMs: 2400 }))
-      .catch(error => toast(`重新加载失败：${error.message}`, { tone: 'error', holdMs: 5200 }));
+      .then(() => mcpSuccessToast('已请求 Runtime 重新加载 MCP 配置'))
+      .catch(error => mcpActionToast('重新加载失败', error));
   });
   tools.append(add, refresh, reload);
   head.append(tools);
@@ -440,7 +445,7 @@ function renderMcpSettings(content) {
   if (deps.mcpBoard.actionError) {
     const error = el('div', 'schedule-banner error');
     error.setAttribute('role', 'alert');
-    error.textContent = deps.mcpBoard.actionError;
+    error.textContent = deps.mcpBoard.actionError.message;
     content.append(error);
   }
   if (deps.mcpBoard.notice) content.append(el('div', 'schedule-banner notice', deps.mcpBoard.notice));
@@ -613,19 +618,26 @@ function mcpToolRow(server, tool, projection = null) {
   return details;
 }
 
+// The mounted MCP page already renders the authoritative mutation receipt.
+// Keep a transient result if the user left the page while it was in flight.
+function mcpSuccessToast(message) {
+  if (!mcpPageOpen()) toast(message, { tone: 'success', holdMs: 2600 });
+}
+
 function mcpActionToast(prefix, error) {
+  if (mcpPageOpen() && deps.mcpBoard.actionError === error) return;
   toast(`${prefix}：${error.message}`, { tone: 'error', holdMs: 5200 });
 }
 
 function reconnectMcp(server) {
   manageMcp({ action: 'reconnect', server: server.name }, 'reconnect', { target: server.name })
-    .then(() => toast(`${server.name}：${mcpIntentLabel('reconnect')}`, { tone: 'success', holdMs: 2600 }))
+    .then(() => mcpSuccessToast(`${server.name}：${mcpIntentLabel('reconnect')}`))
     .catch(error => mcpActionToast(`连接 ${server.name} 失败`, error));
 }
 
 function toggleMcpServer(server, enabled) {
   manageMcp({ action: 'set_enabled', server: server.name, enabled }, 'set_enabled')
-    .then(() => toast(`${server.name} 已${enabled ? '启用' : '停用'}`, { tone: 'success', holdMs: 2400 }))
+    .then(() => mcpSuccessToast(`${server.name} 已${enabled ? '启用' : '停用'}`))
     .catch(error => mcpActionToast(`${enabled ? '启用' : '停用'} ${server.name} 失败`, error));
 }
 
@@ -640,7 +652,7 @@ async function removeMcpServer(server) {
   try {
     await manageMcp({ action: 'remove', server: server.name }, 'remove');
     if (deps.mcpBoard.selected === server.name) deps.mcpBoard.selected = null;
-    toast(`${server.name}：${mcpIntentLabel('remove')}`, { tone: 'success', holdMs: 2600 });
+    mcpSuccessToast(`${server.name}：${mcpIntentLabel('remove')}`);
     paintMcp();
   } catch (error) {
     mcpActionToast(`删除 ${server.name} 失败`, error);
@@ -742,9 +754,13 @@ function openMcpEditor(server) {
         );
         deps.mcpBoard.selected = previousSelection === server?.name || !editing ? built.spec.name : previousSelection;
         close();
-        toast(`${built.spec.name}：${mcpIntentLabel(editing ? 'update' : 'add')}`, { tone: 'success', holdMs: 2600 });
+        mcpSuccessToast(`${built.spec.name}：${mcpIntentLabel(editing ? 'update' : 'add')}`);
         paintMcp();
       } catch (failure) {
+        if (deps.mcpBoard.actionError === failure) {
+          deps.mcpBoard.actionError = null;
+          paintMcp();
+        }
         error.textContent = failure.message;
         error.hidden = false;
         save.disabled = false;

@@ -117,8 +117,6 @@ const evidence = {
 };
 let app;
 let page;
-let daemonPid = null;
-const daemonPids = new Set();
 let httpServer = null;
 let httpPort = null;
 const errors = [];
@@ -136,7 +134,7 @@ const launch = async () => {
       MCP_TEST_TOKEN: SECRET,
       MCP_TEST_LOG: callsPath,
       MCP_HTTP_TOKEN: HTTP_SECRET,
-      LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
+      LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '5',
     },
   }));
   page = await app.firstWindow();
@@ -144,8 +142,6 @@ const launch = async () => {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
   await page.waitForFunction(async () => (await window.desktop.connectionStatus()).state === 'connected', null, { timeout: 60000 });
-  daemonPid = (await page.evaluate(() => window.desktop.runtimeInfo().catch(() => null)))?.pid ?? null;
-  if (daemonPid) daemonPids.add(daemonPid);
 };
 
 const capture = async name => {
@@ -309,8 +305,6 @@ try {
     createdSessions.push(id);
     const snapshot = await page.evaluate(sessionId => window.desktop.snapshot(sessionId), id);
     assert.equal(snapshot.repository, canonicalWorkspace, 'the session owns the real workspace runtime');
-    daemonPid = (await page.evaluate(() => window.desktop.runtimeInfo()))?.pid ?? daemonPid;
-    if (daemonPid) daemonPids.add(daemonPid);
     return { session: id.slice(0, 8), repository: snapshot.repository };
   });
 
@@ -530,12 +524,16 @@ try {
         return (banner?.textContent ?? '').includes('configuration could not be applied');
       }, null, { timeout: 30000 });
       const body = await page.locator('#settings-content').innerText();
+      assert.equal(await page.locator('#connection-banner').isVisible(), false, 'an invalid MCP config does not disconnect Desktop');
+      assert.equal(await page.locator('.toast-text').filter({ hasText: 'configuration could not be applied' }).count(), 0, 'the MCP error already has an inline alert');
       assert.ok(!body.includes('已重新加载配置'), `a failed reload must not toast success: ${body}`);
     } finally {
       await writeFile(configPath, original, { mode: 0o600 });
     }
     await page.getByRole('button', { name: '重新加载配置' }).click();
     await page.waitForFunction(() => (document.querySelector('#settings-content')?.innerText ?? '').includes('已重新加载配置'), null, { timeout: 30000 });
+    assert.equal(await page.locator('#settings-content .schedule-banner.error').filter({ hasText: 'configuration could not be applied' }).count(), 0);
+    assert.equal(await page.locator('.toast-text').filter({ hasText: '重新加载 MCP' }).count(), 0, 'the MCP reload already has an inline receipt');
     return { failed_reload_reported: true, restored: true };
   });
 
@@ -581,16 +579,23 @@ try {
     await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 8000))]);
     try { app.process()?.kill('SIGKILL'); } catch { /* gone */ }
     app = null;
-    try { process.kill(info.pid, 'SIGKILL'); } catch { /* already gone */ }
-    await new Promise(resolve => setTimeout(resolve, 1200));
+    // Let this isolated Runtime exit on idle. A cached PID may have been
+    // recycled by the OS by the time teardown runs.
+    assert.ok(Number.isSafeInteger(info.pid) && info.pid > 1);
+    const deadline = Date.now() + 30000;
+    while (true) {
+      try { process.kill(info.pid, 0); }
+      catch (error) { if (error.code === 'ESRCH') break; throw error; }
+      assert.ok(Date.now() < deadline, 'isolated Runtime did not exit on idle');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
     await launch();
     await page.waitForSelector(`.session-row[data-session-id="${sessionId}"]`, { timeout: 60000 });
     await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
     await page.waitForFunction(id => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id, sessionId, { timeout: 60000 });
-    daemonPid = (await page.evaluate(() => window.desktop.runtimeInfo()))?.pid ?? daemonPid;
-    if (daemonPid) daemonPids.add(daemonPid);
     await openMcp();
     await waitCard('r3a-renamed');
+    assert.notEqual((await page.evaluate(() => window.desktop.runtimeInfo())).pid, info.pid);
     const state = await card('r3a-renamed').locator('.mcp-state-label').innerText();
     assert.equal(state, '已配置，未连接', 'a restarted runtime has no connection until it attempts one');
     await connect('r3a-renamed');
@@ -649,7 +654,6 @@ try {
   }
   await Promise.race([app?.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 8000))]);
   try { app?.process()?.kill('SIGKILL'); } catch { /* gone */ }
-  for (const pid of daemonPids) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
   try { httpServer?.kill('SIGKILL'); } catch { /* gone */ }
   // A failed run can stop before the GUI cleanup step. Remove every test
   // declaration through the same CLI writer; the temp HOME is disposable, but

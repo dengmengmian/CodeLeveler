@@ -11,7 +11,9 @@ export function createAppStateModule(deps) {
 function isHome() {
   if (deps.sideMode && deps.current) return false;
   return !deps.current || (!deps.botNav.active() && !deps.botNav.owner() && deps.botReturn?.sessionId !== deps.current.session.id && !deps.current.messages.length && !deps.current.tools.length
-    && !deps.current.approvals.length && !deps.current.clarifications.length && !deps.current.plan?.steps.length);
+    && !deps.current.approvals.length && !deps.current.clarifications.length && !deps.current.plan?.steps?.length
+    && !deps.current.session.execution_task?.goal_id && !deps.current.children?.length && !deps.current.backgroundTasks?.length
+    && !deps.liveWorkspaceTerminals().length && !attachments().some(item => item.status === 'ready' && item.attachment));
 }
 function hasWorkspace() {
   return typeof deps.current?.session.repository === 'string' && deps.current.session.repository !== '';
@@ -121,6 +123,8 @@ function controls() {
     : deps.composerSubmitting ? '正在发送…' : '';
   if (sendStatus.textContent !== sendStatusText) sendStatus.textContent = sendStatusText;
   deps.$('attachment-add').disabled = sideGated || frozen || drilldown;
+  const summaryAdd = deps.$('summary-panel')?.querySelector?.('[data-summary-focus="add"]');
+  if (summaryAdd) summaryAdd.disabled = deps.$('attachment-add').disabled;
   deps.$('model-picker').disabled = frozen;
   const modePicker = deps.$('mode-picker');
   modePicker.disabled = frozen;
@@ -180,8 +184,9 @@ function applyConnection(frame) {
     if (lostMemoryLabel) {
       clearTimeout(deps.memoryActionTimer);
       deps.memoryActionTimer = null;
-      toast(`连接中断：${lostMemoryLabel}的结果未知；重新连接后请刷新记忆状态。`, { tone: 'warning', holdMs: 6000 });
-      if (deps.memoryView.dialog) { deps.memoryView.error = '连接中断；上个记忆操作结果未知。'; deps.paintMemoryDialog(); }
+      const message = `连接中断：${lostMemoryLabel}的结果未知，请在重新连接后刷新记忆状态。`;
+      if (deps.memoryView.dialog?.open) { deps.memoryView.error = message; deps.paintMemoryDialog(); }
+      else toast(message, { tone: 'warning', holdMs: 6000 });
     }
     if (deps.skillRead?.status === 'pending') {
       deps.skillRead = { ...deps.skillRead, status: 'unknown', error: 'Runtime 连接中断；技能状态未确认。重新连接后会重新读取。' };
@@ -231,6 +236,7 @@ function applyConnection(frame) {
       banner.hidden = false;
     }
   }
+  if (deps.current && usable !== wasUsable) deps.renderSummary();
   deps.renderGoalStatus();
   controls();
 }

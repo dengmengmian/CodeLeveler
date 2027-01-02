@@ -188,14 +188,16 @@ const waitRunning = () => page.waitForFunction(async () => {
   if (!id) return false;
   try { return (await window.desktop.snapshot(id)).task_status === 'running'; } catch { return false; }
 }, null, { timeout: 60000 });
-// The runtime's MemoryActionFinished result is the only outcome: the toast
-// text is `${label}完成 · <message>` or `${label}失败 · <message>`.
+// The runtime's MemoryActionFinished result is the only outcome: the inline result or
+// toast text is `${label}完成 · <message>` or `${label}失败 · <message>`.
 const memoryOutcome = async (label, timeout = 60000) => {
-  await page.waitForFunction(value => {
-    const text = document.querySelector('.toast-text')?.textContent ?? '';
-    return text.startsWith(`${value}完成 ·`) || text.startsWith(`${value}失败 ·`);
+  const result = await page.waitForFunction(value => {
+    const dialog = document.querySelector('.memory-dialog[open]');
+    const text = (dialog ? dialog.querySelector('.memory-body > :is(.memory-notice, .memory-error)')
+      : document.querySelector('.toast-text'))?.textContent ?? '';
+    return (text.startsWith(`${value}完成 ·`) || text.startsWith(`${value}失败 ·`)) && text;
   }, label, { timeout });
-  const text = await page.locator('.toast-text').innerText();
+  const text = await result.jsonValue();
   const ok = text.startsWith(`${label}完成 ·`);
   const marker = text.indexOf(' · ');
   const message = marker >= 0 ? text.slice(marker + 3).trim() : '';

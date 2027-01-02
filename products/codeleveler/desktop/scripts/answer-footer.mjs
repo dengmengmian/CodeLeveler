@@ -7,7 +7,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const output = path.resolve(root, '../../../docs/dev/desktop-source-alignment');
+const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../../docs/dev/desktop-source-alignment');
 await mkdir(output, {recursive:true});
 const temp = await mkdtemp(path.join(os.tmpdir(), 'answer-footer-'));
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -33,16 +33,16 @@ try {
   assert.equal(await answerTime.evaluate(node => !!node.closest('.message-actions')),true);
   assert.equal(await page.locator('.message.assistant.final .message-elapsed').count(), 0, 'the footer shows the recorded date beside usage');
   await page.locator('#context-occupancy').waitFor();
-  assert.match(await page.locator('#context-occupancy').innerText(), /上下文.*—/);
+  assert.match(await page.locator('#context-occupancy').innerText(), /^上下文未统计$/);
   await page.locator('#context-occupancy').click();
   await page.locator('#token-stats-dialog').waitFor();
   assert.match(await page.locator('#token-stats-panel').innerText(), /暂无上下文统计/);
   await page.getByRole('button', {name:'关闭模型统计',exact:true}).click();
   assert.equal(await usage.evaluate(node => !!node.closest('.message.assistant.final .message-actions')), true);
   assert.equal(await page.locator('.turn-receipt[data-status="answered"]').isVisible(), false);
-  await page.locator('#conversation-plan').waitFor();
-  assert.equal(await page.locator('.plan-card-row, .todo-dock').count(), 0, 'no duplicate legacy plan cards');
-  assert.match(await page.locator('#conversation-plan').innerText(), /2\/2/);
+  await page.locator('[data-section="plan"]').waitFor();
+  assert.equal(await page.locator('#conversation-plan, .plan-card-row, .todo-dock').count(), 0, 'no duplicate legacy plan cards');
+  assert.match(await page.locator('[data-section="plan"]').innerText(), /2\/2/);
   await usage.click();
   const dialog = page.locator('.turn-usage-dialog');
   const boxes = await dialog.evaluate(node => {

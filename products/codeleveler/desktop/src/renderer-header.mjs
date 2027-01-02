@@ -5,6 +5,7 @@ import { connectionUsable } from './connection-state.mjs';
 import { botMessageText, botSessionTitle } from './bots.mjs';
 import { BACKGROUND_FILTERS, selectBackgroundTasks } from './background-tab.mjs';
 import { renameCommand, goalContinuationStopLabel, goalStatus } from './presentation.mjs';
+import { GOAL_PHASE } from './summary.mjs';
 import { settledJobState } from './state.mjs';
 import { el, iconNode, iconButton, toast, openMenu, openPopover, copyText, trapTab, openDialog, wireTabs } from './ui.mjs';
 export function createHeaderModule(deps) {
@@ -22,7 +23,7 @@ function formatJobDuration(ms) {
 // another session's real history.
 const clearedJobsBySession = new Map();
 function clearedJobsFor(sessionId) {
-  const key = sessionId || '';
+  const key = JSON.stringify([deps.currentSource, sessionId]);
   if (!clearedJobsBySession.has(key)) clearedJobsBySession.set(key, new Set());
   return clearedJobsBySession.get(key);
 }
@@ -325,7 +326,6 @@ function ensureHeaderActions() {
   }
   installViewTabs();
   installGoalStatus();
-  deps.installConversationPlan();
 }
 
 /** One delegated handler owns both tabs. It survives any header re-render and
@@ -590,11 +590,6 @@ function renderHeaderCrumbs(text) {
   title.setAttribute('aria-current', 'page');
 }
 
-const GOAL_PHASE = {
-  running: '执行中', queued: '待继续', waiting: '需要处理', budget: '预算停止',
-  completed: '已完成', cancelled: '已取消', failed: '执行失败', unknown: '状态未知',
-};
-
 function currentGoalStatus() {
   if (deps.openingTask || deps.isHome() || !deps.$('entry-page').hidden) return null;
   const { id, execution_task: execution, latest_turn_ordinal: turn } = deps.current.session;
@@ -611,8 +606,8 @@ function currentGoalStatus() {
 function renderGoalStatus() {
   const bar = deps.$('goal-status');
   const model = currentGoalStatus();
-  bar.hidden = !model || !!deps.agentDrilldown;
-  if (!model || deps.agentDrilldown) return;
+  bar.hidden = !model || !!deps.agentDrilldown || (deps.summaryMode && deps.summaryMode !== 'none');
+  if (bar.hidden) return;
   bar.dataset.phase = model.phase;
   const objective = deps.$('goal-status-objective');
   const display = botMessageText(model.objective, deps.botLocale());

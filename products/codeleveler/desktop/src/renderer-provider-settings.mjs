@@ -3,7 +3,7 @@
 // Factory with explicit live-binding accessors passed through `deps`.
 import { el, iconNode, iconButton, toast, openMenu, confirmDialog, openDialog } from './ui.mjs';
 import {
-  setupGuidance, configurationUsable, providerCredentialText, connectionPresentation, providerFormError, providerContext, runtimeConfigState,
+  runtimeReloadNote, setupGuidance, configurationUsable, providerCredentialText, connectionPresentation, providerFormError, providerContext, runtimeConfigState,
   listingModelSelection, modelRouteBadges,
 } from './provider-settings.mjs';
 export function createProviderSettingsModule(deps) {
@@ -242,8 +242,8 @@ function providerRuntimeNote(runtime) {
     const reload = el('button', 'button ghost small', '立即重载');
     reload.type = 'button';
     reload.addEventListener('click', () => deps.action(async () => {
-      await deps.api.reloadRuntime();
-      toast('已请求 Runtime 重新加载配置', { tone: 'info', holdMs: 2200 });
+      const result = runtimeReloadNote(await deps.api.reloadRuntime());
+      toast(result.text, { tone: result.tone === 'error' ? 'error' : 'info', holdMs: 3600 });
       await refreshProviders({ quiet: true });
     }));
     note.append(reload);

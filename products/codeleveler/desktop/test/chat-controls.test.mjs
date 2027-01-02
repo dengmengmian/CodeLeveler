@@ -466,3 +466,46 @@ test('long conversations keep every turn marker reachable inside the viewport', 
     await session.close();
   }
 });
+
+test('live waiters take precedence over running even when the snapshot still says running', async () => {
+  const session = await launch();
+  const { page } = session;
+  try {
+    await session.open('awaiting');
+    await page.locator('#takeover .approval-card').first().waitFor();
+    assert.deepEqual(await page.locator('.approval-card').evaluateAll(nodes => nodes.map(n => n.dataset.requestId)), ['a', 'b']);
+    assert.equal(await page.locator('#conversation-status').getAttribute('data-status'), 'waiting_user');
+    assert.equal(await page.locator('.session-row[aria-selected=true]').getAttribute('data-status'), 'waiting_user');
+    assert.equal(await page.locator('.running-row:visible').count(), 0);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
+test('save with failed reload has one inline warning and no contradictory success', async () => {
+  const session = await launch();
+  const { page } = session;
+  try {
+    await session.open('medium');
+    await page.locator('#message').fill('/settings');
+    await page.locator('#send').click();
+    await page.locator('#settings-nav-list [data-section=search]').click();
+    await page.getByRole('button', { name: '保存搜索设置' }).click();
+    await page.locator('.search-save-note.error').filter({hasText: 'reload unavailable'}).waitFor();
+    assert.equal(await page.locator('.toast').filter({ hasText: '搜索设置已保存' }).count(), 0);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});
+
+test('memory dialog reports its own failed operation exactly once', async () => {
+  const session = await launch();
+  const { page } = session;
+  try {
+    await session.open('medium');
+    await page.locator('#message').fill('/memory');
+    await page.locator('#send').click();
+    await page.getByRole('button', { name: '暂停本会话记忆' }).click();
+    await page.locator('.memory-error').filter({hasText: 'toggle rejected'}).waitFor();
+    assert.equal(await page.locator('.toast').filter({hasText: 'toggle rejected'}).count(), 0);
+    assert.deepEqual(session.errors, []);
+  } finally { await session.close(); }
+});

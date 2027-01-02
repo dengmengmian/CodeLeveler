@@ -33,7 +33,6 @@ function openPage(kind, route) {
     renderEntryPage();
   }
   deps.renderHeader();
-  deps.renderConversationPlan();
   deps.layout();
 }
 function closePage() {

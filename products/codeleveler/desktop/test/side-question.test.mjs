@@ -68,8 +68,8 @@ test('side-question binding and persistence stay isolated from the main session'
 });
 
 test('right-dock + opens a closable new-tab page while the default start page is a consumable blank', () => {
-  assert.match(renderer, /TAB_TITLES\s*=\s*\{[\s\S]*?start:\s*'开始'[\s\S]*?'new-tab':\s*'新标签页'/,
-    'default start keeps 开始 and + opens 新标签页');
+  assert.match(renderer, /TAB_TITLES\s*=\s*\{[\s\S]*?start:\s*'新标签页'[\s\S]*?'new-tab':\s*'新标签页'/,
+    'legacy start and + both show 新标签页');
   assert.match(renderer, /TAB_ICON\s*=\s*\{[\s\S]*?'new-tab':\s*'[^']+'/, 'new tab has an icon');
   assert.match(renderer, /function openBlankTab\(pane = null\) \{[\s\S]*?newTabRecord\('new-tab'\)/,
     '+ opens the generic new-tab page');
@@ -85,15 +85,15 @@ test('startView first card is 侧边聊天 with no fake shortcut and converts bl
   const start = renderer.match(/function startView\([\s\S]*?\n\}/)?.[0] ?? '';
   assert.ok(start, 'startView is present');
   const chatAt = start.indexOf('侧边聊天');
-  const folderAt = start.indexOf('工作区文件');
-  const globeAt = start.indexOf('浏览器');
+  const changesAt = start.indexOf("'变更'");
+  const terminalAt = start.indexOf("'终端'");
+  const globeAt = start.indexOf("'页面'");
   assert.ok(chatAt >= 0, 'startView offers 侧边聊天');
-  assert.ok(folderAt > chatAt && globeAt > chatAt, '侧边聊天 is the first start card');
+  assert.ok(changesAt > chatAt && terminalAt > changesAt && globeAt > terminalAt, '侧边聊天 is the first start card');
   assert.doesNotMatch(start, /侧边聊天[\s\S]{0,120}['"][⌘⌃][^'"]*['"]/, '侧边聊天 adds no fake shortcut');
   assert.match(start, /if \(shortcut\) \{[\s\S]*?aria-keyshortcuts[\s\S]*?\}/,
     'shortcut markup is omitted when a card has none');
-  assert.match(start, /if \(shortcut\) button\.append\(el\('span', 'start-card-shortcut', shortcut\)\);/,
-    'no empty shortcut placeholder is rendered');
+  assert.doesNotMatch(start, /start-card-shortcut/, 'no empty shortcut placeholder is rendered');
   assert.match(start, /if \(isBlankTab\(tab\)\)[\s\S]*?replaceTab:\s*tab/,
     'clicking 侧边聊天 in a start or new-tab blank converts that tab in place');
   assert.match(start, /else\s*\{?\s*void openSideQuestionTab\(\)/,

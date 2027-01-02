@@ -258,7 +258,9 @@ try {
   await page.waitForSelector('dialog.confirm-modal[open]', { timeout: 30000 });
   await shot('forget-confirm');
   await page.locator('dialog.confirm-modal .modal-actions button', { hasText: '遗忘' }).click();
-  const forgetToast = await toast('遗忘完成', 120000);
+  const result = page.locator('.memory-dialog[open] .memory-notice').filter({ hasText: '遗忘完成' });
+  await result.waitFor({ timeout: 120000 });
+  const forgetToast = await result.innerText();
   check('forget removed the test note', !existsSync(notePath), forgetToast);
   evidence.forget = forgetToast;
   await page.waitForFunction(name => ![...document.querySelectorAll('.memory-dialog .memory-file-path')].some(node => node.textContent.endsWith(name)), path.basename(notePath), { timeout: 30000 });

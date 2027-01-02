@@ -112,3 +112,41 @@ test('workspace files read real images as data URLs and reject non-images', asyn
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test('workspace search matches literal filenames and nested paths without following links', async () => {
+  const { temporary, root } = await fixture();
+  try {
+    const files = new WorkspaceFiles({ root });
+    await writeFile(path.join(root, 'src', '[demo]+.rs'), '1');
+    await writeFile(path.join(root, 'src', 'nested', 'main.js'), '2');
+    await linkDirectory(root, path.join(root, 'cycle'));
+    assert.deepEqual((await files.search('MAIN.js')).paths.sort(), ['src/main.js', 'src/nested/main.js']);
+    assert.deepEqual((await files.search('nested/中文 文件')).paths, ['src/nested/中文 文件名.txt']);
+    assert.deepEqual((await files.search('[demo]+')).paths, ['src/[demo]+.rs']);
+    assert.deepEqual((await files.search('outside')).paths, []);
+    await assert.rejects(files.search(''));
+    await assert.rejects(files.search('x'.repeat(4097)));
+    const controller = new AbortController();
+    const pending = files.search('src', controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test('PDF reads are bounded to workspace originals and check format', async () => {
+  const { temporary, root, outside } = await fixture();
+  try {
+    const files = new WorkspaceFiles({ root });
+    const bytes = Buffer.from('%PDF-1.7\n\x00\n%%EOF');
+    await writeFile(path.join(root, 'sample.pdf'), bytes);
+    assert.deepEqual(Buffer.from((await files.readPdf('sample.pdf')).base64, 'base64'), bytes);
+    await writeFile(path.join(root, 'sample.pdf'), Buffer.alloc(12 * 1024 * 1024 + 1));
+    await assert.rejects(files.readPdf('sample.pdf'), /12 MiB/);
+    await writeFile(path.join(root, 'sample.pdf'), 'bad file');
+    await assert.rejects(files.readPdf('sample.pdf'), /PDF/);
+    await writeFile(path.join(outside, 'outside.pdf'), bytes);
+    await assert.rejects(files.readPdf('escape-link/outside.pdf'), /工作区/);
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+});

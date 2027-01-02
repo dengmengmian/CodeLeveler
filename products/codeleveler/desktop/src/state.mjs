@@ -116,7 +116,10 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       const raw=entry.event ?? entry;
       if(raw.type==='user_message_added')anchor=raw.message.id;
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
-      if (entry.turn_start) historyTurn++;
+      if (entry.turn_start) {
+        historyTurn++;
+        (state.turnStarts ??= []).push(index);
+      }
       const compactionRawIdentity=raw.type==='context_compacted'?compactionIdentity(raw,entry):'';
       const event={...raw,seq:index,historyReplay:true,historyTurn:historyTurn < 0 ? undefined : historyTurn};
       if(compactionRawIdentity)event.eventIdentity=compactionRawIdentity;
@@ -559,6 +562,7 @@ export function mergeRestoredConversation(restored, live) {
     thoughts,
     reviews,
     turnTerminals,
+    turnStarts: restored.turnStarts ?? live.turnStarts,
     turnErrors,
     nextSeq,
     lastTerminal: turnTerminals.length > restored.turnTerminals.length

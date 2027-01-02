@@ -1,4 +1,5 @@
 // Isolated Electron acceptance for child follow-up input, switching and stop.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const temp = await mkdtemp(path.join(os.tmpdir(), 'child-followup-'));
 const logPath = path.join(temp, 'bridge.log');
-const shotDir = Reflect.get(globalThis.process, 'env')['CHILD_FOLLOWUP_SHOTS'] || path.join(temp, 'shots');
+const shotDir = Reflect.get(globalThis.process, 'env')['CHILD_FOLLOWUP_SHOTS'] || process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(temp, 'shots');
 await mkdir(shotDir, { recursive: true });
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const wrapper = path.join(temp, 'bridge');
@@ -92,6 +93,7 @@ async function runOrdinary() {
   check(await entries.filter({ hasText: 'Child A' }).count() > 0, 'right summary must expose the Child A entry');
   check(await entries.filter({ hasText: 'Child B' }).count() > 0, 'right summary must expose sibling entries');
   check(await page.locator('#conversation .markdown pre code').count() > 0, 'parent transcript must show rendered Markdown code for screenshots');
+  await expandTurnProcess(page);
   check(await page.locator('#conversation .tool-row, #conversation .execution-group').count() > 0, 'parent transcript must show tool records for screenshots');
   await screenshot('parent.png');
 

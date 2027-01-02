@@ -80,7 +80,7 @@ const openJobs = async () => {
     await page.locator('#header-summary-toggle').click();
   }
   await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
-  const link = page.locator('#summary-panel .summary-section-link').filter({ hasText: '后台任务' }).first();
+  const link = page.locator('#summary-panel .summary-section-link').filter({ hasText: '后台进程' }).first();
   await link.waitFor();
   await link.click();
   await page.waitForFunction(() => !document.querySelector('#rightbar').hidden

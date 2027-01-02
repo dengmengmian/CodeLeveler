@@ -86,7 +86,7 @@ class ManualBrowser {
   async command(input){
     if(this.disposed)throw new Error('Browser is closed');
     const command=validateCommand(input);
-    if(command.type==='new'){const tab=this.add();await this.navigate(tab,command.url??'about:blank');return this.state();}
+    if(command.type==='new'){const tab=this.add();await this.navigate(tab,command.url??'about:blank');return {...this.state(),createdId:tab.id};}
     const tab=this.tabs.get(command.id??this.selectedId??'');if(!tab)throw new Error('Browser tab is no longer available');
     const wc=tab.view.webContents;
     if(command.type==='select')this.selectedId=tab.id;

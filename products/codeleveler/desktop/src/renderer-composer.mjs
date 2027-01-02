@@ -7,7 +7,7 @@ import {
 } from './presentation.mjs';
 import { workspaceDraftText, permissionCommand, permissionConfirmed, sessionModelState, sameModel } from './state.mjs';
 import { el, iconNode, toast, openMenu, closeMenu, copyText } from './ui.mjs';
-import { thinkingLevelLabel } from './provider-settings.mjs';
+import { runtimeReloadNote, thinkingLevelLabel } from './provider-settings.mjs';
 import { skillCommandEntries } from './skills-settings.mjs';
 export function createComposerModule(deps) {
 /* --------------------------------------------------------------- composer */
@@ -972,10 +972,8 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   }
   if (id === 'reload') {
     deps.action(async () => {
-      const result = await deps.api.reloadRuntime();
-      if (result?.requested) toast('已请求 Runtime 重新加载配置', { tone: 'success', holdMs: 2200 });
-      else if (result?.reason === 'no_runtime') toast('当前没有运行中的 Runtime', { tone: 'info', holdMs: 2200 });
-      else toast(`重新加载失败：${result?.message ?? '未知原因'}`, { tone: 'error', holdMs: 3600 });
+      const result = runtimeReloadNote(await deps.api.reloadRuntime());
+      toast(result.text, { tone: result.tone === 'error' ? 'error' : 'info', holdMs: 3600 });
     });
     return;
   }

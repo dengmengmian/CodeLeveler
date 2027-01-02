@@ -39,17 +39,33 @@ function estimateCost(micros, partial = false) {
   return partial ? `已计价部分估算 ${value}` : `估算费用 ${value}`;
 }
 
-function sessionUsageSummary(report) {
+function measuredUsage(report) {
   const requests = report?.requests;
   const unmeasured = report?.unmeasured_requests;
   const tokens = Number.isFinite(report?.input_tokens) && Number.isFinite(report?.output_tokens)
     && Number.isFinite(requests) && Number.isFinite(unmeasured) && requests > unmeasured
     ? report.input_tokens + report.output_tokens : null;
-  const partial = unmeasured > 0;
+  return { tokens, partial: unmeasured > 0 };
+}
+
+export function turnUsageSummary(report) {
+  const { tokens, partial } = measuredUsage(report);
+  const metric = value => tokens === null || value == null ? '未报告' : formatTokenCount(value);
+  return {
+    label: tokens === null ? '本轮用量待提供' : `用量 ${shortCount.format(tokens)} tok${partial ? '（部分）' : ''}`,
+    rows: [
+      ['输入', metric(report.input_tokens)], ['输出', metric(report.output_tokens)], ['缓存读', metric(report.cached_input_tokens)],
+      ...(partial ? [['未报告用量的请求', String(report.unmeasured_requests)]] : []),
+    ],
+  };
+}
+
+function sessionUsageSummary(report) {
+  const { tokens, partial } = measuredUsage(report);
   return {
     tokens: tokens === null ? '未提供' : `${formatTokenCount(tokens)}${partial ? '（仅已上报）' : ''}`,
     short: tokens === null ? '会话用量待提供' : `会话 ${shortCount.format(tokens)} Token${partial ? '（部分）' : ''}`,
-    cost: estimateCost(report?.cost_usd_micros, report?.priced_requests < requests),
+    cost: estimateCost(report?.cost_usd_micros, report?.priced_requests < report?.requests),
   };
 }
 

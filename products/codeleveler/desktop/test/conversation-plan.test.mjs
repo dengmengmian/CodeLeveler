@@ -36,6 +36,10 @@ test('plan steps distinguish plan completion from the Runtime owner terminal', (
   assert.deepEqual(read(steps, 'active', 'failed'), { ...incomplete, phase: 'failed' });
   assert.deepEqual(read(steps, 'interrupted', 'cancelled'), { ...incomplete, phase: 'interrupted' });
   assert.deepEqual(read(steps, 'active', 'blocked'), { ...incomplete, phase: 'blocked' });
+  assert.deepEqual(read(steps, 'interrupted', 'blocked'), { ...incomplete, phase: 'blocked' });
+  assert.deepEqual(read(steps, 'interrupted', 'failed'), { ...incomplete, phase: 'failed' });
+  assert.deepEqual(read(steps, 'interrupted', 'running'), { ...incomplete, phase: 'interrupted' });
+  assert.deepEqual(read(steps, 'completed', 'blocked'), incomplete);
   const failed = steps.map(step => step.status === 'running' ? { ...step, status: 'failed' } : step);
   assert.deepEqual(read(failed, 'interrupted', 'failed'), { ...incomplete, phase: 'failed' });
   const done = steps.map(step => step.status === 'abandoned' ? step : { ...step, status: 'done' });

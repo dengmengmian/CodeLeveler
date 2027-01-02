@@ -1,6 +1,13 @@
 import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 
+// Rejections lose structured fields when crossing Electron's context bridge.
+function terminalReply(value) {
+  const failure = value?.__levelerIpcError;
+  if (failure) throw Object.assign(new Error(failure.message), { kind: failure.kind, code: failure.code });
+  return value;
+}
+
 // Each tab owns one emulator; DOM redraws only move this node. Processes and
 // their lifecycle remain exclusively owned by the existing ExecutionHost.
 export class DesktopTerminals {
@@ -9,6 +16,7 @@ export class DesktopTerminals {
     // One delivery callback owns the transition from "tab mounted" to "user
     // shell admitted". The Runtime still owns the PTY; this class only binds
     // an existing execution id to a view, or asks the renderer to start one.
+    this.onStatus = options.onStatus ?? (() => {});
     this.startExecution = options.startExecution ?? null;
     this.onExecutionExit = options.onExecutionExit ?? (() => {});
     this.themeObserver = new MutationObserver(() => this.refresh());
@@ -39,7 +47,7 @@ export class DesktopTerminals {
     const key = `${session.id}:${tab.terminalId}`;
     let entry = this.entries.get(key);
     if (!entry) { entry = this.create(tab, session); this.entries.set(key, entry); }
-    requestAnimationFrame(() => { this.fit(entry); if (entry.status === 'running') entry.term.focus(); });
+    requestAnimationFrame(() => { this.fit(entry); if (entry.status === 'running' && entry.view.isConnected && document.activeElement === document.body) entry.term.focus(); });
     return entry.view;
   }
   create(tab, session) {
@@ -67,7 +75,7 @@ export class DesktopTerminals {
     term.onBinary(data => this.write(entry, Uint8Array.from(data, char => char.charCodeAt(0))));
     term.onResize(({ cols, rows }) => {
       if (entry.status !== 'running') return;
-      this.api.resizeTerminal({ ...entry.params, cols, rows }).catch(error => this.unknown(entry, error));
+      this.api.resizeTerminal({ ...entry.params, cols, rows }).then(terminalReply).catch(error => this.unknown(entry, error));
     });
     entry.observer = new ResizeObserver(() => this.fit(entry)); entry.observer.observe(screen);
     retry.addEventListener('click', () => {
@@ -81,7 +89,11 @@ export class DesktopTerminals {
         setTimeout(() => { errorCopy.textContent = '复制错误信息'; }, 1200);
       }).catch(() => { errorCopy.textContent = '复制失败'; });
     });
-    this.start(entry);
+    // Rebinding a persisted tab must never start a new shell.
+    if (tab.restored) {
+      entry.created = true;
+      entry.started = this.observe(entry);
+    } else this.start(entry);
     return entry;
   }
   /** Wait for attachment to obtain real terminal dimensions, never 0 x 0.
@@ -91,11 +103,11 @@ export class DesktopTerminals {
     entry.createRejected = false;
     entry.started = new Promise(resolve => requestAnimationFrame(resolve)).then(() => {
       this.fit(entry);
-      return this.api.createTerminal({ ...entry.params, cols: entry.term.cols, rows: entry.term.rows }).then(result => {
+      return this.api.createTerminal({ ...entry.params, cols: entry.term.cols, rows: entry.term.rows }).then(terminalReply).then(result => {
         const wasStarting = entry.status === 'starting';
         entry.created = true;
         this.apply(entry, result);
-        if (wasStarting && entry.status === 'running' && !entry.closed && !entry.closing && entry.view.isConnected && !document.querySelector('dialog[open]')) {
+        if (wasStarting && entry.status === 'running' && !entry.closed && !entry.closing && entry.view.isConnected && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
           entry.term.focus();
         }
         if (!entry.closed && !entry.closing) void this.observe(entry);
@@ -108,6 +120,7 @@ export class DesktopTerminals {
     return entry.started;
   }
   setStatus(entry, status, message = '') {
+    if (entry.status !== status) queueMicrotask(() => this.onStatus());
     entry.status = status; entry.view.dataset.status = status;
     entry.term.options.disableStdin = status !== 'running';
     const labels = { starting: '正在启动…', running: '运行中', killing: '正在关闭…', exited: '已退出', killed: '已关闭', unknown: '状态未知' };
@@ -137,7 +150,7 @@ export class DesktopTerminals {
   async observe(entry) {
     if (entry.closed || entry.closing) return;
     try {
-      const result = await this.api.observeTerminal({ ...entry.params, cursor: entry.cursor, max_bytes: 65536 });
+      const result = await this.api.observeTerminal({ ...entry.params, cursor: entry.cursor, max_bytes: 65536 }).then(terminalReply);
       if (entry.closed || entry.closing) return;
       entry.retryDelay = 0;
       this.apply(entry, result);
@@ -150,7 +163,7 @@ export class DesktopTerminals {
       if (entry.created && retryableTerminalError(error)) {
         clearTimeout(entry.timer);
         entry.retryDelay = Math.min(5000, (entry.retryDelay ?? 500) * 2);
-        this.setStatus(entry, entry.status === 'starting' ? 'starting' : 'running', '连接中断，正在重试…');
+        this.setStatus(entry, 'starting', '连接中断，正在重试…');
         entry.timer = setTimeout(() => this.observe(entry), entry.retryDelay);
         return;
       }
@@ -165,7 +178,7 @@ export class DesktopTerminals {
       const data_base64 = btoa(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
       entry.writes = entry.writes.then(async () => {
         if (entry.status !== 'running') return;
-        try { await this.api.writeTerminal({ ...entry.params, data_base64 }); }
+        try { await this.api.writeTerminal({ ...entry.params, data_base64 }).then(terminalReply); }
         catch (error) { this.unknown(entry, error); }
       });
     }
@@ -184,7 +197,7 @@ export class DesktopTerminals {
     requestAnimationFrame(() => {
       if (entry.closed) return;
       this.fit(entry);
-      if (entry.status === 'running') entry.term.focus();
+      if (entry.status === 'running' && entry.view.isConnected && document.activeElement === document.body) entry.term.focus();
       // A freshly opened tab starts its command only after the emulator has
       // real dimensions. An attached tab (reload, another pane) never starts
       // a second execution.
@@ -258,6 +271,7 @@ export class DesktopTerminals {
   }
 
   setExecutionStatus(entry, status, message = '') {
+    if (entry.status !== status) queueMicrotask(() => this.onStatus());
     entry.status = status; entry.view.dataset.status = status;
     entry.term.options.disableStdin = status !== 'running';
     const labels = { starting: '正在启动…', running: '终端运行中', killing: '正在停止…', exited: '已退出', killed: '已停止', unknown: '状态未知' };
@@ -395,7 +409,7 @@ export class DesktopTerminals {
       await entry.started;
       clearTimeout(entry.timer); this.setStatus(entry, 'killing');
       try {
-        const result = await this.api.closeTerminal(entry.params);
+        const result = await this.api.closeTerminal(entry.params).then(terminalReply);
         this.apply(entry, result);
         if (!['exited', 'killed'].includes(result.status)) throw new Error('尚未确认终端进程退出');
         entry.closed = true; entry.observer.disconnect(); entry.term.dispose();

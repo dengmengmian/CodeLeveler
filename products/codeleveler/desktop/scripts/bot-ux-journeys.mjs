@@ -58,7 +58,7 @@ await botJourney('journeys', script, async fixture => {
         if (await add.count()) await add.click();
         else await page.locator('.right-pane .add-tab').first().click();
       }
-      await page.locator('.start-card').filter({ hasText: '工作区文件' }).click();
+      await page.locator('.workspace-files').click();
     }
     await page.locator('.files-row[data-path="README.md"]').click();
     await page.locator('.preview-body').filter({ hasText: text }).waitFor();

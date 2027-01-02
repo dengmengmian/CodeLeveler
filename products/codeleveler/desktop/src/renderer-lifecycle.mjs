@@ -172,6 +172,7 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
   deps.botNav.syncNavigation();
   deps.activeView = 'chat';
   deps.renderHeader();
+  deps.renderSummary();
   deps.renderContextMeter();
   deps.renderTrajectory();
   deps.renderConversation();
@@ -244,6 +245,7 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
       deps.openingTask = null;
       deps.botNav.syncNavigation();
       deps.renderHeader();
+      deps.renderSummary();
       deps.renderContextMeter();
       deps.renderConversation();
     }
@@ -349,7 +351,7 @@ async function refreshMetadata() {
   deps.current = attachExtras(applySessionMetadata(deps.current, snapshot, { liveProjection: false }), snapshot);
   deps.reconcileUserShellTabs();
   deps.renderHeader();
-  deps.renderConversationPlan();
+  deps.renderSummary();
   deps.renderComposerMeta();
   deps.renderContextMeter();
   deps.renderSidebar();

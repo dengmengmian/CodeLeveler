@@ -155,3 +155,14 @@ test('thinking labels distinguish between_tools from a true disabled off', () =>
   assert.equal(thinkingLevelLabel('max', 'between_tools'), '最高');
   assert.equal(thinkingLevelLabel('auto'), '自动');
 });
+
+test('save and reload facts remain distinct even with a failed or missing receipt', async () => {
+  const { runtimeReloadNote } = await import('../src/provider-settings.mjs');
+  const denied = runtimeReloadNote({ requested: false, reason: 'request_failed', message: 'offline' }, '预算已保存');
+  assert.equal(denied.tone, 'error');
+  assert.match(denied.text, /^预算已保存.*重载请求失败.*offline/);
+  assert.match(runtimeReloadNote({ requested: true }).text, /已请求/);
+  assert.match(runtimeReloadNote({ reason: 'no_runtime' }).text, /没有运行中/);
+  assert.doesNotMatch(runtimeReloadNote(null, '已保存').text, /已请求|已生效/);
+  assert.equal(runtimeReloadNote(null).tone, 'error');
+});

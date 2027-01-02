@@ -27,26 +27,19 @@ test('the single summary entry carries real running and error state', () => {
   assert.match(update, /aria-label/);
 });
 
-test('summary navigation routes to existing collaboration, plan, changes and background details', () => {
-  const render = source('renderSummary');
-  assert.ok(render, 'renderSummary exists');
-  const mode = source('nextSummaryMode');
-  assert.ok(mode, 'nextSummaryMode exists');
-  assert.match(mode, /summaryPresentation\(\{[\s\S]*availableWidth/);
-  assert.match(render, /openRightbarTab\('subagent'\)/);
-  assert.match(render, /openRightbarTab\('background'/);
-  assert.match(render, /openRightbarTab\('plan'\)/);
-  assert.match(render, /openRightbarTab\('changes'/);
-  assert.match(render, /openAgentDrilldown/);
-  assert.match(render, /item\.kind === 'aggregate'/);
-  assert.match(render, /summaryAggregateOpen/);
-});
-
-test('summary section fold arrows are independent from title navigation', () => {
-  const render = source('renderSummary');
-  assert.match(render, /el\('button',\s*'summary-section-toggle'/);
-  assert.match(render, /el\('button',\s*'summary-section-link'/);
-  assert.match(render, /summary-section-toggle[\s\S]*summary-section-link/);
+test('one content view owns navigation, plan steps and disclosure without a floating plan or second timer', () => {
+  const view = readFileSync(new URL('../src/summary-view.mjs', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.match(source('renderSummary'), /summaryView.render\(panel, sections\)/);
+  assert.match(view, /openRightbarTab\('subagent'\)/);
+  assert.match(view, /openRightbarTab\('background'/);
+  assert.match(view, /openRightbarTab\('changes', \{ source: 'confirmed'/);
+  assert.match(view, /openAgentDrilldown/);
+  assert.match(view, /openPreviewForPath/);
+  assert.match(view, /planStepLabel/);
+  assert.match(view, /aria-expanded/);
+  assert.doesNotMatch(html + renderer + css, /conversation-plan|installConversationPlan|renderConversationPlan/);
+  assert.doesNotMatch(view, /setInterval|onEvent\(/);
 });
 
 test('background tasks are a first-class right workspace tab with filter, detail and session state', () => {
@@ -67,22 +60,14 @@ test('background tasks are a first-class right workspace tab with filter, detail
   assert.match(renderer, /updateBackgroundOutput|background_task_output/);
 });
 
-test('summary width adapts to real sidebar and rightbar width with temporary float semantics', () => {
-  assert.match(renderer, /function summaryAvailableWidth\(\)/);
-  assert.match(renderer, /function closeTemporarySummary/);
-  assert.match(renderer, /temporaryOpen:\s*summaryTemporary/);
-  assert.match(renderer, /previousMode:\s*summaryMode\s*,/);
-  assert.doesNotMatch(renderer, /summaryLastDock/, 'hysteresis must follow the live summary mode, not a sticky latch');
-  assert.match(renderer, /sideMode/);
-  const render = source('renderSummary');
+test('summary follows available sidebar width and keeps the same anchored popover while workspace is open', () => {
   const mode = source('nextSummaryMode');
-  assert.ok(mode, 'nextSummaryMode exists');
-  assert.match(render, /summaryMode\s*=/);
-  assert.match(mode, /summaryTemporary/);
+  assert.match(mode, /availableWidth/);
+  assert.match(mode, /workspaceOpen: rightbarOpen/);
+  assert.match(mode, /temporaryOpen:\s*summaryTemporary/);
+  assert.match(mode, /previousMode:\s*summaryMode/);
   assert.match(renderer, /document\.addEventListener\('pointerdown'[\s\S]*closeTemporarySummary/);
-  assert.match(renderer, /summaryMode === 'float'/);
-  assert.match(renderer, /summaryOpen = false/);
   assert.match(css, /\.summary-state-dot/);
-  assert.match(css, /body\.rightbar-open[^{]*\.summary-panel\.summary-float/);
+  assert.match(css, /position-anchor:\s*--summary-anchor/);
   assert.match(css, /\.background-tasks-view/);
 });

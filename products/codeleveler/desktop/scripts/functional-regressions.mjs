@@ -101,9 +101,9 @@ try {
   // 1. Plan dock refreshes from plan_updated before any work message commits.
   await send('PLAN regression');
   const planSession = await selectedId();
-  await page.waitForSelector('#conversation-plan', { timeout: 30000 });
-  // The summary is over the conversation viewport. Full steps are in the right panel.
-  const planCardText = await page.locator('#conversation-plan').first().innerText();
+  await page.waitForSelector('[data-section="plan"]', { timeout: 30000 });
+  // Current plan steps are inline in the summary.
+  const planCardText = await page.locator('[data-section="plan"]').first().innerText();
   assert.match(planCardText, /执行计划/);
   assert.match(planCardText, /\d+\s*\/\s*\d+/);
   assert.equal(await page.locator('.todo-dock').count(), 0, 'plan steps must not be duplicated');
@@ -119,15 +119,13 @@ try {
     if (await stop.isVisible()) {
       await stop.click();
       await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已中断', null, { timeout: 10000 });
-      await page.locator('#conversation-plan[data-state="interrupted"]').waitFor({ timeout: 10000 });
+      await page.locator('[data-section="plan"][data-state="interrupted"]').waitFor({ timeout: 10000 });
     }
   } catch (error) {
     console.warn(`plan interrupt not observed: ${error.message}`);
   }
-  await page.locator('#conversation-plan').first().click();
-  await page.waitForSelector('.plan-view');
-  await page.locator('#conversation-plan').waitFor({ state: 'hidden' });
-  const planViewText = await page.locator('.plan-view').innerText();
+  assert.equal(await page.locator('#conversation-plan,.plan-view').count(),0);
+  const planViewText = await page.locator('[data-section="plan"]').textContent();
   assert.match(planViewText, /已中断|已完成|进行中|待执行/);
 
   // 2. The session ··· menu rename enters the header editor and lands in Runtime.
@@ -169,6 +167,8 @@ try {
   cases.single_question_clarification = true;
 
   // 5. Cross-pane tab drag moves the tab; it must not become a floating window.
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1560,920));
+  await page.waitForFunction(() => innerWidth >= 1500);
   await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 1));
   const address = page.locator('.browser-address-wrap input');
@@ -196,7 +196,10 @@ try {
   await page.locator('#message').fill('DRAFT-SURVIVES-RESTART');
   await page.waitForFunction(() => {
     const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
-    try { return JSON.parse(localStorage.getItem('codeleveler.drafts.v1') || '{}')[id] === 'DRAFT-SURVIVES-RESTART'; }
+    try {
+      const drafts = JSON.parse(localStorage.getItem('codeleveler.drafts.v1') || '{}');
+      return Object.entries(drafts).some(([key, text]) => key.endsWith(':' + id) && text === 'DRAFT-SURVIVES-RESTART');
+    }
     catch { return false; }
   }, null, { timeout: 15000 });
   await app.evaluate(({ app }) => app.exit(0));

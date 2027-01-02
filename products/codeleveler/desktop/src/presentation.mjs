@@ -1,3 +1,13 @@
+/**
+ * Interaction requests can precede task metadata. All live surfaces show
+ * waiting until the last request is settled, including on snapshot restore.
+ * @param {{status?:string,approvals?:unknown[],clarifications?:unknown[],definitionTrust?:unknown[]}} state
+ */
+export function taskDisplayStatus(state) {
+  if (state.approvals?.length || state.clarifications?.length || state.definitionTrust?.length) return 'waiting_user';
+  return state.status ?? 'unknown';
+}
+
 // Chrome labels project protocol facts without exposing workspace paths.
 /** @param {{model?:string,provider?:string}|null|undefined} model @returns {string} */
 export function modelLabel(model){return typeof model?.model==='string'?model.model:'';}
@@ -488,8 +498,12 @@ export function conversationPlan(state) {
   let current = null;
   if (total === 0) phase = 'abandoned';
   else if (done === total) phase = 'completed';
-  else if (plan.state === 'interrupted') phase = steps.some(step => step.status === 'failed') ? 'failed' : 'interrupted';
-  else if (plan.state === 'completed') phase = 'incomplete';
+  else if (plan.state === 'interrupted') {
+    // The snapshot groups blocked and failed windows under Interrupted.
+    // Keep the more precise task terminal without reviving historical work.
+    if (status === 'blocked' || status === 'failed') phase = status;
+    else phase = steps.some(step => step.status === 'failed') ? 'failed' : 'interrupted';
+  } else if (plan.state === 'completed') phase = 'incomplete';
   else if (status === 'running') {
     phase = 'running';
     current = steps.find(step => step.status === 'running')?.description ?? null;
@@ -1032,6 +1046,12 @@ export function diffFiles(patch, session) {
   for (const section of patch.split(/(?=^--- )/m)) {
     const match = /^\+\+\+ (?:b\/)?([^\t\n]+)(?:\t[^\n]*)?$/m.exec(section);
     let path = match?.[1];
+    // A deletion has no destination. Resolve its source through the same
+    // session-root and traversal checks as every other patch.
+    if (path === '/dev/null') {
+      if (!/^@@ -[1-9]\d*(?:,\d+)? \+0,0 @@/m.test(section) || diffCounts(section)[0]) continue;
+      path = /^--- (?:a\/)?([^\t\n]+)(?:\t[^\n]*)?$/m.exec(section)?.[1];
+    }
     // The host can emit "+++ b//workspace/file". Only strip a complete
     // session-root prefix. The patch remains historical evidence verbatim.
     if (path?.startsWith('/')) {
@@ -1793,17 +1813,22 @@ export function conversationItems(state) {
 }
 
 /**
- * Only the runtime's terminal sequence closes a turn. A user steer can
+ * A durable start bounds the process even if a previous turn lost
+ * its terminal. Only a terminal closes the process. A user steer can
  * arrive in the middle, and a receipt's display position is synthetic.
- * @param {{session?:{id?:string},turnTerminals?:any[]}} state
+ * @param {{session?:{id?:string},turnTerminals?:any[],turnStarts?:number[]}} state
  * @param {ReturnType<typeof conversationItems>} items
  * @returns {Map<any, {key:string, label:string, failed:number, finalId:string}>}
  */
 export function turnProcesses(state, items) {
   const processes = new Map();
   let cursor = 0;
+  let boundary = 0;
+  const starts = state.turnStarts ?? [];
   for (const terminal of state.turnTerminals ?? []) {
     if (!Number.isFinite(terminal.seq)) continue;
+    while (boundary < starts.length && starts[boundary] <= terminal.seq) boundary++;
+    while (boundary && cursor < items.length && items[cursor].seq < starts[boundary - 1]) cursor++;
     const start = cursor;
     while (cursor < items.length && items[cursor].seq <= terminal.seq) cursor++;
     if (terminal.derived || !['answered', 'completed', 'completed_with_warnings', 'completed_partially_unverified'].includes(terminal.status)) continue;

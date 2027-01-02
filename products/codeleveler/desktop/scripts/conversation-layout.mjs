@@ -68,8 +68,8 @@ try{
     const radio=q.locator('.interaction-question').first().locator('input[type=radio]').first();
     await radio.focus();
     check(await radio.evaluate(node=>document.activeElement===node),'native choice input must keep keyboard focus');
-    const chrome=await q.evaluate(node=>{const style=getComputedStyle(node);return {padding:style.padding,borderRadius:style.borderRadius,boxShadow:style.boxShadow};});
-    check(chrome.padding==='16px'&&chrome.borderRadius==='20px'&&chrome.boxShadow==='none','clarification card chrome must be 16px padding, 20px radius, no shadow');
+    const chrome=await q.evaluate(node=>{const style=getComputedStyle(node);return {padding:style.padding,borderRadius:style.borderRadius,boxShadow:style.boxShadow,radiusXL:style.getPropertyValue('--radius-xl').trim()};});
+    check(chrome.padding==='16px'&&chrome.borderRadius===chrome.radiusXL&&chrome.radiusXL==='16px'&&chrome.boxShadow==='none','clarification card chrome must be 16px padding, shared 16px XL radius, no shadow');
     if(width===520){
      await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
      await page.locator('#takeover').evaluate(node=>{node.scrollTop=0;});
@@ -104,12 +104,32 @@ try{
    await page.screenshot({path:path.join(output,`${id}-${width}.png`)});
   }
   await open('plan');
-  await page.locator('#conversation-plan').waitFor();
-  const spaced=await page.locator('#conversation-plan').evaluate(card=>{const rect=card.getBoundingClientRect();const viewport=document.querySelector('#conversation-viewport').getBoundingClientRect();return rect.left>=viewport.left&&rect.right<=viewport.right&&rect.top>=viewport.top&&rect.bottom<=viewport.bottom;});
-  check(spaced,'plan summary extends outside the conversation viewport');
-  await open('abandoned');check(!(await page.locator('#conversation-plan').innerText()).match(/0\s*\/\s*0/),'abandoned plan has misleading 0/0 progress');
-  await open('goal');const objective=page.locator('#goal-status-objective:visible');
-  if(await objective.count()){await objective.click();await page.locator('.goal-objective-detail').waitFor();check(await page.locator('.goal-objective-detail').innerText()===await objective.getAttribute('title'),'goal disclosure truncated the objective');await page.screenshot({path:path.join(output,`goal-${width}.png`)});await page.keyboard.press('Escape');}else failures.push('long objective has no disclosure');
+  if(width<900)await page.locator('#header-summary-toggle').click();
+  const plan = page.locator('[data-section="plan"]');
+  await plan.waitFor();
+  check(await plan.locator('.plan-step-row').count()===23,'all current steps, excluding abandoned history, must be present');
+  check(await page.locator('#conversation-plan').count()===0,'the floating card must be removed');
+  const fits=await plan.evaluate(node=>{const panel=node.closest('#summary-panel'),rect=panel.getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight&&panel.scrollWidth<=panel.clientWidth+1;});
+  check(fits,'summary must scroll vertically inside the viewport without overflowing horizontally');
+  const fold=plan.locator('.summary-section-head button');
+  await fold.click();
+  check(await plan.locator('.summary-items').isHidden(),'long plan can be folded');
+  await fold.click();
+  check(await plan.locator('.summary-items').isVisible(),'long plan expands');
+  await page.screenshot({path:path.join(output,`plan-${width}.png`)});
+  if(width<900)await page.keyboard.press('Escape');
+  await open('abandoned');
+  check(await plan.count()===0,'abandoned-only plan has no current progress');
+  await open('goal');
+  if(width<900)await page.locator('#header-summary-toggle').click();
+  const objective=page.locator('[data-section="goal"] .summary-goal');
+  await objective.waitFor();
+  check(await page.locator('#goal-status:visible').count()===0,'goal not duplicated outside the summary');
+  const goalText=await objective.textContent();
+  await page.locator('[data-section="goal"] .summary-more').click();
+  check(await objective.evaluate(node=>node.scrollHeight<=node.clientHeight+1)&&await objective.innerText()===goalText,'goal disclosure truncated the objective');
+  await page.screenshot({path:path.join(output,`goal-${width}.png`)});
+  if(width<900)await page.keyboard.press('Escape');
  }
  await resize(1240,900);
  await page.evaluate(() => {
@@ -121,15 +141,14 @@ try{
  });
  await open('replay');
  await page.waitForFunction(() => globalThis.__stalePlanUpdateSeen &&
-   document.querySelector('#conversation-plan')?.dataset.state === 'completed');
- const replayed = page.locator('#conversation-plan:visible');
- check(await replayed.count() === 1 && await replayed.locator('.conversation-plan-count').textContent() === '2/2',
+   document.querySelector('[data-section="plan"]')?.dataset.state === 'completed');
+ const replayed = page.locator('[data-section="plan"]:visible');
+ check(await replayed.count() === 1 && await replayed.locator('.summary-plan-progress').textContent() === '2/2',
    'duplicate live events and older sequenced frames must leave the restored plan intact');
  observations.push({id:'replay',duplicate_updates:true,stale_snapshot_ignored:true,stale_sequenced_event_ignored:true});
  await open('children');
- await page.locator('#header-summary-toggle').click();
  await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
- await page.locator('#summary-panel .summary-section-link').filter({hasText:'协作分工'}).click();
+ await page.locator('#summary-panel .summary-section-link').filter({hasText:'子智能体'}).click();
  await page.waitForFunction(() => !document.querySelector('#rightbar').hidden && !!document.querySelector('.subagent-list'));
  const colors=await page.locator('.subagent-state').evaluateAll(nodes=>nodes.map(n=>({text:n.textContent,color:getComputedStyle(n).color})));check(colors.find(n=>n.text==='失败')?.color!==colors.find(n=>n.text==='已完成')?.color,'failed child uses success color');
  await page.screenshot({path:path.join(output,'children.png')});

@@ -52,3 +52,10 @@ test('failure and navigation facts reach UI, hidden surfaces stay hidden, resize
  f.browser.surface({visible:false,bounds:{x:600,y:100,width:400,height:600}});assert.equal(f.views[0].visible,false);
  assert.throws(()=>f.browser.surface({visible:true,bounds:{x:999,y:0,width:100,height:1}}));
 });
+test('concurrent page creation returns each request’s own native id even after selection moves', async () => {
+ const f=fixture();
+ const [a,b]=await Promise.all([f.browser.command({type:'new'}),f.browser.command({type:'new'})]);
+ assert.equal(a.createdId,a.tabs[0].id);
+ assert.equal(b.createdId,b.tabs[1].id);
+ assert.equal(a.selectedId,b.createdId);
+});

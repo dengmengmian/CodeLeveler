@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   TranscriptWindow, transcriptOwnerKey, updateStreamingPlanItem,
 } from '../src/transcript-window.mjs';
-import { conversationItems } from '../src/presentation.mjs';
+import { conversationItems, taskDisplayStatus } from '../src/presentation.mjs';
 
 const eventsSource = readFileSync(new URL('../src/renderer-events.mjs', import.meta.url), 'utf8');
 const conversationSource = readFileSync(new URL('../src/renderer-conversation.mjs', import.meta.url), 'utf8');
@@ -599,7 +599,7 @@ test('updateStreamingPlanItem rejects terminal, mismatched or replaced turn proj
 function loadTranscriptPlanBuilder() {
   const section = sourceSlice(conversationSource, 'function transcriptBlockKeyForItem', 'function transcriptSpeakerNode');
   return new Function(
-    'deps', 'composerCommandSpan', 'botNotice', 'displaySideMessage', 'botMessageText', 'compactionBody', 'presentedFiles',
+    'deps', 'composerCommandSpan', 'botNotice', 'displaySideMessage', 'botMessageText', 'compactionBody', 'presentedFiles', 'taskDisplayStatus',
     `${section}\nreturn buildTranscriptPlan;`,
   )(
     {
@@ -613,7 +613,7 @@ function loadTranscriptPlanBuilder() {
       stateSyncing: false,
       modelRetry: null,
     },
-    () => null, () => null, text => text, text => text, text => text, () => [],
+    () => null, () => null, text => text, text => text, text => text, () => [], taskDisplayStatus,
   );
 }
 

@@ -306,3 +306,10 @@ test('side chat view styles keep only the placeholder and fixed iframe host', ()
   assert.match(css, /:root\[data-side-chat="true"\]/);
   assert.match(css, /var\(--font-text\)/);
 });
+
+test('a newly inserted frame cannot accept text before the renderer binds its draft owner', () => {
+  const shell = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const input = shell.match(/<textarea id="message"[^>]+>/)?.[0];
+  assert.match(input, /\sdisabled\b/);
+  assert.match(functionSource('controls'), /\$\('message'\)\.disabled = sideGated/);
+});

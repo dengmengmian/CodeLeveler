@@ -213,3 +213,16 @@ export function thinkingLevelLabel(level, offMode = null) {
   if (level === 'off' && offMode === 'between_tools') return '关闭前置思考';
   return THINKING_LABELS[level] ?? level;
 }
+
+/** A configuration write and a Runtime reload have separate receipts. */
+export function runtimeReloadNote(reload, saved = '', isEn = false) {
+  const prefix = saved ? saved + (isEn ? '. ' : '。') : '';
+  if (reload?.requested === true) return { tone: 'ok', text: prefix + (isEn
+    ? 'Runtime reload requested. No restart required.' : '已请求 Runtime 重新加载配置，无需重启 Runtime。') };
+  if (reload?.reason === 'no_runtime') return { tone: 'ok', text: prefix + (isEn
+    ? 'No active Runtime. Configuration loads at startup.' : '当前没有运行中的 Runtime，下次启动时读取，无需重启 Runtime。') };
+  if (!reload && saved) return { tone: 'ok', text: prefix.trim() };
+  return { tone: 'error', text: prefix + (isEn
+    ? `Runtime reload request failed: ${reload?.message ?? 'unknown reason'}`
+    : `Runtime 重载请求失败：${reload?.message ?? '未知原因'}`) };
+}

@@ -53,7 +53,7 @@ test('active and failed work stays first while settled successes collapse into o
     sources: [],
     now,
   });
-  assert.deepEqual(sections.map(section => section.id), ['environment', 'collaboration', 'background']);
+  assert.deepEqual(sections.map(section => section.id), ['collaboration', 'background']);
   const collab = sections.find(section => section.id === 'collaboration');
   assert.deepEqual(collab.items.map(item => item.id), ['bad', 'live', 'settled-success']);
   assert.deepEqual(collab.items.map(item => item.tone), ['error', 'running', 'done']);
@@ -73,55 +73,77 @@ test('active and failed work stays first while settled successes collapse into o
   assert.equal(collab.action, 'collab');
 });
 
-test('plan, changes, artifacts and sources expose real latest progress with navigation kinds', () => {
-  const sections = buildSummary({
-    session: { repository: '/repo', branch: 'feature/x', status: 'completed', execution_task: { objective: 'Ship feature', running: false, user_paused: false } },
-    plan: { state: 'active', steps: [
-      { description: 'Read', status: 'done' },
-      { description: 'Write', status: 'running' },
-      { description: 'Check', status: 'pending' },
-    ] },
-    diff: { files: [{ path: 'a.ts', added: 3, removed: 1 }] },
-    diffError: null,
-    confirmedChanges: [{ path: 'b.ts', added: 2, removed: 0 }],
-    completionReport: { files_changed: 2, added: 5, removed: 1, success: true },
-    userShells: [{ id: 's1', command: 'npm test', status: 'failed', exit_code: 1, full_output: '/tmp/out' }],
-    sources: [{ id: 'src-1', label: 'Local project', available: true }],
-    now,
-  });
-  const ids = sections.map(section => section.id);
-  assert.ok(ids.includes('environment'));
-  assert.ok(ids.includes('goal'));
-  assert.ok(ids.includes('changes'));
-  assert.ok(ids.includes('artifacts'));
-  assert.ok(ids.includes('sources'));
-  const goal = sections.find(section => section.id === 'goal');
-  assert.equal(goal.items[0].label, '目标：Ship feature');
-  const plan = goal.items.find(item => item.label === '计划');
-  assert.equal(plan.detail, '1/3 · Write');
-  assert.equal(plan.kind, 'plan');
-  const changes = sections.find(section => section.id === 'changes');
-  assert.deepEqual(changes.items.map(item => `${item.kind}:${item.label}`), ['workspace:a.ts', 'session:b.ts']);
-  const artifacts = sections.find(section => section.id === 'artifacts');
-  assert.ok(artifacts.items.some(item => item.label === '完成报告' && item.detail.includes('2 个文件')));
-  assert.ok(artifacts.items.some(item => item.label === '终端输出' && item.tone === 'error'));
+test('metadata, prose, old worktree changes and empty projections never stand for session activity', () => {
+  const session = { id: 's', repository: '/repo', branch: 'main', execution_workspace: '/tmp', model: 'm', goal: 'ordinary title' };
+  const meta = { session, messages: [{ role: 'user', text: 'Plan: do this' }], diff: { files: [{ path: 'user.txt' }] } };
+  assert.deepEqual(buildSummary(meta), []);
+  assert.deepEqual(buildSummary({ ...meta, session: { ...session, collaboration: 'goal' }, plan: { steps: [] } }), []);
+  assert.deepEqual(buildSummary({ ...meta, diffError: 'not a work tree', children: [{}], backgroundTasks: [{}] }), []);
+  assert.deepEqual(buildSummary({ ...meta, plan: { steps: [{ status: 'abandoned', description: 'previous' }] } }), []);
 });
 
-test('unavailable and unknown facts are shown instead of hidden or guessed', () => {
-  const sections = buildSummary({
-    session: { repository: null, branch: null, status: 'unknown' },
-    diffError: 'not a work tree',
-    sources: [{ id: 'offline', label: 'Remote', available: false, error: '不可用' }],
-    now,
-  });
-  const env = sections.find(section => section.id === 'environment');
-  assert.ok(env.items.some(item => item.detail === '未绑定工作区'));
-  const changes = sections.find(section => section.id === 'changes');
-  assert.equal(changes.items[0].tone, 'error');
-  assert.equal(changes.items[0].detail, 'not a work tree');
-  const sources = sections.find(section => section.id === 'sources');
-  assert.equal(sources.items[0].tone, 'error');
-  assert.equal(sources.items[0].detail, '不可用');
+test('only a formal goal is visible and all live plan steps share the progress projection', () => {
+  const session = { collaboration: 'goal', execution_task: { goal_id: 'g', objective: 'Ship feature', running: true } };
+  const plan = { state: 'active', steps: [
+    { description: 'Read', status: 'done' },
+    { description: 'Write', status: 'running' },
+    { description: 'Old', status: 'abandoned' },
+    ...Array.from({ length: 98 }, (_, index) => ({ description: String(index), status: 'pending' })),
+  ] };
+  const sections = buildSummary({ session, status: 'running', plan });
+  assert.deepEqual(sections.map(section => section.id), ['goal', 'plan']);
+  assert.equal(sections[0].items[0].label, 'Ship feature');
+  assert.equal(sections[1].items.length, 100);
+  assert.equal(sections[1].items[1].label, 'Write');
+  assert.equal(sections[1].items.some(item => item.label === 'Old'), false);
+  assert.deepEqual(sections[1].progress, { done: 1, total: 100, phase: 'running', current: 'Write' });
+  assert.equal(summaryIndicator({ session: { status: 'blocked' }, plan }).state, 'error');
+  assert.equal(summaryIndicator({ session: {}, plan: { ...plan, state: 'interrupted', steps: [{ description: 'Write', status: 'failed' }] } }).state, 'error');
+  assert.equal(summaryIndicator({ session: { status: 'running' }, plan: { steps: [plan.steps[0]] } }).state, null);
+});
+
+test('session changes use successful tool evidence including deletion, never the whole Git diff', () => {
+  const session = { repository: '/repo', branch: 'feature/x' };
+  const edit = { id: 'saved', status: 'success', appliedDiff: '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-before\n+after\n' };
+  const del = { id: 'del', status: 'success', appliedDiff: '--- a/b.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-before\n' };
+  const failed = { ...edit, id: 'failed', status: 'failed' };
+  const diff = { files: [{ path: 'user.txt', added: 999 }] };
+  assert.deepEqual(buildSummary({ session, diff, tools: [failed] }), []);
+  const [changes] = buildSummary({ session, tools: [edit, del, failed], diff });
+  assert.equal(changes.id, 'changes');
+  assert.equal(changes.items.length, 1);
+  assert.equal(changes.items[0].label, 'repo · feature/x');
+  assert.deepEqual(changes.items[0].toolIds, ['saved', 'del']);
+  assert.equal(changes.items[0].added, 1);
+  assert.equal(changes.items[0].removed, 2);
+  const binary = { ...edit, appliedDiff: '--- a/a.png\n+++ b/a.png\nBinary files differ\n' };
+  assert.equal(buildSummary({ session, tools: [binary] })[0].items[0].added, null);
+});
+
+test('real images, file paths and web evidence deduplicate by identity, not basename', () => {
+  const image = { name: 'file.png', sha256: 'a'.repeat(64) };
+  const messages = [{ role: 'user', image_refs: [image, image, { sha256: 'bad' }], references: [
+    { path: 'a/notes.md' }, { path: 'b/notes.md' }, { path: 'a/notes.md' }, { path: '../secret' },
+    { url: 'file:///etc/passwd' }, { url: 'https://user:pass@example.test/' }, { url: 'https://example.test/hello' },
+  ] }];
+  const tools = [{ name: 'web_search', status: 'success', preview: JSON.stringify({ sources: [{ title: 'Web', url: 'https://example.test/two' }] }) }];
+  const [sources] = buildSummary({ session: {}, messages, tools, attachments: [{ status: 'ready', attachment: { ...image, kind: 'image' } }] });
+  assert.equal(sources.id, 'sources');
+  assert.equal(sources.total, 5);
+  assert.equal(sources.preview.length, SUMMARY_PREVIEW_LIMIT);
+  assert.equal(sources.items.filter(item => item.label === 'notes.md').length, 2);
+  assert.equal(sources.items.filter(item => item.kind === 'image').length, 1);
+});
+
+test('a live terminal points to the existing tab and child drilldown has no parent facts', () => {
+  const session = { id: 'session', repository: 'parent' };
+  const terminals = [{ terminalId: 'pty', title: 'shell' }];
+  const [background] = buildSummary({ session, terminals });
+  assert.equal(background.items[0].id, 'pty');
+  assert.equal(background.items[0].kind, 'terminal');
+  const [child] = buildSummary({ session, terminals, child: { id: 'child', nickname: 'one', state: 'settled', summary: 'result' } });
+  assert.equal(child.id, 'agent');
+  assert.deepEqual(child.items.map(item => item.label), ['one', 'result']);
 });
 
 test('preview limit keeps three to five visible priority items and counts grouped sources', () => {
@@ -134,7 +156,7 @@ test('preview limit keeps three to five visible priority items and counts groupe
 });
 
 test('summary indicator reports running or error state with error taking priority', () => {
-  assert.equal(summaryIndicator({ session: { status: 'running' }, children: [], backgroundTasks: [], settledBackgroundTasks: [] }).state, 'running');
+  assert.equal(summaryIndicator({ session: { status: 'running' }, children: [], backgroundTasks: [], settledBackgroundTasks: [] }).state, null);
   assert.equal(summaryIndicator({
     session: { status: 'answered' },
     children: [{ id: 'live', state: 'running' }],

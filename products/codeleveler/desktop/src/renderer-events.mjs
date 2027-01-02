@@ -240,6 +240,7 @@ deps.api.onEvent(frame => {
     deps.renderContextMeter();
     deps.renderConversation();
     if (deps.rightbarOpen) deps.renderRightbar();
+    else deps.renderSummary();
     if (deps.activeView === 'trajectory') deps.renderTrajectory();
     return;
   }
@@ -277,7 +278,6 @@ deps.api.onEvent(frame => {
     if (deps.staleSequence(event.session.last_sequence)) { deps.setStateSyncing(false); return; }
     deps.setStateSyncing(false);
     deps.lastEventSeq = Math.max(deps.lastEventSeq, event.session.last_sequence ?? 0);
-    const planBefore = deps.current.plan;
     const sessionBefore = deps.current.session;
     deps.current = deps.attachExtras(applySessionMetadata(deps.current, event.session), event.session);
     const modelAfter = sessionModelState(deps.current.session);
@@ -312,7 +312,7 @@ deps.api.onEvent(frame => {
     deps.controls();
     // The status the runtime settles after a turn arrives here, not on the
     // terminal event. Refresh the running row and plan with the new status.
-    if (deps.current.plan !== planBefore && deps.visiblePlanDetail()) deps.renderRightbar();
+    deps.renderSummary();
     if (modelChanged) deps.refreshContextUsage();
     scheduleConversation();
     return;
@@ -357,6 +357,7 @@ deps.api.onEvent(frame => {
     deps.current = { ...deps.current, budget: event.status ?? null };
     deps.renderContextMeter();
     deps.renderGoalStatus();
+    deps.renderSummary();
     return;
   }
   if (event.type === 'child_history_loaded') {
@@ -426,7 +427,7 @@ deps.api.onEvent(frame => {
       child.ok = false;
     }
     deps.renderHeader();
-    if (deps.summaryMode !== 'none') deps.renderSummary();
+    deps.renderSummary();
     if (deps.agentDrilldown
       && deps.agentDrilldown.parentSessionId === sessionId
       && deps.agentDrilldown.childId === event.child_id) {
@@ -448,7 +449,7 @@ deps.api.onEvent(frame => {
       child.summary = event.summary ?? child.summary;
     }
     deps.renderHeader();
-    if (deps.summaryMode !== 'none') deps.renderSummary();
+    deps.renderSummary();
     if (deps.agentDrilldown
       && deps.agentDrilldown.parentSessionId === sessionId
       && deps.agentDrilldown.childId === event.child_id) {
@@ -461,8 +462,8 @@ deps.api.onEvent(frame => {
   if (event.type.startsWith('sub_agent_')) {
     deps.current = applySubagentEvent(deps.current, event);
     deps.renderHeader();
-    if (deps.summaryMode !== 'none') deps.renderSummary();
     if (deps.rightbarOpen) deps.renderRightbar();
+    else deps.renderSummary();
     return;
   }
   if (event.type.startsWith('background_task_') || event.type === 'background_tasks_reconciled') {
@@ -472,7 +473,7 @@ deps.api.onEvent(frame => {
       deps.updateBackgroundOutput(event.task_id);
     } else {
       deps.refreshBackgroundTab();
-      if (deps.summaryMode !== 'none') deps.renderSummary();
+      deps.renderSummary();
     }
     return;
   }
@@ -576,6 +577,7 @@ deps.api.onEvent(frame => {
     const windows = event.consecutive_windows_without_work ?? 0;
     deps.goalStops.set(deps.current.session.id, { goalId: execution?.goal_id, turn: deps.current.session.latest_turn_ordinal, windows });
     deps.renderGoalStatus();
+    deps.renderSummary();
     return;
   }
   if (event.type === 'turn_yielded' && !deps.openingTask) {
@@ -596,8 +598,9 @@ deps.api.onEvent(frame => {
     deps.refreshWorkspaceViews(deps.current.session);
   }
   if (terminalEvents.has(event.type) && deps.hasWorkspace()) {
+    const owner = deps.draftKey();
     const attemptDiff = (attempt = 0) => {
-      if (attempt > 6 || !deps.current?.session?.repository) return;
+      if (attempt > 6 || deps.openingTask || !deps.current?.session?.repository || deps.draftKey() !== owner) return;
       if (deps.loading || deps.uncertain) { setTimeout(() => attemptDiff(attempt + 1), 400); return; }
       deps.requestDiff();
     };
@@ -629,7 +632,7 @@ deps.api.onEvent(frame => {
     && event.query_id === deps.current.diffQuery.id
     && ['confirmed', 'failed'].includes(deps.current.diffQuery.status)) {
     if (pendingDiff && deps.rightbarOpen) {
-      const tab = Object.values(deps.rightbarTabs).find(item => item.kind === 'changes');
+      const tab = Object.values(deps.rightbarTabs).find(item => item.kind === 'changes' && item.source !== 'confirmed');
       if (tab && !tab.selected) tab.selected = deps.current.diff?.files?.[0]?.path ?? null;
     }
     deps.renderRightbar();
@@ -637,17 +640,20 @@ deps.api.onEvent(frame => {
   }
   deps.controls();
   if (event.type === 'assistant_text_delta' && deps.current.activity === activityBefore && deps.modelRetry === retryBefore) scheduleStreamingPaint();
-  else scheduleConversation();
-  if ((event.type === 'plan_updated' && deps.visiblePlanDetail()) || ['diff_updated', 'diff_failed'].includes(event.type)
+  else if (event.type !== 'plan_updated') scheduleConversation();
+  const refreshWorkspace = (event.type === 'tool_call_completed' && event.applied_diff && deps.rightbarOpen
+    && Object.values(deps.rightbarTabs).some(tab => tab.sessionChanges))
     || (['tool_call_started', 'tool_call_completed'].includes(event.type)
-      && deps.current.tools.some(tool => (tool.callId ?? tool.id) === event.id && browserActivity(tool)))) {
-    deps.renderRightbar();
-  }
+      && deps.current.tools.some(tool => (tool.callId ?? tool.id) === event.id && browserActivity(tool)));
+  if (refreshWorkspace) deps.renderRightbar();
   if (['approval_requested', 'approval_resolved', 'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved'].includes(event.type)) deps.renderInteractions();
   if (terminalEvents.has(event.type) || [
     'user_message_added', 'goal_recovery', 'plan_updated', 'approval_requested', 'approval_resolved',
     'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved',
-  ].includes(event.type)) deps.renderGoalStatus();
+  ].includes(event.type)) {
+    deps.renderSummary();
+    deps.renderGoalStatus();
+  } else if (!refreshWorkspace && ['tool_call_images', 'tool_call_completed'].includes(event.type)) deps.renderSummary();
   if (event.type === 'turn_progress') deps.scheduleRunTelemetry();
   if (terminalEvents.has(event.type) && !deps.openingTask) {
     // Read-only settlement refresh must not lock navigation or consume clicks.

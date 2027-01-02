@@ -4,11 +4,11 @@
 import { botMessageText, botNotice, botSessionTitle } from './bots.mjs';
 import { displaySideMessage } from './side-chat.mjs';
 import { renderMarkdown } from './markdown.mjs';
-import { cacheHitReading, formatTokenCount, telemetryProjection } from './telemetry.mjs';
+import { cacheHitReading, formatTokenCount, telemetryProjection, turnUsageSummary } from './telemetry.mjs';
 import {
-  toolLabel, toolTarget, toolSummary, toolPresentationKind, safeToolText, safeToolPatch, safeToolArguments, messageKind, composerCommandSpan,
+  taskDisplayStatus, toolLabel, toolTarget, toolSummary, toolPresentationKind, safeToolText, safeToolPatch, safeToolArguments, messageKind, composerCommandSpan,
   contractToolStatus, displayPreview, commandProgressToolId, confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusParts,
-  elapsedLabel, conversationPlan, recapDetail, outputMayBeTruncated, canViewFullOutput, turnDelivery, receiptMarker, failureCardIsCurrent,
+  elapsedLabel, recapDetail, outputMayBeTruncated, canViewFullOutput, turnDelivery, receiptMarker, failureCardIsCurrent,
   failureRetryDraft, turnProcesses,
 } from './presentation.mjs';
 import { TranscriptWindowStore, transcriptOwnerKey, anchorScrollDelta, centerScrollDelta, visibleRectBounds } from './transcript-window.mjs';
@@ -31,19 +31,24 @@ const LIGHTBOX_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/we
 function storedImageData(ref) {
   const sha256 = String(ref?.sha256 ?? '');
   if (!/^[a-f0-9]{64}$/.test(sha256)) return Promise.reject(new Error('图片引用无效'));
-  const cached = imageDataCache.get(sha256);
+  // Scope both ready and in-flight bytes to the same source and session.
+  const key = JSON.stringify([deps.currentSource, deps.current?.session?.id, sha256]);
+  const cached = imageDataCache.get(key);
   if (cached) return Promise.resolve(cached);
-  return deps.api.fetchImage(sha256).then(result => {
+  const pending = deps.api.fetchImage(sha256).then(result => {
     const mime = String(result?.mime_type ?? '');
     const data = result?.data_base64;
     // A raster image is the only thing this surface renders; an HTML or SVG
     // payload would be active content, so it is refused rather than embedded.
     if (!LIGHTBOX_MIME.has(mime) || typeof data !== 'string' || !data) throw new Error('图片数据无效');
-    const url = `data:${mime};base64,${data}`;
-    if (imageDataCache.size >= IMAGE_DATA_CACHE_MAX) imageDataCache.delete(imageDataCache.keys().next().value);
-    imageDataCache.set(sha256, url);
-    return url;
+    return `data:${mime};base64,${data}`;
+  }).catch(error => {
+    if (imageDataCache.get(key) === pending) imageDataCache.delete(key);
+    throw error;
   });
+  if (imageDataCache.size >= IMAGE_DATA_CACHE_MAX) imageDataCache.delete(imageDataCache.keys().next().value);
+  imageDataCache.set(key, pending);
+  return pending;
 }
 
 function imageCaption(ref, index, total) {
@@ -455,13 +460,11 @@ function decorateMessageActions(row, message, terminal = null, processTime = fal
   }
   if (terminal?.usage) {
     const usage = terminal.usage;
-    const total = usage.input_tokens + usage.output_tokens;
-    const count = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(total);
     const button = el('button', 'message-usage');
     button.type = 'button';
     button.dataset.messageAction = 'usage';
     button.dataset.usage = JSON.stringify(usage);
-    button.append(iconNode('layers', { size: 13 }), el('span', undefined, `用量 ${count} tok`));
+    button.append(iconNode('layers', { size: 13 }), el('span', undefined, turnUsageSummary(usage).label));
     button.setAttribute('aria-label', '查看本轮 Token 用量');
     actions.append(button);
   }
@@ -547,10 +550,7 @@ function openTurnUsage(usage) {
   const close = iconButton('close', '关闭本轮用量', { size: 16 });
   close.addEventListener('click', () => dialog.close());
   head.append(title, close);
-  const format = value => value == null ? '未报告' : formatTokenCount(value);
-  const rows = [['输入', format(usage.input_tokens)], ['输出', format(usage.output_tokens)], ['缓存读', format(usage.cached_input_tokens)]];
-  if (usage.unmeasured_requests) rows.push(['未报告用量的请求', String(usage.unmeasured_requests)]);
-  card.append(head, tokenStatsRows(rows));
+  card.append(head, tokenStatsRows(turnUsageSummary(usage).rows));
   dialog.append(card);
   openDialog(dialog, {
     returnFocus: () => (anchor?.isConnected ? anchor : null),
@@ -1317,62 +1317,6 @@ function openConfirmedChanges(toolIds, selected = null) {
 }
 
 
-const PLAN_MARKS = { completed: 'check', interrupted: 'alert', failed: 'alert', blocked: 'alert' };
-
-function installConversationPlan() {
-  const card = deps.$('conversation-plan');
-  card.querySelector('.conversation-plan-arrow').append(iconNode('arrowRight', { size: 14 }));
-  card.addEventListener('click', event => {
-    const tab = deps.openRightbarTab('plan');
-    if (event.detail === 0 && tab) {
-      deps.$('right-panes').querySelector(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.focus({ preventScroll: true });
-    }
-  });
-}
-
-function visiblePlanDetail() {
-  if (deps.rightbarSessionKey !== deps.current?.session.id) return false;
-  return (deps.rightbarOpen && deps.rightbarPanes.some(pane => deps.rightbarTabs[pane.activeId]?.kind === 'plan'))
-    || deps.rightbarFloats.some(float => deps.rightbarTabs[float.tabId]?.kind === 'plan');
-}
-
-function displayedConversationPlan() {
-  return deps.openingTask || deps.agentDrilldown || deps.activeView !== 'chat' || !deps.$('entry-page').hidden || visiblePlanDetail()
-    ? null : conversationPlan(deps.current);
-}
-
-function renderConversationPlan(plan = displayedConversationPlan()) {
-  const card = deps.$('conversation-plan');
-  card.hidden = !plan;
-  if (!plan) return;
-  const { phase, done, total, current: step } = plan;
-  if (card.dataset.state !== phase) {
-    card.dataset.state = phase;
-    card.querySelector('.conversation-plan-mark').replaceChildren(iconNode(PLAN_MARKS[phase] ?? 'list', { size: 15 }));
-  }
-  const label = phase === 'abandoned' ? '无待执行步骤' : deps.LABELS[phase];
-  const state = card.querySelector('.conversation-plan-state');
-  state.hidden = !label || phase === 'completed' || phase === 'running';
-  if (state.textContent !== label) state.textContent = label ?? '';
-  const count = card.querySelector('.conversation-plan-count');
-  const countText = total ? `${done}/${total}` : '';
-  count.hidden = !total;
-  if (count.textContent !== countText) count.textContent = countText;
-  const progress = /** @type {HTMLProgressElement} */ (card.querySelector('.conversation-plan-progress'));
-  progress.hidden = phase !== 'running';
-  if (!progress.hidden) {
-    progress.max = total;
-    progress.value = done;
-  }
-  const currentStep = card.querySelector('.conversation-plan-current');
-  currentStep.hidden = !step;
-  const detail = step ? `正在执行：${step}` : '';
-  if (currentStep.textContent !== detail) currentStep.textContent = detail;
-  const name = ['查看执行计划', label, countText, detail].filter(Boolean).join('，');
-  card.setAttribute('aria-label', name);
-  card.title = name;
-}
-
 function presentedFiles() {
   const out = [];
   const seen = new Set();
@@ -1791,7 +1735,7 @@ function buildTranscriptPlan(state, drilldown, items, trailing, processes = new 
   if (!drilldown && presentedFiles().length > 0) addPart(ensureTail(), { kind: 'presented_files' });
 
   const goal = drilldown ? null : deps.currentGoalStatus();
-  const active = !drilldown && state.status === 'running' && !deps.stateSyncing;
+  const active = !drilldown && taskDisplayStatus(state) === 'running' && !deps.stateSyncing;
   const running = active && !goal;
   const activity = showsCommandProgress && state.activityElapsedMs != null ? '' : String(state.activity ?? '').trim();
   const showThoughtElapsed = running && trailing.length > 0 && !hasInlineToolStatus && !activity && !deps.modelRetry;
@@ -2494,7 +2438,6 @@ function restoreTranscriptScrollPosition() {
 
 function renderConversation() {
   const list = deps.$('conversation');
-  renderConversationPlan();
   if (deps.openingTask) {
     resetTranscriptSurface();
     document.body.classList.remove('home', 'blank-session');
@@ -3218,10 +3161,8 @@ async function openRecoveryDialog() {
     renderToolDetails,
     fillExecutionBody,
     openConfirmedChanges,
-    installConversationPlan,
-    visiblePlanDetail,
-    displayedConversationPlan,
-    renderConversationPlan,
+    storedImageData,
+    presentedFiles,
     turnDeliveryPanel,
     get transcriptWindow() { return transcriptWindow; },
     set transcriptWindow(nextValue) { transcriptWindow = nextValue; },
