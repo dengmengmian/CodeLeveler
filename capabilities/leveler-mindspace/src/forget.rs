@@ -329,7 +329,14 @@ pub fn forget(
         ));
     }
     let scope = crate::proposal::scope_key(space_id);
-    let lease = state.acquire_scope_lease(&scope, owner, now_unix, lease_duration)?;
+    let lease = state.acquire_scope_lease_bounded(
+        &scope,
+        owner,
+        lease_duration,
+        Duration::from_millis(800),
+    )?;
+    let guard = crate::state::ScopeLeaseGuard::new(state, lease);
+    guard.verify_still_valid(now_unix)?;
     let result = forget_with_lease(
         state,
         vault,
@@ -342,7 +349,7 @@ pub fn forget(
         purge_revisions,
         now,
     );
-    let _ = state.release_scope_lease(&scope, owner, lease.generation);
+    let _ = guard.release();
     result
 }
 
@@ -466,6 +473,11 @@ fn forget_with_lease(
     if let Some(path) = &resolved.path {
         state.add_suppressed_fingerprint(space_id, "path", path, &tombstone_id, now)?;
     }
+    // V06 / V12 (M02): purge any residual SQLite observation plaintext linked
+    // to or textually matching the forgotten target inside the same transaction.
+    let source_match = (resolved.kind == "source").then_some(resolved.id.as_str());
+    state.delete_observations_matching_forget(space_id, source_match, &resolved.content_hash)?;
+    state.purge_suppressed_observations(space_id)?;
     // A forgotten chunk Source must not remain readable through extracted
     // document search; remove its derived chunk/index row and suppress its
     // normalized text. The original asset file is not deleted by source forget.
@@ -528,10 +540,10 @@ fn forget_with_lease(
         now,
     )?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K07");
+    crate::memory_engine::test_barrier::hit("K07");
     tx.commit()?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K08");
+    crate::memory_engine::test_barrier::hit("K08");
     complete_tombstone(state, vault, blobs, index, space_id, &tombstone, now)
 }
 
@@ -615,7 +627,7 @@ fn complete_tombstone(
                             now,
                         )?;
                     } else {
-                        match leveler_memory::path_safety::read_regular_nofollow(
+                        match crate::memory_engine::path_safety::read_regular_nofollow(
                             &absolute,
                             MAX_ASSET_BYTES,
                         ) {
@@ -639,7 +651,9 @@ fn complete_tombstone(
                                             source,
                                         }
                                     })?;
-                                    let _ = leveler_memory::path_safety::sync_parent_dir(&absolute);
+                                    let _ = crate::memory_engine::path_safety::sync_parent_dir(
+                                        &absolute,
+                                    );
                                     files_removed.push(path.to_owned());
                                 }
                             }

@@ -253,7 +253,40 @@ mod tests {
 
     #[tokio::test]
     async fn denied_memory_image_prevents_returning_the_batch() {
-        use leveler_memory::{MemoryAccessPolicy, MemoryAccessResource};
+        use crate::memory_access::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+        #[derive(Debug)]
+        struct DenyArchivePolicy {
+            global: std::path::PathBuf,
+            project: std::path::PathBuf,
+        }
+        impl MemoryAccess for DenyArchivePolicy {
+            fn validate_read(&self, path: &std::path::Path) -> Result<bool, String> {
+                if path.starts_with(self.project.join("archive")) {
+                    return Err("memory archive path is denied".to_owned());
+                }
+                Ok(path.starts_with(&self.global) || path.starts_with(&self.project))
+            }
+            fn record_read(&self, _path: &std::path::Path, _contents: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+            fn preflight_write(
+                &self,
+                _path: &std::path::Path,
+                _contents: &[u8],
+            ) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn write(
+                &self,
+                _path: &std::path::Path,
+                _contents: &[u8],
+            ) -> Result<MemoryWrite, String> {
+                Ok(MemoryWrite::Outside)
+            }
+            fn scope_roots(&self) -> [std::path::PathBuf; 2] {
+                [self.global.clone(), self.project.clone()]
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let global = root.join("global");
@@ -262,7 +295,10 @@ mod tests {
         std::fs::create_dir_all(project.join("archive")).unwrap();
         std::fs::write(root.join("local.png"), tiny_png()).unwrap();
         std::fs::write(project.join("archive/private.png"), tiny_png()).unwrap();
-        let policy = MemoryAccessPolicy::new(&global, &project).unwrap();
+        let policy = DenyArchivePolicy {
+            global: global.clone(),
+            project: project.clone(),
+        };
         let ctx = ctx_in(&root).with_memory(MemoryAccessResource(std::sync::Arc::new(policy)));
         let out = ViewImageTool
             .execute(

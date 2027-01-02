@@ -957,9 +957,9 @@ mod tests {
     #[test]
     fn a_memory_only_edit_is_a_real_change() {
         let mut before = config("p/m", ("p", "m"));
-        before.memory.rollout = leveler_memory::config::MemoryRollout::Off;
+        before.memory.rollout = leveler_mindspace::memory_engine::config::MemoryRollout::Off;
         let mut after = before.clone();
-        after.memory.rollout = leveler_memory::config::MemoryRollout::Active;
+        after.memory.rollout = leveler_mindspace::memory_engine::config::MemoryRollout::Active;
 
         let change = diff(&before, &after);
         assert!(!change.is_empty());

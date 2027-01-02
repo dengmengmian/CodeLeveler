@@ -29,19 +29,25 @@ mod recall;
 pub(crate) mod visual;
 mod watcher;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use leveler_core::SessionId;
-use leveler_memory::consolidation::{
-    ConsolidationLease, ConsolidationStore, DreamClaimRequest, DreamEligibilityConfig,
-};
-use leveler_memory::{CaptureScopeLayout, MemoryScope, ObservationFormat};
 use leveler_mindspace::config::MindSpaceConfig;
-use leveler_mindspace::model::{ObservationStatus, now_utc_rfc3339};
+use leveler_mindspace::memory_engine::consolidation::ConsolidationStore;
+use leveler_mindspace::memory_engine::{CaptureScopeLayout, MemoryScope, ObservationFormat};
+#[cfg(test)]
+use leveler_mindspace::memory_engine::{
+    ConsolidationLease, DreamClaimRequest, DreamEligibilityConfig,
+};
+#[cfg(test)]
+use leveler_mindspace::model::ObservationStatus;
+use leveler_mindspace::model::now_utc_rfc3339;
 use leveler_mindspace::{MindSpaceService, StateStore};
 use leveler_model::ModelRef;
 use leveler_storage::Database;
@@ -52,6 +58,7 @@ use crate::config_manager::ConfigManager;
 use crate::language::Language;
 use crate::memory::MemoryRuntime;
 
+#[cfg(test)]
 pub(crate) use observation::ImportOutcome;
 
 /// Structured setup failure returned by the Runtime authority. Stable codes
@@ -77,7 +84,9 @@ impl std::fmt::Display for MindSpaceSetupError {
     }
 }
 
+#[allow(dead_code)]
 const DREAM_LEASE: Duration = Duration::from_secs(6 * 60 * 60);
+#[allow(dead_code)]
 const DREAM_MAX_PENDING_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const DAILY_SECS: i64 = 24 * 60 * 60;
 const WEEKLY_SECS: i64 = 7 * 24 * 60 * 60;
@@ -97,6 +106,8 @@ pub(crate) struct MindSpaceSettings {
     pub idle_secs: u64,
     pub recall_limit: usize,
     pub recall_max_bytes: usize,
+    pub retrieval_mode: leveler_mindspace::RetrievalMode,
+    pub embedding_model_dir: Option<PathBuf>,
 }
 
 impl Default for MindSpaceSettings {
@@ -116,6 +127,8 @@ impl Default for MindSpaceSettings {
             idle_secs: 180,
             recall_limit: 6,
             recall_max_bytes: 6 * 1024,
+            retrieval_mode: leveler_mindspace::RetrievalMode::Auto,
+            embedding_model_dir: None,
         }
     }
 }
@@ -140,6 +153,15 @@ pub(crate) struct KnowledgeRoute {
     pub backend: KnowledgeBackend,
     pub reason: Option<String>,
     pub space_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub(super) enum BindingResolution {
+    Ready(ResolvedBinding),
+    Disabled,
+    NotInitialized(String),
+    Unavailable(String),
 }
 
 #[derive(Debug, Clone)]
@@ -378,6 +400,8 @@ impl MindSpaceRuntime {
             enabled: true,
             vault_path,
             state_path,
+            retrieval_mode: settings.retrieval_mode,
+            embedding_model_dir: settings.embedding_model_dir.clone(),
             ..MindSpaceConfig::default()
         };
         config
@@ -431,6 +455,31 @@ impl MindSpaceRuntime {
             settings.auto_capture,
             settings.auto_dream
         ]))
+    }
+
+    /// Typed MindSpace binding resolution separating `Disabled`,
+    /// `NotInitialized`, and `Unavailable` without string matching (S01 / D03).
+    pub(super) fn resolve_binding_typed(&self) -> BindingResolution {
+        let settings = self.settings();
+        if !settings.enabled {
+            return BindingResolution::Disabled;
+        }
+        let config = match self.resolved_config(&settings) {
+            Ok(config) => config,
+            Err(error) => return BindingResolution::Unavailable(error),
+        };
+        let state_db = config.state_db_path();
+        if !state_db.is_file() {
+            return BindingResolution::NotInitialized(format!(
+                "MindSpace state is not initialized at {}; run `leveler mindspace init` first",
+                config.state_path.display()
+            ));
+        }
+        match self.resolve_binding() {
+            Ok(Some(binding)) => BindingResolution::Ready(binding),
+            Ok(None) => BindingResolution::Disabled,
+            Err(error) => BindingResolution::Unavailable(error),
+        }
     }
 
     fn resolve_binding(&self) -> Result<Option<ResolvedBinding>, String> {
@@ -593,7 +642,7 @@ impl MindSpaceRuntime {
     /// Authority on managed knowledge files.
     pub(crate) fn access_resource(
         &self,
-    ) -> Option<(leveler_memory::MemoryAccessResource, Option<PathBuf>)> {
+    ) -> Option<(leveler_tools::MemoryAccessResource, Option<PathBuf>)> {
         let settings = self.settings();
         if !settings.enabled {
             return None;
@@ -824,6 +873,8 @@ impl MindSpaceRuntime {
     /// Import every pending MKP observation file currently staged in the
     /// capture scope. Idempotent; used after capture commits, on start, and
     /// before Dream so a crash between commit/import/claim is repaired.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn import_inbox_blocking(
         binding: &ResolvedBinding,
     ) -> Result<(usize, usize, Vec<String>), String> {
@@ -867,6 +918,8 @@ impl MindSpaceRuntime {
         Ok((imported, existing, errors))
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) async fn kick_automatic_dream(
         &self,
         binding: ResolvedBinding,
@@ -903,7 +956,7 @@ impl MindSpaceRuntime {
             }
             Ok(matches!(
                 eligibility.disposition,
-                leveler_memory::DreamTriggerDisposition::Ready
+                leveler_mindspace::memory_engine::DreamTriggerDisposition::Ready
             ))
         })
         .await;
@@ -962,6 +1015,8 @@ impl MindSpaceRuntime {
         });
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     async fn execute_dream(
         &self,
         binding: &ResolvedBinding,
@@ -1026,6 +1081,8 @@ impl MindSpaceRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    #[allow(dead_code)]
     async fn execute_dream_lease(
         &self,
         store: &Arc<ConsolidationStore>,
@@ -1382,24 +1439,22 @@ impl MindSpaceRuntime {
             Ok(Err(error)) => tracing::warn!(%error, "MindSpace R3 recovery pass failed"),
             Err(error) => tracing::warn!(%error, "MindSpace R3 recovery task failed"),
         }
-        let binding_import = binding.clone();
-        let imported =
-            tokio::task::spawn_blocking(move || Self::import_inbox_blocking(&binding_import)).await;
-        match imported {
-            Ok(Ok((imported_count, _, errors))) => {
-                if imported_count > 0 {
-                    tracing::info!(
-                        imported_count,
-                        "MindSpace recovery imported pending observations"
-                    );
-                }
-                for error in errors {
-                    tracing::warn!(%error, "MindSpace recovery inbox import failed");
-                }
+        // V05 / V06 (M01/M02): Capture staging files in `_inbox/` belong solely
+        // to the unified Capture materialization pipeline (`recover_capture_materialization`)
+        // and are NEVER duplicated into the MindSpace SQLite `observations` table.
+        let binding_purge = binding.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(service) = MindSpaceService::open_existing(
+                &binding_purge.config,
+                Some(&binding_purge.space_id),
+            ) {
+                let _ = service
+                    .state()
+                    .purge_suppressed_observations(&binding_purge.space_id);
+                let _ = Self::sweep_suppressed_inbox_staging(&binding_purge, &service);
             }
-            Ok(Err(error)) => tracing::warn!(%error, "MindSpace recovery inbox import failed"),
-            Err(error) => tracing::warn!(%error, "MindSpace recovery inbox import task failed"),
-        }
+        })
+        .await;
         let db = match Database::connect(&self.database_path).await {
             Ok(db) => db,
             Err(error) => {
@@ -1439,20 +1494,17 @@ impl MindSpaceRuntime {
             Ok::<_, String>((pending, session_hint))
         })
         .await;
-        // Only a persisted external plan from an earlier Dream is resumed;
-        // new capture inbox files belong to the unified memory pipeline and
-        // must not trigger the retired observation Dream.
-        if let Ok(Ok((true, Some(session_id)))) = pending_hint {
-            self.kick_automatic_dream(
-                binding,
-                db,
-                SessionId::new(session_id),
-                model.clone(),
-                true,
-                "restart-recovery",
-            )
-            .await;
+        // V07 (M06): Single Dream execution authority (`mindspace/memory_dream.rs`).
+        // The retired observation Dream pipeline (`kick_automatic_dream`) is never
+        // invoked on recovery; any historical pending external plan from a legacy
+        // release is logged for migration/inspection without re-invoking the model.
+        if let Ok(Ok((true, _))) = pending_hint {
+            tracing::info!(
+                space_id = %binding.space_id,
+                "historical legacy external Dream plan detected; retired observation Dream skipped under unified V5 Dream authority"
+            );
         }
+        let _ = (&db, &model);
     }
 
     /// Record a settled turn for MindSpace scheduling without running a

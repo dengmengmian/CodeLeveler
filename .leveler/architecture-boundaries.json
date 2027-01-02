@@ -28,7 +28,6 @@
     "leveler-local-transport": "products/codeleveler/leveler-local-transport",
     "leveler-lsp": "domains/coding/leveler-lsp",
     "leveler-media": "capabilities/leveler-media",
-    "leveler-memory": "capabilities/leveler-memory",
     "leveler-model": "runtime/leveler-model",
     "leveler-model-catalog": "capabilities/leveler-model-catalog",
     "leveler-native": "domains/coding/leveler-native",
@@ -236,10 +235,6 @@
       ]
     },
     {
-      "package": "leveler-memory",
-      "allowed_internal": []
-    },
-    {
       "package": "leveler-triggers",
       "allowed_internal": [
         "leveler-core"
@@ -292,7 +287,6 @@
         "leveler-local-transport",
         "leveler-lsp",
         "leveler-media",
-        "leveler-memory",
         "leveler-mindspace",
         "leveler-model",
         "leveler-model-catalog",
@@ -370,7 +364,6 @@
         "leveler-local-transport",
         "leveler-lsp",
         "leveler-media",
-        "leveler-memory",
         "leveler-mindspace",
         "leveler-model",
         "leveler-model-catalog",
@@ -408,9 +401,7 @@
     },
     {
       "package": "leveler-mindspace",
-      "allowed_internal": [
-        "leveler-memory"
-      ]
+      "allowed_internal": []
     }
   ],
   "forbidden_reach": [
@@ -428,7 +419,6 @@
       "sources": [
         "leveler-tools",
         "leveler-execution",
-        "leveler-memory",
         "leveler-skills",
         "leveler-agent",
         "leveler-definition-trust",

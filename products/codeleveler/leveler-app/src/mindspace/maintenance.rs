@@ -194,11 +194,11 @@ fn map_cutover_outcome(outcome: CutoverOutcome) -> UiMindSpaceCutoverOutcome {
 impl super::MindSpaceSettings {
     pub(super) fn can_initialize(
         &self,
-        memory: leveler_memory::config::MemoryConfig,
+        memory: leveler_mindspace::memory_engine::config::MemoryConfig,
         automatic: bool,
     ) -> bool {
         self.initialize_on_write
-            && memory.rollout == leveler_memory::config::MemoryRollout::Active
+            && memory.rollout == leveler_mindspace::memory_engine::config::MemoryRollout::Active
             && memory.file_writes_enabled
             && (!automatic || (self.auto_capture && memory.can_capture()))
     }

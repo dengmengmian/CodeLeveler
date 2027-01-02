@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use leveler_client_protocol::bot::{BotId, BotLifecycle};
 use leveler_core::SessionId;
-use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+use leveler_tools::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
 use super::BotStore;
 use crate::bot::policy::{

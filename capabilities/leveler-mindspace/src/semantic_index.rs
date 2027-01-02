@@ -151,6 +151,44 @@ impl SemanticVectorIndex {
         Ok(())
     }
 
+    /// Check whether `(vault, doc_id, revision, content_hash, model, version)` is
+    /// already indexed so incremental hybrid recall skips unchanged notes in O(1).
+    pub fn has_current_vector(
+        &self,
+        vault_identity: &str,
+        doc_id: &str,
+        revision: &str,
+        content_hash: &str,
+        model_identity: &str,
+        model_version: &str,
+    ) -> MindSpaceResult<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM semantic_vectors
+                 WHERE vault_identity = ?1
+                   AND document_identity = ?2
+                   AND revision = ?3
+                   AND content_hash = ?4
+                   AND embedding_model_identity = ?5
+                   AND embedding_model_version = ?6
+                   AND index_version = ?7
+                 LIMIT 1",
+                params![
+                    vault_identity,
+                    doc_id,
+                    revision,
+                    content_hash,
+                    model_identity,
+                    model_version,
+                    SEMANTIC_INDEX_VERSION as i64
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     pub fn remove_document(
         &self,
         vault_identity: &str,
@@ -272,15 +310,19 @@ pub fn rrf_fuse(
     const K: f64 = 40.0;
     let mut scores: HashMap<String, f64> = HashMap::new();
     for (idx, id) in lexical_ids.iter().enumerate() {
-        *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (K + (idx + 1) as f64);
+        *scores.entry(id.clone()).or_insert(0.0) += 1.6 / (K + (idx + 1) as f64);
     }
+    let mut seen_sem_docs = std::collections::HashSet::new();
     let mut sem_rank = 0usize;
     for hit in semantic_hits {
         if hit.similarity < min_semantic_similarity {
             continue;
         }
+        if !seen_sem_docs.insert(hit.document_identity.clone()) {
+            continue;
+        }
         sem_rank += 1;
-        *scores.entry(hit.document_identity.clone()).or_insert(0.0) += 1.2 / (K + sem_rank as f64);
+        *scores.entry(hit.document_identity.clone()).or_insert(0.0) += 1.0 / (K + sem_rank as f64);
     }
     let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

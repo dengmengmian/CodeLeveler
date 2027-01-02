@@ -123,16 +123,16 @@ fn directory_absolute(vault: &Vault, directory: Option<&str>) -> MindSpaceResult
 }
 
 fn sync_parent(path: &Path) {
-    let _ = leveler_memory::path_safety::sync_parent_dir(path);
+    let _ = crate::memory_engine::path_safety::sync_parent_dir(path);
 }
 
 fn read_file_bounded(vault: &Vault, absolute: &Path) -> MindSpaceResult<Vec<u8>> {
-    leveler_memory::path_safety::read_regular_nofollow(absolute, vault.max_markdown_bytes())
+    crate::memory_engine::path_safety::read_regular_nofollow(absolute, vault.max_markdown_bytes())
         .map_err(MindSpaceError::from)
 }
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> MindSpaceResult<()> {
-    leveler_memory::path_safety::persist_atomically(path, bytes, false).map_err(|source| {
+    crate::memory_engine::path_safety::persist_atomically(path, bytes, false).map_err(|source| {
         MindSpaceError::Io {
             path: path.to_path_buf(),
             source,

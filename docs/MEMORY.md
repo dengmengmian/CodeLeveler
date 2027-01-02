@@ -101,8 +101,11 @@ dream_min_pending = 20
 idle_secs = 180
 recall_limit = 6
 recall_max_bytes = 6144
+retrieval_mode = "auto"   # lexical | auto | hybrid
 ```
 
 Use `vault_path` and `state_path` to choose where notes and state are stored. Relative paths resolve under the CodeLeveler home directory. Use `space_id` to select an existing Space.
 
-Set `rollout = "off"` under `[memory]` to disable capture, consolidation and memory recall in conversations. Existing notes remain available on the memory page. Setting `enabled = false` under `[mindspace]` disables both memory and knowledge features.
+Set `retrieval_mode = "auto"` (default) to use local offline hybrid retrieval whenever a local multilingual embedding model is installed under your MindSpace state directory (or specified via `embedding_model_dir`), with automatic zero-network fallback to lexical search when absent. Set `retrieval_mode = "lexical"` to stay strictly lexical without loading any embedding model.
+
+Set `rollout = "off"` under `[memory]` or `enabled = false` under `[mindspace]` to disable memory consistently across surfaces; explicit disables always take precedence over defaults, and forgetting a note removes both the Vault note and its derived index entries.

@@ -11,7 +11,7 @@ pub mod answer_effect;
 pub mod capabilities;
 pub mod definition_trust;
 pub mod mcp;
-pub(crate) mod memory_access;
+pub mod memory_access;
 pub(crate) mod network;
 pub(crate) mod network_budget;
 pub mod recoverable;
@@ -29,6 +29,7 @@ pub use definition_trust::{
     DefinitionTrustAuthorizationOutcome, DefinitionTrustAuthorizationRequest,
     DefinitionTrustAuthorizer, DefinitionTrustDecision, MAX_AUTHORIZATION_PREVIEW_BYTES,
 };
+pub use memory_access::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 #[cfg(debug_assertions)]
 pub use network::{clear_test_dns_rebind_for_tests, install_test_dns_rebind_for_tests};
 pub use network_budget::NetworkTrace;

@@ -141,7 +141,7 @@ pub fn health(
                 continue;
             }
         };
-        match leveler_memory::path_safety::read_regular_nofollow(
+        match crate::memory_engine::path_safety::read_regular_nofollow(
             &absolute,
             // Read up to the vault maximum; an oversized file is reported as a
             // separate issue instead of silently accepted.

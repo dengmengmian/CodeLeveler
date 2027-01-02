@@ -34,8 +34,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use leveler_memory::config::{MemoryConfig, MemoryRollout};
-use leveler_memory::{MemoryAccessResource, MemoryStorage};
+use leveler_mindspace::memory_engine::MemoryStorage;
+use leveler_mindspace::memory_engine::config::{MemoryConfig, MemoryRollout};
+use leveler_tools::MemoryAccessResource;
 
 use crate::config_manager::ConfigManager;
 
@@ -451,8 +452,8 @@ impl MemoryRuntime {
         &self,
         session_scope: Option<&str>,
         query: &str,
-        budget: leveler_memory::recall::RecallBudget,
-    ) -> Result<Vec<leveler_memory::recall::RecallHit>, String> {
+        budget: leveler_mindspace::memory_engine::recall::RecallBudget,
+    ) -> Result<Vec<leveler_mindspace::memory_engine::recall::RecallHit>, String> {
         if !self.review_memory_enabled(session_scope) {
             return Err("memory is disabled by configuration or paused for this session".into());
         }

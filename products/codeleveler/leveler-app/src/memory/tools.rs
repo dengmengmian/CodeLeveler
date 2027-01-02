@@ -8,7 +8,7 @@
 
 use async_trait::async_trait;
 use leveler_execution::RiskLevel;
-use leveler_memory::config::MemoryRollout;
+use leveler_mindspace::memory_engine::config::MemoryRollout;
 use leveler_tools::{Tool, ToolContext, ToolError, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;

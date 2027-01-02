@@ -8,15 +8,19 @@
 
 use std::path::Path;
 
-use leveler_memory::ObservationRelation;
 use leveler_mindspace::exchange::hash_bytes;
+#[cfg(test)]
 use leveler_mindspace::forget::is_text_suppressed;
 use leveler_mindspace::ids::deterministic_id;
 use leveler_mindspace::markdown::parse_document;
+use leveler_mindspace::memory_engine::ObservationRelation;
+use leveler_mindspace::model::ObservationKind;
+#[cfg(test)]
 use leveler_mindspace::model::{
-    EvidenceLevel, Observation, ObservationKind, ObservationStatus, Source, SourceKind,
-    SourceStatus, now_utc_rfc3339,
+    EvidenceLevel, Observation, ObservationStatus, Source, SourceKind, SourceStatus,
+    now_utc_rfc3339,
 };
+#[cfg(test)]
 use leveler_mindspace::{MindSpaceService, secret::ensure_no_secret};
 use serde::Deserialize;
 
@@ -36,6 +40,7 @@ pub(crate) struct ParsedCaptureObservation {
     pub observation_kind: ObservationKind,
     pub category: Option<String>,
     pub basis: Option<String>,
+    #[allow(dead_code)]
     pub topic_hint: Option<String>,
     pub keywords: Vec<String>,
     pub aliases: Vec<String>,
@@ -243,6 +248,7 @@ pub(crate) fn parse_capture_observation(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum ImportOutcome {
     Imported {
         observation_id: String,
@@ -256,6 +262,7 @@ pub(crate) enum ImportOutcome {
     SkippedSecret,
 }
 
+#[cfg(test)]
 fn rfc3339_from_unix(seconds: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
@@ -264,6 +271,7 @@ fn rfc3339_from_unix(seconds: i64) -> String {
 
 /// Project model-derived text through the session secret boundary and reject
 /// content that still looks like a credential at the MindSpace write edge.
+#[cfg(test)]
 fn project_text(session_id: &str, text: &str) -> Option<String> {
     let (sanitized, found) = leveler_core::sanitize_model_visible(text);
     if !found.is_empty() {
@@ -276,6 +284,7 @@ fn project_text(session_id: &str, text: &str) -> Option<String> {
 /// Import one reminder file into MindSpace state. Safe to call repeatedly;
 /// an existing Observation keeps its current status (especially forgotten or
 /// proposed) and is never overwritten.
+#[cfg(test)]
 pub(crate) fn import_capture_observation(
     service: &MindSpaceService,
     path: &Path,

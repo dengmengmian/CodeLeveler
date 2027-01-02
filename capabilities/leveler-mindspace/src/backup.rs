@@ -881,11 +881,15 @@ fn create_backup_with_lease(
         manifest.manifest_checksum = manifest.compute_checksum();
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         let manifest_path = backup_dir.join(MANIFEST_FILE);
-        leveler_memory::path_safety::persist_atomically(&manifest_path, &manifest_bytes, false)
-            .map_err(|source| MindSpaceError::Io {
-                path: manifest_path,
-                source,
-            })?;
+        crate::memory_engine::path_safety::persist_atomically(
+            &manifest_path,
+            &manifest_bytes,
+            false,
+        )
+        .map_err(|source| MindSpaceError::Io {
+            path: manifest_path,
+            source,
+        })?;
         harden_tree_permissions(&backup_dir)?;
         Ok(BackupCreateOutcome {
             backup_id: backup_id.clone(),
@@ -1634,13 +1638,13 @@ fn write_restore_journal(
         })?;
     }
     let bytes = serde_json::to_vec_pretty(journal)?;
-    leveler_memory::path_safety::persist_atomically(&path, &bytes, false).map_err(|source| {
-        MindSpaceError::Io {
+    crate::memory_engine::path_safety::persist_atomically(&path, &bytes, false).map_err(
+        |source| MindSpaceError::Io {
             path: path.clone(),
             source,
-        }
-    })?;
-    let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+        },
+    )?;
+    let _ = crate::memory_engine::path_safety::sync_parent_dir(&path);
     Ok(())
 }
 
@@ -1648,7 +1652,7 @@ fn remove_restore_journal(config: &MindSpaceConfig) -> MindSpaceResult<()> {
     let path = restore_journal_path(config);
     match std::fs::remove_file(&path) {
         Ok(()) => {
-            let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+            let _ = crate::memory_engine::path_safety::sync_parent_dir(&path);
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

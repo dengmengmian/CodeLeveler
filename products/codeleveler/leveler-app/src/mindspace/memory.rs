@@ -13,8 +13,6 @@ use leveler_client_protocol::{
     UiMemorySession, UiMemoryStatus,
 };
 use leveler_core::SessionId;
-use leveler_memory::config::MemoryRollout;
-use leveler_memory::{CaptureStore, MemoryScope as LegacyMemoryScope, ObservationRelation};
 use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::StateStore;
 use leveler_mindspace::forget::{ForgetOutcome, ForgetReason};
@@ -23,6 +21,10 @@ use leveler_mindspace::memory::{
     MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryNoteOutcome, MemoryScope,
     actor_may_write_scope, classify_memory_path, create_memory_note, forget_memory_note,
     list_memory_nodes, node_memory_info, resolve_memory_node, transition_memory_note,
+};
+use leveler_mindspace::memory_engine::config::MemoryRollout;
+use leveler_mindspace::memory_engine::{
+    CaptureStore, MemoryScope as LegacyMemoryScope, ObservationRelation,
 };
 use leveler_mindspace::model::{
     EvidenceLevel, Node, NodeStatus, NodeTrust, Source, SourceKind, SourceStatus, now_utc_rfc3339,
@@ -765,11 +767,12 @@ fn build_capture_candidates(
 /// the relation unresolved so the host keeps the observation pending instead
 /// of applying it to the wrong note or creating a contradicting active fact.
 pub(crate) fn resolve_capture_candidates(
-    outcome: leveler_memory::CaptureOutcomeDraft,
+    outcome: leveler_mindspace::memory_engine::CaptureOutcomeDraft,
     candidates: Option<&CaptureCandidateSet>,
     through: Option<&str>,
-) -> leveler_memory::CaptureOutcomeDraft {
-    let leveler_memory::CaptureOutcomeDraft::Observations(observations) = outcome else {
+) -> leveler_mindspace::memory_engine::CaptureOutcomeDraft {
+    let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(observations) = outcome
+    else {
         return outcome;
     };
     let settled = through.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
@@ -819,9 +822,9 @@ pub(crate) fn resolve_capture_candidates(
         })
         .collect();
     if resolved.is_empty() {
-        leveler_memory::CaptureOutcomeDraft::Noop
+        leveler_mindspace::memory_engine::CaptureOutcomeDraft::Noop
     } else {
-        leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+        leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(resolved)
     }
 }
 
@@ -960,87 +963,211 @@ fn read_memory_excerpt(service: &MindSpaceService, node: &Node) -> Option<Memory
     })
 }
 
+/// Structured outcome of materializing committed capture staging files into
+/// Vault Markdown memory notes (V05 / V10 / V11 — M01, M04, M13, M14).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MaterializeReport {
+    pub committed: usize,
+    pub settled_non_writes: usize,
+    pub cleaned_staging_files: usize,
+    pub deferred: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl MaterializeReport {
+    pub(crate) fn has_errors(&self) -> bool {
+        !self.failed.is_empty()
+    }
+}
+
 /// Materialize committed capture observations into Vault memory notes.
 ///
-/// `files` are scope-relative paths returned by `CaptureStore::commit` (or
-/// `None` to scan the whole inbox for recovery). Existing deterministic node
-/// ids make this idempotent: a crash between capture commit and note creation
-/// is repaired by re-running the same observation file.
+/// - Enforces fail-closed session identity verification (V10 / M13 / M14):
+///   an unverified session NEVER falls back to `MemoryScope::Global`.
+/// - Immediately removes staging `_inbox/*.md` files once their disposition is
+///   terminal (`Committed`, `Duplicate`, `Suppressed`), keeping Vault Markdown
+///   as the sole long-term plaintext authority (V05 / V06 / M01).
+/// - Surfaces every parse or Vault write failure explicitly in
+///   [`MaterializeReport::failed`] so callers never fake success (V11 / M04).
 impl MindSpaceRuntime {
     pub(crate) async fn materialize_capture_files(
         &self,
         binding: &ResolvedBinding,
         files: &[PathBuf],
-    ) -> Result<usize, String> {
+    ) -> Result<MaterializeReport, String> {
+        if !self.enabled() {
+            return Err("MindSpace is disabled; refusing capture materialization".to_owned());
+        }
         let space_id = binding.space_id.clone();
         let root = binding.capture_root.clone();
         let absolute: Vec<PathBuf> = files.iter().map(|relative| root.join(relative)).collect();
-        let parsed = tokio::task::spawn_blocking(move || {
+        let (parsed, parse_failures) = tokio::task::spawn_blocking(move || {
             let mut parsed = Vec::new();
+            let mut parse_failures = Vec::new();
             for path in absolute {
+                if !path.exists() {
+                    continue;
+                }
                 match super::observation::parse_capture_observation(&path, &space_id) {
-                    Ok(observation) => parsed.push(observation),
+                    Ok(observation) => parsed.push((path, observation)),
                     Err(error) => {
                         tracing::warn!(%error, path = %path.display(), "capture observation parse failed");
+                        parse_failures.push(format!("{}: {error}", path.display()));
                     }
                 }
             }
-            parsed
+            (parsed, parse_failures)
         })
         .await
         .map_err(|error| format!("capture materialize parse task failed: {error}"))?;
+
+        let mut report = MaterializeReport {
+            failed: parse_failures,
+            ..Default::default()
+        };
         if parsed.is_empty() {
-            return Ok(0);
+            return Ok(report);
         }
-        let mut contexts: HashMap<String, MemorySessionContext> = HashMap::new();
-        for observation in &parsed {
+
+        // V10 (M13 / M14): Preserve `verified: bool` from `session_memory_context`.
+        // NEVER silently degrade an unverified or missing session to Global scope!
+        let mut contexts: HashMap<String, (MemorySessionContext, bool)> = HashMap::new();
+        for (_, observation) in &parsed {
             if !contexts.contains_key(&observation.session_id) {
-                let context = self.memory_context(Some(&observation.session_id)).await;
-                contexts.insert(observation.session_id.clone(), context);
+                let resolved = self.session_memory_context(&observation.session_id).await;
+                contexts.insert(observation.session_id.clone(), resolved);
             }
         }
         let now = now_utc_rfc3339();
         let space_id = binding.space_id.clone();
         let config = binding.config.clone();
-        let created = tokio::task::spawn_blocking(move || {
+        let batch_report = tokio::task::spawn_blocking(move || {
             let service = MindSpaceService::open_existing(&config, Some(&space_id))
                 .map_err(|error| error.to_string())?;
-            let mut created = 0usize;
-            for observation in parsed {
-                let context = contexts
+            let mut local = MaterializeReport::default();
+            for (staging_path, observation) in parsed {
+                let (context, verified) = contexts
                     .get(&observation.session_id)
                     .cloned()
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| (MemorySessionContext::default(), false));
+                if !verified {
+                    tracing::warn!(
+                        session_id = %observation.session_id,
+                        observation = %observation.observation_id,
+                        "refusing capture materialization for unverified session identity (no Global scope fallback)"
+                    );
+                    local.deferred.push(format!(
+                        "{}: unverified session identity {}",
+                        observation.observation_id, observation.session_id
+                    ));
+                    continue;
+                }
                 match materialize_one_observation(&service, &observation, &context, &now) {
-                    Ok(true) => created += 1,
-                    Ok(false) => {}
+                    Ok(true) => {
+                        local.committed += 1;
+                        if std::fs::remove_file(&staging_path).is_ok() {
+                            local.cleaned_staging_files += 1;
+                        }
+                    }
+                    Ok(false) => {
+                        local.settled_non_writes += 1;
+                        if std::fs::remove_file(&staging_path).is_ok() {
+                            local.cleaned_staging_files += 1;
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!(
                             %error,
                             observation = %observation.observation_id,
                             "capture observation was not materialized into memory"
                         );
+                        local.failed.push(format!(
+                            "{}: {error}",
+                            observation.observation_id
+                        ));
                     }
                 }
             }
-            Ok::<_, String>(created)
+            Ok::<_, String>(local)
         })
         .await
         .map_err(|error| format!("capture materialize task failed: {error}"))??;
-        self.memory_context_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        Ok(created)
+
+        report.committed += batch_report.committed;
+        report.settled_non_writes += batch_report.settled_non_writes;
+        report.cleaned_staging_files += batch_report.cleaned_staging_files;
+        report.deferred.extend(batch_report.deferred);
+        report.failed.extend(batch_report.failed);
+
+        if report.committed > 0 || report.settled_non_writes > 0 {
+            self.memory_context_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+        Ok(report)
     }
 
     /// Scan the bound capture inbox and materialize every observation whose
     /// deterministic memory note is not yet present (restart recovery).
     pub(crate) async fn recover_capture_materialization(&self) {
+        if !self.enabled() {
+            return;
+        }
         let Ok(Some(binding)) = self.resolve_binding() else {
             return;
         };
         self.recover_capture_materialization_for(&binding).await;
+    }
+
+    /// Sweep any staging files in `observations/_inbox/` that now match a
+    /// recorded forget tombstone or suppression fingerprint (V12 / M02).
+    pub(crate) fn sweep_suppressed_inbox_staging(
+        binding: &ResolvedBinding,
+        service: &MindSpaceService,
+    ) -> usize {
+        let inbox = binding.capture_root.join("observations/_inbox");
+        let Ok(entries) = std::fs::read_dir(&inbox) else {
+            return 0;
+        };
+        let space_id = &binding.space_id;
+        let state = service.state();
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            if let Ok(obs) = super::observation::parse_capture_observation(&path, space_id) {
+                let suppressed = state
+                    .is_fingerprint_suppressed(space_id, "source_id", &obs.source_id)
+                    .unwrap_or(false)
+                    || state
+                        .is_fingerprint_suppressed(
+                            space_id,
+                            "content_hash",
+                            &obs.source_content_hash,
+                        )
+                        .unwrap_or(false)
+                    || leveler_mindspace::forget::is_text_suppressed(
+                        state,
+                        space_id,
+                        &obs.statement,
+                    )
+                    .unwrap_or(false)
+                    || obs
+                        .body
+                        .as_deref()
+                        .and_then(|b| {
+                            leveler_mindspace::forget::is_text_suppressed(state, space_id, b).ok()
+                        })
+                        .unwrap_or(false);
+                if suppressed && std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
     }
 
     async fn recover_capture_materialization_for(&self, binding: &ResolvedBinding) {
@@ -1445,7 +1572,7 @@ pub(crate) struct CaptureSpace {
     pub config: leveler_mindspace::MindSpaceConfig,
     pub space_id: String,
     pub capture_root: PathBuf,
-    pub capture_layout: leveler_memory::CaptureScopeLayout,
+    pub capture_layout: leveler_mindspace::memory_engine::CaptureScopeLayout,
 }
 
 /// Capture bridge accessors for the memory capture worker.
@@ -1454,7 +1581,7 @@ impl MindSpaceRuntime {
     /// is disabled or not initialized).
     pub(crate) fn capture_layout(
         &self,
-    ) -> Result<Option<leveler_memory::CaptureScopeLayout>, String> {
+    ) -> Result<Option<leveler_mindspace::memory_engine::CaptureScopeLayout>, String> {
         Ok(self
             .resolve_binding()?
             .map(|binding| binding.capture_layout))
@@ -1476,7 +1603,7 @@ impl MindSpaceRuntime {
         &self,
         space: &CaptureSpace,
         files: &[PathBuf],
-    ) -> Result<usize, String> {
+    ) -> Result<MaterializeReport, String> {
         let binding = ResolvedBinding {
             config: space.config.clone(),
             space_id: space.space_id.clone(),
@@ -1591,8 +1718,14 @@ impl MindSpaceRuntime {
             rollout: configured.rollout.as_str().to_owned(),
             enabled: !session_paused,
             config_path,
-            capture_enabled: !session_paused && memory_config.can_capture() && !ephemeral,
+            capture_enabled: !session_paused
+                && settings.enabled
+                && settings.auto_capture
+                && memory_config.can_capture()
+                && !ephemeral,
             automatic_dream_enabled: !session_paused
+                && settings.enabled
+                && settings.auto_dream
                 && memory_config.can_run_automatic_dream()
                 && !ephemeral,
             manual_dream_enabled: !session_paused
@@ -1607,8 +1740,8 @@ impl MindSpaceRuntime {
         }
     }
 
-    /// Read one memory note for the preview pane. `path` is the Vault
-    /// Markdown path shown by the memory list (`06-Memory/...`).
+    /// Read one memory note for the preview pane in the current workspace scope.
+    #[allow(dead_code)]
     pub(crate) async fn read_memory_file(
         &self,
         path: &str,
@@ -1616,88 +1749,171 @@ impl MindSpaceRuntime {
         UiMemoryFileContent,
         Option<crate::memory::MemoryReadFailure>,
     ) {
+        self.read_memory_file_for_session(None, path, false).await
+    }
+
+    /// Unified managed memory read with consistent capability-state reporting
+    /// (S01 / D03) and shared scope + lifecycle authorization (S02 / D07).
+    ///
+    /// Knowing a Markdown path or node ID NEVER grants access outside the
+    /// caller's verified `recall_scopes()` unless `allow_owner_all_scopes` is
+    /// explicitly requested by a trusted local owner-management entrypoint.
+    pub(crate) async fn read_memory_file_for_session(
+        &self,
+        session: Option<&str>,
+        path: &str,
+        allow_owner_all_scopes: bool,
+    ) -> (
+        UiMemoryFileContent,
+        Option<crate::memory::MemoryReadFailure>,
+    ) {
         use crate::memory::MemoryReadFailure;
+        enum ReadNodeError {
+            PermissionDenied,
+            ReadFailed(String),
+        }
+
         let mut content = UiMemoryFileContent {
             path: path.to_owned(),
             ..Default::default()
         };
-        if self.memory.config().rollout == MemoryRollout::Off {
-            content.error = Some("memory is off for this configuration".to_owned());
+        // S01 (D03): Both `[memory].rollout = "off"` and `[mindspace].enabled = false`
+        // consistently return `MemoryReadFailure::Disabled`.
+        if !self.enabled() || self.memory.config().rollout == MemoryRollout::Off {
+            content.error = Some("memory is disabled by configuration".to_owned());
             return (content, Some(MemoryReadFailure::Disabled));
         }
-        if classify_memory_path(path).is_none() {
+        let Some(path_info) = classify_memory_path(path) else {
             content.error = Some(format!("{path} is not a memory note"));
             return (content, Some(MemoryReadFailure::InvalidPath));
+        };
+        content.scope = scope_bucket(&path_info.scope, None);
+
+        // S02 (D07): Resolve caller identity & allowed scopes before storage lookup.
+        let allowed_scopes: Option<Vec<MemoryScope>> = if allow_owner_all_scopes {
+            None
+        } else if let Some(sid) =
+            session.filter(|s| *s != leveler_client_protocol::mindspace::WORKSPACE_CHANNEL)
+        {
+            let (ctx, verified) = self.session_memory_context(sid).await;
+            if !verified {
+                content.error = Some("cannot verify session identity for memory access".to_owned());
+                return (content, Some(MemoryReadFailure::PermissionDenied));
+            }
+            Some(ctx.recall_scopes())
+        } else {
+            let ctx = self.memory_context(None).await;
+            Some(ctx.recall_scopes())
+        };
+
+        if let Some(ref scopes) = allowed_scopes
+            && !scopes.contains(&path_info.scope)
+        {
+            content.error = Some(format!(
+                "memory note {path} is outside the authorized scope for this context"
+            ));
+            return (content, Some(MemoryReadFailure::PermissionDenied));
         }
-        content.scope = classify_memory_path(path)
-            .map(|info| scope_bucket(&info.scope, None))
-            .unwrap_or_else(|| "global".to_owned());
-        let Ok(binding) = self.resolve_binding() else {
-            content.error = Some("MindSpace binding is unavailable".to_owned());
-            return (content, Some(MemoryReadFailure::Unavailable));
+
+        // S01 (D03): Typed binding resolution cleanly separates Disabled,
+        // NotInitialized, and Unavailable without error string matching.
+        let binding = match self.resolve_binding_typed() {
+            super::BindingResolution::Ready(binding) => binding,
+            super::BindingResolution::Disabled => {
+                content.error = Some("memory is disabled by configuration".to_owned());
+                return (content, Some(MemoryReadFailure::Disabled));
+            }
+            super::BindingResolution::NotInitialized(reason) => {
+                content.error = Some(reason);
+                return (content, Some(MemoryReadFailure::NotInitialized));
+            }
+            super::BindingResolution::Unavailable(reason) => {
+                content.error = Some(reason);
+                return (content, Some(MemoryReadFailure::Unavailable));
+            }
         };
-        let Some(binding) = binding else {
-            content.error = Some("MindSpace is disabled or not initialized".to_owned());
-            return (content, Some(MemoryReadFailure::Unavailable));
-        };
+
         let path_owned = path.to_owned();
-        let read =
-            tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, String)>, String> {
+        let read = tokio::task::spawn_blocking(
+            move || -> Result<Option<(Vec<u8>, u64, bool)>, ReadNodeError> {
                 let service =
                     MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| ReadNodeError::ReadFailed(error.to_string()))?;
                 let Some(node) = service
                     .state()
                     .get_node_by_path(&binding.space_id, &path_owned)
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| ReadNodeError::ReadFailed(error.to_string()))?
                 else {
                     return Ok(None);
                 };
+                if matches!(node.status, NodeStatus::Deleted) {
+                    return Ok(None);
+                }
+                if let Some(ref scopes) = allowed_scopes {
+                    let authorized =
+                        node_memory_info(&node).is_some_and(|info| scopes.contains(&info.scope));
+                    if !authorized {
+                        return Err(ReadNodeError::PermissionDenied);
+                    }
+                }
                 let absolute = service
                     .vault()
                     .absolute_for_node_path(&node.path)
-                    .map_err(|error| error.to_string())?;
-                let metadata = std::fs::symlink_metadata(&absolute)
-                    .map_err(|error| format!("{path_owned} is unreadable: {error}"))?;
+                    .map_err(|error| ReadNodeError::ReadFailed(error.to_string()))?;
+                let metadata = std::fs::symlink_metadata(&absolute).map_err(|error| {
+                    ReadNodeError::ReadFailed(format!("{path_owned} is unreadable: {error}"))
+                })?;
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    return Err(format!("{path_owned} is not a regular file"));
+                    return Err(ReadNodeError::ReadFailed(format!(
+                        "{path_owned} is not a regular file"
+                    )));
                 }
                 let bounded = metadata.len().min(MEMORY_PREVIEW_BYTES_MAX) as usize;
-                let bytes = leveler_memory::path_safety::read_regular_nofollow(
+                let bytes = leveler_mindspace::memory_engine::path_safety::read_regular_nofollow(
                     &absolute,
                     MEMORY_PREVIEW_BYTES_MAX,
                 )
                 .map_err(|error| match error {
-                    leveler_memory::path_safety::PathSafetyError::TooLarge {
-                        limit_bytes, ..
-                    } => {
-                        format!("{path_owned} exceeds {limit_bytes} bytes")
-                    }
-                    other => other.to_string(),
+                    leveler_mindspace::memory_engine::path_safety::PathSafetyError::TooLarge {
+                        limit_bytes,
+                        ..
+                    } => ReadNodeError::ReadFailed(format!(
+                        "{path_owned} exceeds {limit_bytes} bytes"
+                    )),
+                    other => ReadNodeError::ReadFailed(other.to_string()),
                 })?;
                 let total = metadata.len();
                 let truncated =
                     total > bounded as u64 || bytes.len() as u64 > MEMORY_PREVIEW_BYTES_MAX;
-                Ok(Some((bytes, format!("{total}:{truncated}"))))
-            })
-            .await;
+                Ok(Some((bytes, total, truncated)))
+            },
+        )
+        .await;
         match read {
             Ok(Ok(None)) => {
                 content.error = Some(format!("{path} is not indexed in MindSpace"));
                 return (content, Some(MemoryReadFailure::NotFound));
             }
-            Ok(Ok(Some((bytes, meta)))) => {
-                content.total_bytes = meta
-                    .split(':')
-                    .next()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(bytes.len() as u64);
-                content.truncated = meta.ends_with(":true");
-                content.content_hash = leveler_memory::content_hash(&bytes);
+            Ok(Ok(Some((bytes, total, truncated)))) => {
+                content.total_bytes = total;
+                content.truncated = truncated;
+                content.content_hash = leveler_mindspace::memory_engine::content_hash(&bytes);
                 content.content = String::from_utf8_lossy(&bytes).into_owned();
             }
-            Ok(Err(error)) => content.error = Some(error),
-            Err(error) => content.error = Some(format!("memory read task failed: {error}")),
+            Ok(Err(ReadNodeError::PermissionDenied)) => {
+                content.error = Some(format!(
+                    "memory note {path} is outside the authorized scope for this context"
+                ));
+                return (content, Some(MemoryReadFailure::PermissionDenied));
+            }
+            Ok(Err(ReadNodeError::ReadFailed(error))) => {
+                content.error = Some(error);
+                return (content, Some(MemoryReadFailure::ReadFailed));
+            }
+            Err(error) => {
+                content.error = Some(format!("memory read task failed: {error}"));
+                return (content, Some(MemoryReadFailure::ReadFailed));
+            }
         }
         (content, None)
     }
@@ -2072,8 +2288,8 @@ impl MindSpaceRuntime {
         &self,
         session_scope: Option<&str>,
         query: &str,
-        budget: leveler_memory::recall::RecallBudget,
-    ) -> Result<Vec<leveler_memory::recall::RecallHit>, String> {
+        budget: leveler_mindspace::memory_engine::recall::RecallBudget,
+    ) -> Result<Vec<leveler_mindspace::memory_engine::recall::RecallHit>, String> {
         let context = self.memory_context(session_scope).await;
         let scopes = context.recall_scopes();
         let binding = self
@@ -2112,7 +2328,7 @@ impl MindSpaceRuntime {
                 let modified = std::fs::metadata(&absolute_path)
                     .ok()
                     .and_then(|metadata| metadata.modified().ok());
-                hits.push(leveler_memory::recall::RecallHit {
+                hits.push(leveler_mindspace::memory_engine::recall::RecallHit {
                     scope,
                     relative_path: item.path.clone(),
                     absolute_path,
@@ -2526,10 +2742,10 @@ mod relation_target_tests {
                 },
             ],
         };
-        let draft = |reference: &str| leveler_memory::ObservationDraft {
-            observation_type: leveler_memory::ObservationType::User,
-            category: leveler_memory::ObservationCategory::Preferences,
-            basis: leveler_memory::ObservationBasis::Stated,
+        let draft = |reference: &str| leveler_mindspace::memory_engine::ObservationDraft {
+            observation_type: leveler_mindspace::memory_engine::ObservationType::User,
+            category: leveler_mindspace::memory_engine::ObservationCategory::Preferences,
+            basis: leveler_mindspace::memory_engine::ObservationBasis::Stated,
             topic_hint: None,
             statement: "新事实".into(),
             keywords: Vec::new(),
@@ -2544,7 +2760,7 @@ mod relation_target_tests {
             existing_node_hash: None,
             existing_fact_hash: None,
         };
-        let outcome = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+        let outcome = leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![
             draft("cand-1.1"),
             draft("cand-99"),
         ]);
@@ -2553,13 +2769,14 @@ mod relation_target_tests {
         let mut unrelated = draft("cand-1");
         unrelated.relation = ObservationRelation::New;
         unrelated.existing_ref = None;
-        let stale = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+        let stale = leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![
             draft("cand-1.1"),
             unrelated,
             draft("cand-1"),
         ]);
         let resolved = resolve_capture_candidates(stale, Some(&set), Some("2026-12-28T00:00:25Z"));
-        let leveler_memory::CaptureOutcomeDraft::Observations(kept) = resolved else {
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(kept) = resolved
+        else {
             panic!("independent observation was lost");
         };
         assert_eq!(
@@ -2568,12 +2785,16 @@ mod relation_target_tests {
             "late capture must not overwrite a newer user write"
         );
         assert_eq!(kept[0].relation, ObservationRelation::New);
-        let one = || leveler_memory::CaptureOutcomeDraft::Observations(vec![draft("cand-1.1")]);
+        let one = || {
+            leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![draft(
+                "cand-1.1",
+            )])
+        };
         assert!(matches!(
             resolve_capture_candidates(one(), Some(&set), Some("2026-12-28T00:00:59Z")),
-            leveler_memory::CaptureOutcomeDraft::Noop
+            leveler_mindspace::memory_engine::CaptureOutcomeDraft::Noop
         ));
-        let leveler_memory::CaptureOutcomeDraft::Observations(unverified) =
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(unverified) =
             resolve_capture_candidates(one(), Some(&set), None)
         else {
             panic!("unverified target was lost")
@@ -2581,7 +2802,8 @@ mod relation_target_tests {
         assert_eq!(unverified[0].relation, ObservationRelation::Unresolved);
         let resolved =
             resolve_capture_candidates(outcome, Some(&set), Some("2026-12-28T00:02:00Z"));
-        let leveler_memory::CaptureOutcomeDraft::Observations(items) = resolved else {
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(items) = resolved
+        else {
             panic!("observations expected");
         };
         assert_eq!(

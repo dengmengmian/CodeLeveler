@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+use leveler_tools::{MemoryAccess, MemoryAccessResource, MemoryWrite};
 
 use leveler_mindspace::memory::{MemoryScope, classify_memory_path};
 use leveler_mindspace::{MindSpaceConfig, MindSpaceService};
@@ -213,7 +213,7 @@ pub(crate) fn canonical_best(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
-    use leveler_memory::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+    use leveler_tools::{MemoryAccess, MemoryAccessResource, MemoryWrite};
     use std::sync::Arc;
 
     #[derive(Debug)]

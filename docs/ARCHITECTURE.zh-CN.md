@@ -130,7 +130,7 @@ MindSpace 管理长期记忆和知识。普通会话与 Bot 通过产品 Host �
 | `tools/` | test-support, xtask | 开发与测试 |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
-`capabilities/leveler-mindspace` 是可选的 MindSpace 知识底座（MKP V1 对象、Obsidian 兼容 Vault 对账与一致性、Revision/Proposal/Forget、CJK 检索与图谱投影），只依赖 `leveler-memory` 的共享原语；通用 Runtime 与 Coding Domain 不依赖它。产品 CLI 通过显式的 `leveler mindspace` 诊断入口使用同一存储与提交 Authority。MindSpace 默认启用：未配置 `[mindspace]` 时首次真实记忆写入会初始化默认 Space（`~/Documents/leveler-mindspace`，state 在 Leveler home 下）；显式 `enabled = true` 但无有效绑定时 fail closed，`enabled = false` 保持记忆关闭；只读状态查询不初始化任何内容（见 Memory 与 MindSpace 权威）。
+`capabilities/leveler-mindspace` 是统一的 MindSpace 长期记忆与知识核心 crate（内置记忆处理引擎、MKP V1 对象、Obsidian 兼容 Vault 对账与一致性、Revision/Proposal/Forget、作用域 SQL 查询、带世代校验的作用域租约、CJK 词法与可选本地混合检索及图谱投影）；通用 Runtime 与 Coding Domain 不依赖它。产品 CLI 通过显式的 `leveler mindspace` 诊断入口使用同一存储与提交 Authority。MindSpace 默认启用：未配置 `[mindspace]` 时首次真实记忆写入会初始化默认 Space（`~/Documents/leveler-mindspace`，state 在 Leveler home 下）；显式 `enabled = true` 但无有效绑定时 fail closed，`enabled = false` 保持记忆关闭；只读状态查询不初始化任何内容（见 Memory 与 MindSpace 权威）。
 
 通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。`products/codeleveler/leveler-server` 是 Server Mode 的产品 Host 层：在现有 `Application`、`InProcessRuntimeClient`、`prepare_daemon`、本地 Unix socket 所有权与客户端协议之上提供独立的 HTTP REST + SSE 适配、Bearer 作用域认证、命令 allowlist 与部署策略、home 独占锁和 drain-first 生命周期；不复制 Runtime/Agent Loop/状态机，不依赖集群控制面、Worker Registry 或外部数据库。契约见 [Server Mode](SERVER_MODE.zh-CN.md)。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 

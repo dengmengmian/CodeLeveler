@@ -11963,7 +11963,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 scope,
                 path,
             } => {
-                let file = self.app.memory().read_ui_file(&scope, &path).await;
+                let file = self
+                    .app
+                    .memory()
+                    .read_ui_file_for_session(Some(session_id.as_str()), &scope, &path)
+                    .await;
                 let _ = self
                     .events_for(&session_id)
                     .send(RuntimeEvent::MemoryFileLoaded { query_id, file });
@@ -14599,7 +14603,11 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 fact,
             } => {
                 let result = async {
-                    let preview = self.app.memory().read_ui_file(&scope, &path).await;
+                    let preview = self
+                        .app
+                        .memory()
+                        .read_ui_file_for_session(Some(session_id.as_str()), &scope, &path)
+                        .await;
                     if let Some(error) = preview.error.as_deref() {
                         return UiMemoryActionResult {
                             action: "forget_fact".to_owned(),

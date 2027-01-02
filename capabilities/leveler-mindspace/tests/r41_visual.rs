@@ -157,8 +157,7 @@ fn visual_completion_builds_model_derived_lineage_search_and_forget() {
     let fx = common::fixture();
     let service = common::service(&fx);
     let png = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/dev/mindspace-r4/fixtures/diagram.png"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/r4/diagram.png"),
     )
     .unwrap();
     let source_path = fx.dir.path().join("diagram.png");
@@ -307,8 +306,7 @@ fn visual_recovery_never_replays_dispatched_unknown_remote_work() {
     let fx = common::fixture();
     let service = common::service(&fx);
     let png = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/dev/mindspace-r4/fixtures/diagram.png"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/r4/diagram.png"),
     )
     .unwrap();
     let source_path = fx.dir.path().join("diagram.png");
@@ -404,8 +402,7 @@ fn visual_recovery_never_replays_dispatched_unknown_remote_work() {
 
 #[test]
 fn pdf_outline_identifies_text_pages_and_blank_scanned_pages() {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/dev/mindspace-r4/fixtures");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/r4");
     let pdf = std::fs::read(fixtures.join("manual-zh.pdf")).unwrap();
     let outline = leveler_mindspace::parse::pdf_page_outline(&pdf).unwrap();
     assert_eq!(outline.len(), 2);
@@ -422,8 +419,7 @@ fn visual_rows_are_bounded_and_deterministic() {
     let fx = common::fixture();
     let service = common::service(&fx);
     let png = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/dev/mindspace-r4/fixtures/diagram.png"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/r4/diagram.png"),
     )
     .unwrap();
     let source_path = fx.dir.path().join("diagram.png");

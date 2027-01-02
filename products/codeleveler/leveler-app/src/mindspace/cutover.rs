@@ -13,7 +13,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::language::Language;
-use leveler_memory::config::MemoryRollout;
+use leveler_mindspace::memory_engine::config::MemoryRollout;
 use leveler_mindspace::model::ProposalState;
 use leveler_mindspace::state::STATE_SCHEMA_VERSION;
 use leveler_mindspace::visual::VisualAnalysisStatus;
@@ -1392,7 +1392,7 @@ fn write_journal(
     let path = dir.join(format!("{}-{}.json", journal.action, stamp));
     let bytes = serde_json::to_vec_pretty(journal)
         .map_err(|error| format!("cutover journal serialization failed: {error}"))?;
-    leveler_memory::path_safety::persist_atomically(&path, &bytes, false)
+    leveler_mindspace::memory_engine::path_safety::persist_atomically(&path, &bytes, false)
         .map_err(|error| format!("cannot write cutover journal {}: {error}", path.display()))?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }

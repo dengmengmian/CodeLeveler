@@ -207,14 +207,14 @@ pub struct GlobalConfig {
 
 /// `[memory]`: the cross-session memory pipeline.
 ///
-/// Every field is optional so the resolved [`leveler_memory::config::MemoryConfig`]
+/// Every field is optional so the resolved [`leveler_mindspace::memory_engine::config::MemoryConfig`]
 /// keeps its own defaults as the single source of truth. `rollout` is the
 /// master switch: `active` (default), `off`, `record_only`, or `shadow`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalMemory {
     #[serde(default)]
-    rollout: Option<leveler_memory::config::MemoryRollout>,
+    rollout: Option<leveler_mindspace::memory_engine::config::MemoryRollout>,
     #[serde(default)]
     capture_enabled: Option<bool>,
     #[serde(default)]
@@ -244,10 +244,15 @@ struct GlobalMemory {
 }
 
 impl GlobalMemory {
-    fn resolve(self) -> (leveler_memory::config::MemoryConfig, Option<String>) {
-        let defaults = leveler_memory::config::MemoryConfig::default();
+    fn resolve(
+        self,
+    ) -> (
+        leveler_mindspace::memory_engine::config::MemoryConfig,
+        Option<String>,
+    ) {
+        let defaults = leveler_mindspace::memory_engine::config::MemoryConfig::default();
         (
-            leveler_memory::config::MemoryConfig {
+            leveler_mindspace::memory_engine::config::MemoryConfig {
                 rollout: self.rollout.unwrap_or(defaults.rollout),
                 capture_enabled: self.capture_enabled.unwrap_or(defaults.capture_enabled),
                 automatic_dream_enabled: self
@@ -316,6 +321,10 @@ struct GlobalMindspace {
     recall_limit: Option<usize>,
     #[serde(default)]
     recall_max_bytes: Option<usize>,
+    #[serde(default)]
+    retrieval_mode: Option<leveler_mindspace::RetrievalMode>,
+    #[serde(default)]
+    embedding_model_dir: Option<std::path::PathBuf>,
 }
 
 impl GlobalMindspace {
@@ -336,6 +345,8 @@ impl GlobalMindspace {
             idle_secs: self.idle_secs.unwrap_or(defaults.idle_secs),
             recall_limit: self.recall_limit.unwrap_or(defaults.recall_limit),
             recall_max_bytes: self.recall_max_bytes.unwrap_or(defaults.recall_max_bytes),
+            retrieval_mode: self.retrieval_mode.unwrap_or(defaults.retrieval_mode),
+            embedding_model_dir: self.embedding_model_dir,
         }
     }
 }
@@ -926,7 +937,7 @@ pub struct GlobalBundle {
     /// `[retry]`: the bounded recovery budget for one logical model request.
     pub retry: leveler_model::RetryBudget,
     /// `[memory]`, resolved. Active unless the user opts out.
-    pub memory: leveler_memory::config::MemoryConfig,
+    pub memory: leveler_mindspace::memory_engine::config::MemoryConfig,
     /// `[memory].model`: the route for capture and Dream extraction.
     pub memory_model: Option<String>,
     /// `[mindspace]`, resolved. Disabled unless explicitly enabled.
@@ -1020,10 +1031,13 @@ impl GlobalConfig {
     pub(crate) fn memory_settings(
         self,
     ) -> (
-        leveler_memory::config::MemoryConfig,
+        leveler_mindspace::memory_engine::config::MemoryConfig,
         crate::mindspace::MindSpaceSettings,
     ) {
-        (self.memory.resolve().0, self.mindspace.resolve())
+        let mut memory = self.memory.resolve().0;
+        let mut mindspace = self.mindspace.resolve();
+        reconcile_memory_and_mindspace_policy(&mut memory, &mut mindspace);
+        (memory, mindspace)
     }
 
     /// Resolve the global `[mindspace]` settings to the same authoritative
@@ -2040,8 +2054,9 @@ impl GlobalConfig {
             })
             .collect();
 
-        let (memory_config, memory_model) = self.memory.resolve();
-        let mindspace = self.mindspace.resolve();
+        let (mut memory_config, memory_model) = self.memory.resolve();
+        let mut mindspace = self.mindspace.resolve();
+        reconcile_memory_and_mindspace_policy(&mut memory_config, &mut mindspace);
         Ok(GlobalBundle {
             providers: resolved.providers,
             models: resolved.models,
@@ -2279,6 +2294,31 @@ pub(crate) fn parse_protocol(s: &str) -> ProtocolKind {
     }
 }
 
+/// Unified least-privilege reconciliation between `[memory]` and `[mindspace]`
+/// automatic learning and Dream controls (V08 / M03): an explicit disable on
+/// either section wins across enqueue, claim, model admission, commit, flush,
+/// scheduler, and startup recovery.
+fn reconcile_memory_and_mindspace_policy(
+    memory: &mut leveler_mindspace::memory_engine::config::MemoryConfig,
+    mindspace: &mut crate::mindspace::MindSpaceSettings,
+) {
+    use leveler_mindspace::memory_engine::config::MemoryRollout;
+    if !mindspace.enabled || memory.rollout == MemoryRollout::Off {
+        memory.capture_enabled = false;
+        memory.automatic_dream_enabled = false;
+        mindspace.auto_capture = false;
+        mindspace.auto_dream = false;
+    } else {
+        let effective_capture = memory.capture_enabled && mindspace.auto_capture;
+        memory.capture_enabled = effective_capture;
+        mindspace.auto_capture = effective_capture;
+
+        let effective_dream = memory.automatic_dream_enabled && mindspace.auto_dream;
+        memory.automatic_dream_enabled = effective_dream;
+        mindspace.auto_dream = effective_dream;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2317,11 +2357,11 @@ mod tests {
         let bundle = toml::from_str::<GlobalConfig>("").unwrap().into_bundle();
         assert_eq!(
             bundle.memory,
-            leveler_memory::config::MemoryConfig::default()
+            leveler_mindspace::memory_engine::config::MemoryConfig::default()
         );
         assert_eq!(
             bundle.memory.rollout,
-            leveler_memory::config::MemoryRollout::Active
+            leveler_mindspace::memory_engine::config::MemoryRollout::Active
         );
         assert_eq!(bundle.memory_model, None);
 
@@ -2333,7 +2373,7 @@ mod tests {
         .into_bundle();
         assert_eq!(
             bundle.memory.rollout,
-            leveler_memory::config::MemoryRollout::Off
+            leveler_mindspace::memory_engine::config::MemoryRollout::Off
         );
         assert!(!bundle.memory.can_capture());
         assert!(!bundle.memory.can_run_automatic_dream());

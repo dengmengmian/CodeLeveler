@@ -22,7 +22,7 @@ impl Fixture {
         let space = init_space(&config, "Dream", SpaceKind::Personal).unwrap();
         let service = MindSpaceService::open_existing(&config, Some(&space.space_id)).unwrap();
         let capture_root = config.state_path.join("capture").join(&space.space_id);
-        let capture_layout = leveler_memory::CaptureScopeLayout::mindspace(
+        let capture_layout = leveler_mindspace::memory_engine::CaptureScopeLayout::mindspace(
             &capture_root,
             capture_root.join("memory_state.sqlite"),
             &space.space_id,

@@ -178,7 +178,7 @@ mod tests {
     fn renders_real_text_pdf_page_with_bounded_png() {
         let pdf = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/dev/mindspace-r4/fixtures/manual-zh.pdf"),
+                .join("../leveler-mindspace/tests/fixtures/r4/manual-zh.pdf"),
         )
         .unwrap();
         let page = render_pdf_page_png(&pdf, 1, 800).unwrap();
@@ -247,7 +247,7 @@ mod tests {
     fn refuses_out_of_range_and_corrupt_pdf_explicitly() {
         let pdf = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/dev/mindspace-r4/fixtures/manual-zh.pdf"),
+                .join("../leveler-mindspace/tests/fixtures/r4/manual-zh.pdf"),
         )
         .unwrap();
         assert!(matches!(
@@ -260,7 +260,7 @@ mod tests {
         ));
         let corrupt = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/dev/mindspace-r4/fixtures/corrupt.pdf"),
+                .join("../leveler-mindspace/tests/fixtures/r4/corrupt.pdf"),
         )
         .unwrap();
         assert!(matches!(
@@ -362,7 +362,7 @@ mod tests {
     fn concurrent_renders_are_deterministic_and_leave_no_temp_files() {
         let pdf = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/dev/mindspace-r4/fixtures/manual-zh.pdf"),
+                .join("../leveler-mindspace/tests/fixtures/r4/manual-zh.pdf"),
         )
         .unwrap();
         let root = tempfile::tempdir().unwrap();

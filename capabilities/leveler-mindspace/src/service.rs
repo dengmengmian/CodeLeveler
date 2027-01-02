@@ -337,7 +337,7 @@ pub fn rebuild_index_from_state(
                 continue;
             }
         };
-        let bytes = match leveler_memory::path_safety::read_regular_nofollow(
+        let bytes = match crate::memory_engine::path_safety::read_regular_nofollow(
             &absolute,
             vault.max_markdown_bytes(),
         ) {
@@ -533,6 +533,115 @@ impl MindSpaceService {
         &self.config
     }
 
+    /// Active retrieval mode actually serving this Space (`"hybrid"` when a
+    /// verified local embedding model is available and enabled, otherwise `"lexical"`).
+    pub fn active_retrieval_mode(&self) -> &'static str {
+        if let Some(dir) = self.config.effective_embedding_model_dir()
+            && crate::local_embedding::inspect_local_model_dir(&dir).is_ok()
+        {
+            "hybrid"
+        } else {
+            "lexical"
+        }
+    }
+
+    /// Verified local embedding model identity when configured and present.
+    pub fn local_embedding_identity(
+        &self,
+    ) -> Option<crate::local_embedding::LocalEmbeddingIdentity> {
+        self.config
+            .effective_embedding_model_dir()
+            .and_then(|dir| crate::local_embedding::inspect_local_model_dir(&dir).ok())
+    }
+
+    /// Eagerly embed up to `max_nodes` non-deleted nodes into `semantic.sqlite`
+    /// using batched pure-Rust inference. No-op when lexical-only or no local
+    /// embedding model is present.
+    pub fn warm_semantic_index(&self, max_nodes: usize) -> MindSpaceResult<usize> {
+        let Some(model_dir) = self.config.effective_embedding_model_dir() else {
+            return Ok(0);
+        };
+        let embedder = crate::local_embedding::load_or_get_embedder(&model_dir)?;
+        let sem_index = crate::semantic_index::SemanticVectorIndex::open_or_create(
+            &self.config.semantic_db_path(),
+        )?;
+        let id_info = embedder.identity();
+        let vault_id = self.space.space_id.clone();
+        let nodes = self.state.list_nodes(&self.space.space_id, false)?;
+        let mut pending: Vec<(crate::semantic_index::VectorIdentity, String)> = Vec::new();
+        for node in nodes {
+            if pending.len() >= max_nodes {
+                break;
+            }
+            if node.status == NodeStatus::Deleted {
+                continue;
+            }
+            if sem_index.has_current_vector(
+                &vault_id,
+                &node.node_id,
+                &node.current_revision_id,
+                &node.content_hash,
+                &id_info.model_id,
+                &id_info.model_version,
+            )? {
+                continue;
+            }
+            let Ok((bytes, disk_hash)) = self.vault.read_node_file(&node.path) else {
+                continue;
+            };
+            if disk_hash != node.content_hash {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let Ok(doc) = parse_document(&text) else {
+                continue;
+            };
+            let scope_key = semantic_scope_key_for_path(&node.path);
+            for (fact_id, passage) in
+                crate::local_embedding::chunk_passage_for_embedding(&node.title, &doc.body)
+            {
+                pending.push((
+                    crate::semantic_index::VectorIdentity {
+                        vault_identity: vault_id.clone(),
+                        scope_identity: scope_key.clone(),
+                        document_identity: node.node_id.clone(),
+                        fact_identity: fact_id,
+                        revision: node.current_revision_id.clone(),
+                        content_hash: node.content_hash.clone(),
+                        embedding_model_identity: id_info.model_id.clone(),
+                        embedding_model_version: id_info.model_version.clone(),
+                        embedding_dimension: id_info.dimension,
+                        index_version: crate::semantic_index::SEMANTIC_INDEX_VERSION,
+                    },
+                    passage,
+                ));
+            }
+        }
+        let mut written = 0usize;
+        for chunk in pending.chunks(32) {
+            let texts: Vec<&str> = chunk.iter().map(|(_, t)| t.as_str()).collect();
+            let vecs = embedder.embed_passage_batch(&texts)?;
+            for ((identity, _), vec) in chunk.iter().zip(vecs.iter()) {
+                sem_index.upsert(identity, vec)?;
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+
+    /// Remove derived semantic vectors for a forgotten/deleted/archived node (V16).
+    pub fn purge_semantic_vectors_for_node(&self, node_id: &str) {
+        let sem_path = self.config.semantic_db_path();
+        if sem_path.is_file()
+            && let Ok(sem_index) =
+                crate::semantic_index::SemanticVectorIndex::open_or_create(&sem_path)
+        {
+            let _ = sem_index.remove_document(&self.space.space_id, node_id);
+        }
+    }
+
     pub fn space(&self) -> &Space {
         &self.space
     }
@@ -588,18 +697,17 @@ impl MindSpaceService {
     }
 
     pub fn reconcile(&self) -> MindSpaceResult<ReconcileReport> {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now = now_utc_rfc3339();
-        let lease = self.state.acquire_scope_lease(
+        let lease = self.state.acquire_scope_lease_bounded(
             &self.scope_key(),
             &owner_token(),
-            now_unix,
             self.lease_duration(),
+            Duration::from_millis(800),
         )?;
-        let result = self.reconcile_holding_lease(&lease, now_unix, &now);
-        let _ = self
-            .state
-            .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation);
+        let guard = crate::state::ScopeLeaseGuard::new(&self.state, lease);
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let result = self.reconcile_holding_lease(guard.lease(), now_unix, &now);
+        let _ = guard.release();
         // Archiving uses the ordinary note commit path and its own lease.
         let mut report = result?;
         if let Err(error) = crate::promotion::recover_source_archives(self) {
@@ -613,14 +721,14 @@ impl MindSpaceService {
     /// Acquire this Space's scope lease for a file operation that mutates
     /// Vault bytes and then converges state/index under the same lease.
     pub(crate) fn acquire_file_lease(&self) -> MindSpaceResult<(ScopeLease, i64, String)> {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now = now_utc_rfc3339();
-        let lease = self.state.acquire_scope_lease(
+        let lease = self.state.acquire_scope_lease_bounded(
             &self.scope_key(),
             &owner_token(),
-            now_unix,
             self.lease_duration(),
+            Duration::from_millis(800),
         )?;
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
         Ok((lease, now_unix, now))
     }
 
@@ -917,6 +1025,147 @@ impl MindSpaceService {
                 (page.results, page.truncated)
             }
         };
+        // V14 / V15 / V16: Production hybrid retrieval (Lexical + Local Semantic RRF).
+        // Strictly inactive in `RetrievalMode::Lexical` or when no verified local model
+        // is installed (zero download, zero load, transparent lexical fallback).
+        if let Some(model_dir) = self.config.effective_embedding_model_dir()
+            && let Ok(embedder) = crate::local_embedding::load_or_get_embedder(&model_dir)
+            && let Ok(sem_index) = crate::semantic_index::SemanticVectorIndex::open_or_create(
+                &self.config.semantic_db_path(),
+            )
+        {
+            let id_info = embedder.identity();
+            let vault_id = self.space.space_id.clone();
+            let mut allowed_scopes_set: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let mut authorized_nodes: HashMap<String, Node> = HashMap::new();
+            let total_nodes = self.state.count_nodes(&self.space.space_id).unwrap_or(0);
+            let candidate_nodes: Vec<Node> = if total_nodes <= 2_000 {
+                self.state
+                    .list_nodes(&self.space.space_id, false)
+                    .unwrap_or_default()
+            } else {
+                let mut list = self
+                    .state
+                    .list_memory_nodes_sql(&self.space.space_id, Some(statuses))
+                    .unwrap_or_default();
+                let seen: std::collections::HashSet<String> =
+                    list.iter().map(|n| n.node_id.clone()).collect();
+                for node in eligible.values() {
+                    if !seen.contains(&node.node_id) {
+                        list.push(node.clone());
+                    }
+                }
+                list
+            };
+            let mut newly_embedded = 0usize;
+            const MAX_LAZY_EMBED_PER_QUERY: usize = 512;
+            for node in candidate_nodes {
+                if !statuses.contains(&node.status)
+                    || !node_within_validity(&node, &now)
+                    || !policy
+                        .as_ref()
+                        .is_some_and(|p| p.allows(&self.principal_id, "read", Some(&node.path)))
+                    || !accept(&node)
+                {
+                    continue;
+                }
+                let scope_key = semantic_scope_key_for_path(&node.path);
+                allowed_scopes_set.insert(scope_key.clone());
+                let already = sem_index
+                    .has_current_vector(
+                        &vault_id,
+                        &node.node_id,
+                        &node.current_revision_id,
+                        &node.content_hash,
+                        &id_info.model_id,
+                        &id_info.model_version,
+                    )
+                    .unwrap_or(false);
+                if !already
+                    && newly_embedded < MAX_LAZY_EMBED_PER_QUERY
+                    && let Ok((bytes, disk_hash)) = self.vault.read_node_file(&node.path)
+                    && disk_hash == node.content_hash
+                    && let Ok(text) = String::from_utf8(bytes)
+                    && let Ok(doc) = parse_document(&text)
+                {
+                    for (fact_id, passage) in
+                        crate::local_embedding::chunk_passage_for_embedding(&node.title, &doc.body)
+                    {
+                        if let Ok(vec) = embedder.embed_passage_text(&passage) {
+                            let identity = crate::semantic_index::VectorIdentity {
+                                vault_identity: vault_id.clone(),
+                                scope_identity: scope_key.clone(),
+                                document_identity: node.node_id.clone(),
+                                fact_identity: fact_id,
+                                revision: node.current_revision_id.clone(),
+                                content_hash: node.content_hash.clone(),
+                                embedding_model_identity: id_info.model_id.clone(),
+                                embedding_model_version: id_info.model_version.clone(),
+                                embedding_dimension: id_info.dimension,
+                                index_version: crate::semantic_index::SEMANTIC_INDEX_VERSION,
+                            };
+                            let _ = sem_index.upsert(&identity, &vec);
+                            newly_embedded += 1;
+                        }
+                    }
+                }
+                authorized_nodes.insert(node.node_id.clone(), node);
+            }
+            if !allowed_scopes_set.is_empty()
+                && let Ok(q_vec) = embedder.embed_query_text(query)
+            {
+                let allowed_scopes: Vec<String> = allowed_scopes_set.into_iter().collect();
+                let sem_hits = sem_index
+                    .search_scoped(
+                        &vault_id,
+                        &allowed_scopes,
+                        &id_info.model_id,
+                        &id_info.model_version,
+                        &q_vec,
+                        embedder.min_semantic_similarity(),
+                        limit.saturating_mul(2).max(12),
+                        |doc_id, rev, hash| {
+                            authorized_nodes.get(doc_id).is_some_and(|n| {
+                                n.current_revision_id == rev && n.content_hash == hash
+                            })
+                        },
+                    )
+                    .unwrap_or_default();
+                let lexical_ids: Vec<String> = hits.iter().map(|h| h.node_id.clone()).collect();
+                let lexical_scores: HashMap<String, f64> =
+                    hits.iter().map(|h| (h.node_id.clone(), h.score)).collect();
+                let fused_ids = crate::semantic_index::rrf_fuse(
+                    &lexical_ids,
+                    &sem_hits,
+                    embedder.min_semantic_similarity(),
+                    limit,
+                );
+                let sem_scores: HashMap<String, f64> = sem_hits
+                    .iter()
+                    .map(|h| (h.document_identity.clone(), h.similarity as f64))
+                    .collect();
+                let mut fused_items = Vec::with_capacity(fused_ids.len());
+                for id in fused_ids {
+                    if let Some(node) = eligible
+                        .remove(&id)
+                        .or_else(|| authorized_nodes.remove(&id))
+                    {
+                        let score = lexical_scores
+                            .get(&id)
+                            .copied()
+                            .or_else(|| sem_scores.get(&id).copied())
+                            .unwrap_or(0.0);
+                        fused_items.push((node, score));
+                    }
+                }
+                return Ok(RankedNotes {
+                    items: fused_items,
+                    drift,
+                    truncated,
+                });
+            }
+        }
         let items = hits
             .into_iter()
             .filter_map(|hit| eligible.remove(&hit.node_id).map(|node| (node, hit.score)))
@@ -1223,7 +1472,7 @@ impl MindSpaceService {
         let now = now_utc_rfc3339();
         let owner = owner_token();
         let index = SearchIndex::open_existing(&self.config.index_db_path()).ok();
-        forget(
+        let outcome = forget(
             &self.state,
             &self.vault,
             &self.blobs,
@@ -1237,7 +1486,12 @@ impl MindSpaceService {
             self.lease_duration(),
             now_unix,
             &now,
-        )
+        )?;
+        // Immediately physically remove derived semantic vectors for forgotten nodes (V16).
+        if outcome.target_kind == "node" {
+            self.purge_semantic_vectors_for_node(&outcome.target_id);
+        }
+        Ok(outcome)
     }
 
     /// Whether the explicit user-authorized low-risk auto-commit policy is on.
@@ -1477,7 +1731,7 @@ pub fn best_matching_line<'a>(
     lines: impl Iterator<Item = &'a str>,
     visible_chars: usize,
 ) -> Option<usize> {
-    let terms: std::collections::HashSet<_> = leveler_memory::tokenize_query(query)
+    let terms: std::collections::HashSet<_> = crate::memory_engine::tokenize_query(query)
         .into_iter()
         .take(48)
         .collect();
@@ -1492,7 +1746,7 @@ pub fn best_matching_line<'a>(
             .char_indices()
             .nth(visible_chars)
             .map_or(line, |(end, _)| &line[..end]);
-        let matched = leveler_memory::tokenize_search_text(line)
+        let matched = crate::memory_engine::tokenize_search_text(line)
             .iter()
             .filter(|term| terms.contains(*term))
             .count();
@@ -1535,4 +1789,22 @@ fn bounded_excerpt(text: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}{marker}", &text[..end])
+}
+
+fn semantic_scope_key_for_path(path: &str) -> String {
+    if let Some(info) = crate::memory::classify_memory_path(path) {
+        match info.scope {
+            crate::memory::MemoryScope::Global => "global".to_owned(),
+            crate::memory::MemoryScope::Project { project_key } => format!("project:{project_key}"),
+            crate::memory::MemoryScope::Bot { bot_id } => format!("bot:{bot_id}"),
+            crate::memory::MemoryScope::BotProject {
+                bot_id,
+                project_key,
+            } => {
+                format!("bot:{bot_id}:project:{project_key}")
+            }
+        }
+    } else {
+        "knowledge".to_owned()
+    }
 }

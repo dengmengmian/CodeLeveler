@@ -17,8 +17,10 @@ pub mod health;
 pub mod ids;
 pub mod index;
 pub mod layout;
+pub mod local_embedding;
 pub mod markdown;
 pub mod memory;
+pub mod memory_engine;
 pub mod model;
 pub mod parse;
 pub mod promotion;
@@ -45,6 +47,7 @@ pub use layout::{
     LayoutConflict, LayoutMigrationOutcome, LayoutMigrationPlan, LayoutRename, VaultLayout,
     VaultLayoutDetection, VaultSystemDir, detect_layout, migrate_layout, plan_layout_migration,
 };
+pub use local_embedding::{CandleBertEmbedder, LocalEmbeddingIdentity, RetrievalMode};
 pub use model::*;
 pub use promotion::{KnowledgePromotionOutcome, promote_memory_notes};
 pub use reconcile::ReconcileReport;

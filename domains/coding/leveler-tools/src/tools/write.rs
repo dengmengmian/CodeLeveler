@@ -101,7 +101,7 @@ impl Tool for WriteTool {
             let written =
                 crate::memory_access::write(&context, &memory_path, input.content.as_bytes()).await;
             return match written {
-                Ok(leveler_memory::MemoryWrite::Written { previous_content }) => {
+                Ok(crate::memory_access::MemoryWrite::Written { previous_content }) => {
                     let verb = if previous_content.is_some() {
                         "Replaced"
                     } else {
@@ -121,7 +121,7 @@ impl Tool for WriteTool {
                             .with_metadata(meta),
                     )
                 }
-                Ok(leveler_memory::MemoryWrite::Outside) => Ok(ToolOutput::error(
+                Ok(crate::memory_access::MemoryWrite::Outside) => Ok(ToolOutput::error(
                     "the memory policy accepted this path but did not persist it; \
                      nothing was written",
                 )),
@@ -683,16 +683,54 @@ mod tests {
 
     #[tokio::test]
     async fn applied_diff_covers_memory_creation_edit_and_overwrite() {
-        use leveler_memory::{
-            MemoryAccessPolicy, MemoryAccessResource, MemoryScope, ensure_scope_initialized,
-        };
+        use crate::memory_access::{MemoryAccess, MemoryAccessResource, MemoryWrite};
+        #[derive(Debug)]
+        struct StubMemoryPolicy {
+            global: std::path::PathBuf,
+            project: std::path::PathBuf,
+        }
+        impl MemoryAccess for StubMemoryPolicy {
+            fn validate_read(&self, path: &std::path::Path) -> Result<bool, String> {
+                Ok(path.starts_with(&self.global) || path.starts_with(&self.project))
+            }
+            fn record_read(&self, _path: &std::path::Path, _contents: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+            fn preflight_write(
+                &self,
+                path: &std::path::Path,
+                _contents: &[u8],
+            ) -> Result<bool, String> {
+                Ok(path.starts_with(&self.global) || path.starts_with(&self.project))
+            }
+            fn write(
+                &self,
+                path: &std::path::Path,
+                contents: &[u8],
+            ) -> Result<MemoryWrite, String> {
+                if !path.starts_with(&self.global) && !path.starts_with(&self.project) {
+                    return Ok(MemoryWrite::Outside);
+                }
+                let previous_content = std::fs::read(path).ok();
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(path, contents).map_err(|e| e.to_string())?;
+                Ok(MemoryWrite::Written { previous_content })
+            }
+            fn scope_roots(&self) -> [std::path::PathBuf; 2] {
+                [self.global.clone(), self.project.clone()]
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let global = root.join("global");
         let project = root.join("workspaces/project");
-        ensure_scope_initialized(&root, &global, MemoryScope::Global).unwrap();
-        ensure_scope_initialized(&root, &project, MemoryScope::Workspace).unwrap();
-        let policy = MemoryAccessPolicy::new(&global, &project).unwrap();
+        std::fs::create_dir_all(project.join("topics")).unwrap();
+        let policy = StubMemoryPolicy {
+            global: global.clone(),
+            project: project.clone(),
+        };
         let ctx = super::super::test_ctx_in(&root, leveler_execution::PermissionProfile::Assisted)
             .with_memory(MemoryAccessResource(std::sync::Arc::new(policy)));
         let path = project.join("topics/style.md");

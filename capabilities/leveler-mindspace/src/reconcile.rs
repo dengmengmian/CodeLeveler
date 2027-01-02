@@ -243,7 +243,7 @@ fn store_external_change(
     crate::state::relation_replace_for_node_conn(&tx, &space.space_id, &node.node_id, &relations)?;
     crate::state::revision_insert_conn(&tx, &revision)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K10");
+    crate::memory_engine::test_barrier::hit("K10");
     tx.commit()?;
     Ok((updated_node, problems))
 }
@@ -386,7 +386,13 @@ pub fn reconcile(
         .get_space(space_id)?
         .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
     let scope = scope_key(space_id);
-    let lease = state.acquire_scope_lease(&scope, owner, now_unix, lease_duration)?;
+    let lease = state.acquire_scope_lease_bounded(
+        &scope,
+        owner,
+        lease_duration,
+        Duration::from_millis(800),
+    )?;
+    let guard = crate::state::ScopeLeaseGuard::new(state, lease);
     let result = reconcile_with_lease(
         state,
         vault,
@@ -395,11 +401,11 @@ pub fn reconcile(
         conflicts_dir,
         &space,
         &scope,
-        &lease,
+        guard.lease(),
         now_unix,
         now,
     );
-    let _ = state.release_scope_lease(&scope, owner, lease.generation);
+    let _ = guard.release();
     result
 }
 

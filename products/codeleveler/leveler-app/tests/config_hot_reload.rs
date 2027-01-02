@@ -850,7 +850,7 @@ async fn the_watcher_applies_an_external_edit_without_a_command() {
 /// memory runtime read by the UI must move to the new rollout.
 #[tokio::test]
 async fn a_memory_only_edit_reaches_the_running_runtime() {
-    use leveler_memory::config::MemoryRollout;
+    use leveler_mindspace::memory_engine::config::MemoryRollout;
 
     let _guard = config_guard().await;
     let tmp = tempfile::tempdir().unwrap();

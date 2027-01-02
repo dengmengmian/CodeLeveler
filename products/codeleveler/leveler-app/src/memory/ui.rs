@@ -13,10 +13,27 @@ use super::MemoryRuntime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryReadFailure {
     Disabled,
+    NotInitialized,
     InvalidPath,
     Unavailable,
+    PermissionDenied,
     NotFound,
     ReadFailed,
+}
+
+impl MemoryReadFailure {
+    /// Stable machine-readable error code shared across CLI, TUI, Desktop, and Host (S01/D03).
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::NotInitialized => "not_initialized",
+            Self::InvalidPath => "invalid_path",
+            Self::Unavailable => "unavailable",
+            Self::PermissionDenied => "permission_denied",
+            Self::NotFound => "not_found",
+            Self::ReadFailed => "read_failed",
+        }
+    }
 }
 
 impl MemoryRuntime {
@@ -24,7 +41,37 @@ impl MemoryRuntime {
         &self,
         relative: &str,
     ) -> Result<UiMemoryFileContent, (MemoryReadFailure, String)> {
-        let (mut file, failure) = self.mindspace_runtime().read_memory_file(relative).await;
+        self.read_note_for_session(None, relative).await
+    }
+
+    /// Read one memory note bound to an explicit caller session (or current
+    /// workspace scope when `session` is `None`) using the shared MindSpace
+    /// authorization authority (S02 / D07).
+    pub async fn read_note_for_session(
+        &self,
+        session: Option<&str>,
+        relative: &str,
+    ) -> Result<UiMemoryFileContent, (MemoryReadFailure, String)> {
+        let (mut file, failure) = self
+            .mindspace_runtime()
+            .read_memory_file_for_session(session, relative, false)
+            .await;
+        if let Some(error) = file.error.take() {
+            return Err((failure.unwrap_or(MemoryReadFailure::ReadFailed), error));
+        }
+        Ok(file)
+    }
+
+    /// Trusted owner-management read across all scopes in the user's Vault
+    /// (explicit owner action only; never exposed to model tools or arbitrary CLI paths).
+    pub async fn read_note_as_owner(
+        &self,
+        relative: &str,
+    ) -> Result<UiMemoryFileContent, (MemoryReadFailure, String)> {
+        let (mut file, failure) = self
+            .mindspace_runtime()
+            .read_memory_file_for_session(None, relative, true)
+            .await;
         if let Some(error) = file.error.take() {
             return Err((failure.unwrap_or(MemoryReadFailure::ReadFailed), error));
         }
@@ -40,8 +87,20 @@ impl MemoryRuntime {
     /// shown by the memory list (`06-Memory/...`). `scope` is kept for wire
     /// compatibility and ignored: scope is derived from the path.
     pub async fn read_ui_file(&self, scope: &str, relative: &str) -> UiMemoryFileContent {
+        self.read_ui_file_for_session(None, scope, relative).await
+    }
+
+    pub async fn read_ui_file_for_session(
+        &self,
+        session: Option<&str>,
+        scope: &str,
+        relative: &str,
+    ) -> UiMemoryFileContent {
         let _ = scope;
-        let (mut content, _) = self.mindspace_runtime().read_memory_file(relative).await;
+        let (mut content, _) = self
+            .mindspace_runtime()
+            .read_memory_file_for_session(session, relative, false)
+            .await;
         if content.scope.is_empty() {
             content.scope = scope.to_owned();
         }

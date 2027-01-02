@@ -292,7 +292,7 @@ impl MindSpaceService {
                             }
                         }
                     })?;
-                    let _ = leveler_memory::path_safety::sync_parent_dir(&destination_abs);
+                    let _ = crate::memory_engine::path_safety::sync_parent_dir(&destination_abs);
                     let _ = std::fs::remove_file(&temp_abs);
                 }
                 Err(source) => {
@@ -716,7 +716,7 @@ impl MindSpaceService {
                     MindSpaceError::InvalidModel("managed asset has no storage path".to_owned())
                 })?;
                 let absolute = self.vault().absolute_for_relative(path)?;
-                leveler_memory::path_safety::read_regular_nofollow(&absolute, MAX_ASSET_BYTES)
+                crate::memory_engine::path_safety::read_regular_nofollow(&absolute, MAX_ASSET_BYTES)
                     .map_err(|error| {
                         MindSpaceError::InvalidModel(format!(
                             "asset original is unreadable: {error}"
@@ -1027,9 +1027,10 @@ impl MindSpaceService {
                 if rel.ends_with(".md") || owned_paths.contains(&rel) || claimed.contains(&rel) {
                     continue;
                 }
-                let Ok(bytes) =
-                    leveler_memory::path_safety::read_regular_nofollow(&path, MAX_ASSET_BYTES)
-                else {
+                let Ok(bytes) = crate::memory_engine::path_safety::read_regular_nofollow(
+                    &path,
+                    MAX_ASSET_BYTES,
+                ) else {
                     continue;
                 };
                 let hash = crate::exchange::hash_bytes(&bytes);
@@ -1630,7 +1631,7 @@ impl MindSpaceService {
                                 now,
                             )?;
                         } else {
-                            match leveler_memory::path_safety::read_regular_nofollow(
+                            match crate::memory_engine::path_safety::read_regular_nofollow(
                                 &absolute,
                                 MAX_ASSET_BYTES,
                             ) {
@@ -1654,8 +1655,9 @@ impl MindSpaceService {
                                                 source,
                                             }
                                         })?;
-                                        let _ =
-                                            leveler_memory::path_safety::sync_parent_dir(&absolute);
+                                        let _ = crate::memory_engine::path_safety::sync_parent_dir(
+                                            &absolute,
+                                        );
                                         files_removed.push(path.to_owned());
                                         original_removed = true;
                                     }
@@ -1968,7 +1970,9 @@ impl MindSpaceService {
                             std::fs::hard_link(temp, &destination_abs).map_err(|error| {
                                 format!("recovered temp file could not be published: {error}")
                             })?;
-                            let _ = leveler_memory::path_safety::sync_parent_dir(&destination_abs);
+                            let _ = crate::memory_engine::path_safety::sync_parent_dir(
+                                &destination_abs,
+                            );
                             let _ = std::fs::remove_file(temp);
                             verified_hash = Some((hash, size));
                         }

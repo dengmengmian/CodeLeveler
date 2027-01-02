@@ -432,7 +432,7 @@ async fn edit_memory_file(
         Err(reason) => return Ok(ToolOutput::error(reason)),
     }
     match crate::memory_access::write(context, path, edit.updated.as_bytes()).await {
-        Ok(leveler_memory::MemoryWrite::Written { .. }) => {
+        Ok(crate::memory_access::MemoryWrite::Written { .. }) => {
             let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
             if let Some(diff) =
                 super::applied_diff::file_diff(&input.path, &existing, &edit.updated)
@@ -450,7 +450,7 @@ async fn edit_memory_file(
             ))
             .with_metadata(meta))
         }
-        Ok(leveler_memory::MemoryWrite::Outside) => Ok(ToolOutput::error(
+        Ok(crate::memory_access::MemoryWrite::Outside) => Ok(ToolOutput::error(
             "the memory policy accepted this path but did not persist it; nothing was written",
         )),
         Err(reason) => Ok(ToolOutput::error(reason)),

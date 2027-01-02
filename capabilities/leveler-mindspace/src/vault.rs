@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use leveler_memory::path_safety::{
+use crate::memory_engine::path_safety::{
     PathSafetyError, read_regular_nofollow, reject_symlink_components, resolve_nearest_existing,
     validate_relative_path,
 };
@@ -153,7 +153,7 @@ impl Vault {
                     "# 首页\n\nMindSpace 知识空间首页。\n"
                 }
             };
-            leveler_memory::path_safety::persist_atomically(&home, content.as_bytes(), true)
+            crate::memory_engine::path_safety::persist_atomically(&home, content.as_bytes(), true)
                 .map_err(|source| MindSpaceError::Io { path: home, source })?;
         }
         Ok(())
@@ -189,7 +189,7 @@ impl Vault {
             "mkp_version": 1,
         });
         let bytes = serde_json::to_vec_pretty(&json)?;
-        leveler_memory::path_safety::persist_atomically(&path, &bytes, false)
+        crate::memory_engine::path_safety::persist_atomically(&path, &bytes, false)
             .map_err(|source| MindSpaceError::Io { path, source })
     }
 
@@ -339,7 +339,7 @@ impl Vault {
             path: absolute.clone(),
             source,
         })?;
-        let _ = leveler_memory::path_safety::sync_parent_dir(&absolute);
+        let _ = crate::memory_engine::path_safety::sync_parent_dir(&absolute);
         Ok(RemoveOutcome::Removed)
     }
 

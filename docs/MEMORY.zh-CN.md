@@ -101,8 +101,11 @@ dream_min_pending = 20
 idle_secs = 180
 recall_limit = 6
 recall_max_bytes = 6144
+retrieval_mode = "auto"   # lexical | auto | hybrid
 ```
 
 可以用 `vault_path` 和 `state_path` 指定笔记和状态的保存位置。相对路径以 CodeLeveler 主目录为基准。`space_id` 可指定已有知识空间。
 
-在 `[memory]` 中设置 `rollout = "off"` 可停用自动提取、整理和对话中的记忆召回。已有笔记仍可在记忆页查看。在 `[mindspace]` 中设置 `enabled = false` 会同时关闭记忆和知识功能。
+将 `retrieval_mode` 设为 `"auto"`（默认）时，只要本地 MindSpace 状态目录（或 `embedding_model_dir` 指定路径）存在已校验的本地多语嵌入模型，就会自动启用离线本地混合检索（零远程 API 调用）；未安装模型时自动透明回退为纯词法检索。设为 `"lexical"` 则始终使用纯词法检索且不加载模型。
+
+在 `[memory]` 中设置 `rollout = "off"` 或在 `[mindspace]` 中设置 `enabled = false` 均会在各客户端一致停用记忆能力，显式禁用始终优先于默认值；显式遗忘会同时清理 Vault 笔记及其派生索引。

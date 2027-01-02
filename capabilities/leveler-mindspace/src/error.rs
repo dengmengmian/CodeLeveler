@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use leveler_memory::path_safety::PathSafetyError;
+use crate::memory_engine::path_safety::PathSafetyError;
 
 use crate::exchange::ExchangeError;
 

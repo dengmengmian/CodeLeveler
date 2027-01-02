@@ -257,7 +257,7 @@ pub struct LoadedConfig {
     /// `[retry]`: the bounded recovery budget for one logical model request.
     pub retry: leveler_model::RetryBudget,
     /// `[memory]`, resolved. `Off` unless the user opted in.
-    pub memory: leveler_memory::config::MemoryConfig,
+    pub memory: leveler_mindspace::memory_engine::config::MemoryConfig,
     /// `[memory].model`: the route for capture and Dream extraction.
     pub memory_model: Option<String>,
     /// `[mindspace]`, resolved. Disabled unless explicitly enabled.
@@ -533,7 +533,7 @@ impl Default for LoadedConfig {
             model_context_soft_percent: Vec::new(),
             web_search: None,
             retry: leveler_model::RetryBudget::default(),
-            memory: leveler_memory::config::MemoryConfig::default(),
+            memory: leveler_mindspace::memory_engine::config::MemoryConfig::default(),
             memory_model: None,
             mindspace: mindspace::MindSpaceSettings::default(),
         }
@@ -3066,7 +3066,8 @@ impl Application {
         // notes through Host authority. They stay available whenever memory is
         // not configured `off` and MindSpace is enabled, independent of
         // whether automatic capture (auto-learning) is on.
-        if self.memory.config().rollout != leveler_memory::config::MemoryRollout::Off
+        if self.memory.config().rollout
+            != leveler_mindspace::memory_engine::config::MemoryRollout::Off
             && self.mindspace.enabled()
         {
             registry.register(Arc::new(crate::memory::tools::MemoryRememberTool::new(

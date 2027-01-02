@@ -278,7 +278,7 @@ fn query_terms(claimed: &[ClaimedObservationInfo]) -> Vec<String> {
             text.push(' ');
         }
         text.push_str(&info.observation.statement);
-        for token in leveler_memory::tokenize_query(&text) {
+        for token in leveler_mindspace::memory_engine::tokenize_query(&text) {
             let cleaned = token.trim();
             if cleaned.is_empty() {
                 continue;

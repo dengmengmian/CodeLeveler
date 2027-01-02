@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use leveler_memory::capture_transcript::{TranscriptItem, TranscriptToolCall};
+use leveler_mindspace::memory_engine::capture_transcript::{TranscriptItem, TranscriptToolCall};
 use leveler_model::{ContentPart, ImageSource, Message, Role, TranscriptOrigin};
 
 /// Convert one turn range's stored payloads, in durable order.

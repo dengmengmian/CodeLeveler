@@ -118,7 +118,7 @@ CodeLeveler 保持开放式语义理解与确定性执行的职责分离，这�
 
 ## Memory 与 MindSpace 权威（Markdown First）
 
-MindSpace 是 CodeLeveler 唯一的长期记忆与知识管理系统，Vault Markdown（默认 `~/Documents/leveler-mindspace/`，含 `06-Memory/`）是所有长期记忆和知识内容的唯一持久化事实来源。`leveler-memory` 保留为 MindSpace 的记忆处理能力（发现、提取、分类、更新、召回、合并、纠正、遗忘、生命周期与后台增量整理），不建立第二套 Memory Engine、知识库或 ACL。
+MindSpace 是 CodeLeveler 唯一的长期记忆与知识管理系统，`capabilities/leveler-mindspace` 是唯一核心 crate（内置 `memory_engine` 内部模块，已移除独立 `capabilities/leveler-memory` crate；`leveler-tools` 仅持有极窄的 `memory_access` hook 且不依赖 MindSpace），Vault Markdown（默认 `~/Documents/leveler-mindspace/`，含 `06-Memory/`）是所有长期记忆和知识内容的唯一持久化事实来源，不建立第二套 Memory Engine、知识库、Capture/Dream 管线或 ACL。能力状态统一为四态（`ready` / `disabled` / `not_initialized` / `unavailable`），按路径读记忆强制校验会话作用域与生命周期（fail-closed），写锁统一使用带 generation fencing 与有界等待的 `ScopeLeaseGuard`，检索支持纯 Rust 本地多语混合召回（FTS5 + 本地向量 + 词法保护 RRF，缺模型或配置 `lexical` 时零开销透明回退词法检索）。
 
 - 长期记忆正文不得独立维护在 SQLite、向量库或内部 JSON 中。SQLite 只允许可重建索引、文档/语义索引、文件指纹、增量水位、后台任务与协调状态、版本/冲突状态、最小删除保护记录和既有授权元数据；删除可重建索引后，仅凭有效 Markdown 必须能重建召回，且重建不改写 Markdown、不扩权、不复活已遗忘内容。
 - 作用域由稳定目录路径表达：`06-Memory/<Category>/` 为 Global，`06-Memory/Projects/<project-key>/…` 为 Project，`06-Memory/Bots/<bot-id>/…` 为 Bot，`06-Memory/Bots/<bot-id>/Projects/<project-key>/…` 为 Bot × Project。作用域来自路径与可信身份/项目上下文，不来自 Frontmatter、链接、附件或外部编辑内容；文件内容不能授予权限、身份、作用域、Automation Grant 或审批豁免。检索、召回、列表与受管文件工具读取必须先按身份/项目/Bot 作用域过滤，不能泄露正文、标题、摘要、图谱或缓存。普通本地文件权限与应用层 Memory ACL 的差异必须明确披露，FullAccess 不宣称对本地 Markdown 提供独立于文件系统权限的保密。

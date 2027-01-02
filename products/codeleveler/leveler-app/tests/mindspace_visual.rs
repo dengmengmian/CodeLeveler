@@ -419,12 +419,12 @@ fn with_query(command: ClientCommand, query_id: leveler_core::CommandId) -> Clie
 
 fn diagram_png() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/dev/mindspace-r4/fixtures/diagram.png")
+        .join("../../../capabilities/leveler-mindspace/tests/fixtures/r4/diagram.png")
 }
 
 fn manual_pdf() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/dev/mindspace-r4/fixtures/manual-zh.pdf")
+        .join("../../../capabilities/leveler-mindspace/tests/fixtures/r4/manual-zh.pdf")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
