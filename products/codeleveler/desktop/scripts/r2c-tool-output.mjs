@@ -5,7 +5,7 @@
 // the large output is a real `seq 30000`, the small one a real file read, and
 // the failure a real `exit 7`. The viewer is read through the same runtime
 // query the UI uses; nothing here reconstructs text from the card preview.
-import { inspectTool } from './tool-inspector.mjs';
+import { expandTurnProcess, inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -131,6 +131,7 @@ async function send(text) {
   await page.locator('#message').fill(text);
   await page.locator('#send').click();
   await waitTurn(before);
+  await expandTurnProcess(page);
 }
 async function openToolRow() {
   const row = page.locator('.tool-row[data-kind="command"]').last();

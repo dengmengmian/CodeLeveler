@@ -58,7 +58,7 @@ await botJourney('journeys', script, async fixture => {
         if (await add.count()) await add.click();
         else await page.locator('.right-pane .add-tab').first().click();
       }
-      await page.locator('.start-card').filter({ hasText: '工作区文件' }).click();
+      await page.locator('.workspace-files').click();
     }
     await page.locator('.files-row[data-path="README.md"]').click();
     await page.locator('.preview-body').filter({ hasText: text }).waitFor();
@@ -189,6 +189,13 @@ await botJourney('journeys', script, async fixture => {
   await preview('track deliverables');
   await message().fill(sourceDraft);
   const originalMode = (await snapshot(origin)).mode;
+  // Wait for the source layout and the initial follow-to-end paint before
+  // placing the reader at a reproducible offset in the transcript.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const originalScroll = await page.locator('#conversation-scroll').evaluate(el => {
     el.scrollTop = 330;
     return el.scrollTop;
@@ -208,6 +215,7 @@ await botJourney('journeys', script, async fixture => {
   assert.equal((await snapshot(origin)).model.model, 'alternate');
   await page.locator('.preview-body').filter({ hasText: 'track deliverables' }).waitFor();
   await page.locator('#conversation-title').filter({ hasText: 'Review local README' }).waitFor();
+  await page.waitForFunction(y => document.querySelector('#conversation-scroll').scrollTop === y, originalScroll, { timeout: 5000 });
   await screenshot('transfer-restored');
   evidence.restoredScroll = await page.locator('#conversation-scroll').evaluate(el => el.scrollTop);
   assert.equal(evidence.restoredScroll, originalScroll);
@@ -348,4 +356,29 @@ await botJourney('journeys', script, async fixture => {
   evidence.restored = await archivedState();
   assert.deepEqual(evidence.restored, {archived:null, host:false});
   record('History archived and restored a real private session by ID');
+});
+
+// While an approval is pending, the ordinary session status owns "waiting".
+// The Bot breadcrumb only carries workspace and independent lifecycle facts.
+let prompted = false;
+await botJourney('bot-status', () => {
+  if (prompted) return 'Decision received';
+  prompted = true;
+  return { tool: 'request_permissions', args: { action: 'Test consent without a network request', network: true } };
+}, async ({ project, page, workspace, screenshot }) => {
+  await project();
+  await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: '新建 Bot', exact: true }).click();
+  await page.locator('[data-bot-act=create-bot]').click();
+  await page.locator('.bot-welcome').waitFor();
+  await page.locator('#message').fill('Consent check');
+  await page.locator('#send').click();
+  await page.locator('.approval-card').waitFor();
+  await screenshot('waiting');
+  const title = await page.locator('#conversation-title').innerText();
+  const status = await page.locator('#conversation-status').getAttribute('data-status');
+  await page.locator('.approval-card [data-decision=deny]').click();
+  await page.locator('.message.assistant').filter({ hasText: 'Decision received' }).waitFor();
+  assert.equal(status, 'waiting_user');
+  assert.equal(title, path.basename(workspace));
 });

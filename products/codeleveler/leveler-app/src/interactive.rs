@@ -18262,7 +18262,9 @@ fn ui_message_at(payload: &str, ordinal: Option<u64>, input_id: Option<&str>) ->
         && (message.origin.as_ref().is_some_and(|origin| {
             matches!(
                 origin,
-                TranscriptOrigin::RuntimeNotice { .. } | TranscriptOrigin::DomainNotice { .. }
+                TranscriptOrigin::RuntimeNotice { .. }
+                    | TranscriptOrigin::DomainNotice { .. }
+                    | TranscriptOrigin::BackgroundTaskResults { .. }
             )
         }) || text.lines().next().is_some_and(|first| {
             leveler_agent::RUNTIME_NOTICE_HEADERS.contains(&first.trim_end())
@@ -18391,6 +18393,25 @@ mod runtime_notice_tests {
             typed.kind, None,
             "a notice header is a whole first line, not a prefix a user can type into"
         );
+    }
+
+    #[test]
+    fn background_result_origin_marks_snapshot_context_without_reclassifying_a_user() {
+        for text in ["Background task terminal result: {}", "任务完成"] {
+            let payload = |origin| {
+                serde_json::to_string(&leveler_model::Message::user(text.to_owned(), origin))
+                    .unwrap()
+            };
+            let background = TranscriptOrigin::BackgroundTaskResults {
+                task_ids: vec!["bg-1".to_string()],
+            };
+            let notice = ui_message(&payload(background)).unwrap();
+            assert_eq!(notice.kind, Some(UiMessageKind::RuntimeNotice));
+            assert_eq!(notice.text, text);
+            let user = ui_message(&payload(TranscriptOrigin::UserInput)).unwrap();
+            assert_eq!(user.kind, None);
+            assert_eq!(user.text, text);
+        }
     }
 
     /// The goal closeout row uses the user transport role so the model sees it.

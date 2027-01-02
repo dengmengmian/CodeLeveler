@@ -38,8 +38,7 @@ enum Fact {
         Vec<leveler_model::StoredImageRef>,
         Option<MessageId>,
     ),
-    /// A runtime notice with no event equivalent that must stay visible when
-    /// the session is reopened (the imported-session briefing).
+    /// Model context retained in history without opening a user-input boundary.
     Notice(String),
     /// A host-marked incomplete raw response; identity is its transcript row.
     PartialAssistant(MessageId, String),
@@ -673,7 +672,7 @@ fn transcript_fact(payload: &str, id: MessageId, input_id: Option<&str>) -> Opti
             input_id.map(MessageId::new),
         ));
     }
-    if let Some(text) = import_briefing_text(payload) {
+    if let Some(text) = context_notice_text(payload) {
         return Some(Fact::Notice(text));
     }
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
@@ -755,7 +754,11 @@ fn user_text(payload: &str) -> Option<(String, usize, Vec<leveler_model::StoredI
     // below still cover legacy rows and compaction summaries.
     if matches!(
         message.origin.as_ref(),
-        Some(TranscriptOrigin::RuntimeNotice { .. } | TranscriptOrigin::DomainNotice { .. })
+        Some(
+            TranscriptOrigin::RuntimeNotice { .. }
+                | TranscriptOrigin::DomainNotice { .. }
+                | TranscriptOrigin::BackgroundTaskResults { .. }
+        )
     ) {
         return None;
     }
@@ -782,24 +785,24 @@ fn user_text(payload: &str) -> Option<(String, usize, Vec<leveler_model::StoredI
     Some((text, images, image_refs))
 }
 
-/// The imported-session briefing, which has no event that describes it: the
-/// person must still see where this conversation came from after a reopen.
-/// Other runtime notices stay event-backed and are not duplicated here.
-fn import_briefing_text(payload: &str) -> Option<String> {
-    let message: leveler_model::Message = serde_json::from_str(payload).ok()?;
-    let imported = message.role == leveler_model::Role::User
-        && matches!(
-            message.origin.as_ref(),
-            Some(leveler_model::TranscriptOrigin::RuntimeNotice {
-                notice: leveler_model::RuntimeNoticeKind::ImportedContext,
-            })
-        );
-    if !imported {
+/// A background result delivered to the model and an imported briefing are
+/// context in the trace. Neither is a prompt or a new user-input boundary.
+fn context_notice_text(payload: &str) -> Option<String> {
+    let message: Message = serde_json::from_str(payload).ok()?;
+    if message.role != leveler_model::Role::User {
         return None;
     }
-    let text = message.text_content();
-    text.starts_with(crate::foreign_import::BRIEFING_HEADER)
-        .then_some(text)
+    match message.origin.as_ref()? {
+        TranscriptOrigin::BackgroundTaskResults { .. } => Some(message.text_content()),
+        TranscriptOrigin::RuntimeNotice {
+            notice: RuntimeNoticeKind::ImportedContext,
+        } => {
+            let text = message.text_content();
+            text.starts_with(crate::foreign_import::BRIEFING_HEADER)
+                .then_some(text)
+        }
+        _ => None,
+    }
 }
 
 /// What a user-authored message carries: its text and how many images.
@@ -1063,6 +1066,24 @@ mod tests {
         SessionRecord, SessionRepository, TurnRepository,
     };
     use sha2::Digest;
+
+    #[test]
+    fn background_result_origin_replays_as_context_without_starting_a_user_turn() {
+        for text in ["Background task terminal result: {}", "任务完成"] {
+            let fact = |origin| {
+                let payload =
+                    serde_json::to_string(&Message::user(text.to_owned(), origin)).unwrap();
+                transcript_fact(&payload, MessageId::new("row".to_owned()), None)
+            };
+            let background = TranscriptOrigin::BackgroundTaskResults {
+                task_ids: vec!["bg-1".to_string()],
+            };
+            assert!(matches!(fact(background), Some(Fact::Notice(body)) if body == text));
+            assert!(
+                matches!(fact(TranscriptOrigin::UserInput), Some(Fact::User(body, ..)) if body == text)
+            );
+        }
+    }
 
     #[test]
     fn domain_notices_never_replay_as_user_input() {

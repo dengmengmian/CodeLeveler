@@ -6,7 +6,7 @@
 // Workbench, the turn receipt, running feedback, and durable-history resume.
 // The peer is a fixture; no provider, Runtime execution or tool result is
 // claimed by this script.
-import { inspectTool } from './tool-inspector.mjs';
+import { expandTurnProcess, inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
@@ -48,6 +48,7 @@ function conversationShape() {
     if (node.classList.contains('message') && node.classList.contains('user')) return 'user';
     if (node.classList.contains('message') && node.classList.contains('narration')) return 'narration';
     if (node.classList.contains('message') && node.classList.contains('final')) return 'final';
+    if (node.classList.contains('turn-process')) return 'process';
     if (node.classList.contains('execution-group')) return `execution:${node.dataset.variant ?? [...node.classList].find(name => name.startsWith('execution-'))?.slice('execution-'.length)}`;
     if (node.classList.contains('tool-row')) return 'tool';
     if (node.classList.contains('turn-receipt')) return 'receipt';
@@ -64,7 +65,16 @@ try {
   page = await application.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.stack ?? error.message));
-  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240, 900));
+  await application.evaluate(async ({ clipboard, ClipboardItem, BrowserWindow }) => {
+    const saved = [];
+    for (const item of await clipboard.read()) {
+      const parts = Object.create(null);
+      for (const type of item.types) parts[type] = await item.getType(type);
+      saved.push(new ClipboardItem(parts));
+    }
+    globalThis.savedClipboard = saved;
+    BrowserWindow.getAllWindows()[0].setSize(1240, 900);
+  });
   await page.waitForFunction(() => document.querySelector('.session-row[data-session-id="architecture"]'));
   await page.locator('.session-row[data-session-id="architecture"]').click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent === '就绪');
@@ -95,11 +105,13 @@ try {
   await send('调查配置和测试');
   await settled();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('已定位问题')));
+  const processes = page.locator('#conversation button.turn-process-toggle');
+  await expandTurnProcess(page);
   shape = await conversationShape();
   evidence.investigationShape = shape;
   assert.deepEqual(shape, [
     'user', 'final', 'receipt',
-    'user', 'narration', 'execution:tools', 'narration', 'execution:edit', 'final', 'receipt',
+    'user', 'process', 'narration', 'execution:tools', 'narration', 'execution:edit', 'final', 'receipt',
   ]);
   // One contiguous run can include a failed operation. Do not claim that
   // every action took effect or repeat failure counters beside the icon.
@@ -110,7 +122,7 @@ try {
   const commandSummary = await commands.locator('.execution-summary').innerText();
   assert.match(commandSummary, /共 5 项操作/);
   assert.equal(await commands.getAttribute('data-status'), 'failed');
-  assert.doesNotMatch(commandSummary, /项失败/);
+  assert.deepEqual(commandSummary.match(/\d+ 项失败/g), ['1 项失败']);
   assert.match(await commands.locator('.execution-summary').getAttribute('aria-label'), /1 项失败/);
   assert.doesNotMatch(commandSummary, /test mapping::recommended \.\.\. FAILED/, 'raw diagnostics belong in the expanded details');
   assert.equal(await commands.locator('.execution-label').evaluate(node => getComputedStyle(node).color === getComputedStyle(node.closest('summary')).color), true, 'one failed tool must not color the entire activity label');
@@ -187,6 +199,7 @@ try {
   await page.getByRole('button', { name: '拒绝', exact: true }).click();
   await settled();
   await page.waitForFunction(() => document.querySelector('#takeover')?.children.length === 0);
+  await expandTurnProcess(page, processes.nth(1));
   assert.equal(await page.locator('.tool-row[data-tool-id="w1"]').getAttribute('data-status'), 'failed');
   assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').innerText(), /失败/);
   await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').click();
@@ -241,7 +254,7 @@ try {
     source: document.querySelector('.review-file')?.title ?? null,
   }));
   evidence.confirmedView = { ...confirmedView, lines: confirmedView.lines.length };
-  assert.match(confirmedView.scope, /历史证据/);
+  assert.match(confirmedView.scope, /工具已确认的历史补丁/);
   assert.equal(confirmedView.file, 'src/b.ts');
   assert.match(confirmedView.counts, /\+2/);
   assert.ok(confirmedView.lines.some(line => line.includes('new-b1')), 'the selected file is not located in the diff');
@@ -322,6 +335,9 @@ try {
   await page.locator('.session-row[data-session-id="architecture"]').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('命令执行完成')));
   await page.waitForFunction(() => document.querySelectorAll('.turn-receipt').length >= 4);
+  // Match the two turns the reader had expanded before reloading.
+  await expandTurnProcess(page, processes.nth(0));
+  await expandTurnProcess(page, processes.nth(1));
   const afterReload = await conversationShape();
   const afterCounts = await page.evaluate(() => ({
     users: document.querySelectorAll('.message.user').length,
@@ -344,6 +360,7 @@ try {
   await send('排版验收');
   await page.getByText('这是排版验收样例', { exact: false }).waitFor();
   await settled();
+  await expandTurnProcess(page, processes.nth(3));
   const refusal = page.locator('.tool-row[data-tool-id="layout-refusal"]');
   assert.match(await refusal.locator('.tool-summary').getAttribute('aria-label'), /失败.*验收证据不成立/);
   assert.doesNotMatch(await refusal.locator('.tool-summary').innerText(), /goal_refused|verification_refused/);
@@ -375,7 +392,7 @@ try {
   const summary = mixed.locator('.execution-summary');
   await summary.waitFor();
   const status = await summary.getAttribute('aria-label');
-  assert.doesNotMatch(await summary.innerText(), /项失败|项已停止|项结果未知/);
+  assert.deepEqual((await summary.innerText()).match(/\d+ 项(?:失败|已取消)/g), ['1 项失败', '1 项已取消']);
   for (const outcome of ['运行中', '1 项失败', '1 项已停止', '1 项结果未知']) {
     assert.ok(status.includes(outcome), `missing ${outcome} in ${status}`);
   }
@@ -415,7 +432,12 @@ try {
   await writeFile(path.join(output, 'conversation-architecture-evidence.json'), JSON.stringify({ ...evidence, page_errors: errors }, null, 2) + '\n');
   throw error;
 } finally {
-  if (application) await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  if (application) await application.evaluate(async ({ app, clipboard }) => {
+    try {
+      if (globalThis.savedClipboard?.length) await clipboard.write(globalThis.savedClipboard);
+      else if (globalThis.savedClipboard) clipboard.clear();
+    } finally { app.exit(0); }
+  }).catch(() => {});
 }
 
 async function checkToolDisclosure(page, row) {

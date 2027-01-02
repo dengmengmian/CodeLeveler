@@ -189,15 +189,15 @@ try {
   await send('/goal 只读分析 DevOrder：阅读 README.md 与 package.json，列出 3 条项目事实；先制定计划再执行，不要修改任何文件。');
   await page.waitForTimeout(800);
   await waitIdle(420000);
-  const goalText = await page.locator('#conversation').innerText();
-  const planRows = await page.locator('#conversation-plan:visible').count();
+  const planSteps = await page.evaluate(async id => (await window.desktop.snapshot(id)).plan?.steps.length ?? 0, sessionId);
+  const planRows = await page.locator('[data-section="plan"]:visible').count();
   const afterGoal = await page.locator('.message.assistant .markdown').last().innerText();
   const goalAnswerCount = await page.locator('.message.assistant .markdown').count();
   const dirtyAfter = gitStatus();
   check(
     'Goal mode starts and presents a plan',
-    goalAnswerCount > goalAnswersBefore && (planRows > 0 || /计划/.test(goalText)),
-    `rows=${planRows}, preset=${modeBefore}`,
+    goalAnswerCount > goalAnswersBefore && planSteps > 0 && planRows === 1,
+    `rows=${planRows}, steps=${planSteps}, preset=${modeBefore}`,
   );
   check('the Goal answer reports the read-only analysis', /README|package\.json|事实/.test(afterGoal), afterGoal.slice(0, 400));
   check('the read-only Goal did not modify the workspace', dirtyBefore === dirtyAfter, dirtyAfter.slice(0, 300));

@@ -1,3 +1,10 @@
+// A settled turn mounts its intermediate tool rows only after disclosure.
+export async function expandTurnProcess(page, toggle = page.locator('#conversation button.turn-process-toggle').last()) {
+  await toggle.waitFor();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await toggle.and(page.locator('[aria-expanded="true"]')).waitFor();
+}
+
 // Exercise the same diagnostic entry from live, replay and output paging tests.
 export async function inspectTool(page, row, read) {
   await row.locator('.tool-inspect').click();

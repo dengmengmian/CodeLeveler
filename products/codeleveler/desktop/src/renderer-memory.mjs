@@ -2,6 +2,7 @@
 // Sections: cross-session memory.
 // Factory with explicit live-binding accessors passed through `deps`.
 import { renderMarkdown } from './markdown.mjs';
+import { withoutManagedMetadataLines } from './mindspace/frontmatter.mjs';
 import { sanitizeOutputText } from './presentation.mjs';
 import { el, iconNode, iconButton, toast, confirmDialog, copyText, openDialog, closeDialog } from './ui.mjs';
 import { MEMORY_ACTION_SETTLE_MS } from './memory-action.mjs';
@@ -273,6 +274,8 @@ function sendMemoryAction(command, label) {
   }
   const queryId = crypto.randomUUID();
   deps.memoryActions.begin(queryId, label);
+  deps.memoryView.notice = null;
+  deps.memoryView.error = null;
   deps.memoryActionTimer = setTimeout(() => {
     // The bound is a report, not a cancellation: the tracker keeps the action
     // pending until the runtime answers, and a late answer is still real.
@@ -280,19 +283,20 @@ function sendMemoryAction(command, label) {
     deps.memoryActions.drop();
     deps.memoryActionTimer = null;
     const unknown = '长时间未收到运行结果，结果未知。请刷新记忆状态确认。';
-    if (deps.memoryView.dialog) { deps.memoryView.notice = null; deps.memoryView.error = unknown; paintMemoryDialog(); }
-    toast(unknown, { tone: 'warning', holdMs: 6000 });
+    if (deps.memoryView.dialog?.open) { deps.memoryView.error = unknown; paintMemoryDialog(); }
+    else toast(unknown, { tone: 'warning', holdMs: 6000 });
   }, MEMORY_ACTION_SETTLE_MS);
-  toast(`已提交${label}，等待运行时结果…`, { tone: 'info', holdMs: 2600 });
-  if (deps.memoryView.dialog) paintMemoryDialog();
+  if (deps.memoryView.dialog?.open) paintMemoryDialog();
+  else toast(`已提交${label}，等待运行时结果…`, { tone: 'info', holdMs: 2600 });
   deps.deliver({ ...command, session_id: sessionId, query_id: queryId }).catch(error => {
     const pending = deps.memoryActions.current();
     if (pending?.queryId !== queryId) return;
     deps.memoryActions.settle(queryId);
     clearTimeout(deps.memoryActionTimer);
     deps.memoryActionTimer = null;
-    toast(`记忆操作未送达：${error.message}`, { tone: 'error', holdMs: 5000 });
-    if (deps.memoryView.dialog) { deps.memoryView.notice = null; deps.memoryView.error = error.message; paintMemoryDialog(); }
+    const message = `记忆操作未送达：${error.message}`;
+    if (deps.memoryView.dialog?.open) { deps.memoryView.error = message; paintMemoryDialog(); }
+    else toast(message, { tone: 'error', holdMs: 5000 });
   });
 }
 
@@ -305,8 +309,10 @@ function onMemoryActionFinished(queryId, result) {
   }
   const label = settled?.label ?? '记忆操作';
   const message = `${label}${result.ok ? '完成' : '失败'} · ${result.message}`;
-  toast(message, { tone: result.ok ? 'success' : 'error', holdMs: result.ok ? 3800 : 6500 });
-  if (!deps.memoryView.dialog) return;
+  if (!deps.memoryView.dialog?.open) {
+    toast(message, { tone: result.ok ? 'success' : 'error', holdMs: result.ok ? 3800 : 6500 });
+    return;
+  }
   // Every management action can rewrite the files around the selection; drop
   // the preview so the page paints the store's current bytes instead of the
   // copy it read before the action settled.
@@ -314,7 +320,7 @@ function onMemoryActionFinished(queryId, result) {
   deps.memoryView.previewLoading = false;
   deps.memoryView.previewError = null;
   deps.memoryView.selected = null;
-  deps.memoryView.error = result.ok ? null : result.message;
+  deps.memoryView.error = result.ok ? null : message;
   deps.memoryView.notice = result.ok ? message : null;
   requestMemoryStatus({ silent: true });
   paintMemoryDialog();
@@ -623,8 +629,12 @@ function paintMemoryDialog({ force = false } = {}) {
     body.append(panes);
   }
 
-  if (deps.memoryView.error) body.append(el('div', 'memory-error', deps.memoryView.error));
-  else if (deps.memoryView.notice) body.append(el('div', 'memory-notice', deps.memoryView.notice));
+  const feedback = deps.memoryView.error || deps.memoryView.notice;
+  if (feedback) {
+    const note = el('div', deps.memoryView.error ? 'memory-error' : 'memory-notice', feedback);
+    note.setAttribute('role', deps.memoryView.error ? 'alert' : 'status');
+    body.append(note);
+  }
   const pendingMemoryAction = deps.memoryActions.current();
   if (pendingMemoryAction) body.append(el('div', 'memory-notice', `正在等待运行时完成${pendingMemoryAction.label}…`));
 
@@ -679,7 +689,7 @@ function paintMemoryPreview(host) {
   }
   // Memory content is untrusted input. It is painted as text, never parsed as
   // HTML or promoted to a control instruction.
-  host.append(el('pre', 'memory-content', preview.content));
+  host.append(el('pre', 'memory-content', withoutManagedMetadataLines(preview.content)));
   if (preview.truncated) {
     host.append(el('div', 'memory-note', `文件较大（${preview.total_bytes} 字节），仅显示前一部分；截断的预览不能用于遗忘。`));
   }

@@ -1,7 +1,7 @@
 // Real Electron acceptance for workspace tab lifecycle.
 import { _electron as electron } from 'playwright';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rename } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -10,7 +10,7 @@ const temporary = await mkdtemp('/tmp/leveler-desktop-workspace-tab-');
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const label = 'run';
-const output = path.join(temporary, 'evidence');
+const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(temporary, 'evidence');
 await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await mkdir(output, { recursive: true });
@@ -19,8 +19,14 @@ await writeFile(path.join(workspace, 'alpha.md'), '# Alpha\n\nALPHA_BODY\n');
 await writeFile(path.join(workspace, 'beta.md'), '# Beta\n\nBETA_BODY\n');
 await writeFile(path.join(workspace, 'gamma.md'), '# Gamma\n\nGAMMA_BODY\n');
 
+await mkdir(path.join(workspace, 'src'));
+await mkdir(path.join(workspace, 'docs'));
+for (const dir of ['src', 'docs']) await writeFile(path.join(workspace, dir, '文件 [1].md'), 'IDENTITY_' + dir);
+let secondPageReads = 0;
 const server = createServer(async (request, response) => {
   if (request.method === 'GET') {
+    if (request.url === '/fail') { response.destroy(); return; }
+    if (request.url === '/two') secondPageReads++;
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     response.end('<!doctype html><title>Workspace State Page</title><h1>BROWSER_STATE_OK</h1>');
     return;
@@ -126,7 +132,9 @@ const openDock = async () => {
 };
 const collapseDock = async () => {
   const toggle = page.locator('#header-right-toggle');
-  if (!await toggle.isVisible()) {
+  try {
+    await toggle.waitFor({ state: 'visible' });
+  } catch (cause) {
     const info = await page.evaluate(() => {
       const node = document.querySelector('#header-right-toggle');
       const header = document.querySelector('#conversation-header');
@@ -141,7 +149,7 @@ const collapseDock = async () => {
         currentSession: document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null,
       };
     });
-    throw new Error(`header-right-toggle not visible: ${JSON.stringify(info)}`);
+    throw new Error(`header-right-toggle not visible: ${JSON.stringify(info)}`, { cause });
   }
   await toggle.click();
   await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
@@ -172,7 +180,7 @@ const addBlank = async (paneIndex = 0) => {
 };
 const openFilesFromBlank = async (paneIndex = 0) => {
   await page.waitForSelector(`.right-pane:nth-child(${paneIndex + 1}) .start-card`);
-  await page.locator('.right-pane').nth(paneIndex).locator('.start-card').filter({ hasText: '工作区文件' }).click();
+  await page.locator('.right-pane').nth(paneIndex).locator('.workspace-files').click();
   await page.waitForSelector('.right-pane .files-view');
 };
 const openPreview = async name => {
@@ -205,10 +213,9 @@ try {
   const created = await page.evaluate(async () => {
     const folder = await window.desktop.chooseFolder();
     const task = await window.desktop.createTask(folder.id, crypto.randomUUID());
-    return { sessionId: task.session.id, folderId: folder.id };
+    return { sessionId: task.session.id };
   });
   const sessionId = created.sessionId;
-  const folderId = created.folderId;
   await page.reload();
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), sessionId);
@@ -228,67 +235,74 @@ try {
     };
   }, path.join(root, 'src/browser.cjs'));
 
-  // 1. A lone blank tab is closable; closing the last tab collapses and a
-  // later open shows a fresh blank page.
+  // 1. The dock survives the last close, including keyboard deletion.
   await openDock();
   let state = await paneState();
-  assert.equal(state.length, 1);
-  assert.deepEqual(tabTitles(state), [['开始']]);
-  assert.equal(state[0].tabs[0].closable, true, 'a lone blank start tab must expose its close control');
-  assert.equal(await tabIn(0, '开始').getAttribute('draggable'), 'true', 'start is no longer pinned');
-  const firstId = state[0].tabs[0].id;
-  await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
-  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
-  await openDock();
-  state = await paneState();
-  assert.deepEqual(tabTitles(state), [['开始']]);
+  assert.deepEqual(tabTitles(state), [['新标签页']]);
   assert.equal(state[0].tabs[0].closable, true);
-  assert.notEqual(state[0].tabs[0].id, firstId, 'reopening after last close creates a fresh blank page');
-  await tabIn(0, '开始').focus();
+  assert.equal(await tabIn(0, '新标签页').getAttribute('draggable'), 'true');
+  const firstId = state[0].selectedId;
+  await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
+  assert.equal(await page.locator('#rightbar').isVisible(), true);
+  const replacement = (await paneState())[0].selectedId;
+  assert.notEqual(replacement, firstId);
+  await tabIn(0, '新标签页').focus();
   await page.keyboard.press('Delete');
-  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
-  await openDock();
-  assert.deepEqual(tabTitles(await paneState()), [['开始']]);
-  cases.blank_closable_last_autocollapse = true;
+  state = await paneState();
+  assert.notEqual(state[0].selectedId, replacement);
+  assert.deepEqual(tabTitles(state), [['新标签页']]);
+  assert.deepEqual(await page.locator('.start-card-title').allTextContents(), ['侧边聊天', '变更', '终端', '页面']);
+  cases.last_close_returns_launcher = true;
 
-  // 1b. Choosing content from the default start consumes that blank; closing
-  // the last content tab collapses the dock and reopening shows a fresh start.
-  await openFilesFromBlank(0);
-  state = await paneState();
-  assert.deepEqual(tabTitles(state), [['文件']], 'choosing 工作区文件 from the default start replaces it in place');
-  assert.equal(state[0].selected, '文件');
+  // 2. Repeated additions reuse the blank. File search stays on this session.
+  await page.locator('.add-tab').click();
+  assert.equal((await paneState())[0].selectedId, state[0].selectedId);
+  const query = page.getByPlaceholder('搜索文件或输入 URL');
+  await page.screenshot({ path: path.join(output, 'launcher.png') });
+  await query.fill('no-such-file');
+  await page.getByText('未找到文件').first().waitFor();
+  await query.fill('文件 [1].md');
+  await page.waitForFunction(() => document.querySelectorAll('.workspace-result').length === 2);
+  await query.press('ArrowDown');
+  await page.screenshot({ path: path.join(output, 'workspace-search.png') });
+  const selected = await page.locator('.workspace-result[aria-selected="true"]').textContent();
+  await query.press('Enter');
+  await page.locator('.preview-body').getByText('IDENTITY_' + selected.split('/')[0]).waitFor();
   await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
-  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
-  await openDock();
-  state = await paneState();
-  assert.deepEqual(tabTitles(state), [['开始']], 'reopening after closing the last content tab shows a fresh start page');
-  assert.equal(state[0].tabs[0].closable, true);
-  cases.default_start_consumed_and_reopen = true;
-
-  // 2. + adds another closable blank; content reuses only the active blank
-  // and preserves older user blank or non-empty tabs.
-  const oldBlank = (await paneState())[0].selectedId;
-  const newBlank = await addBlank(0);
-  assert.notEqual(newBlank, oldBlank, '+ creates an additional blank page');
-  state = await paneState();
-  assert.deepEqual(tabTitles(state), [['开始', '新标签页']]);
-  assert.ok(state[0].tabs.every(tab => tab.closable));
+  await query.fill('src/文件 [1].md');
+  await page.locator('.workspace-result').getByText('src/文件 [1].md').waitFor();
+  assert.equal(await page.locator('.workspace-result').count(), 1);
+  await query.press('Escape');
+  assert.equal(await query.inputValue(), '');
+  cases.path_keyboard_and_special_characters = true;
+  await query.fill('alpha');
+  await query.fill('beta.md');
+  await page.locator('.workspace-result').getByText('beta.md').waitFor();
+  assert.deepEqual(await page.locator('.workspace-result').allTextContents(), ['beta.md']);
+  await query.press('Enter');
+  await page.waitForSelector('.preview-body .markdown');
+  assert.match(await page.locator('.preview-body').innerText(), /BETA_BODY/);
+  const oldName = path.join(workspace, 'beta.md');
+  await rename(oldName, oldName + '.moved');
+  await page.locator('.preview-toolbar [aria-label="重新读取文件"]').click();
+  await page.locator('.preview-body .review-status.error').waitFor();
+  assert.doesNotMatch(await page.locator('.preview-body').innerText(), /BETA_BODY/);
+  await rename(oldName + '.moved', oldName);
+  await page.locator('.preview-body').getByText('重试').click();
+  await page.locator('.preview-body').getByText('BETA_BODY').waitFor();
+  cases.moved_file_read_failure_and_retry = true;
   await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
-  await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
-  state = await paneState();
-  assert.equal(state[0].selectedId, oldBlank, 'closing the current blank activates the surviving blank');
-  assert.equal(await page.locator('#rightbar').evaluate(node => node.hidden), false, 'dock stays open while tabs remain');
-  const secondBlank = await addBlank(0);
+  assert.deepEqual(tabTitles(await paneState()), [['新标签页']]);
   await openFilesFromBlank(0);
-  state = await paneState();
-  assert.deepEqual(tabTitles(state), [['开始', '文件']], 'active blank is reused; the older user blank stays');
-  assert.equal(state[0].selected, '文件');
-  assert.notEqual(state[0].selectedId, secondBlank, 'reused blank becomes the resource tab');
-  assert.ok(state[0].tabs.every(tab => tab.closable));
-  await tabIn(0, '开始').locator('.tab-close').click();
-  await page.waitForFunction(() => document.querySelectorAll('.pane-tab').length === 1);
-  assert.equal((await paneState())[0].selected, '文件', 'closing a non-current tab keeps the current tab');
+  assert.deepEqual(tabTitles(await paneState()), [['文件']]);
+  await addBlank(0);
+  await tabIn(0, '文件').click();
+  await page.locator('.add-tab').click();
+  assert.deepEqual(tabTitles(await paneState()), [['文件', '新标签页']]);
+  await openFilesFromBlank(0);
+  assert.deepEqual(tabTitles(await paneState()), [['文件']]);
   cases.plus_blank_and_active_reuse = true;
+  cases.search_and_preview = true;
 
   // 3. Existing resources dedupe and activate without replacing non-empty content.
   await openPreview('alpha.md');
@@ -327,7 +341,7 @@ try {
   // 5. Manual collapse keeps tabs, active item and browser state.
   await addBlank(0);
   await page.waitForSelector('.right-pane .start-card');
-  await page.locator('.right-pane .start-card').filter({ hasText: '浏览器' }).click();
+  await page.locator('.right-pane .start-card').filter({ hasText: '页面' }).click();
   await page.waitForSelector('.browser-address-wrap input');
   await page.locator('.browser-address-wrap input').fill(stateUrl);
   await page.locator('.browser-address-wrap input').press('Enter');
@@ -357,23 +371,54 @@ try {
     && nativeAfter.bounds.x + nativeAfter.bounds.width <= Math.ceil(rightBox.x + rightBox.width) + 2,
   'native browser bounds stay inside the reopened dock');
   cases.manual_collapse_preserves_state = true;
+  await addBlank();
+  await query.fill('file:///forbidden');
+  await page.locator('.workspace-search-status').getByText(/HTTP/).waitFor();
+  assert.equal(await page.locator('.workspace-result').count(), 0);
+  await query.fill(base + '/two');
+  await page.locator('.workspace-result').waitFor();
+  await query.press('Enter');
+  const otherPage = await waitNative(value => value.visible && value.url === base + '/two');
+  assert.ok(otherPage && otherPage.id !== nativeBefore.id);
+  assert.equal(await page.evaluate(async () => (await window.desktop.browserState()).tabs.length), 2);
+  const address = page.locator('.browser-address-wrap input');
+  const navigate = async value => { await address.fill(value); await address.press('Enter'); };
+  await navigate(base + '/three');
+  assert.ok(await waitNative(value => value.url === base + '/three'));
+  await page.locator('.browser-toolbar [aria-label="后退"]').click();
+  assert.ok(await waitNative(value => value.url === base + '/two'));
+  await page.locator('.browser-toolbar [aria-label="前进"]').click();
+  assert.ok(await waitNative(value => value.url === base + '/three'));
+  await page.locator('.browser-toolbar [aria-label="后退"]').click();
+  assert.ok(await waitNative(value => value.url === base + '/two'));
+  const reads = secondPageReads;
+  await page.locator('.browser-toolbar [aria-label="刷新"]').click();
+  assert.ok(await waitNative(value => value.url === base + '/two' && secondPageReads > reads));
+  await navigate('file:///forbidden');
+  await page.locator('.browser-error').first().waitFor();
+  assert.equal((await probeNative()).url, base + '/two');
+  await navigate(base + '/fail');
+  await page.locator('.browser-error').getByText(/网页无法打开/).waitFor();
+  await page.screenshot({ path: path.join(output, 'browser-error.png') });
+  await page.locator('.pane-tab[aria-selected="true"] .tab-close').click();
+  assert.ok(await waitNative(value => value.id === nativeBefore.id && value.visible && value.url === stateUrl));
+  assert.equal(await page.evaluate(async () => (await window.desktop.browserState()).tabs.length), 1);
+  cases.browser_isolation_navigation_errors_and_cleanup = true;
 
-  // 6. Summary state is independent from the right workspace, but a narrow
-  // combined view auto-hides the dock and restores it when room returns.
+  // 6. A temporary overlay cannot rewrite a hidden dock preference.
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1240, 800));
   await page.waitForFunction(() => innerWidth === 1240);
   await page.locator('#header-summary-toggle').click();
-  await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
+  await page.waitForSelector('#summary-panel.summary-float');
   await collapseDock();
-  assert.equal(await page.locator('#summary-panel').evaluate(node => node.hidden), false, 'closing workspace does not close summary');
-  await openDock();
-  await page.waitForFunction(() => document.querySelector('#summary-panel').hidden);
-  assert.equal(await page.locator('#summary-panel').evaluate(node => node.hidden), true, 'a narrow shared width hides the summary dock');
-  await collapseDock();
-  await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
-  assert.equal(await page.locator('#summary-panel').evaluate(node => node.hidden), false, 'width recovery restores the remembered summary preference');
+  assert.equal(await page.locator('#summary-panel').isVisible(), false);
   await page.locator('#header-summary-toggle').click();
-  await page.waitForFunction(() => document.querySelector('#summary-panel').hidden);
+  await page.waitForSelector('#summary-panel.summary-dock');
+  await openDock();
+  assert.equal(await page.locator('#summary-panel').isVisible(), false);
+  await collapseDock();
+  await page.waitForSelector('#summary-panel.summary-dock');
+  await page.locator('#header-summary-toggle').click();
   await openDock();
   cases.summary_independent = true;
 
@@ -401,7 +446,7 @@ try {
   const menuLabels = await page.locator('.menu .menu-item .menu-label').allTextContents();
   assert.ok(!menuLabels.includes('新建标签页'), 'the chevron menu does not duplicate direct + tab creation');
   assert.ok(menuLabels.includes('打开工作区'), 'the chevron menu offers 打开工作区');
-  assert.ok(menuLabels.includes('新建旁问'), 'the chevron menu keeps 新建旁问');
+  assert.ok(menuLabels.includes('新建侧边聊天'), 'the chevron menu keeps 新建侧边聊天');
   await menuItem('打开工作区').click();
   await page.waitForFunction(() => document.querySelector('.pane-tab[aria-selected="true"] .tab-title')?.textContent === '新标签页');
   state = await paneState();
@@ -485,31 +530,30 @@ try {
   assert.deepEqual(tabTitles(await paneState()), [['文件']]);
   cases.layout_persists_without_extra_start = true;
 
-  // 10. Returning to a session whose last tab was closed collapses the
-  // workspace instead of leaving an empty open dock; the icon then opens one
-  // closable start page while another session's tabs stay intact.
+  // 10. Returning to a session restores the fresh launcher and its identity.
   await page.locator('.right-pane .pane-tab[aria-selected="true"] .tab-close').click();
-  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
-  const emptyLayout = await page.evaluate(id => {
-    const saved = JSON.parse(localStorage.getItem('codeleveler.rightbar.v1') || '{}');
-    const layout = saved?.bySession?.[id];
-    return layout ? { panes: layout.panes.map(pane => pane.tabs), tabs: Object.keys(layout.tabs ?? {}) } : null;
-  }, sessionId);
-  assert.deepEqual(emptyLayout, { panes: [[]], tabs: [] }, 'closing the last tab persists an empty layout for the session');
+  const savedBlank = (await paneState())[0].selectedId;
+  assert.deepEqual(tabTitles(await paneState()), [['新标签页']]);
 
-  const otherId = await page.evaluate(async folder => {
-    const task = await window.desktop.createTask(folder, crypto.randomUUID());
+  const other = path.join(temporary, 'other-project');
+  await mkdir(other);
+  await writeFile(path.join(other, 'alpha.md'), 'SECOND_PROJECT_ONLY');
+  await application.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, other);
+  const otherId = await page.evaluate(async () => {
+    const folder = await window.desktop.chooseFolder();
+    const task = await window.desktop.createTask(folder.id, crypto.randomUUID());
     return task.session.id;
-  }, folderId);
+  });
   await page.reload();
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), otherId);
   await page.locator(`.session-row[data-session-id="${otherId}"]`).click();
   await waitSessionReady(otherId);
   await openDock();
-  assert.deepEqual(tabTitles(await paneState()), [['开始']], 'another session opens its own blank page');
+  assert.deepEqual(tabTitles(await paneState()), [['新标签页']], 'another session opens its own blank page');
   await openFilesFromBlank(0);
   await openPreview('alpha.md');
+  await page.locator('.preview-body').getByText('SECOND_PROJECT_ONLY').waitFor();
   const otherLayout = await paneState();
   assert.deepEqual(tabTitles(otherLayout), [['文件', 'alpha.md']], 'opening content from the start page replaces it in place');
   assert.equal(otherLayout[0].selected, 'alpha.md');
@@ -517,24 +561,21 @@ try {
   // Keep the workspace open in B and switch back to A (empty layout).
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await waitSessionReady(sessionId);
-  assert.equal(await page.locator('#rightbar').evaluate(node => node.hidden), true,
-    'returning to a session whose last tab was closed collapses the workspace');
-  assert.equal(await page.locator('.right-pane:visible').count(), 0, 'no blank dock pane is visible in the collapsed workspace');
-
-  await openDock();
+  assert.equal(await page.locator('#rightbar').isVisible(), true);
+  assert.equal((await paneState())[0].selectedId, savedBlank);
   const reopened = await paneState();
   assert.equal(reopened.length, 1, 'reopening the workspace shows a single pane');
-  assert.deepEqual(tabTitles(reopened), [['开始']], 'reopening the workspace shows exactly one start page');
+  assert.deepEqual(tabTitles(reopened), [['新标签页']], 'reopening the workspace shows exactly one start page');
   assert.equal(reopened[0].tabs.length, 1);
   assert.equal(reopened[0].tabs[0].closable, true, 'the reopened start page is closable');
-  assert.equal(reopened[0].selected, '开始');
+  assert.equal(reopened[0].selected, '新标签页');
 
   // Manual collapse/reopen still preserves that start page.
   const startId = reopened[0].selectedId;
   await collapseDock();
   await openDock();
   const manual = await paneState();
-  assert.deepEqual(tabTitles(manual), [['开始']], 'manual collapse/reopen keeps a single start page');
+  assert.deepEqual(tabTitles(manual), [['新标签页']], 'manual collapse/reopen keeps a single start page');
   assert.equal(manual[0].selectedId, startId, 'manual collapse/reopen preserves the existing start page');
 
   // B's saved tabs remain intact after visiting A.
@@ -542,7 +583,9 @@ try {
   await waitSessionReady(otherId);
   assert.equal(await page.locator('#rightbar').evaluate(node => node.hidden), false, 'B keeps its workspace open');
   assert.deepEqual(await paneState(), otherLayout, 'other session tabs are restored intact');
-  cases.closed_last_tab_session_collapses_on_revisit = true;
+  await page.locator('.preview-body').getByText('SECOND_PROJECT_ONLY').waitFor();
+  cases.project_same_name_isolation = true;
+  cases.closed_last_tab_session_restores_launcher = true;
 
   assert.deepEqual(errors, []);
   evidence.cases = cases;

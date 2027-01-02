@@ -3,6 +3,7 @@
 // collapsed by default, the confirmed Diff lives in the Workbench (never as a
 // large block in the transcript), and a finished turn shows its receipt instead
 // of a running line. Synthetic JSONL bridge; real Electron renderer.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
@@ -34,6 +35,7 @@ try {
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 900));
   await page.waitForFunction(() => document.querySelector('.session-row[data-session-id="parity"]'));
   await page.locator('.session-row[data-session-id="parity"]').click();
+  await expandTurnProcess(page);
   await page.waitForFunction(() => document.querySelector('.execution-group.execution-edit')
     && document.querySelector('.message.assistant.final'));
   // Let the runtime's settling session_updated arrive after the terminal.

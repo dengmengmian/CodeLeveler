@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cacheHitReading, contextComposition, streamedOutputRate, telemetryProjection } from '../src/telemetry.mjs';
+import { cacheHitReading, contextComposition, streamedOutputRate, telemetryProjection, turnUsageSummary } from '../src/telemetry.mjs';
 
 const sessionUsage = {
   requests: 3, unmeasured_requests: 0, input_tokens: 2000, output_tokens: 200,
@@ -74,4 +74,16 @@ test('Goal shows only its own budget and keeps the Session total independently a
   assert.equal(oldBudget.goal.short, '目标用量待提供');
   assert.equal(oldBudget.goal.warning, false);
   assert.equal(oldBudget.session.tokens, '2,200');
+});
+
+test('turn totals, detail and session summary distinguish absent, partial and measured zero', () => {
+  const usage = { requests: 2, input_tokens: 0, output_tokens: 0, unmeasured_requests: 2 };
+  const absent = turnUsageSummary(usage);
+  assert.equal(absent.label, '本轮用量待提供');
+  assert.deepEqual(absent.rows, [['输入', '未报告'], ['输出', '未报告'], ['缓存读', '未报告'], ['未报告用量的请求', '2']]);
+  const partial = turnUsageSummary({ ...usage, unmeasured_requests: 1, input_tokens: 23 });
+  assert.equal(partial.label, '用量 23 tok（部分）');
+  assert.deepEqual(partial.rows[0], ['输入', '23']);
+  assert.deepEqual(partial.rows[1], ['输出', '0']);
+  assert.equal(turnUsageSummary({ ...usage, unmeasured_requests: 0 }).label, '用量 0 tok');
 });

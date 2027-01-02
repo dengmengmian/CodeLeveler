@@ -2,11 +2,13 @@
 // Sections: rightbar.
 // Factory with explicit live-binding accessors passed through `deps`.
 import { connectionUsable } from './connection-state.mjs';
+import { workspaceReference, workspaceSearch, workspaceChange } from './workspace.mjs';
 import { DesktopTerminals } from './terminal.mjs';
-import { buildSummary, summaryPresentation, summaryIndicator, SUMMARY_CHAT_MIN, SUMMARY_DOCK_WIDTH } from './summary.mjs';
+import { summaryPresentation, summaryIndicator } from './summary.mjs';
+import { createSummaryView } from './summary-view.mjs';
 import { createSideChats } from './side-chat.mjs';
 import {
-  safeToolPatch, browserChrome, browserSurfaceBounds, confirmedDiffOf, childConversationState, confirmedChangeFiles, sideQuestionOwner,
+  taskDisplayStatus, safeToolPatch, browserChrome, browserSurfaceBounds, childConversationState, confirmedChangeFiles, sideQuestionOwner,
   sideQuestionQuote, sideQuestionHistory, sideQuestionHistoryEntry, sideQuestionParentAction, sideQuestionMatches, sideQuestionChatTab,
   sideQuestionFindTab, sideQuestionExistingTab, sideQuestionPersistableTab, turnDelivery,
 } from './presentation.mjs';
@@ -21,6 +23,8 @@ let rightbarOpen = false;
 let rightbarExpanded = false;
 let rightbarWidth = null;
 let rightbarSessionKey = null;
+let rightbarSource = null;
+const searches = new Map();
 let rightbarTabs = {};
 const tabStripObservers = [];
 let rightbarPanes = [{ id: 'pane1', tabs: [], activeId: null }];
@@ -84,6 +88,8 @@ function sideQuestionCreateTab(owner, { title, quote = '', sideId, ownerSource, 
   let tab;
   if (reuse) {
     tab = reuse;
+    searches.get(tab)?.cancel();
+    searches.delete(tab);
     Object.assign(tab, {
       kind: 'side-question',
       title: nextTitle,
@@ -119,9 +125,9 @@ function sideQuestionCreateTab(owner, { title, quote = '', sideId, ownerSource, 
   rightbarActivePane = pane.id;
   noteTabVisit(tab.id);
   rightbarOpen = true;
-  rightbarExpanded = false;
   persistRightbar();
   renderRightbar();
+  deps.layout();
   return tab;
 }
 async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
@@ -129,6 +135,7 @@ async function openSideQuestionTab(message = null, { replaceTab = null } = {}) {
   const owner = sideQuestionOwnerNow();
   if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
   const quote = message ? sideQuestionQuote(message) : null;
+  ensureRightbarSession();
   const tab = sideQuestionCreateTab(owner, { quote: quote?.text ?? '', replaceTab });
   if (tab) {
     if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
@@ -148,6 +155,7 @@ function openSideChat() {
   if (deps.sideMode) return null;
   const owner = sideQuestionOwnerNow();
   if (!owner) { toast('请先打开一个会话', { tone: 'warning' }); return null; }
+  ensureRightbarSession();
   const ordered = [];
   const add = id => {
     const candidate = rightbarTabs[id];
@@ -218,16 +226,19 @@ function sideQuestionOpenHistory(entry, pane = null) {
 }
 function openBlankTab(pane = null) {
   const target = pane ?? ensureDockPane();
-  const tab = newTabRecord('new-tab');
-  rightbarTabs[tab.id] = tab;
-  target.tabs.push(tab.id);
+  const existing = target.tabs.map(id => rightbarTabs[id]).find(isBlankTab);
+  const tab = existing ?? newTabRecord('new-tab');
+  if (!existing) {
+    rightbarTabs[tab.id] = tab;
+    target.tabs.push(tab.id);
+  }
   target.activeId = tab.id;
   rightbarActivePane = target.id;
   noteTabVisit(tab.id);
   rightbarOpen = true;
-  rightbarExpanded = false;
   persistRightbar();
   renderRightbar();
+  searches.get(tab)?.input.focus({ preventScroll: true });
   return tab;
 }
 async function openSideQuestionMenu(anchor, pane = null) {
@@ -380,17 +391,16 @@ const sideChats = deps.sideMode ? null : createSideChats({
   report: sideQuestionReport,
 });
 let browserData = { tabs: [], selectedId: null };
-let browserError = null;
+let lastSurface = null;
 let paneShare = 0.5;
 let rightbarFloats = [];
-let summaryOpen = false;
+const summaryView = createSummaryView(deps, { openRightbarTab, openAgentDrilldown, openPreviewForPath, afterSummaryNavigation });
 let summaryMode = 'none';
+let summaryOwner = null;
+let summaryPreference;
+let summaryMeaningful = false;
 let summaryTemporary = false;
-let summaryPreferenceBeforeTemporary = null;
-let summaryClockTimer = null;
-const summaryCollapsed = new Set();
-const summaryShownAll = new Set();
-const summaryAggregateOpen = new Set();
+let summaryScroll = 0;
 let renderedRightWidth = 0;
 let agentDrilldown = null;
 let childTranscriptCache = null;
@@ -494,39 +504,34 @@ function clearAcceptedChildDraft(sessionId, childId, acceptedText) {
   }
 }
 
+// Store only explicit intent. Workspace and viewport changes are transient.
 function summaryKey() {
-  return `${deps.currentSource || ''}:${deps.current?.session?.id ?? ''}`;
+  return deps.current?.session?.id ? 'codeleveler.summary.v1:' + deps.draftKey() : null;
 }
 
-function summaryConfirmedChanges() {
-  const ids = (deps.current?.tools ?? []).filter(tool => confirmedDiffOf(tool)).map(tool => tool.id);
-  return ids.length ? confirmedChangeFiles(ids, deps.current.tools, deps.current.session) : [];
+function syncSummaryOwner() {
+  const key = summaryKey();
+  if (key === summaryOwner) return;
+  summaryOwner = key;
+  summaryTemporary = false;
+  summaryMeaningful = false;
+  summaryScroll = 0;
+  summaryPreference = undefined;
+  if (!key) return;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved === 'open' || saved === 'closed') summaryPreference = saved === 'open';
+  } catch { /* Storage may be disabled in this profile. */ }
 }
 
-function summarySources() {
-  if (!deps.current) return [];
-  const label = deps.current.session.repository ? deps.workspaceDisplayName(deps.current.session.repository)
-    : deps.current.session.execution_workspace ? '会话工作目录' : '无项目';
-  return deps.currentSource ? [{ id: deps.currentSource, label }] : [{ id: 'local', label }];
-}
-
-function stopSummaryClock() {
-  if (summaryClockTimer) { clearInterval(summaryClockTimer); summaryClockTimer = null; }
-}
-
-function summaryAvailableWidth() {
-  // Match layout(): narrow sidebars overlay the main column, so only the
-  // wide sidebar consumes real space. Use the committed right width instead
-  // of an animating CSS box so resize and drag stay deterministic.
-  const sidebarWidth = innerWidth < 1024 ? 0 : (deps.wideSidebarCollapsed ? 0 : 280);
-  const rightWidth = rightbarOpen ? (rightbarExpanded || document.body.classList.contains('rightbar-overlay') ? innerWidth : renderedRightWidth) : 0;
-  return Math.max(0, innerWidth - sidebarWidth - rightWidth);
-}
-
-function nextSummaryMode() {
+function nextSummaryMode(summaryOpen = summaryPreference) {
+  if (!summaryOwner || deps.openingTask || !deps.$('entry-page').hidden || deps.isHome()) return 'none';
+  const sidebarWidth = innerWidth < 1024 || deps.wideSidebarCollapsed ? 0 : 280;
   return summaryPresentation({
     summaryOpen,
-    availableWidth: summaryAvailableWidth(),
+    meaningful: summaryMeaningful,
+    workspaceOpen: rightbarOpen,
+    availableWidth: innerWidth - sidebarWidth - 16,
     previousMode: summaryMode,
     temporaryOpen: summaryTemporary,
     sideMode: deps.sideMode,
@@ -535,13 +540,7 @@ function nextSummaryMode() {
 
 function applySummaryMode(mode) {
   summaryMode = mode;
-  if (mode === 'dock') {
-    summaryTemporary = false;
-    summaryPreferenceBeforeTemporary = null;
-  } else if (mode === 'none' && summaryTemporary) {
-    summaryTemporary = false;
-    summaryPreferenceBeforeTemporary = null;
-  }
+  if (mode !== 'float') summaryTemporary = false;
   const panel = deps.$('summary-panel');
   if (!panel) return;
   const visible = mode !== 'none';
@@ -558,11 +557,11 @@ function currentSummaryIndicator() {
   if (!deps.current) return { state: null, label: '打开会话摘要' };
   const cleared = deps.clearedJobsFor(deps.current.session?.id);
   return summaryIndicator({
-    session: { ...deps.current.session, status: deps.current.status ?? deps.current.session?.status },
+    plan: deps.current.plan,
+    session: { ...deps.current.session, status: taskDisplayStatus(deps.current) },
     children: deps.current.children ?? [],
     backgroundTasks: deps.current.backgroundTasks ?? [],
     settledBackgroundTasks: (deps.current.settledBackgroundTasks ?? []).filter(job => !cleared.has(job.task_id)),
-    userShells: deps.current.session?.user_shells ?? [],
   });
 }
 
@@ -576,220 +575,96 @@ function updateSummaryButtons() {
   }
   const indicator = currentSummaryIndicator();
   dot.dataset.state = indicator.state ?? '';
-  dot.hidden = !indicator.state;
+  dot.hidden = !indicator.state || (summaryMode !== 'none' && indicator.state === 'running');
   const visible = summaryMode !== 'none';
   button.setAttribute('aria-pressed', String(visible));
+  button.setAttribute('aria-expanded', String(visible));
   button.dataset.tooltip = visible ? '收起会话摘要' : indicator.label;
   button.setAttribute('aria-label', visible ? '收起会话摘要' : indicator.label);
 }
 
 function closeTemporarySummary() {
   if (!summaryTemporary) return;
-  const restore = summaryPreferenceBeforeTemporary;
-  summaryPreferenceBeforeTemporary = null;
   summaryTemporary = false;
-  summaryOpen = restore === true;
   renderSummary();
-  deps.layout();
 }
 
 function afterSummaryNavigation() {
   if (summaryMode === 'float') closeTemporarySummary();
 }
 
-function renderSummary() {
-  const panel = deps.$('summary-panel');
-  if (!panel) return;
-  const mode = nextSummaryMode();
-  summaryMode = mode;
-  applySummaryMode(mode);
-  const visible = mode !== 'none';
-  if (!visible) { stopSummaryClock(); panel.replaceChildren(); return; }
-  const focused = panel.contains(document.activeElement)
-    ? document.activeElement.closest?.('[data-summary-focus]')?.dataset.summaryFocus : null;
-  panel.replaceChildren();
-  const head = el('div', 'summary-head');
-  head.append(el('strong', 'summary-title', '会话摘要'));
-  const close = iconButton('close', '关闭会话摘要', { size: 15, className: 'icon-button', tooltip: '关闭会话摘要' });
-  close.addEventListener('click', () => {
-    if (summaryMode === 'float') closeTemporarySummary();
-    else setSummaryOpen(false, { focusToggle: true });
-  });
-  head.append(close);
-  panel.append(head);
-  let sections = [];
-  const drilldownSummary = !!(agentDrilldown && deps.current && agentDrilldown.parentSessionId === deps.current.session.id);
-  if (drilldownSummary) {
-    const child = drilldownChild();
-    if (child) {
-      const name = child.nickname || child.title || child.id;
-      const settled = deps.childIsSettled(child);
-      const status = settled ? (child.ok === false ? '失败' : '已完成') : child.state === 'interrupted' ? '已中断' : (child.phase || '运行中');
-      const tone = settled ? (child.ok === false ? 'error' : 'done') : child.state === 'interrupted' ? 'warning' : 'running';
-      const items = [{
-        id: child.id, label: name, title: name,
-        detail: child.purpose || child.phase || '', status, tone,
-        kind: 'child-info',
-      }];
-      if (child.summary) {
-        items.push({ id: `${child.id}:summary`, label: '结果摘要', title: child.summary, detail: child.summary, tone });
-      }
-      sections = [{ id: 'agent', title: '子 Agent', items, preview: items, total: items.length }];
-    }
-  } else if (deps.current) {
-    const cleared = deps.clearedJobsFor(deps.current.session?.id);
-    sections = buildSummary({
-      session: deps.current.session,
-      plan: deps.current.plan,
-      diff: deps.current.diff,
-      diffError: deps.current.diffError,
-      confirmedChanges: summaryConfirmedChanges(),
-      children: deps.current.children ?? [],
-      backgroundTasks: deps.current.backgroundTasks ?? [],
-      settledBackgroundTasks: (deps.current.settledBackgroundTasks ?? []).filter(job => !cleared.has(job.task_id)),
-      completionReport: deps.current.session.completion_report ?? null,
-      userShells: deps.current.session.user_shells ?? [],
-      sources: summarySources(),
-      now: Date.now(),
-    });
-  }
-  if (!sections.length) {
-    panel.append(el('p', 'summary-empty', '当前会话暂无可展示的摘要信息。'));
-  }
-  const keyBase = summaryKey();
-  const openTarget = item => {
-    if (item.kind === 'child') openAgentDrilldown(item.raw ?? item);
-    else if (item.kind === 'background') openRightbarTab('background', { taskId: item.id });
-    else if (item.kind === 'workspace') openRightbarTab('changes');
-    else if (item.kind === 'session') {
-      const ids = (deps.current?.tools ?? []).filter(tool => confirmedDiffOf(tool)).map(tool => tool.id);
-      openRightbarTab('changes', { source: 'confirmed', toolIds: ids, title: '本次修改' });
-    } else if (item.kind === 'plan') openRightbarTab('plan');
-    afterSummaryNavigation();
-  };
-  const clickableKinds = new Set(['child', 'background', 'workspace', 'session', 'plan', 'aggregate']);
-  const summaryRow = (item, section, key, nested = false) => {
-    const clickable = clickableKinds.has(item.kind);
-    const row = el(clickable ? 'button' : 'div', nested ? 'summary-item summary-item-nested' : 'summary-item');
-    if (clickable) row.type = 'button';
-    row.dataset.tone = item.tone || '';
-    row.dataset.summaryFocus = `item:${section.id}:${item.id}`;
-    const label = el('span', 'summary-item-label', item.label);
-    label.title = item.title || item.label;
-    row.append(label);
-    if (item.detail) {
-      const detail = el('span', 'summary-item-detail', item.detail);
-      detail.title = item.title || item.detail;
-      row.append(detail);
-    }
-    if (item.status && item.kind !== 'aggregate') row.append(el('span', 'summary-item-status', item.status));
-    if (item.kind === 'aggregate') {
-      const aggregateKey = `${key}:${item.id}`;
-      const open = summaryAggregateOpen.has(aggregateKey);
-      row.setAttribute('aria-expanded', String(open));
-      row.addEventListener('click', () => {
-        if (open) summaryAggregateOpen.delete(aggregateKey); else summaryAggregateOpen.add(aggregateKey);
-        renderSummary();
-      });
-    } else if (clickable) {
-      row.addEventListener('click', () => openTarget(item));
-    } else {
-      row.dataset.clickable = 'false';
-    }
-    return row;
-  };
-  for (const section of sections) {
-    const key = `${keyBase}:${section.id}`;
-    const collapsed = summaryCollapsed.has(key);
-    const sectionNode = el('section', 'summary-section');
-    sectionNode.dataset.section = section.id;
-    const sectionHead = el('div', 'summary-section-head');
-    const toggle = el('button', 'summary-section-toggle');
-    toggle.type = 'button';
-    toggle.dataset.summaryFocus = `toggle:${section.id}`;
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.setAttribute('aria-label', `${collapsed ? '展开' : '收起'}${section.title}`);
-    toggle.append(iconNode(collapsed ? 'chevronRight' : 'chevronDown', { size: 12 }));
-    toggle.addEventListener('click', () => {
-      if (collapsed) summaryCollapsed.delete(key); else summaryCollapsed.add(key);
-      renderSummary();
-    });
-    sectionHead.append(toggle);
-    if (section.action) {
-      const link = el('button', 'summary-section-link', section.title);
-      link.type = 'button';
-      link.dataset.summaryFocus = `link:${section.id}`;
-      link.title = section.action === 'background' ? '在右侧打开后台任务' : '在右侧打开协作分工总览';
-      link.addEventListener('click', () => {
-        if (section.action === 'background') openRightbarTab('background');
-        else openRightbarTab('subagent');
-        afterSummaryNavigation();
-      });
-      sectionHead.append(link);
-    } else {
-      sectionHead.append(el('span', 'summary-section-title', section.title));
-    }
-    if (!(drilldownSummary && section.id === 'agent')) {
-      sectionHead.append(el('span', 'summary-count', String(section.total)));
-    }
-    sectionNode.append(sectionHead);
-    if (!collapsed) {
-      const all = summaryShownAll.has(key);
-      const items = all ? section.items : section.preview;
-      const list = el('div', 'summary-items');
-      for (const item of items) {
-        list.append(summaryRow(item, section, key));
-        if (item.kind === 'aggregate' && summaryAggregateOpen.has(`${key}:${item.id}`)) {
-          for (const child of item.children ?? []) list.append(summaryRow(child, section, key, true));
-        }
-      }
-      sectionNode.append(list);
-      if (section.total > section.preview.length) {
-        const more = el('button', 'summary-more', all ? '收起' : `查看全部（${section.total}）`);
-        more.type = 'button';
-        more.dataset.summaryFocus = `more:${section.id}`;
-        more.addEventListener('click', () => {
-          if (summaryShownAll.has(key)) summaryShownAll.delete(key); else summaryShownAll.add(key);
-          renderSummary();
-        });
-        sectionNode.append(more);
-      }
-    }
-    panel.append(sectionNode);
-  }
-  if (focused) panel.querySelector(`[data-summary-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-  const active = (deps.current?.backgroundTasks ?? []).length > 0
-    || (deps.current?.children ?? []).some(child => !deps.childIsSettled(child));
-  if (active) {
-    if (!summaryClockTimer) summaryClockTimer = setInterval(() => { if (summaryMode !== 'none') renderSummary(); else stopSummaryClock(); }, 1000);
-  } else stopSummaryClock();
+function workspaceTabLabel(tab) {
+  if (tab.kind !== 'terminal' && tab.kind !== 'side-question') return tab.title;
+  const peers = Object.values(rightbarTabs).filter(other => other.kind === tab.kind && other.title === tab.title);
+  return peers.length > 1 ? tab.title + ' · ' + (peers.indexOf(tab) + 1) : tab.title;
 }
 
-function setSummaryOpen(open = !summaryOpen, { focusToggle = false } = {}) {
-  summaryOpen = !!open;
-  summaryTemporary = false;
-  summaryPreferenceBeforeTemporary = null;
-  renderSummary();
-  deps.layout();
-  if (focusToggle) deps.$('header-summary-toggle')?.focus({ preventScroll: true });
+function liveWorkspaceTerminals() {
+  const session = deps.current?.session;
+  if (!session || session.id !== rightbarSessionKey || (deps.currentSource ?? null) !== rightbarSource) return [];
+  return Object.values(rightbarTabs)
+    .filter(tab => tab.kind === 'terminal' && terminals.statusOf(tab, session) === 'running')
+    .map(tab => ({ terminalId: tab.terminalId, title: tab.mode === 'user-shell' ? '交互命令' : workspaceTabLabel(tab) }));
+}
+
+function renderSummary() {
+  const panel = deps.$('summary-panel');
+  if (!panel || deps.sideMode) return;
+  const priorMode = summaryMode;
+  if (priorMode !== 'none') summaryScroll = panel.scrollTop;
+  syncSummaryOwner();
+  const liveTerminals = liveWorkspaceTerminals();
+  if (!deps.openingTask && deps.current && document.body.classList.contains('blank-session') !== deps.isHome()) deps.renderHeader();
+  const project = summaryOwner && !deps.openingTask && (summaryTemporary || (!rightbarOpen && summaryPreference !== false));
+  const sections = project ? summaryView.sections(drilldownChild(), liveTerminals) : [];
+  // A partial replay or a plan replacement during a turn is not a removal.
+  if (project && (sections.length || !(deps.current?.historyPending || deps.current?.status === 'running'))) {
+    summaryMeaningful = sections.length > 0;
+  }
+  const mode = nextSummaryMode();
+  applySummaryMode(mode);
+  if (mode !== priorMode) deps.renderGoalStatus();
+  if (mode === 'none') {
+    if (panel.childElementCount) panel.replaceChildren();
+    if (mode !== priorMode) deps.layout();
+    return;
+  }
+  const focus = panel.contains(document.activeElement) ? document.activeElement.dataset.summaryFocus : null;
+  const head = el('div', 'summary-head');
+  head.append(el('strong', 'summary-title', deps.botText('摘要', 'Summary')));
+  const label = deps.botText('关闭会话摘要', 'Close summary');
+  const close = iconButton('close', label, { size: 15, className: 'icon-button', tooltip: label });
+  close.dataset.summaryFocus = 'close';
+  close.addEventListener('click', toggleSummary);
+  head.append(close);
+  panel.replaceChildren(head);
+  if (sections.length) summaryView.render(panel, sections);
+  else panel.append(el('p', 'summary-empty', deps.botText('当前会话暂无摘要。', 'No summary yet.')));
+  if (mode !== priorMode) deps.layout();
+  panel.scrollTop = summaryScroll;
+  if (focus) panel.querySelector(`[data-summary-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
 }
 
 function toggleSummary() {
-  if (summaryMode === 'float') { closeTemporarySummary(); return; }
-  if (summaryMode === 'dock') { setSummaryOpen(false, { focusToggle: true }); return; }
-  if (summaryAvailableWidth() < SUMMARY_CHAT_MIN + SUMMARY_DOCK_WIDTH) {
-    summaryPreferenceBeforeTemporary = summaryOpen;
-    summaryTemporary = true;
-    summaryOpen = true;
-    renderSummary();
-    deps.layout();
+  syncSummaryOwner();
+  if (!summaryOwner || deps.openingTask || deps.sideMode || deps.isHome() || !deps.$('entry-page').hidden) return;
+  const trigger = deps.$('header-summary-toggle');
+  if (summaryMode === 'float') {
+    closeTemporarySummary();
+    trigger.focus({ preventScroll: true });
     return;
   }
-  summaryOpen = true;
-  summaryTemporary = false;
-  summaryPreferenceBeforeTemporary = null;
+  if (summaryMode === 'none' && nextSummaryMode(true) !== 'dock') {
+    summaryTemporary = true;
+    renderSummary();
+    deps.$('summary-panel').querySelector('.summary-head button')?.focus({ preventScroll: true });
+    return;
+  }
+  summaryPreference = summaryMode !== 'dock';
+  try { localStorage.setItem(summaryOwner, summaryPreference ? 'open' : 'closed'); }
+  catch { toast('无法保存摘要显示偏好', { tone: 'warning' }); }
   renderSummary();
-  deps.layout();
+  trigger.focus({ preventScroll: true });
 }
 
 function stashDrilldownDraft() {
@@ -905,17 +780,62 @@ function drilldownChild() {
   return (deps.current.children ?? []).find(child => child.id === agentDrilldown.childId) ?? null;
 }
 
+// Keep legacy session keys readable. A copied SessionId owned by another
+// source receives a disjoint key and cannot attach to the first one's tabs.
+function layoutKey(saved, id, source) {
+  const other = JSON.stringify([source, id]);
+  if (Object.hasOwn(saved?.bySession ?? {}, other)) return other;
+  const layout = saved?.bySession?.[id];
+  return layout && Object.hasOwn(layout, 'source') && layout.source !== source ? other : id;
+}
+
+function readLayouts() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RIGHT_KEY) || '{}');
+    if (saved?.bySession && typeof saved.bySession === 'object' && !Array.isArray(saved.bySession)) return saved;
+  } catch { /* Ignore malformed optional preferences. */ }
+  return { bySession: {} };
+}
+
+function tabReference(tab) {
+  return tab.kind === 'side-question' ? sideQuestionPersistableTab(tab) : workspaceReference(tab);
+}
+
+function dropWorkspace(task) {
+  const saved = readLayouts();
+  const key = layoutKey(saved, task.id, task.source_id ?? null);
+  const owner = rightbarSessionKey === task.id && rightbarSource === (task.source_id ?? null);
+  const records = owner ? rightbarTabs : saved.bySession[key]?.tabs ?? {};
+  for (const tab of Object.values(records)) {
+    closeNativeBrowserTab(tab);
+    if (tab.kind === 'terminal') void terminals.close(tab, task.id).catch(error => {
+      toast(error.message, { tone: 'warning' });
+    });
+  }
+  if (owner) rightbarSessionKey = null;
+  fileTreeStates.delete(JSON.stringify([task.source_id ?? null, task.id]));
+  delete saved.bySession[key];
+  try { localStorage.setItem(RIGHT_KEY, JSON.stringify(saved)); }
+  catch { toast('无法清理工作区布局', { tone: 'warning' }); }
+}
+
 function loadRightbar(sessionKey) {
   if (deps.sideMode) return;
   for (const tab of Object.values(rightbarTabs)) releaseSideQuestionTab(tab);
+  for (const search of searches.values()) search.cancel();
+  searches.clear();
   rightbarSessionKey = sessionKey;
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(RIGHT_KEY) || '{}'); } catch { saved = {}; }
-  const layout = saved?.bySession?.[sessionKey];
+  rightbarSource = deps.currentSource ?? null;
+  const saved = readLayouts();
+  const layout = saved.bySession[layoutKey(saved, sessionKey, rightbarSource)];
+  rightbarWidth = Number.isSafeInteger(layout?.width) && layout.width >= 300 ? layout.width : null;
+  rightbarOpen = layout?.open === true;
   const savedOrder = [];
   if (layout && Array.isArray(layout.panes)) {
     rightbarPanes = layout.panes.map(pane => ({ id: pane.id, tabs: [...(pane.tabs ?? [])], activeId: pane.activeId ?? null }));
-    rightbarTabs = { ...(layout.tabs ?? {}) };
+    rightbarTabs = Object.fromEntries(Object.entries(layout.tabs ?? {})
+      .filter(([id, tab]) => tab?.id === id && Object.hasOwn(TAB_TITLES, tab.kind))
+      .map(([id, tab]) => [id, tabReference(tab)]));
     rightbarActivePane = layout.activePane && rightbarPanes.some(pane => pane.id === layout.activePane) ? layout.activePane : (rightbarPanes[0]?.id ?? 'pane1');
     rightbarSeq = Number(layout.seq) || 1;
     rightbarExpanded = !!layout.expanded;
@@ -923,7 +843,7 @@ function loadRightbar(sessionKey) {
     rightbarFloats = Array.isArray(layout.floats) ? layout.floats.filter(f => rightbarTabs[f.tabId]) : [];
     if (Array.isArray(layout.visitOrder)) savedOrder.push(...layout.visitOrder.filter(id => typeof id === 'string'));
   } else {
-    const tab = newTabRecord('start');
+    const tab = newTabRecord('new-tab');
     rightbarPanes = [{ id: 'pane1', tabs: [tab.id], activeId: tab.id }];
     rightbarTabs = { [tab.id]: tab };
     rightbarActivePane = 'pane1';
@@ -931,11 +851,15 @@ function loadRightbar(sessionKey) {
     rightbarFloats = [];
     savedOrder.push(tab.id);
   }
-  const singleton = new Set(['files', 'changes', 'plan', 'subagent', 'bot-tasks', 'background']);
+  const singleton = new Set(['files', 'changes', 'subagent', 'bot-tasks', 'background']);
   const sideOwner = sideQuestionOwnerNow();
   // A layout saved before a surface was removed must not resurrect it.
   for (const [id, tab] of Object.entries(rightbarTabs)) {
     if (!TAB_TITLES[tab.kind]) delete rightbarTabs[id];
+    if (tab.kind === 'terminal' && tab.mode !== 'user-shell') {
+      if (!tab.terminalId) delete rightbarTabs[id];
+      else tab.restored = true;
+    }
     if (tab.kind === 'side-question' && (!sideOwner || !sideQuestionMatches(tab, sideOwner))) delete rightbarTabs[id];
     // A composer terminal that never bound an execution id may or may not
     // have been admitted before the app closed. It is never re-delivered from
@@ -988,13 +912,10 @@ function loadRightbar(sessionKey) {
 
 function persistRightbar() {
   if (!rightbarSessionKey) return;
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(RIGHT_KEY) || '{}'); } catch { saved = {}; }
-  saved.bySession ??= {};
-  const tabs = Object.fromEntries(Object.entries(rightbarTabs).map(([id, tab]) => [
-    id, tab?.kind === 'side-question' ? sideQuestionPersistableTab(tab) : tab,
-  ]));
-  saved.bySession[rightbarSessionKey] = {
+  const saved = readLayouts();
+  const tabs = Object.fromEntries(Object.entries(rightbarTabs).map(([id, tab]) => [id, tabReference(tab)]));
+  saved.bySession[layoutKey(saved, rightbarSessionKey, rightbarSource)] = {
+    open: rightbarOpen, source: rightbarSource, width: rightbarWidth,
     panes: rightbarPanes, tabs, activePane: rightbarActivePane,
     seq: rightbarSeq, expanded: rightbarExpanded, paneShare, floats: rightbarFloats,
     visitOrder: rightbarVisitOrder,
@@ -1013,8 +934,8 @@ function changesTabTitle() {
 }
 
 const TAB_TITLES = {
-  start: '开始', 'new-tab': '新标签页', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
-  preview: '预览', plan: '计划', subagent: '协作分工', background: '后台任务', review: '审查', 'tool-output': '完整输出',
+  start: '新标签页', 'new-tab': '新标签页', files: '文件', terminal: '终端', browser: '浏览器', changes: '变更', 'bot-tasks': '任务',
+  preview: '预览', subagent: '协作分工', background: '后台任务', review: '审查', 'tool-output': '完整输出',
   'side-question': '侧边聊天',
 };
 
@@ -1029,7 +950,7 @@ function newTabRecord(kind, extra = {}) {
 
 function ensureRightbarSession() {
   const key = deps.current?.session.id ?? 'new-session';
-  if (key !== rightbarSessionKey) loadRightbar(key);
+  if (key !== rightbarSessionKey || (deps.currentSource ?? null) !== rightbarSource) loadRightbar(key);
 }
 function activePane() { return rightbarPanes.find(pane => pane.id === rightbarActivePane) ?? rightbarPanes[0]; }
 function isBlankTab(tab) { return tab?.kind === 'start' || tab?.kind === 'new-tab'; }
@@ -1081,15 +1002,28 @@ function openRightbarTab(kind, extra = {}) {
   }
   const confirmed = kind === 'changes' && extra.source === 'confirmed';
   if (kind === 'changes' && !confirmed && !deps.hasWorkspace()) { toast('当前会话没有工作区', { tone: 'warning' }); return null; }
+  if (kind === 'terminal' && extra.mode !== 'user-shell' && !deps.hasWorkspace()) {
+    toast('终端需要项目工作区', { tone: 'warning' });
+    return null;
+  }
   const pane = ensureDockPane();
-  const reusable = kind === 'preview'
+  const reusable = kind === 'terminal'
+    ? extra.terminalId
+      ? Object.values(rightbarTabs).find(tab => tab.kind === kind && tab.terminalId === extra.terminalId)
+      : extra.reuse ? rightbarVisitOrder.map(id => rightbarTabs[id]).find(tab =>
+        tab?.kind === kind && tab.mode !== 'user-shell' && ['running', 'starting'].includes(terminals.statusOf(tab, deps.current.session))) : null
+    : kind === 'preview'
     ? Object.values(rightbarTabs).find(tab => tab.kind === 'preview' && tab.path === extra.path)
     : kind === 'tool-output'
       ? Object.values(rightbarTabs).find(tab => tab.kind === 'tool-output' && tab.callId === extra.callId)
       : kind === 'review'
         ? Object.values(rightbarTabs).find(tab => tab.kind === 'review' && tab.reviewId === extra.reviewId)
-        : ['files', 'changes', 'plan', 'subagent', 'bot-tasks', 'background'].includes(kind)
+        : ['files', 'changes', 'subagent', 'bot-tasks', 'background'].includes(kind)
           ? Object.values(rightbarTabs).find(tab => tab.kind === kind) : null;
+  if (kind === 'terminal' && extra.terminalId && !reusable) {
+    toast('此终端已关闭', { tone: 'warning' });
+    return null;
+  }
   const tab = reusable ?? newTabRecord(kind, extra);
   if (kind === 'bot-tasks') Object.assign(tab, extra);
   if (kind === 'background') {
@@ -1099,10 +1033,11 @@ function openRightbarTab(kind, extra = {}) {
   if (kind === 'changes') {
     tab.workerSessionId = extra.workerSessionId ?? null;
     tab.workerFile = extra.workerFile ?? null;
+    tab.sessionChanges = confirmed && extra.sessionChanges === true;
     const previous = { source: tab.source ?? 'workspace', toolIds: JSON.stringify(tab.toolIds ?? []) };
     if (confirmed) {
       tab.source = 'confirmed';
-      tab.toolIds = [...new Set(extra.toolIds ?? [])];
+      tab.toolIds = tab.sessionChanges ? [] : [...new Set(extra.toolIds ?? [])];
       tab.title = extra.title ?? '本次修改';
       if (previous.source !== 'confirmed' || previous.toolIds !== JSON.stringify(tab.toolIds)) tab.selected = null;
     } else {
@@ -1153,10 +1088,11 @@ function openRightbarTab(kind, extra = {}) {
   }
   noteTabVisit(tab.id);
   rightbarOpen = true;
-  rightbarExpanded = false;
+  if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
   persistRightbar();
   renderRightbar();
   deps.layout();
+  if (kind === 'terminal' && reusable) terminals.focus(tab, deps.current.session);
   if (kind === 'changes' && tab.source !== 'confirmed' && !tab.workerSessionId) requestDiff();
   return tab;
 }
@@ -1166,7 +1102,7 @@ function openRightbar(kind = null) {
   if (kind) { openRightbarTab(kind); return; }
   if (!rightbarPanes.some(pane => pane.tabs.length)) {
     const pane = ensureDockPane();
-    const tab = newTabRecord('start');
+    const tab = newTabRecord('new-tab');
     rightbarTabs[tab.id] = tab;
     pane.tabs = [tab.id];
     pane.activeId = tab.id;
@@ -1179,44 +1115,8 @@ function openRightbar(kind = null) {
   renderRightbar();
   deps.layout();
 }
-function openTerminalEntry() {
-  if (deps.sideMode) return null;
-  if (!deps.current) { toast('请先打开有工作区的会话', { tone: 'warning' }); return null; }
-  const workspace = typeof deps.sessionFileRoot(deps.current.session) === 'string' && deps.sessionFileRoot(deps.current.session) !== '';
-  if (!workspace) { toast('当前会话没有工作区，无法打开终端', { tone: 'warning' }); return null; }
-  sideChats?.cancelFocus();
-  ensureRightbarSession();
-  const interactive = Object.values(rightbarTabs).filter(tab => {
-    if (tab.kind !== 'terminal' || tab.mode === 'user-shell') return false;
-    const status = terminals.statusOf(tab, deps.current.session);
-    return status !== 'exited' && status !== 'killed';
-  });
-  interactive.sort((a, b) => rightbarVisitOrder.lastIndexOf(b.id) - rightbarVisitOrder.lastIndexOf(a.id));
-  const existing = interactive[0] ?? null;
-  if (existing) {
-    const ownerPane = rightbarPanes.find(pane => pane.tabs.includes(existing.id));
-    if (ownerPane) {
-      ownerPane.activeId = existing.id;
-      rightbarActivePane = ownerPane.id;
-    } else {
-      const floating = rightbarFloats.find(item => item.tabId === existing.id);
-      if (floating) dockFloat(floating);
-    }
-    noteTabVisit(existing.id);
-    rightbarOpen = true;
-    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
-    persistRightbar();
-    renderRightbar();
-    deps.layout();
-    terminals.focus(existing, deps.current.session);
-    return existing;
-  }
-  const created = openRightbarTab('terminal');
-  if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
-  return created;
-}
-
 function closeRightbar() {
+  summaryTemporary = false;
   sideChats?.cancelFocus();
   rightbarOpen = false;
   rightbarExpanded = false;
@@ -1225,8 +1125,7 @@ function closeRightbar() {
   deps.layout();
   scheduleBrowserSurface();
 }
-// Every tab is closable. Closing the last tab of the last pane collapses the
-// dock; closing the last tab of one split pane removes only that pane.
+// An empty split pane disappears. The last dock pane keeps its launcher.
 function canCloseTab(pane, tabId) {
   const tab = rightbarTabs[tabId];
   return !!(tab && pane?.tabs.includes(tabId));
@@ -1259,17 +1158,17 @@ async function closeTab(pane, tabId, keyboard = false) {
       rightbarPanes = rightbarPanes.filter(item => item !== pane);
       if (!rightbarPanes.some(item => item.id === rightbarActivePane)) rightbarActivePane = rightbarPanes[0].id;
     } else {
-      pane.activeId = null;
-      rightbarOpen = false;
-      rightbarExpanded = false;
+      const replacement = newTabRecord('new-tab');
+      rightbarTabs[replacement.id] = replacement;
+      pane.tabs.push(replacement.id);
+      pane.activeId = replacement.id;
+      noteTabVisit(replacement.id);
     }
   }
   normalizePanes();
   persistRightbar();
   renderRightbar();
-  if (keyboard && closing.kind === 'plan' && !deps.$('conversation-plan').hidden) {
-    deps.$('conversation-plan').focus({ preventScroll: true });
-  }
+  if (keyboard && rightbarOpen) deps.$('right-panes').querySelector('.pane-tab[aria-selected="true"]')?.focus({ preventScroll: true });
   // A dock tab can disappear while its native browser binding is already null.
   // Recompute the surface so a stale WebContentsView never sits above the page.
   scheduleBrowserSurface();
@@ -1293,7 +1192,7 @@ function splitRightbar() {
       pane.activeId = nextVisitedTab(pane, moving);
       if (pane.activeId) noteTabVisit(pane.activeId);
     } else {
-      const tab = newTabRecord('start');
+      const tab = newTabRecord('new-tab');
       rightbarTabs[tab.id] = tab;
       second.tabs.push(tab.id);
       second.activeId = tab.id;
@@ -1307,6 +1206,7 @@ function splitRightbar() {
 }
 function toggleRightbarFullscreen() {
   rightbarExpanded = !rightbarExpanded;
+  deps.layout();
   persistRightbar();
   renderRightbar();
 }
@@ -1315,30 +1215,27 @@ function renderRightbar() {
   if (deps.sideMode) return;
   ensureRightbarSession();
   const bar = deps.$('rightbar');
-  const plan = deps.displayedConversationPlan();
-  const planWasVisible = !deps.$('conversation-plan').hidden;
-  const dockChanged = !bar.hidden !== rightbarOpen;
-  const viewportChanged = planWasVisible !== Boolean(plan) || (dockChanged && (planWasVisible || plan));
-  const scroller = deps.$('conversation-scroll');
-  // The card clearance and dock width can expand the scroll range after the
-  // browser has clamped it. Keep a reader who was at the bottom pinned there.
-  const keepBottom = viewportChanged && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
-  deps.renderConversationPlan(plan);
   const overlay = document.body.classList.contains('rightbar-overlay');
   document.body.classList.toggle('rightbar-open', rightbarOpen);
   document.body.classList.toggle('rightbar-expanded', rightbarOpen && rightbarExpanded);
   bar.hidden = !rightbarOpen;
   deps.$('right-resize').hidden = !rightbarOpen || overlay || rightbarExpanded;
   renderSummary();
-  if (keepBottom) scroller.scrollTop = scroller.scrollHeight;
   updateRightbarButtons();
   const container = deps.$('right-panes');
-  if (!rightbarOpen) {
-    if (!rightbarPanes.some(pane => pane.tabs.length)) container.replaceChildren();
-    renderFloats(); scheduleBrowserSurface(); return;
+  const focusedSearch = document.activeElement?.closest?.('.workspace-search') ? document.activeElement : null;
+  for (const [tab, search] of searches) {
+    if (rightbarTabs[tab.id] !== tab || !isBlankTab(tab)) {
+      search.cancel();
+      searches.delete(tab);
+    }
   }
   for (const ro of tabStripObservers) ro.disconnect();
   tabStripObservers.length = 0;
+  if (!rightbarOpen) {
+    container.replaceChildren();
+    renderFloats(); scheduleBrowserSurface(); return;
+  }
   container.replaceChildren();
   for (const pane of rightbarPanes) {
     const paneNode = el('section', 'right-pane');
@@ -1363,13 +1260,14 @@ function renderRightbar() {
       button.tabIndex = 0;
       button.draggable = true;
       button.dataset.tabId = tabId;
-      button.title = tab.title;
+      const label = workspaceTabLabel(tab);
+      button.title = tab.kind === 'preview' ? tab.path : label;
       const closable = canCloseTab(pane, tabId);
-      button.append(tabIcon(tab), el('span', 'tab-title', tab.title));
+      button.append(tabIcon(tab), el('span', 'tab-title', label));
       if (closable) {
         const close = el('button', 'tab-close');
         close.type = 'button';
-        close.setAttribute('aria-label', `关闭 ${tab.title}`);
+        close.setAttribute('aria-label', `关闭 ${label}`);
         close.append(iconNode('close', { size: 14 }));
         close.addEventListener('click', event => { event.stopPropagation(); closeTab(pane, tabId, event.detail === 0); });
         button.append(close);
@@ -1537,6 +1435,7 @@ function renderRightbar() {
     }
   }
   renderFloats();
+  if (focusedSearch?.isConnected) focusedSearch.focus({ preventScroll: true });
   deps.updateBackgroundClock();
   scheduleBrowserSurface();
 }
@@ -1559,7 +1458,7 @@ function renderFloats() {
       void selectBrowserTab(tab);
     });
     const head = el('div', 'float-head');
-    head.append(tabIcon(tab), el('span', 'float-title', tab.title));
+    head.append(tabIcon(tab), el('span', 'float-title', workspaceTabLabel(tab)));
     const spacer = el('div', 'composer-spacer');
     const back = iconButton('columns', '返回停靠区', { size: 15, tooltip: '返回停靠区' });
     back.addEventListener('click', event => { event.stopPropagation(); dockFloat(float); });
@@ -1678,7 +1577,6 @@ function renderTabView(tab, pane) {
   if (tab.kind === 'changes') return changesView(tab);
   if (tab.kind === 'preview') return deps.previewView(tab);
   if (tab.kind === 'tool-output') return deps.toolOutputView(tab);
-  if (tab.kind === 'plan') return deps.planView();
   if (tab.kind === 'subagent') return deps.subagentView();
   if (tab.kind === 'background') return deps.backgroundTasksView(tab);
   if (tab.kind === 'review') return deps.reviewDetailView(tab);
@@ -1688,8 +1586,7 @@ function renderTabView(tab, pane) {
 
 function startView(tab = null) {
   const guide = el('div', 'start-guide');
-  const mark = el('span', 'start-guide-mark');
-  mark.append(iconNode('compass', { size: 56, stroke: 1.1 }));
+
   const cards = el('div', 'start-cards');
   const card = (icon, tone, title, description, shortcut, onClick, unavailable = null) => {
     const button = el('button', 'start-card');
@@ -1704,10 +1601,9 @@ function startView(tab = null) {
     }
     const iconWrap = el('span', `start-card-icon ${tone}`);
     iconWrap.append(iconNode(icon, { size: 26 }));
-    const text = el('span', 'start-card-text');
-    text.append(el('span', 'start-card-title', title), el('span', 'start-card-desc', unavailable ?? description));
-    button.append(iconWrap, text);
-    if (shortcut) button.append(el('span', 'start-card-shortcut', shortcut));
+    button.title = unavailable ?? description;
+    if (tone === 'terminal') button.setAttribute('aria-label', description);
+    button.append(iconWrap, el('span', 'start-card-title', title));
     button.addEventListener('click', event => {
       if (unavailable) { event?.preventDefault?.(); return; }
       onClick(event);
@@ -1718,31 +1614,38 @@ function startView(tab = null) {
     if (isBlankTab(tab)) { void openSideQuestionTab(null, { replaceTab: tab }); return; }
     else { void openSideQuestionTab(); }
   };
-  cards.append(card('chat', 'chat', '侧边聊天', '输入 /btw 快速打开', null, openSideChat));
-  const launch = kind => openRightbarTab(kind);
-  const workspace = typeof deps.sessionFileRoot(deps.current?.session) === 'string' && deps.sessionFileRoot(deps.current?.session) !== '';
-  if (workspace) {
-    cards.append(card('folder', 'folder', '工作区文件', '浏览会话工作区的文件', '⌘ P', () => launch('files')));
+  const workspace = !!deps.sessionFileRoot(deps.current?.session);
+  const terminalUnavailable = deps.hasWorkspace() ? null : '终端需要项目工作区';
+  cards.append(card('chat', 'chat', '侧边聊天', '输入 /btw 快速打开', null, openSideChat, deps.current ? null : '请先打开会话'));
+  cards.append(card('diff', 'changes', '变更', '查看工作区变更', null, () => openRightbarTab('changes'), deps.hasWorkspace() ? null : '当前会话没有项目工作区'));
+  cards.append(card('terminal', 'terminal', '终端', '新建终端', '⌃ `', () => openRightbarTab('terminal'), terminalUnavailable));
+  cards.append(card('globe', 'globe', '页面', '打开浏览器', '⌘ T', () => openRightbarTab('browser')));
+  if (!searches.has(tab)) {
+    searches.set(tab, workspaceSearch({
+      sessionId: workspace ? deps.current?.session.id : null,
+      filesList: request => deps.api.filesList(request),
+      active: () => tab && rightbarTabs[tab.id] === tab && isBlankTab(tab),
+      browse: () => openRightbarTab('files'),
+      openFile: path => openPreviewForPath(path),
+      openPage: async url => {
+        const page = openRightbarTab('browser');
+        if (page && await ensureBrowserTab(page)) await browserCommand('navigate', { url }, page);
+      },
+    }));
   }
-  const terminalUnavailable = workspace ? null : (deps.current ? '当前会话没有工作区' : '请先打开有工作区的会话');
-  cards.append(card('terminal', 'terminal', '新建终端', '在会话工作区运行命令', '⌃ `', () => launch('terminal'), terminalUnavailable));
-  cards.append(card('globe', 'globe', '浏览器', '浏览网页', '⌘ T', () => launch('browser')));
-  if (!cards.children.length) {
-    guide.append(el('p', 'start-empty-note', '当前没有可用的工作区工具；可从会话中输入命令或附件。'));
-  }
-  guide.append(mark, cards);
+  guide.append(searches.get(tab).node, cards);
   return guide;
 }
 
 const fileTreeStates = new Map();
 
 function filesStateFor(session) {
-  const key = session.id;
+  const key = JSON.stringify([rightbarSource, session.id]);
   const fileRoot = deps.sessionFileRoot(session);
   let state = fileTreeStates.get(key);
-  if (!state) {
+  if (!state || state.root !== fileRoot) {
     state = {
-      sessionId: key,
+      sessionId: session.id,
       root: fileRoot,
       status: 'idle',
       entries: new Map(),
@@ -1751,13 +1654,6 @@ function filesStateFor(session) {
       errors: new Map(),
     };
     fileTreeStates.set(key, state);
-  }
-  if (state.root !== fileRoot) {
-    state.root = fileRoot;
-    state.status = 'idle';
-    state.entries.clear();
-    state.errors.clear();
-    state.loading.clear();
   }
   return state;
 }
@@ -1769,12 +1665,17 @@ function refreshWorkspaceViews(session) {
   // burst of one per open tab would turn a routine refresh into visible
   // "读取繁忙" errors. One reader at a time is plenty after a turn.
   void (async () => {
-    const state = fileTreeStates.get(session?.id);
+    if (!session || session.id !== rightbarSessionKey || rightbarSource !== (deps.currentSource ?? null)) return;
+    const tabs = rightbarTabs;
+    const state = fileTreeStates.get(JSON.stringify([rightbarSource, session.id]));
     if (state) {
-      for (const rel of [...state.entries.keys()]) await filesLoad(state, rel, { force: true });
+      for (const rel of [...state.entries.keys()]) {
+        if (tabs !== rightbarTabs) return;
+        await filesLoad(state, rel, { force: true });
+      }
     }
-    for (const tab of Object.values(rightbarTabs)) {
-      if (tab.kind === 'preview' && tab.path) await loadPreview(tab, { force: true });
+    for (const tab of Object.values(tabs)) {
+      if (tab.kind === 'preview' && tab.path && rightbarTabs[tab.id] === tab) await loadPreview(tab, { force: true });
     }
   })();
 }
@@ -1782,7 +1683,7 @@ function refreshWorkspaceViews(session) {
 function filesRefresh(state) {
   state.entries.clear();
   state.errors.clear();
-  state.loading.clear();
+  state.loading = new Set();
   state.status = 'idle';
   if (rightbarOpen) renderRightbar();
 }
@@ -1790,19 +1691,22 @@ function filesRefresh(state) {
 function filesLoad(state, rel = '', { force = false } = {}) {
   if (state.loading.has(rel)) return Promise.resolve();
   if (!force && state.entries.has(rel)) return Promise.resolve();
-  state.loading.add(rel);
+  const loading = state.loading;
+  loading.add(rel);
   state.errors.delete(rel);
   if (rel === '') state.status = 'loading';
   return deps.api.filesList({ sessionId: state.sessionId, path: rel }).then(result => {
+    if (state.loading !== loading) return;
     state.entries.set(rel, result);
     state.loading.delete(rel);
     if (rel === '') state.status = 'ready';
   }).catch(error => {
+    if (state.loading !== loading) return;
     state.loading.delete(rel);
     state.errors.set(rel, error?.message ?? '无法读取目录');
     if (rel === '') state.status = 'error';
   }).finally(() => {
-    if (rightbarOpen && activePane()?.activeId && rightbarTabs[activePane().activeId]?.kind === 'files') renderRightbar();
+    if (rightbarOpen && activePane()?.activeId && rightbarTabs[activePane()?.activeId]?.kind === 'files') renderRightbar();
   });
 }
 
@@ -1946,6 +1850,7 @@ const terminals = new DesktopTerminals(deps.api, () => { persistRightbar(); rend
     // Focus after the review dialog closes, before a later user action can take focus.
     queueMicrotask(() => field.focus());
   },
+  onStatus: () => renderSummary(),
   startExecution: (tab, cols, rows) => deps.startUserShellTerminalExecution(tab, cols, rows),
   // A finished interactive command returns the person to the composer, but
   // only when the terminal was where their focus actually was.
@@ -1956,8 +1861,9 @@ const terminals = new DesktopTerminals(deps.api, () => { persistRightbar(); rend
   },
 });
 function terminalView(tab) {
+  const created = !tab.terminalId;
   const view = terminals.view(tab, deps.current?.session);
-  persistRightbar();
+  if (created) persistRightbar();
   return view;
 }
 
@@ -1966,39 +1872,40 @@ function browserTabData(tab) {
   return browserData.tabs.find(item => item.id === tab.browserId) ?? null;
 }
 
-async function ensureBrowserTab(tab) {
-  if (!tab) return null;
-  if (tab.browserId) {
-    const known = browserTabData(tab);
-    if (known) return known;
-    try {
+function ensureBrowserTab(tab) {
+  if (!tab || rightbarTabs[tab.id] !== tab) return Promise.resolve(null);
+  if (tab.creating) return tab.creating;
+  if (browserTabData(tab)) return Promise.resolve(browserTabData(tab));
+  tab.creating = (async () => {
+    if (tab.browserId) {
       browserData = await deps.api.browserState();
-      const refreshed = browserTabData(tab);
-      if (refreshed) return refreshed;
-    } catch { /* the native tab may have been closed; create a replacement */ }
-    tab.browserId = null;
-  }
-  if (tab.creating) {
-    for (let i = 0; i < 40 && tab.creating; i += 1) await new Promise(resolve => setTimeout(resolve, 50));
-    return browserTabData(tab);
-  }
-  tab.creating = true;
-  try {
+      if (rightbarTabs[tab.id] !== tab) return null;
+      if (browserTabData(tab)) {
+        updateBrowserTabTitle(tab);
+        return browserTabData(tab);
+      }
+      tab.browserError = '上次打开的页面已关闭，请重新输入地址';
+    }
     browserData = await deps.api.browserCommand({ type: 'new' });
-    tab.browserId = browserData.selectedId;
+    const id = browserData.createdId;
+    if (rightbarTabs[tab.id] !== tab) {
+      // The owner disappeared before Main acknowledged creation.
+      if (id) browserData = await deps.api.browserCommand({ type: 'close', id });
+      return null;
+    }
+    tab.browserId = id;
     updateBrowserTabTitle(tab);
     persistRightbar();
     return browserTabData(tab);
-  } catch (error) {
-    browserError = error.message;
+  })().catch(error => {
+    tab.browserError = error.message;
     return null;
-  } finally {
-    tab.creating = false;
-  }
+  }).finally(() => { delete tab.creating; });
+  return tab.creating;
 }
 
 function activeBrowserTab() {
-  const tab = rightbarTabs[activePane().activeId];
+  const tab = rightbarTabs[activePane()?.activeId];
   return tab?.kind === 'browser' ? tab : null;
 }
 
@@ -2009,21 +1916,21 @@ function updateBrowserTabTitle(tab) {
 
 /** Drive one UI browser tab explicitly; the active pane is not necessarily its owner. */
 async function browserCommand(type, extra = {}, tab = activeBrowserTab()) {
-  browserError = null;
+  if (!tab || rightbarTabs[tab.id] !== tab) return false;
+  tab.browserError = null;
   try {
-    if (type === 'new') {
-      browserData = await deps.api.browserCommand({ type: 'new', ...extra });
-      if (tab) tab.browserId = browserData.selectedId;
-    } else {
-      const id = tab?.browserId ?? browserData.selectedId;
-      if (!id) throw new Error('没有可用的浏览器标签');
-      browserData = await deps.api.browserCommand({ type, id, ...extra });
+    const native = await ensureBrowserTab(tab);
+    if (!native || rightbarTabs[tab.id] !== tab) {
+      if (rightbarTabs[tab.id] === tab) renderRightbar();
+      return false;
     }
+    browserData = await deps.api.browserCommand({ type, id: native.id, ...extra });
+    if (rightbarTabs[tab.id] !== tab) return false;
     if (tab) updateBrowserTabTitle(tab);
     renderRightbar();
     return true;
   } catch (error) {
-    browserError = error.message;
+    tab.browserError = error.message;
     if (tab && typeof extra.url === 'string') { tab.addressDraft = extra.url; tab.addressDirty = true; }
     renderRightbar();
     return false;
@@ -2035,11 +1942,13 @@ async function selectBrowserTab(tab) {
   if (tab?.kind !== 'browser') return;
   try {
     const native = await ensureBrowserTab(tab);
-    if (!native || tab.browserId === browserData.selectedId) return;
-    browserData = await deps.api.browserCommand({ type: 'select', id: tab.browserId });
+    if (!native || activeBrowserTab() !== tab || tab.browserId === browserData.selectedId || tab.selecting) return;
+    tab.selecting = true;
+    try { browserData = await deps.api.browserCommand({ type: 'select', id: tab.browserId }); }
+    finally { delete tab.selecting; }
     scheduleBrowserSurface();
   } catch (error) {
-    browserError = error.message;
+    tab.browserError = error.message;
     renderRightbar();
   }
 }
@@ -2048,12 +1957,13 @@ function closeNativeBrowserTab(tab) {
   if (tab?.kind !== 'browser' || !tab.browserId) return;
   deps.api.browserCommand({ type: 'close', id: tab.browserId })
     .then(data => { browserData = data; scheduleBrowserSurface(); })
-    .catch(error => { browserError = error.message; });
+    .catch(error => toast(error.message, { tone: 'warning' }));
   tab.browserId = null;
 }
 
 function browserView(tab, pane = null) {
-  if (!browserTabData(tab) && !tab.creating) void ensureBrowserTab(tab).then(() => {
+  if (!browserTabData(tab) && !tab.creating && !tab.browserError) void ensureBrowserTab(tab).then(() => {
+    if (rightbarTabs[tab.id] !== tab) return;
     // Creation re-renders the toolbar once. Do not replace an address field
     // the person is already typing into.
     if (rightbarOpen && !document.activeElement?.closest?.('.browser-address-wrap')) renderRightbar();
@@ -2090,15 +2000,11 @@ function browserView(tab, pane = null) {
     // A fresh tab creates its native view on mount. Navigating immediately
     // must wait for that creation and reuse it; issuing `new` again would
     // leave an orphan about:blank tab and split the selection.
-    const run = () => browserCommand(browserTabData(tab) ? 'navigate' : 'new', { url }, tab);
-    const finish = tab.creating
-      ? ensureBrowserTab(tab).then(() => { if (browserTabData(tab)) return run(); })
-      : run();
-    void Promise.resolve(finish).finally(() => { delete tab.navigating; });
+    void browserCommand('navigate', { url }, tab).finally(() => { delete tab.navigating; });
   };
   address.addEventListener('input', () => { tab.addressDraft = address.value; tab.addressDirty = true; });
   address.addEventListener('keydown', event => {
-    if (event.key !== 'Enter') return;
+    if (event.key !== 'Enter' || event.isComposing) return;
     event.preventDefault();
     navigateAddress();
   });
@@ -2120,6 +2026,7 @@ function browserView(tab, pane = null) {
   external.addEventListener('click', () => browserCommand('external', {}, tab));
   const go = iconButton('arrowRight', '前往', { size: 15, tooltip: '前往' });
   go.classList.add('browser-go');
+  go.addEventListener('mousedown', event => event.preventDefault());
   go.addEventListener('click', () => {
     if (!address.value.trim()) { address.focus(); return; }
     navigateAddress();
@@ -2131,19 +2038,19 @@ function browserView(tab, pane = null) {
   empty.append(el('h3', undefined, tab.creating ? '正在新建浏览器标签…' : '输入 HTTP(S) 地址开始浏览'));
   surface.append(empty);
   view.append(toolbar);
-  if (browserError) {
+  if (tab.browserError) {
     const error = el('div', 'browser-error');
-    error.append(el('div', undefined, browserError));
+    error.append(el('div', undefined, tab.browserError));
     const edit = el('button', 'button secondary small', '修改地址');
     edit.type = 'button';
     edit.addEventListener('click', () => {
-      const input = document.querySelector('.browser-address-wrap input');
+      const input = address;
       input?.focus();
       input?.select();
     });
     const dismiss = el('button', 'button secondary small', '关闭提示');
     dismiss.type = 'button';
-    dismiss.addEventListener('click', () => { browserError = null; renderRightbar(); });
+    dismiss.addEventListener('click', () => { tab.browserError = null; renderRightbar(); });
     error.append(edit, dismiss);
     view.append(error);
   }
@@ -2152,7 +2059,7 @@ function browserView(tab, pane = null) {
     error.append(el('div', undefined, `网页无法打开：${data.error}`));
     const retry = el('button', 'button secondary small', '重试');
     retry.type = 'button';
-    retry.addEventListener('click', () => browserCommand('reload'));
+    retry.addEventListener('click', () => browserCommand('reload', {}, tab));
     error.append(retry);
     view.append(error);
   }
@@ -2168,21 +2075,8 @@ function scheduleBrowserSurface() {
     .filter(node => node.getClientRects().length)
     .map(node => ({ node, tab: rightbarTabs[node.dataset.browserTab] }))
     .filter(item => item.tab && browserTabData(item.tab)?.id === browserData.selectedId);
-  let active = candidates[0] ?? null;
-  if (!active) {
-    // A stale browser-state event can clear a tab's native id after the
-    // manager already selected a replacement. One visible browser surface and
-    // one selected native tab are the same view; re-bind instead of hiding it.
-    const surfaces = [...document.querySelectorAll('.browser-surface')].filter(node => node.getClientRects().length);
-    const selected = browserData?.tabs?.find(item => item.id === browserData.selectedId);
-    if (surfaces.length === 1 && selected) {
-      const tab = rightbarTabs[surfaces[0].dataset.browserTab];
-      // Only repair a tab that still has a native id the latest state no
-      // longer knows. A tab with no id is still creating its own view, and
-      // adopting the current selection would steal another tab's page.
-      if (tab?.kind === 'browser' && !tab.creating && tab.browserId && !browserTabData(tab)) { tab.browserId = selected.id; active = { node: surfaces[0], tab }; }
-    }
-  }
+  // A selected native page is never evidence of a missing tab's identity.
+  const active = candidates[0] ?? null;
   const data = active?.tab ? browserTabData(active.tab) : null;
   const dialogsOpen = [...document.querySelectorAll('dialog')].some(dialog => dialog.open);
   const menusOpen = !!document.querySelector('.menu');
@@ -2190,29 +2084,44 @@ function scheduleBrowserSurface() {
     && !dialogsOpen && !menusOpen;
   const rect = active?.node.getBoundingClientRect();
   const bounds = visible && rect ? browserSurfaceBounds(rect, { width: innerWidth, height: innerHeight }) : null;
-  deps.api.browserSurface({ visible: !!bounds, bounds: bounds ?? { x: 0, y: 0, width: 1, height: 1 } }).catch(error => { browserError = error.message; });
+  const panel = summaryMode === 'float' && deps.$('summary-panel')?.getBoundingClientRect();
+  const covered = panel && rect && panel.left < rect.right && panel.right > rect.left
+    && panel.top < rect.bottom && panel.bottom > rect.top;
+  const surface = { visible: !!bounds && !covered, bounds: bounds ?? { x: 0, y: 0, width: 1, height: 1 } };
+  const signature = JSON.stringify(surface);
+  if (lastSurface === signature) return;
+  lastSurface = signature;
+  deps.api.browserSurface(surface).catch(error => {
+    if (lastSurface === signature) {
+      lastSurface = null;
+      if (active) active.tab.browserError = error.message;
+    }
+  });
 }
 
 function requestDiff() {
   if (!deps.current?.session.repository || deps.current.diffQuery?.status === 'pending' || deps.loading || deps.uncertain) return;
   const sessionId = deps.current.session.id;
   const queryId = crypto.randomUUID();
+  const source = deps.currentSource;
+  const pending = () => deps.current?.session.id === sessionId && deps.currentSource === source
+    && deps.current.diffQuery?.id === queryId && deps.current.diffQuery.status === 'pending';
   deps.current = beginDiffQuery(deps.current, queryId);
   renderRightbar();
   const timer = setTimeout(() => {
-    if (deps.current?.session.id !== sessionId) return;
+    if (!pending()) return;
     deps.current = expireDiffQuery(deps.current, queryId, '15 秒内未收到读取结果，变更结果未确认。可以重新读取。');
     renderRightbar();
   }, 15000);
   deps.action(async () => { await deps.deliver({ type: 'request_diff', session_id: sessionId, query_id: queryId }); }, {
     onError: message => {
-      if (deps.current?.session.id !== sessionId) return;
+      if (!pending()) return;
       deps.current = expireDiffQuery(deps.current, queryId, `无法确认读取结果：${message}`);
       clearTimeout(timer);
       renderRightbar();
     },
     clearGlobal: false,
-  }).finally(() => clearTimeout(timer));
+  });
 }
 
 function parsePatch(patch) {
@@ -2311,22 +2220,42 @@ function reviewSplit(lines, language = 'text') {
 function changesView(tab) {
   // A Worker may execute outside the parent repository. Only confirmed
   // changes in this session are evidence, including when history is empty.
-  let toolIds = tab.toolIds ?? [];
+  let toolIds = tab.sessionChanges ? (deps.current?.tools ?? []).map(tool => tool.id) : tab.toolIds ?? [];
   if (tab.workerSessionId) {
     if (tab.workerSessionId !== deps.current?.session.id) return el('div', 'review-status', '此 Worker 会话不可用。');
     if (!deps.historyLoaded) return el('div', 'review-status', '正在读取变更…');
     toolIds = tab.workerFile ? deps.current.tools.map(tool => tool.id) : turnDelivery(deps.current).confirmedToolIds;
   }
   const confirmed = !!tab.workerSessionId || tab.source === 'confirmed';
-  if (!confirmed && deps.hasWorkspace() && !deps.current.diff && !deps.current.diffError && deps.current.diffQuery?.status !== 'pending') setTimeout(requestDiff, 0);
+  if (!confirmed && deps.hasWorkspace() && !deps.current.diff && !deps.current.diffError && deps.current.diffQuery?.status !== 'pending') {
+    queueMicrotask(() => {
+      if (rightbarTabs[tab.id] === tab && tab.source !== 'confirmed' && !deps.current?.diff) requestDiff();
+    });
+  }
   const view = el('div');
   view.style.display = 'flex'; view.style.flexDirection = 'column'; view.style.flex = '1'; view.style.minHeight = '0';
-  const deliveryPanel = tab.workerSessionId ? null : deps.turnDeliveryPanel();
+  const deliveryPanel = tab.workerSessionId ? null : deps.turnDeliveryPanel(tab);
   if (deliveryPanel) view.append(deliveryPanel);
   const allFiles = confirmed ? confirmedChangeFiles(toolIds, deps.current?.tools ?? [], deps.current?.session) : deps.current?.diff?.files ?? [];
+  if (!tab.workerSessionId) {
+    const sources = el('div', 'workspace-sources');
+    const scope = (label, active, extra, disabled = false) => {
+      const button = el('button', undefined, label);
+      button.type = 'button';
+      button.disabled = disabled;
+      button.setAttribute('aria-pressed', String(active));
+      button.addEventListener('click', () => { if (!active) openRightbarTab('changes', extra); });
+      sources.append(button);
+    };
+    if (confirmed && !tab.sessionChanges) scope('已选修改', true, {});
+    scope('会话更改', tab.sessionChanges === true, { source: 'confirmed', sessionChanges: true, title: '会话更改' });
+    scope('工作区', !confirmed, {}, !deps.hasWorkspace());
+    view.append(sources);
+  }
   const files = tab.workerFile ? allFiles.filter(file => file.path === tab.workerFile) : allFiles;
   if (!tab.selected || !files.some(file => file.path === tab.selected)) tab.selected = files[0]?.path ?? null;
   const selected = files.find(file => file.path === tab.selected);
+  const change = selected && workspaceChange(selected);
   const mode = tab.mode ?? 'split';
   const head = el('div', 'review-head');
   const fileButton = el('button', 'review-file');
@@ -2335,12 +2264,17 @@ function changesView(tab) {
   fileButton.addEventListener('click', () => openMenu({
     anchor: fileButton, width: 360,
     items: files.length
-      ? files.map(file => ({ label: `${file.path}    +${file.added} −${file.removed}`, checked: file.path === tab.selected, onSelect: () => { tab.selected = file.path; renderRightbar(); } }))
+      ? files.map(file => {
+        const { type, counts } = workspaceChange(file);
+        const label = [file.path, type, counts ? `+${file.added} −${file.removed}` : ''].filter(Boolean).join('    ');
+        return { label, title: file.path, checked: file.path === tab.selected, onSelect: () => { tab.selected = file.path; persistRightbar(); renderRightbar(); } };
+      })
       : [{ label: '没有变更文件', disabled: true }],
   }));
   head.append(fileButton);
   const counts = el('div', 'review-counts');
-  if (selected) counts.append(el('span', 'add', `+${selected.added}`), el('span', 'del', `−${selected.removed}`));
+  if (change) counts.append(el('span', 'change-type', change.type));
+  if (change?.counts) counts.append(el('span', 'add', `+${selected.added}`), el('span', 'del', `−${selected.removed}`));
   head.append(counts);
   const tools = el('div', 'review-tools');
   const visiblePatch = confirmed && selected?.patch ? safeToolPatch(selected.patch) : selected?.patch;
@@ -2354,7 +2288,7 @@ function changesView(tab) {
   wrap.setAttribute('aria-pressed', String(!!tab.wrap));
   wrap.addEventListener('click', () => { tab.wrap = !tab.wrap; renderRightbar(); });
   const open = iconButton('external', '打开完整文件', { size: 15, tooltip: '打开完整文件' });
-  open.disabled = !selected;
+  open.disabled = !selected || change.type === '删除';
   open.addEventListener('click', () => { if (selected) openPreviewForPath(selected.path); });
   const refresh = iconButton('refresh', '重新读取工作区变更', { size: 15, tooltip: '重新读取工作区变更' });
   refresh.disabled = confirmed || deps.current?.diffQuery?.status === 'pending';
@@ -2363,15 +2297,15 @@ function changesView(tab) {
   tools.append(copyPatch, split, wrap);
   if (!tab.workerSessionId) {
     tools.append(open, refresh, openApp);
-    if (selected?.path) deps.renderOpenInAppInto(openApp, selected.path, 'file');
+    if (selected?.path && !open.disabled) deps.renderOpenInAppInto(openApp, selected.path, 'file');
   }
   head.append(tools);
   view.append(head);
   view.append(el('div', 'review-scope', tab.workerSessionId
     ? '仅显示此 Worker 会话已确认的历史补丁。当前文件内容可能已变化。'
     : confirmed
-    ? '运行时已确认的工具改动；这是修改发生时的历史证据，不随当前工作区变化。'
-    : '当前工作区 Git 变更；历史轮次快照未提供，不能由当前状态冒充。'));
+    ? '工具已确认的历史补丁，按修改次数累计。'
+    : '当前工作区 Git 变更，可能包含其他来源的修改。'));
   const body = el('div', 'review-body');
   if (tab.wrap) body.classList.add('wrap');
   if (!confirmed && deps.current?.diffQuery?.status === 'pending' && !deps.current.diff) body.append(el('div', 'review-status', '正在读取变更…'));
@@ -2555,18 +2489,39 @@ function previewCsvBody(content, path) {
   return wrap;
 }
 
-function previewCodeBody(content, path) {
+function previewCodeBody(content, path, tab) {
   const wrap = el('div', 'preview-code');
   const lines = String(content).split('\n');
   const banner = el('div', 'preview-code-banner');
   banner.append(el('span', undefined, String(path ?? '').split('.').pop()?.toLowerCase() || 'text'));
   const pre = el('pre', 'preview-code-pre');
   const code = el('code');
-  for (const [index, line] of lines.entries()) {
+  const size = 1000;
+  const start = Math.floor(Math.min(lines.length - 1, Math.max(0, (tab.targetLine || 1) - 1)) / size) * size;
+  const end = Math.min(lines.length, start + size);
+  if (lines.length > size) {
+    const step = (label, offset, disabled) => {
+      const button = el('button', 'button secondary small', label);
+      button.type = 'button';
+      button.disabled = disabled;
+      button.addEventListener('click', () => {
+        tab.targetLine = tab.targetLineEnd = start + offset + 1;
+        persistRightbar();
+        renderRightbar();
+      });
+      return button;
+    };
+    banner.append(step('上一页', -size, !start), el('span', undefined, `${start + 1}–${end} / ${lines.length}`), step('下一页', size, end === lines.length));
+  }
+  const language = previewLanguage(path);
+  let budget = 65536;
+  for (let index = start; index < end; index++) {
+    const line = lines[index];
     const row = el('span', 'preview-code-line');
     row.dataset.line = String(index + 1);
     const text = el('span', 'preview-line-text');
-    appendHighlighted(text, line, previewLanguage(path));
+    if (language === 'text' || line.length > 4096 || (budget -= line.length) < 0) text.textContent = line;
+    else appendHighlighted(text, line, language);
     row.append(el('span', 'preview-line-number', String(index + 1)), text);
     code.append(row);
   }
@@ -2585,15 +2540,17 @@ function previewIsImage(renderer) {
 
 async function loadPreview(tab, { force = false } = {}) {
   const sessionId = deps.current?.session?.id;
-  if (!tab || tab.kind !== 'preview' || !sessionId) return;
-  if (!previewIsText(tab.renderer) && !previewIsImage(tab.renderer)) return;
+  if (!tab || rightbarTabs[tab.id] !== tab || tab.kind !== 'preview' || !sessionId) return;
+  const pdf = tab.renderer === 'pdf';
+  if (!pdf && !previewIsText(tab.renderer) && !previewIsImage(tab.renderer)) return;
   if (tab.loading) return;
-  if (!force && tab.loadedPath === tab.path && (previewIsImage(tab.renderer) ? tab.image !== undefined : tab.content !== undefined)) return;
+  if (!force && tab.loadedPath === tab.path && (pdf ? tab.pdf !== undefined : previewIsImage(tab.renderer) ? tab.image !== undefined : tab.content !== undefined)) return;
   tab.loading = true;
   tab.error = null;
-  if (rightbarOpen) renderRightbar();
   try {
-    if (previewIsImage(tab.renderer)) {
+    if (pdf) {
+      tab.pdf = await deps.api.filesRead({ sessionId, path: tab.path, format: 'pdf' });
+    } else if (previewIsImage(tab.renderer)) {
       const result = await deps.api.filesImage({ sessionId, path: tab.path });
       tab.image = result.dataUrl;
       tab.imageMime = result.mime;
@@ -2609,8 +2566,12 @@ async function loadPreview(tab, { force = false } = {}) {
   } catch (error) {
     tab.loading = false;
     tab.error = error?.message ?? '无法读取文件';
+    delete tab.content;
+    delete tab.image;
+    delete tab.loadedPath;
+    delete tab.pdf;
   }
-  if (rightbarOpen) renderRightbar();
+  if (rightbarTabs[tab.id] === tab && (rightbarOpen || rightbarFloats.some(item => item.tabId === tab.id))) renderRightbar();
 }
 
 function openPreviewForPath(path, title = null, target = {}) {
@@ -2624,7 +2585,11 @@ function openPreviewForPath(path, title = null, target = {}) {
   tab.targetKind = target.kind ?? null;
   // An explicit open is also the user's refresh action: re-read even when the
   // tab already holds content, so a changed file cannot show a stale cache.
-  if (existing) tab.loadedPath = undefined;
+  if (existing) {
+    tab.renderer = preferredRenderer;
+    tab.loadedPath = undefined;
+  }
+  persistRightbar();
   void loadPreview(tab);
   return tab;
 }
@@ -2661,7 +2626,6 @@ function previewUnavailable(label, path) {
     releaseSideChatOnOwnerChange,
     openSideQuestionTab,
     openSideChat,
-    openTerminalEntry,
     get sideChats() { return sideChats; },
     get browserData() { return browserData; },
     set browserData(nextValue) { browserData = nextValue; },
@@ -2694,6 +2658,8 @@ function previewUnavailable(label, path) {
     closeAgentDrilldown,
     clearAgentDrilldown,
     drilldownChild,
+    liveWorkspaceTerminals,
+    dropWorkspace,
     loadRightbar,
     persistRightbar,
     ensureRightbarSession,

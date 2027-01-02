@@ -240,9 +240,15 @@ pub fn needs_human_consent(tool: &str) -> bool {
     is_skill_definition_write_tool(tool)
 }
 
+/// An agent is asking to end an interactive process opened by the user.
+pub const USER_TERMINAL_STOP: &str = "boundary.user_terminal_stop";
+
 /// Host-assigned reason codes that require a person regardless of the tool.
 pub fn is_human_only_reason_code(code: Option<&str>) -> bool {
-    matches!(code, Some("boundary.unattended_authorization"))
+    matches!(
+        code,
+        Some("boundary.unattended_authorization" | USER_TERMINAL_STOP)
+    )
 }
 
 /// Whether a request is an escalation of the turn's permission profile
@@ -2225,6 +2231,15 @@ mod credential_store_tests {
                 .await,
             ApprovalDecision::Deny
         );
+        let terminal = base("kill_task", Some("boundary.user_terminal_stop"));
+        assert!(terminal.requires_human_consent());
+        assert_eq!(
+            terminal.decisions(),
+            vec![ApprovalDecision::ApproveOnce, ApprovalDecision::Deny]
+        );
+        assert_eq!(AutoApprove.decide(&terminal).await, ApprovalDecision::Deny);
+        assert_eq!(EvalApprove.decide(&terminal).await, ApprovalDecision::Deny);
+        assert!(!base("kill_task", None).requires_human_consent());
         let schedule = base("run_command", Some("boundary.unattended_authorization"));
         assert!(schedule.requires_human_consent());
         assert!(!schedule.always_persists());

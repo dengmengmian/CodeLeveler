@@ -12,6 +12,7 @@ import {safeToolText} from './tool-text.mjs';
 // only carries the runtime facts the renderer and the conformance test project.
 import {
   committedFinalAnswer,
+  messageKind,
   toolStatusFromOutcome,
   turnTerminalFromEvent,
   turnAllowsAnswer,
@@ -116,7 +117,13 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       const raw=entry.event ?? entry;
       if(raw.type==='user_message_added')anchor=raw.message.id;
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
-      if (entry.turn_start) historyTurn++;
+      if (entry.turn_start) {
+        historyTurn++;
+        // A continuation may start with a runtime notice or no user row.
+        replay.turnMessageStart = state.messages.length;
+        replay.turnToolStart = state.tools.length;
+        (state.turnStarts ??= []).push(index);
+      }
       const compactionRawIdentity=raw.type==='context_compacted'?compactionIdentity(raw,entry):'';
       const event={...raw,seq:index,historyReplay:true,historyTurn:historyTurn < 0 ? undefined : historyTurn};
       if(compactionRawIdentity)event.eventIdentity=compactionRawIdentity;
@@ -384,6 +391,23 @@ export function mergeRestoredConversation(restored, live) {
     }
     if (cursor === candidates.length) break;
   }
+  // A terminal refresh can beat the first history response. Active context
+  // omits tool calls, so its row numbers would move the answer before its
+  // tools. Preserve the observed order for a known context prefix, while
+  // accepting longer replies and new rows from another client.
+  if (live.turnTerminals?.length && !live.historyPending && !restored.tools.length
+      && matched.size && restored.messages.every(message => message.snapshotContext)) {
+    const prefix = new Map(restored.messages.slice(0, matched.size).map(message => [message.id, message]));
+    if ([...matched.values()].every(id => prefix.has(id))) {
+      const messages = liveMessages.filter(message => !message.snapshotContext || matched.has(message.id)).map(message => {
+        const update = prefix.get(matched.get(message.id));
+        return (update?.text?.length ?? 0) > (message.text?.length ?? 0) ? { ...message, text: update.text } : message;
+      });
+      let seq = Math.ceil(Math.max(live.nextSeq ?? 0, seqMax(messages), seqMax(live.tools), seqMax(live.turnTerminals)));
+      for (const row of restored.messages.slice(matched.size)) messages.push({ ...row, seq: seq++ });
+      return { ...live, messages, nextSeq: seq, historyPending: false };
+    }
+  }
   const messages = restored.messages.map(message => {
     const current = liveMessageById.get(message.id);
     if (!current) return message;
@@ -559,6 +583,7 @@ export function mergeRestoredConversation(restored, live) {
     thoughts,
     reviews,
     turnTerminals,
+    turnStarts: restored.turnStarts ?? live.turnStarts,
     turnErrors,
     nextSeq,
     lastTerminal: turnTerminals.length > restored.turnTerminals.length
@@ -610,7 +635,8 @@ function applyEventWithReplay(state,event,replay) {
   // every message and tool carries the same monotonic stamp.
   if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) {
     pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
-    if (replay) {
+    // Match projectTurn: a runtime notice must not cut off the current answer.
+    if (replay && messageKind(event.message) === 'user') {
       replay.turnMessageStart = next.messages.length - 1;
       replay.turnToolStart = next.tools.length;
     }
@@ -791,16 +817,20 @@ function applyEventWithReplay(state,event,replay) {
     let status;
     let answer;
     let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
-    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : next.messages;
-    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : next.tools;
+    const start = next.turnStarts?.at(-1);
+    const delivery = start != null && next.deliverySeq < start ? null : next.deliveryText;
+    // A live terminal can settle a turn restored halfway through its log.
+    const sinceStart = rows => start > 0 ? rows.filter(row => row.seq >= start) : rows;
+    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : sinceStart(next.messages);
+    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : sinceStart(next.tools);
     if (event.type === 'turn_completed' || event.type === 'turn_answered' || event.type === 'turn_completed_partially_unverified') {
-      answer = committedFinalAnswer(turnMsgs, turnTools, next.deliveryText);
+      answer = committedFinalAnswer(turnMsgs, turnTools, delivery);
       status = answer === null ? 'no_final_answer'
         : event.type === 'turn_answered' ? 'answered'
         : event.type === 'turn_completed' ? 'completed' : 'completed_partially_unverified';
     } else {
-      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, next.deliveryText);
-      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, next.deliveryText) : null;
+      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, delivery);
+      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, delivery) : null;
     }
     if (event.type === 'turn_interrupted') detail ??= '运行进程在本轮结束前停止。';
     if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}

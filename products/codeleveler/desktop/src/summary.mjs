@@ -1,26 +1,17 @@
 // Pure session-summary projection. Every item comes from structured Runtime
 // snapshot/state fields; nothing here parses model prose or invents a status.
 
+import {
+  confirmedChangeFiles, confirmedDiffOf, conversationPlan, goalStatus, planActiveSteps,
+  safeToolText, sessionWorkspaceRoot, toolPresentationKind, validDiffPath, workspaceLabel,
+} from './presentation.mjs';
+import { settledJobState } from './state.mjs';
+import { selectBackgroundTasks } from './background-tab.mjs';
+
 export const SUMMARY_PREVIEW_LIMIT = 4;
 export const SUMMARY_DOCK_WIDTH = 300;
 export const SUMMARY_CHAT_MIN = 640;
 export const SUMMARY_HYSTERESIS = 32;
-
-const TASK_STATUS = {
-  running: ['运行中', 'running'],
-  failed: ['失败', 'error'],
-  completed: ['已完成', 'done'],
-  cancelled: ['已停止', 'warning'],
-  unknown: ['状态未知', 'error'],
-  lost: ['已丢失', 'error'],
-  conflict: ['记录冲突', 'error'],
-};
-
-const CHILD_STATUS = {
-  running: ['运行中', 'running'],
-  interrupted: ['已中断', 'warning'],
-  settled: ['已完成', 'done'],
-};
 
 /**
  * Pick how the summary panel is shown. `availableWidth` is the real room left
@@ -29,27 +20,21 @@ const CHILD_STATUS = {
  * by width the preference is still remembered by the caller.
  */
 export function summaryPresentation({
-  summaryOpen = false,
+  meaningful = false,
+  summaryOpen = meaningful,
+  workspaceOpen = false,
   availableWidth = Infinity,
   previousMode = 'none',
   temporaryOpen = false,
   sideMode = false,
 } = {}) {
   if (sideMode) return 'none';
+  if (workspaceOpen) return temporaryOpen ? 'float' : 'none';
   const required = SUMMARY_CHAT_MIN + SUMMARY_DOCK_WIDTH;
   if (temporaryOpen && availableWidth < required) return 'float';
   if (!summaryOpen) return 'none';
   if (previousMode === 'dock') return availableWidth >= required - SUMMARY_HYSTERESIS ? 'dock' : 'none';
   return availableWidth >= required ? 'dock' : 'none';
-}
-
-function formatElapsed(ms) {
-  if (!Number.isFinite(ms) || ms < 0) return '';
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
-  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
 }
 
 function section(id, title, items, extra = {}) {
@@ -71,190 +56,190 @@ function toneRank(item) {
   return 3;
 }
 
-function aggregateItem(kind, items) {
-  if (!items.length) return null;
-  return {
-    id: 'settled-success',
-    label: `已完成 ${items.length}`,
-    title: items.map(item => item.label).join('、'),
-    detail: items.slice(0, 3).map(item => item.label).join('、'),
-    status: String(items.length),
-    tone: 'done',
-    kind: 'aggregate',
-    count: items.length,
-    children: items,
-    raw: { kind, items },
-  };
+export const GOAL_PHASE = {
+  running: '执行中', queued: '待继续', waiting: '需要处理', budget: '预算停止',
+  completed: '已完成', cancelled: '已取消', failed: '执行失败', unknown: '状态未知',
+};
+
+function goalSection(goal) {
+  if (!goal?.objective?.trim()) return null;
+  return section('goal', '当前目标', [{
+    id: goal.goalId, kind: 'goal', label: goal.objective, detail: goal.detail,
+  }], { phase: goal.phase, status: GOAL_PHASE[goal.phase] });
 }
 
-function environmentSection(session) {
-  const items = [];
-  const workspace = session.repository || session.execution_workspace || null;
-  items.push({ id: 'workspace', label: '工作区', detail: workspace || '未绑定工作区', title: workspace || '未绑定工作区' });
-  if (session.repository && session.execution_workspace && session.execution_workspace !== session.repository) {
-    items.push({ id: 'execution-workspace', label: '执行目录', detail: session.execution_workspace, title: session.execution_workspace });
-  }
-  if (session.branch) items.push({ id: 'branch', label: '分支', detail: session.branch, title: session.branch });
-  else if (session.repository) items.push({ id: 'branch', label: '分支', detail: '未检测到 Git 分支', tone: 'warning' });
-  return section('environment', '环境', items);
-}
-
-function goalSection(session, plan) {
-  const items = [];
-  if (session.execution_task?.objective) {
-    const task = session.execution_task;
-    items.push({
-      id: 'goal', label: `目标：${task.objective}`, title: task.objective,
-      detail: task.user_paused ? '已暂停' : task.running ? '执行中' : '待继续',
-      tone: task.running ? 'running' : task.user_paused ? 'warning' : 'idle',
-    });
-  } else if (session.collaboration === 'goal' && session.goal) {
-    items.push({ id: 'goal', label: `目标：${session.goal}`, title: session.goal, detail: '目标模式', tone: 'running' });
-  }
-  const steps = plan?.steps ?? [];
-  if (steps.length) {
-    const done = steps.filter(step => step.status === 'done').length;
-    const current = steps.find(step => step.status === 'running') || steps.find(step => step.status === 'pending');
-    const detail = `${done}/${steps.length}${current ? ` · ${current.description}` : ''}`;
-    items.push({
-      id: 'plan', label: '计划', detail, title: detail, kind: 'plan',
-      tone: plan.state === 'interrupted' ? 'warning' : plan.state === 'completed' ? 'done' : 'running',
-    });
-  }
-  return section('goal', '目标与计划', items);
+function planSection(state) {
+  const progress = conversationPlan(state);
+  if (!progress?.total) return null;
+  const items = planActiveSteps(state.plan.steps).map((step, index) => ({
+    id: index, kind: 'step', label: step.description, status: step.status,
+  }));
+  return section('plan', '执行计划', items, { progress });
 }
 
 function childItem(child) {
   const settled = child.done === true || child.state === 'settled';
-  const failed = settled && child.ok === false;
-  const statusKey = failed ? 'failed' : settled ? 'settled' : child.state === 'interrupted' ? 'interrupted' : 'running';
-  const [status, tone] = failed ? ['失败', 'error'] : (CHILD_STATUS[statusKey] ?? ['状态未知', 'warning']);
-  const name = child.nickname || child.title || child.id;
+  const [status, tone] = child.outcome === 'cancelled' || child.state === 'cancelled' ? ['已取消', 'warning']
+    : child.state === 'interrupted' ? ['已中断', 'warning']
+    : settled && child.ok === false ? ['失败', 'error']
+    : settled ? ['已完成', 'done']
+    : child.state === 'running' || child.done === false ? ['运行中', 'running'] : ['状态未知', 'warning'];
+  const label = child.nickname || child.title || child.id;
   const detail = child.purpose || child.summary || child.phase || '';
-  return {
-    id: child.id, label: name, title: name,
-    detail, status, tone,
-    kind: 'child', raw: child,
-  };
+  return { id: child.id, kind: 'child', label, detail, status, tone };
 }
 
-function collaborationSection(children) {
-  const all = (children ?? []).map(childItem);
-  const priority = sortPriority(all.filter(item => item.tone !== 'done'), toneRank);
-  const settled = all.filter(item => item.tone === 'done');
-  const group = aggregateItem('collaboration', settled);
-  const items = group ? [...priority, group] : priority;
-  const result = section('collaboration', '协作分工', items, { action: 'collab' });
-  if (result) result.total = all.length;
-  return result;
+function groupedSection(id, title, items, action) {
+  const priority = sortPriority(items.filter(item => item.tone !== 'done'), toneRank);
+  const completed = items.filter(item => item.tone === 'done');
+  if (completed.length) priority.push({
+    id: 'settled-success', kind: 'aggregate', label: `${completed.length} 已完成`,
+    count: completed.length, children: completed, tone: 'done',
+  });
+  return section(id, title, priority, { action, total: items.length });
 }
 
 function backgroundItem(task, active) {
-  const key = task.stopped ? 'cancelled' : (task.status || task.state || (active ? 'running' : 'unknown'));
-  const [status, tone] = TASK_STATUS[key] ?? ['状态未知', 'warning'];
-  const startedAt = Number.isFinite(task.started_at) ? task.started_at : null;
-  const elapsedMs = active
-    ? (startedAt ? Math.max(0, (task.now ?? Date.now()) - startedAt) : task.elapsed_ms)
-    : task.duration_ms ?? (startedAt && Number.isFinite(task.finished_at) ? task.finished_at - startedAt : null);
-  const elapsed = formatElapsed(elapsedMs);
-  const command = [task.program, ...(Array.isArray(task.args) ? task.args : [])].filter(Boolean).join(' ') || task.task_id;
-  const detail = [status, elapsed].filter(Boolean).join(' · ');
-  return { id: task.task_id, label: command, title: command, detail, status, tone, kind: 'background', raw: task };
+  const { label, dot } = active && (!task.status || task.status === 'running')
+    ? { label: '运行中', dot: 'running' } : settledJobState(task);
+  const command = [task.program, ...(Array.isArray(task.args) ? task.args : [])].filter(Boolean).join(' ');
+  return { id: task.task_id, kind: 'background', label: safeToolText(command) || task.task_id,
+    status: label, tone: dot === 'failed' ? 'error' : dot };
 }
 
-function backgroundSection(activeTasks, settledTasks) {
-  const active = (activeTasks ?? []).map(task => backgroundItem(task, true));
-  const settled = (settledTasks ?? []).map(task => backgroundItem(task, false));
-  const successful = settled.filter(item => item.tone === 'done');
-  const priority = sortPriority([...active, ...settled.filter(item => item.tone !== 'done')], toneRank);
-  const group = aggregateItem('background', successful);
-  const items = group ? [...priority, group] : priority;
-  const result = section('background', '后台任务', items, { action: 'background' });
-  if (result) result.total = active.length + settled.length;
-  return result;
+function backgroundSection({ backgroundTasks, settledBackgroundTasks, cleared, terminals = [] }) {
+  const { active, settled } = selectBackgroundTasks({ active: backgroundTasks, settled: settledBackgroundTasks, cleared });
+  const rows = new Map();
+  for (const job of settled) if (job?.task_id) rows.set(job.task_id, backgroundItem(job, false));
+  for (const job of active) if (job?.task_id) rows.set(job.task_id, backgroundItem(job, true));
+  const shells = terminals.filter(tab => tab.terminalId).map(tab => ({
+    id: tab.terminalId, kind: 'terminal', label: tab.title || '终端', status: '运行中', tone: 'running',
+  }));
+  return groupedSection('background', '后台进程', [...rows.values(), ...shells], 'background');
 }
 
-function changeItem(file, kind) {
-  const label = file.path;
-  const detail = `+${file.added ?? 0} -${file.removed ?? 0}`;
-  return { id: `${kind}:${file.path}`, label, title: label, detail, kind, raw: file };
+// Session totals describe edits at application time. The independent Git
+// snapshot can include other writers, old edits, and later reversions.
+function changesSection({ session, tools = [], projectName }) {
+  const toolIds = tools.filter(tool => confirmedDiffOf(tool)).map(tool => tool.id);
+  if (!toolIds.length) return null;
+  const files = confirmedChangeFiles(toolIds, tools, session);
+  if (!files.length) return null;
+  const root = sessionWorkspaceRoot(session);
+  const project = projectName || (root ? workspaceLabel(root) : '当前会话');
+  const tree = session.repository && root !== session.repository ? workspaceLabel(root) : '';
+  const label = [...new Set([project, tree, session.branch].filter(Boolean))].join(' · ');
+  const known = files.every(file => (file.added || file.removed) && !/^Binary files |^GIT binary patch/m.test(file.patch));
+  return section('changes', '更改', [{
+    id: 'confirmed', kind: 'changes', label, title: [root, '会话工具确认的累计修改，不代表当前工作树净差异'].filter(Boolean).join('\n'),
+    added: known ? files.reduce((sum, file) => sum + file.added, 0) : null,
+    removed: known ? files.reduce((sum, file) => sum + file.removed, 0) : null,
+    count: files.length, toolIds,
+  }]);
 }
 
-function changesSection(diff, diffError, confirmedChanges) {
-  const items = [];
-  if (diffError) {
-    items.push({ id: 'workspace-error', label: '工作区变更', detail: String(diffError), title: String(diffError), tone: 'error', kind: 'workspace' });
-  } else {
-    for (const file of diff?.files ?? []) items.push(changeItem(file, 'workspace'));
+// A successful read is a single file, never a directory listing. Keep only
+// its structured path. Opening it still goes through the workspace authority.
+function readSourcePath(tool, root) {
+  if (!root || typeof root !== 'string') return null;
+  let args = tool.arguments;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return null; }
   }
-  for (const file of confirmedChanges ?? []) items.push(changeItem(file, 'session'));
-  return section('changes', '变更', items);
+  let path = args?.path;
+  if (typeof path !== 'string') return null;
+  if (path.startsWith('/')) {
+    const prefix = root.endsWith('/') ? root : root + '/';
+    if (!path.startsWith(prefix)) return null;
+    path = path.slice(prefix.length);
+  }
+  if (path.startsWith('./')) path = path.slice(2);
+  return path;
 }
 
-function artifactsSection(completionReport, userShells) {
-  const items = [];
-  if (completionReport) {
-    const detail = `${completionReport.files_changed ?? 0} 个文件 · +${completionReport.added ?? 0} -${completionReport.removed ?? 0}`;
-    items.push({
-      id: 'completion-report', label: '完成报告', detail, title: detail,
-      tone: completionReport.success ? 'done' : 'error', kind: 'completion',
-    });
+function sourcesSection({ session, messages = [], tools = [], attachments = [], presentedFiles = [] }) {
+  const root = sessionWorkspaceRoot(session);
+  const items = new Map();
+  const image = ref => {
+    if (!/^[a-f0-9]{64}$/.test(ref?.sha256)) return;
+    const id = 'image:' + ref.sha256;
+    if (!items.has(id)) items.set(id, { id, kind: 'image', label: ref.name || '图片', ref });
+  };
+  const resource = ref => {
+    if (typeof ref?.url === 'string') {
+      if (ref.url.includes('[已脱敏]')) return;
+      let url;
+      try { url = new URL(ref.url); } catch { return; }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
+      const id = 'url:' + url.href;
+      items.set(id, { id, kind: 'url', label: ref.title || ref.label || url.host, url: url.href, title: url.href });
+    } else if (validDiffPath(ref?.path)) {
+      const id = 'file:' + ref.path;
+      if (items.has(id) || ref.path.split('/').some(part => !part || part === '.')
+          || ref.path.includes('[已脱敏]') || safeToolText(ref.path) !== ref.path) return;
+      items.set(id, { id, kind: 'file', label: ref.name || workspaceLabel(ref.path), title: ref.path, path: ref.path });
+    } else if (ref?.id && ref.name) {
+      const id = 'attachment:' + ref.id;
+      items.set(id, { id, kind: 'attachment', label: ref.name, status: '无预览' });
+    }
+  };
+  for (const item of attachments) {
+    if (item.status !== 'ready') continue;
+    if (item.attachment?.kind === 'image') image(item.attachment);
+    else resource(item.attachment);
   }
-  for (const shell of userShells ?? []) {
-    if (!shell.full_output && shell.status !== 'failed') continue;
-    const detail = [shell.command, shell.exit_code !== undefined && shell.exit_code !== null ? `退出码 ${shell.exit_code}` : shell.status]
-      .filter(Boolean).join(' · ');
-    const tone = shell.status === 'failed' ? 'error' : shell.status === 'running' ? 'running' : 'done';
-    items.push({ id: `shell:${shell.id}`, label: '终端输出', detail, title: detail, tone, kind: 'shell', raw: shell });
+  for (const message of messages) {
+    for (const ref of message.image_refs ?? []) image(ref);
+    for (const file of message.files ?? []) resource(file);
+    for (const ref of message.references ?? []) resource(ref);
   }
-  return section('artifacts', '产物', items);
-}
-
-function sourcesSection(sources) {
-  const items = (sources ?? []).map(source => {
-    const available = source.available !== false;
-    const detail = available ? (source.detail || '可用') : (source.error || '不可用');
-    return {
-      id: source.id, label: source.label || source.id, title: source.label || source.id,
-      detail, tone: available ? 'done' : 'error', kind: 'source', raw: source,
-    };
-  });
-  return section('sources', '来源', items);
+  for (const file of presentedFiles) if (file.status === 'success') resource(file);
+  for (const tool of tools) {
+    for (const ref of tool.images ?? []) image(ref);
+    if (tool.status !== 'success') continue;
+    const kind = toolPresentationKind(tool.name);
+    if (kind === 'read') {
+      const path = readSourcePath(tool, root);
+      if (path) resource({ path });
+    }
+    if (kind !== 'web') continue;
+    let data;
+    try { data = JSON.parse(safeToolText(tool.preview)); } catch { continue; }
+    if (Array.isArray(data?.sources)) for (const source of data.sources) if (source?.url) resource(source);
+  }
+  return section('sources', '来源', [...items.values()]);
 }
 
 export function buildSummary(input = {}) {
-  const { session, plan, diff, diffError, confirmedChanges, children, backgroundTasks, settledBackgroundTasks, completionReport, userShells, sources, now } = input;
-  if (!session || typeof session !== 'object') return [];
-  const activeTasks = (backgroundTasks ?? []).map(task => ({ ...task, now }));
+  const { session, child, children = [], goal = goalStatus(input) } = input;
+  if (!session) return [];
+  if (child) {
+    const info = { ...childItem(child), kind: 'child-info', detail: child.purpose || child.phase };
+    const items = [info];
+    if (child.summary) items.push({ id: 'result', kind: 'result', label: child.summary });
+    return [section('agent', '子智能体', items)];
+  }
+  const unique = new Map(children.filter(item => item?.id).map(item => [item.id, childItem(item)]));
   return [
-    environmentSection(session),
-    goalSection(session, plan),
-    collaborationSection(children),
-    backgroundSection(activeTasks, settledBackgroundTasks),
-    changesSection(diff, diffError, confirmedChanges),
-    artifactsSection(completionReport, userShells),
-    sourcesSection(sources),
+    goalSection(goal),
+    planSection(input),
+    changesSection(input),
+    groupedSection('collaboration', '子智能体', [...unique.values()], 'collab'),
+    backgroundSection(input),
+    sourcesSection(input),
   ].filter(Boolean);
 }
 
-const ERROR_STATUSES = new Set(['failed', 'error', 'unknown', 'lost', 'conflict', 'blocked', 'incomplete']);
-
-/** Running/error indicator for the one header summary entry. */
-export function summaryIndicator({ session, children, backgroundTasks, settledBackgroundTasks, userShells } = {}) {
-  const activeChildren = (children ?? []).some(child => !(child.done === true || child.state === 'settled'));
-  const failedChild = (children ?? []).some(child => (child.done === true || child.state === 'settled') && child.ok === false);
-  const activeJobs = (backgroundTasks ?? []).length > 0;
-  const failedJob = (settledBackgroundTasks ?? []).some(job =>
-    !job.stopped && (ERROR_STATUSES.has(job.status) || job.status === 'failed')
-    || (backgroundTasks ?? []).some(active => active.task_id === job.task_id && ERROR_STATUSES.has(active.status)));
-  const failedShell = (userShells ?? []).some(shell => shell.status === 'failed');
-  const failedSession = ERROR_STATUSES.has(session?.status);
-  const runningSession = ['running', 'waiting_user'].includes(session?.status);
-  const runningActiveJobs = (backgroundTasks ?? []).some(job => !ERROR_STATUSES.has(job.status) && job.status !== 'failed');
-  if (failedSession || failedChild || failedJob || failedShell || (backgroundTasks ?? []).some(job => ERROR_STATUSES.has(job.status))) {
+export function summaryIndicator({ session, plan, children = [], backgroundTasks = [], settledBackgroundTasks = [] } = {}) {
+  const progress = conversationPlan({ plan, status: session?.status });
+  const failed = selectBackgroundTasks({ active: backgroundTasks, settled: settledBackgroundTasks, filter: 'failed' });
+  const agents = children.map(childItem);
+  if (['blocked', 'failed'].includes(progress?.phase) || plan?.steps.some(step => step.status === 'failed')
+      || agents.some(item => item.tone === 'error') || failed.active.length || failed.settled.length) {
     return { state: 'error', label: '会话摘要，有异常' };
   }
-  if (runningSession || activeChildren || activeJobs || runningActiveJobs) {
+  if (progress?.phase === 'running') return { state: 'running', label: `执行计划，${progress.done}/${progress.total}` };
+  if (agents.some(item => item.tone === 'running') || backgroundTasks.length) {
     return { state: 'running', label: '会话摘要，正在运行' };
   }
   return { state: null, label: '打开会话摘要' };

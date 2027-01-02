@@ -5,6 +5,7 @@
 //! tools and the primitive that starts them share one registry by
 //! construction rather than by hoping a context field was populated.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +14,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_grants::ResourceIdentity;
 use leveler_execution::{
-    BackgroundTaskOutcome, BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus,
-    RiskLevel,
+    AuthorizationEvidence, BackgroundTaskOutcome, BackgroundTaskRegistry, BackgroundTaskSnapshot,
+    BackgroundTaskStatus, PermissionProfile, ResolvedExecutionPolicy, RiskLevel,
 };
 
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
@@ -882,8 +884,13 @@ async fn task_admission_reason(
         return None;
     }
     let owner = tasks.peek_task_owner(id).await.ok()?;
-    (owner.as_deref() != Some(context.session_scope())).then(||
-        format!("task `{id}` belongs to another session or the runtime; explicit approval is required for this exact action"))
+    (owner.as_deref() != Some(context.session_scope())).then(|| foreign_task_reason(id))
+}
+
+fn foreign_task_reason(id: &str) -> String {
+    format!(
+        "task `{id}` belongs to another session or the runtime; explicit approval is required for this exact action"
+    )
 }
 
 pub struct GetTaskTool {
@@ -1393,6 +1400,87 @@ impl KillTaskTool {
     pub fn new(tasks: Arc<BackgroundTaskRegistry>) -> Self {
         Self { tasks }
     }
+
+    /// Resolve the owner and any active terminal in one registry observation.
+    /// A terminal identity is for one call only, never a reusable task grant.
+    pub async fn control_admission(
+        &self,
+        input: &serde_json::Value,
+        context: &ToolContext,
+    ) -> Result<(Option<String>, Option<ResourceIdentity>), String> {
+        let Some(id) = input.get("task_id").and_then(serde_json::Value::as_str) else {
+            return Ok((None, None));
+        };
+        let full = Self::terminal_policy(context).is_some_and(|policy| {
+            matches!(
+                policy.authorization,
+                AuthorizationEvidence::Policy {
+                    profile: PermissionProfile::FullAccess
+                }
+            )
+        });
+        let bounded = context.policy.has_hard_write_root();
+        if full && !bounded {
+            return Ok((None, None));
+        }
+        let id = id.trim();
+        let (owner, terminal) = self.tasks.peek_task_control(id).await?;
+        let same_session = owner.as_deref() == Some(context.session_scope());
+        if terminal.is_some() {
+            if context.role_read_only() || (bounded && !same_session) {
+                return Err("当前执行范围不允许停止此用户终端".into());
+            }
+            if full {
+                return Ok((None, None));
+            }
+            let scope = if same_session {
+                "当前会话"
+            } else {
+                "其他会话"
+            };
+            let reason = format!(
+                "将停止{scope}的用户终端 `{id}`，正在运行的命令会中断，未保存的工作可能丢失。仅允许本次操作。"
+            );
+            return Ok((Some(reason), terminal));
+        }
+        let allowed = same_session
+            || task_resource_authority(
+                &self.tasks,
+                id,
+                context,
+                leveler_coding_grants::Capability::BackgroundTaskControl,
+            )
+            .await;
+        Ok(((!allowed).then(|| foreign_task_reason(id)), None))
+    }
+
+    // Production calls carry the frozen policy. Direct tool callers with no
+    // admission record retain Full only, never an implicit terminal grant.
+    fn terminal_policy(context: &ToolContext) -> Option<Cow<'_, ResolvedExecutionPolicy>> {
+        if context.role_read_only() {
+            return None;
+        }
+        if let Some(policy) = context.policy.resolved_policy() {
+            if context.policy.has_hard_write_root()
+                && let Some(request) = policy.resource_grant()
+                && request.bindings.iter().any(|binding| !matches!(
+                    &binding.resource, ResourceIdentity::BackgroundTask { owner, .. } if owner == context.session_scope()
+                ))
+            {
+                return None;
+            }
+            return Some(Cow::Borrowed(policy));
+        }
+        (context.policy.mode() == PermissionProfile::FullAccess).then(|| {
+            Cow::Owned(ResolvedExecutionPolicy::new(
+                context.write_scope(),
+                context.policy.network_scope(),
+                AuthorizationEvidence::Policy {
+                    profile: PermissionProfile::FullAccess,
+                },
+            ))
+        })
+    }
 }
 
 #[async_trait]
@@ -1420,13 +1508,7 @@ impl Tool for KillTaskTool {
         input: &serde_json::Value,
         context: &ToolContext,
     ) -> Option<String> {
-        task_admission_reason(
-            &self.tasks,
-            input,
-            context,
-            leveler_coding_grants::Capability::BackgroundTaskControl,
-        )
-        .await
+        self.control_admission(input, context).await.ok()?.0
     }
 
     async fn grant_bindings(
@@ -1451,7 +1533,7 @@ impl Tool for KillTaskTool {
         let input: TaskIdInput = super::parse_input(self.name(), input)?;
         let reg = &self.tasks;
         match reg
-            .kill_authorized(
+            .kill_for_agent(
                 input.task_id.trim(),
                 context.session_scope(),
                 task_resource_authority(
@@ -1461,6 +1543,7 @@ impl Tool for KillTaskTool {
                     leveler_coding_grants::Capability::BackgroundTaskControl,
                 )
                 .await,
+                Self::terminal_policy(&context).as_deref(),
             )
             .await
         {
@@ -1510,6 +1593,230 @@ fn kill_result(snap: &leveler_execution::BackgroundTaskSnapshot) -> ToolOutput {
 // canary tests.
 #[cfg(all(test, unix))]
 mod tests {
+    async fn spawn_user_terminal(
+        registry: &BackgroundTaskRegistry,
+        root: &std::path::Path,
+    ) -> String {
+        let mut request = leveler_execution::ProcessRequest::new(
+            "/bin/sh",
+            vec!["-c".into(), "exec sleep 60".into()],
+            root.to_owned(),
+        );
+        request.pty = Some(leveler_execution::command::PtySize { cols: 80, rows: 24 });
+        request.unrestricted_execution = true;
+        registry
+            .spawn_owned(request, None, Some("owner"))
+            .await
+            .unwrap()
+    }
+
+    fn frozen(ctx: &ToolContext, evidence: AuthorizationEvidence) -> ToolContext {
+        ctx.clone()
+            .with_resolved_policy(ResolvedExecutionPolicy::new(
+                ctx.write_scope(),
+                leveler_execution::NetworkScope::None,
+                evidence,
+            ))
+    }
+
+    async fn run_kill(
+        killer: &KillTaskTool,
+        input: &serde_json::Value,
+        ctx: &ToolContext,
+    ) -> ToolOutput {
+        killer
+            .execute(input.clone(), ctx.clone(), CancellationToken::new())
+            .await
+            .unwrap()
+    }
+
+    async fn status_before_cleanup(
+        registry: &BackgroundTaskRegistry,
+        id: &str,
+    ) -> BackgroundTaskStatus {
+        let status = registry.get_owned(id, "owner").await.unwrap().status;
+        registry.kill_owned(id, "owner").await.unwrap();
+        status
+    }
+
+    #[tokio::test]
+    async fn user_terminal_is_not_an_ordinary_same_session_task() {
+        let dir = scratch_repo();
+        let (ctx, registry, _) = ctx_with_reg(dir.path());
+        let ctx = ctx.with_session_scope("owner");
+        let id = spawn_user_terminal(&registry, dir.path()).await;
+        let killer = KillTaskTool::new(registry.clone());
+        let input = serde_json::json!({"task_id":format!(" {id} ")});
+        let missing = killer
+            .control_admission(&serde_json::json!({"task_id":"missing"}), &ctx)
+            .await;
+        let reason = killer.admission_reason(&input, &ctx).await;
+        let reusable = killer.grant_bindings(&input, &ctx).await.unwrap();
+        let result = run_kill(&killer, &input, &ctx).await;
+        let status = status_before_cleanup(&registry, &id).await;
+        assert!(missing.unwrap_err().contains("unknown task"));
+        let reason = reason.unwrap();
+        assert!(reason.contains("当前会话") && reason.contains(&id));
+        assert!(
+            reusable.is_none(),
+            "a user PTY cannot earn a reusable grant"
+        );
+        assert!(result.is_error);
+        assert_eq!(status, BackgroundTaskStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn user_terminal_rejects_standing_or_unbound_authority() {
+        use AuthorizationEvidence as Evidence;
+        let dir = scratch_repo();
+        let (ctx, registry, _) = ctx_with_reg(dir.path());
+        let ctx = ctx.with_session_scope("owner");
+        let id = spawn_user_terminal(&registry, dir.path()).await;
+        let killer = KillTaskTool::new(registry.clone());
+        let input = serde_json::json!({"task_id":id});
+        for evidence in [
+            Evidence::Policy {
+                profile: PermissionProfile::RequestApproval,
+            },
+            Evidence::Rule,
+            Evidence::Reviewer,
+            Evidence::SessionGrant {
+                signature: "standing".into(),
+            },
+            Evidence::ApprovedAlways,
+            Evidence::ApprovedOnce,
+        ] {
+            let call = frozen(&ctx, evidence.clone());
+            assert!(
+                run_kill(&killer, &input, &call).await.is_error,
+                "{evidence:?}"
+            );
+        }
+        assert_eq!(
+            status_before_cleanup(&registry, &id).await,
+            BackgroundTaskStatus::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn user_terminal_once_is_bound_to_the_selected_process() {
+        use leveler_coding_grants::{Capability, GrantBinding, GrantRequest, GrantScope};
+        let dir = scratch_repo();
+        let (ctx, registry, _) = ctx_with_reg(dir.path());
+        let ctx = ctx.with_session_scope("foreign");
+        let target = spawn_user_terminal(&registry, dir.path()).await;
+        let other = spawn_user_terminal(&registry, dir.path()).await;
+        let killer = KillTaskTool::new(registry.clone());
+        let input = serde_json::json!({"task_id":target});
+        let (reason, terminal) = killer.control_admission(&input, &ctx).await.unwrap();
+        let approved = frozen(
+            &ctx,
+            AuthorizationEvidence::ResourceGrant {
+                request: GrantRequest {
+                    project_identity: String::new(),
+                    bindings: vec![GrantBinding {
+                        capability: Capability::BackgroundTaskControl,
+                        resource: terminal.expect("live PTY must report its exact identity"),
+                    }],
+                },
+                scope: GrantScope::Once,
+            },
+        );
+        let bounded = approved.clone().with_hard_write_root(dir.path());
+        let outside = run_kill(&killer, &input, &bounded).await;
+        let wrong = run_kill(&killer, &serde_json::json!({"task_id":other}), &approved).await;
+        let result = run_kill(&killer, &input, &approved).await;
+        let other_status = status_before_cleanup(&registry, &other).await;
+        let target_status = status_before_cleanup(&registry, &target).await;
+        let reason = reason.unwrap();
+        assert!(reason.contains("其他会话") && reason.contains(&target));
+        assert!(wrong.is_error && outside.is_error);
+        assert_eq!(other_status, BackgroundTaskStatus::Running);
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(target_status, BackgroundTaskStatus::Killed);
+    }
+
+    #[tokio::test]
+    async fn user_terminal_hard_root_and_read_only_never_elevate() {
+        let dir = scratch_repo();
+        let (ctx, registry, _) = ctx_with_reg(dir.path());
+        let owner = ctx
+            .with_session_scope("owner")
+            .with_hard_write_root(dir.path());
+        let full = frozen(
+            &owner,
+            AuthorizationEvidence::Policy {
+                profile: PermissionProfile::FullAccess,
+            },
+        );
+        let killer = KillTaskTool::new(registry.clone());
+        let id = spawn_user_terminal(&registry, dir.path()).await;
+        let input = serde_json::json!({"task_id":id});
+        for blocked in [
+            owner.clone().with_session_scope("foreign"),
+            full.clone().with_session_scope("foreign"),
+            full.clone().with_role_read_only(true),
+        ] {
+            assert!(killer.control_admission(&input, &blocked).await.is_err());
+            assert!(run_kill(&killer, &input, &blocked).await.is_error);
+        }
+        assert_eq!(
+            registry.get_owned(&id, "owner").await.unwrap().status,
+            BackgroundTaskStatus::Running
+        );
+        assert!(
+            killer
+                .control_admission(&input, &owner)
+                .await
+                .unwrap()
+                .1
+                .is_some()
+        );
+        assert_eq!(
+            killer.control_admission(&input, &full).await.unwrap(),
+            (None, None)
+        );
+        let result = run_kill(&killer, &input, &full).await;
+        let status = status_before_cleanup(&registry, &id).await;
+        assert!(!result.is_error, "{}", result.content);
+        assert_eq!(status, BackgroundTaskStatus::Killed);
+    }
+
+    #[tokio::test]
+    async fn user_terminal_full_does_not_require_network_access() {
+        let dir = scratch_repo();
+        let (ctx, registry, _) = ctx_with_reg(dir.path());
+        let direct = ToolContext::with_environment(
+            Workspace::new(dir.path()).unwrap(),
+            PermissionProfile::FullAccess,
+            ctx.execution.environment.clone(),
+        )
+        .with_sandbox(true);
+        let admitted = frozen(
+            &ctx,
+            AuthorizationEvidence::Policy {
+                profile: PermissionProfile::FullAccess,
+            },
+        );
+        let killer = KillTaskTool::new(registry.clone());
+        for context in [direct, admitted] {
+            // Full must not query an unavailable or legacy terminal classifier.
+            let missing = serde_json::json!({"task_id":"missing"});
+            assert_eq!(
+                killer.control_admission(&missing, &context).await,
+                Ok((None, None))
+            );
+            let id = spawn_user_terminal(&registry, dir.path()).await;
+            let input = serde_json::json!({"task_id":id});
+            let reason = killer.admission_reason(&input, &context).await;
+            let result = run_kill(&killer, &input, &context).await;
+            let status = status_before_cleanup(&registry, &id).await;
+            assert!(reason.is_none());
+            assert!(!result.is_error, "{}", result.content);
+            assert_eq!(status, BackgroundTaskStatus::Killed);
+        }
+    }
+
     #[tokio::test]
     async fn resource_session_grant_controls_only_the_bound_foreign_task() {
         let dir = scratch_repo();

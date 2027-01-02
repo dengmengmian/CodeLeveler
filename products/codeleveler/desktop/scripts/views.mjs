@@ -11,6 +11,12 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 const exec=promisify(execFile),root=path.resolve(fileURLToPath(new URL('..',import.meta.url))),temporary=await mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'leveler-desktop-views-')),home=path.join(temporary,'home'),workspace=path.join(temporary,'workspace'),output=process.env.LEVELER_ACCEPTANCE_OUTPUT||path.join(root, '../../../test-output/desktop');await mkdir(home);await mkdir(workspace);await mkdir(output,{recursive:true});
+// macOS resolves Documents independently of HOME. Isolate new chats and forks too.
+const profile = path.join(temporary, 'profile');
+const managedBase = path.join(temporary, 'managed');
+await mkdir(profile);
+await mkdir(managedBase);
+await writeFile(path.join(profile, 'managed-workspace.json'), JSON.stringify({ path: managedBase }));
 const shortBefore='first\nsecond\n',longBefore=Array.from({length:160},(_,i)=>`original-${i}: `+'x'.repeat(240)).join('\n')+'\n';await writeFile(path.join(workspace,'note.txt'),shortBefore);await writeFile(path.join(workspace,'long.txt'),longBefore);await exec('git',['init'],{cwd:workspace});await exec('git',['add','note.txt','long.txt'],{cwd:workspace});await exec('git',['-c','user.name=Desktop Fixture','-c','user.email=fixture@example.invalid','commit','-m','Test-only fixture baseline'],{cwd:workspace});await writeFile(path.join(workspace,'note.txt'),'first changed\nsecond changed\n');await writeFile(path.join(workspace,'long.txt'),Array.from({length:160},(_,i)=>`updated-${i}: `+'y'.repeat(240)).join('\n')+'\n');
 const steps = ['检查项目结构', '验证项目构建', '整理验证结果'];
 const planPrompt = '检查项目结构、验证构建，并整理结果。';
@@ -86,7 +92,7 @@ async function requestDiff(){const count=await page.evaluate(()=>globalThis.__vi
 
 async function launch() {
   app = await electron.launch({
-    args:[root, '--user-data-dir='+path.join(temporary,'profile')],
+    args:[root, '--user-data-dir='+profile],
     env:{...process.env, LEVELER_HOME:home, LEVELER_BINARY:process.env.LEVELER_BINARY ?? path.resolve(root,'../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'},
   });
   page = await app.firstWindow();
@@ -103,10 +109,10 @@ async function resize(width, height) {
   await page.waitForFunction(([w,h]) => innerWidth === w && innerHeight === h, [width, height]);
   await waitForLayout();
 }
-const visiblePlan = () => page.locator('#conversation-plan:visible');
+const visiblePlan = () => page.locator('[data-section="plan"]:visible');
 async function expectPlan(state, count) {
-  await page.locator(`#conversation-plan[data-state="${state}"]:visible`).waitFor();
-  await page.waitForFunction(value => document.querySelector('.conversation-plan-count')?.textContent === value, count);
+  await page.locator(`[data-section="plan"][data-state="${state}"]:visible`).waitFor();
+  await page.waitForFunction(value => document.querySelector('.summary-plan-progress')?.textContent === value, count);
 }
 async function selectSession(sessionId) {
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
@@ -158,11 +164,12 @@ try {
   await page.waitForFunction(id => window.desktop.snapshot(id).then(snapshot => snapshot.collaboration === 'goal'), id);
   await send(planPrompt);
   await expectPlan('running', '1/3');
-  assert.match(await visiblePlan().locator('.conversation-plan-current').innerText(), /^正在执行：验证项目构建/);
+  assert.match(await visiblePlan().locator('[aria-current="step"] .step-text').innerText(), /^验证项目构建/);
   const runningBox = await visiblePlan().boundingBox();
-  assert.ok(await visiblePlan().locator('.conversation-plan-progress').isVisible());
-  await page.evaluate(() => { globalThis.__originalPlan = document.querySelector('#conversation-plan'); });
-  assert.equal(await page.locator('#conversation #conversation-plan, #conversation .plan-card-row, .todo-dock').count(), 0);
+  assert.deepEqual(await visiblePlan().locator('.step-text').allTextContents(), steps);
+  assert.ok(await visiblePlan().locator('.summary-plan-progress').isVisible());
+  await page.evaluate(() => { globalThis.__originalPlan = document.querySelector('#summary-panel'); });
+  assert.equal(await page.locator('#conversation-plan, #conversation [data-section="plan"], #conversation .plan-card-row, .todo-dock').count(), 0);
   await capture('02-plan-running');
 
   // Resize during the same running plan. A growing draft cannot move focus or cover the entry.
@@ -170,32 +177,31 @@ try {
   const draft = page.locator('#message');
   await draft.fill('第一行\n第二行\n第三行\n第四行\n第五行');
   assert.equal(await draft.evaluate(node => node === document.activeElement), true);
-  assert.equal(await visiblePlan().locator('.conversation-plan-progress').isVisible(), false);
-  await page.waitForFunction(() => {
-    const card = document.querySelector('#conversation-plan').getBoundingClientRect();
-    const viewport = document.querySelector('#conversation-viewport').getBoundingClientRect();
-    const composer = document.querySelector('#composer-seat').getBoundingClientRect();
-    return card.height <= 43 && card.left >= viewport.left && card.right <= viewport.right &&
-      card.top >= viewport.top && card.bottom <= Math.min(viewport.bottom, composer.top) &&
-      document.documentElement.scrollWidth === innerWidth;
-  });
-  await capture('06-narrow-or-split');
-  await visiblePlan().click();
-  await page.locator('.plan-view').waitFor();
   assert.equal(await visiblePlan().count(), 0);
-  await toggleDock();
-  await visiblePlan().waitFor();
+  await page.locator('#header-summary-toggle').click();
+  await expectPlan('running', '1/3');
+  assert.equal(await page.locator('#summary-panel.summary-float').count(), 1);
+  assert.equal(await page.locator('#summary-panel').evaluate(node => {
+    const card = node.getBoundingClientRect();
+    return card.left >= 0 && card.right <= innerWidth && card.top >= 0 && card.bottom <= innerHeight &&
+      document.documentElement.scrollWidth === innerWidth;
+  }), true);
+  await capture('06-narrow-or-split');
+  await page.keyboard.press('Escape');
+  assert.equal(await visiblePlan().count(), 0);
+  assert.equal(await draft.inputValue(), '第一行\n第二行\n第三行\n第四行\n第五行');
   await draft.fill('');
   await resize(1240, 820);
+  await visiblePlan().waitFor();
 
   const inputSession = await page.context().newCDPSession(page);
   await inputSession.send('Input.imeSetComposition', {text:'验证', selectionStart:2, selectionEnd:2});
   gates[0].resolve();
   await expectPlan('running', '2/3');
-  assert.match(await visiblePlan().locator('.conversation-plan-current').innerText(), /整理验证结果/);
+  assert.match(await visiblePlan().locator('[aria-current="step"] .step-text').innerText(), /整理验证结果/);
   assert.equal(await draft.evaluate(node => node === document.activeElement), true);
   assert.equal(await draft.inputValue(), '验证');
-  assert.equal(await page.evaluate(() => globalThis.__originalPlan === document.querySelector('#conversation-plan')), true);
+  assert.equal(await page.evaluate(() => globalThis.__originalPlan === document.querySelector('#summary-panel')), true);
   await inputSession.send('Input.imeSetComposition', {text:'', selectionStart:0, selectionEnd:0});
   await inputSession.detach();
 
@@ -209,9 +215,9 @@ try {
   await page.locator('.turn-receipt-label').filter({hasText:'任务已完成'}).last().waitFor({ state: 'attached' });
   await waitForLayout();
   const completeBox = await visiblePlan().boundingBox();
-  assert.ok(completeBox.height >= 36 && completeBox.height <= 42 && completeBox.height < runningBox.height);
-  assert.equal(await visiblePlan().locator('.conversation-plan-progress').isVisible(), false);
-  assert.equal(await visiblePlan().locator('.conversation-plan-current').isVisible(), false);
+  assert.equal(completeBox.height, runningBox.height);
+  assert.equal(await visiblePlan().locator('[data-plan-status="done"]').count(), 3);
+  assert.equal(await visiblePlan().locator('[aria-current="step"] .step-text').isVisible(), false);
   const snapshot = await page.evaluate(id => window.desktop.snapshot(id), id);
   assert.equal(snapshot.repository, await realpath(workspace));
   assert.equal(snapshot.plan.steps.length, 3);
@@ -240,32 +246,37 @@ try {
   await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
   const scrollTop = await scroller.evaluate(node => node.scrollTop);
 
-  await visiblePlan().press('Enter');
-  await page.locator('.plan-view').waitFor();
+  await toggleDock();
+  await page.locator('.workspace-search').waitFor();
   assert.equal(await visiblePlan().count(), 0);
-  assert.equal(await page.locator('.plan-view').count(), 1);
-  assert.equal(await page.evaluate(() => document.activeElement?.querySelector('.tab-title')?.textContent), '计划');
-  assert.deepEqual(await page.locator('.plan-view .step-text').allTextContents(), steps);
+  const summary = page.locator('#header-summary-toggle');
+  await summary.press('Enter');
+  await expectPlan('completed', '3/3');
+  assert.equal(await visiblePlan().count(), 1);
+  assert.equal(await page.locator('.plan-view, #conversation-plan').count(), 0);
+  assert.deepEqual(await visiblePlan().locator('.step-text').allTextContents(), steps);
   await capture('04-plan-detail-open');
-  // Switch the active dock tab, then return to the same existing plan tab.
-  const planTab = page.locator('.pane-tab').filter({hasText:/^计划$/});
+  await page.keyboard.press('Escape');
+  assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+  assert.equal(await visiblePlan().count(), 0);
+  await requestDiff();
+  await addBlankTab();
+  await summary.click();
+  await expectPlan('completed', '3/3');
+  assert.equal(await page.locator('[data-section="changes"]').count(), 0, 'unrelated git changes do not become session changes');
+  await page.keyboard.press('Escape');
+  const changesTab = page.locator('.pane-tab').filter({hasText:/变更/});
   const blankTab = page.locator('.pane-tab').filter({hasText:/^新标签页$/});
+  await requestDiff();
+  assert.equal(await changesTab.count(), 1);
   await addBlankTab();
-  await visiblePlan().waitFor();
-  await visiblePlan().click();
-  await page.locator('.plan-view').waitFor();
-  assert.equal(await planTab.count(), 1);
-  await addBlankTab();
-  await planTab.click();
-  await planTab.click({button:'right'});
+  await changesTab.click();
+  await changesTab.click({button:'right'});
   await page.getByRole('menuitem', {name:'向右分栏'}).click();
-  await page.locator('.right-pane').nth(1).locator('.plan-view').waitFor();
+  await page.locator('.right-pane').nth(1).locator('.review-head').waitFor();
   await blankTab.first().click();
-  assert.equal(await page.locator('.plan-view').count(), 1);
-  assert.equal(await visiblePlan().count(), 0, 'the plan remains visible in the other dock pane');
-  await planTab.press('Delete');
-  await visiblePlan().waitFor();
-  assert.equal(await visiblePlan().evaluate(node => node === document.activeElement), true);
+  assert.equal(await page.locator('.review-head').count(), 1);
+  await changesTab.press('Delete');
   assert.equal(await page.locator('.right-pane').count(), 1);
   await toggleDock();
   await visiblePlan().waitFor();
@@ -283,9 +294,7 @@ try {
   await waitForAnswer('已结束本轮回复');
   const otherId = await sessionId();
   await expectPlan('incomplete', '1/2');
-  await visiblePlan().click();
-  await page.locator('.plan-view').getByText('继续另一项工作').waitFor();
-  await toggleDock();
+  await visiblePlan().getByText('继续另一项工作').waitFor();
   await selectSession(id);
   await expectPlan('completed', '3/3');
   await selectSession(otherId);
@@ -299,7 +308,7 @@ await rename(path.join(workspace,'.git'),path.join(workspace,'.git-unavailable')
 await writeFile(path.join(workspace,'note.txt'),shortBefore);await writeFile(path.join(workspace,'long.txt'),longBefore);const empty=await requestDiff();assert.equal(empty.type,'diff_updated');assert.equal(empty.diff.files.length,0);await page.waitForFunction(()=>/没有.*变更|暂无.*变更/.test(document.querySelector('.review-status')?.textContent??''));await capture('views-empty');evidence.real_diff_empty=true;
 await writeFile(path.join(workspace,'long.txt'),Array.from({length:160},(_,i)=>`narrow-${i}: `+'z'.repeat(240)).join('\n')+'\n');await requestDiff();await page.locator('.review-file').click();await page.locator('.menu .menu-item').filter({hasText:'long.txt'}).first().click();await page.waitForFunction(()=>document.querySelector('.review-body')?.textContent.includes('narrow-0'));await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(700,1000));await page.waitForFunction(()=>innerWidth===700);await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);const overflow=await page.locator('.review-half').first().evaluate(n=>({x:getComputedStyle(n).overflowX,y:getComputedStyle(n).overflowY,scrolls:n.scrollWidth>n.clientWidth}));assert.equal(overflow.x,'auto');assert.equal(overflow.scrolls,true);await capture('views-narrow-long-patch');await page.screenshot({path:path.join(output,'views-before-restart.png')});
 await app.evaluate(({app})=>app.exit(0));
-app=await electron.launch({args:[root,'--user-data-dir='+path.join(temporary,'profile')],env:{...process.env,LEVELER_HOME:home,LEVELER_BINARY:process.env.LEVELER_BINARY??path.resolve(root,'../../../target/debug/leveler'),LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});
+app=await electron.launch({args:[root,'--user-data-dir='+profile],env:{...process.env,LEVELER_HOME:home,LEVELER_BINARY:process.env.LEVELER_BINARY??path.resolve(root,'../../../target/debug/leveler'),LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});
 page=await app.firstWindow();page.setDefaultTimeout(15000);page.on('pageerror',err=>errors.push(err.message));
 await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&document.querySelector('#brand-version')?.textContent.startsWith('v'));
 await page.waitForFunction(id=>!!document.querySelector(`.session-row[data-session-id="${id}"]`),id);
@@ -311,18 +320,19 @@ assert.ok(afterRestart.plan?.steps?.length,'the completed plan must survive a De
 assert.equal(afterRestart.plan.state,'completed','a finished plan is history, not active work');
 assert.equal(afterRestart.plan.steps.length,3);
 assert.equal(afterRestart.plan.steps[1].status,'done');
+await resize(1240, 820);
+if(await page.locator('#rightbar').isVisible()) await toggleDock();
 await expectPlan('completed', '3/3');
-evidence.plan_card_after_restart = await visiblePlan().count();
-await visiblePlan().click();
-await page.locator('.plan-view').getByText(steps[0], {exact:true}).waitFor();
-assert.match(await page.locator('.plan-view').textContent(),/已完成|进行中|待执行/);
-assert.match(await page.locator('.plan-title').textContent(),/已完成/);
+evidence.plan_summary_after_restart = await visiblePlan().count();
+assert.deepEqual(await visiblePlan().locator('.step-text').allTextContents(), steps);
+assert.equal(await visiblePlan().locator('[data-plan-status="done"]').count(), 3);
+assert.equal(await page.locator('#conversation-plan').count(),0);
 evidence.plan_persisted_after_restart=true;
 await page.screenshot({path:path.join(output,'views-plan-after-restart.png')});
 Object.assign(evidence,{narrow_patch_internal_overflow:overflow,provider_calls:calls,provider_errors:providerErrors,page_errors:errors,passed:true});assert.deepEqual(providerErrors,[]);assert.deepEqual(errors,[]);
 }catch(err){Object.assign(evidence,{passed:false,error:err.message,provider_errors:providerErrors,page_errors:errors});if(page&&!page.isClosed()){
   evidence.failure_state = await page.evaluate(() => ({
-    card: document.querySelector('#conversation-plan')?.outerHTML.slice(0,500),
+    card: document.querySelector('[data-section="plan"]')?.outerHTML.slice(0,500),
     status: document.querySelector('#conversation-status')?.textContent,
     scroll: (({scrollTop, scrollHeight, clientHeight}) => ({scrollTop, scrollHeight, clientHeight}))(document.querySelector('#conversation-scroll')),
     error: document.querySelector('#composer-error')?.textContent,

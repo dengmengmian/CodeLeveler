@@ -1,5 +1,6 @@
 // Actual Electron + Runtime, with an explicitly test-only model provider.
 // Files are produced by host edit and write; no snapshot or DOM facts are injected.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import {_electron as electron} from 'playwright';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
@@ -43,6 +44,7 @@ try{
  await page.locator('#add-workspace').click();
  await page.waitForFunction(()=>document.querySelector('#workspace-picker')?.textContent.includes('workspace'));
  await page.locator('#message').fill('把 README.md 改成 After，并创建相加函数 src/util.ts。');await page.locator('#send').click();
+ await expandTurnProcess(page);
  await page.waitForFunction(()=>document.querySelector('.message.assistant .markdown')?.textContent.includes('不代表已创建文件。')&&document.querySelector('.execution-group.execution-edit')&&['已回答','已完成'].includes(document.querySelector('#conversation-status').textContent));
  runtime=await page.evaluate(()=>window.desktop.runtimeInfo());evidence.runtime=runtime;
  assert.equal(await readFile(path.join(workspace,'README.md'),'utf8'),'# After\n');assert.match(await readFile(path.join(workspace,'src/util.ts'),'utf8'),/export const add/);
@@ -58,15 +60,15 @@ try{
  assert.equal(alignment.userRight,0);assert.equal(alignment.assistantOpen,'rgba(0, 0, 0, 0)');evidence.alignment=alignment;
  evidence.children=await page.evaluate(()=>[...document.querySelector('#conversation').children].map(node=>{const rect=node.getBoundingClientRect();return{cls:String(node.className),key:node.dataset.key??'',top:Math.round(rect.top),bottom:Math.round(rect.bottom),height:Math.round(rect.height)};}));
  evidence.user_children=await page.evaluate(()=>[...document.querySelector('.message.user').children].map(node=>{const rect=node.getBoundingClientRect();return{cls:String(node.className),top:Math.round(rect.top),bottom:Math.round(rect.bottom),height:Math.round(rect.height)};}));
- const [userRow,processRow,answerRow]=evidence.children;
+ const [userRow,processRow,editRow,answerRow]=evidence.children;
  assert.equal(userRow.height,40,'hover actions float below the 40px bubble');
  assert.equal(processRow.top-userRow.bottom,24,'process follows the user turn by 24px');
- assert.equal(answerRow.top-processRow.bottom,12,'an answer is separated from process by 12px');
+ assert.equal(answerRow.top-editRow.bottom,12,'an answer is separated from process by 12px');
  await page.screenshot({path:path.join(output,'message-layout-wide.png')});
  // Layout parity at the reference breakpoints. Expected values come from the
  // frozen reference CSS (ChatView/ConversationRoot), not from this render:
  // column = clamp(680, 64% of the conversation body, 920); composer card =
- // column + 32; process row = 28.
+ // column + 32. DUX v1 aligns tool, thought and execution rows at 26px.
  const resize = async (width,height) => {
    await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(size.width,size.height),{width,height});
    await page.waitForFunction(w=>innerWidth===w,width);
@@ -80,6 +82,7 @@ try{
    return {
      inner:[innerWidth,innerHeight],
      main:{width:Math.round(main.width)},
+     scrollPort:document.querySelector('#conversation-scroll').clientWidth,
      conversation:box(document.querySelector('#conversation')),
      bubble:box(document.querySelector('.message.user .bubble')),
      userRow:box(document.querySelector('.message.user')),
@@ -93,14 +96,15 @@ try{
  for(const [label,size] of [['1440',{width:1440,height:900}],['960',{width:960,height:600}]]){
    await resize(size.width,size.height);
    const m=await measure();
-   const available=Math.round(m.main.width-64);
+   // The stable scrollbar gutter is outside the CSS content box.
+   const available=m.scrollPort-64;
    const expected=Math.min(Math.round(columnTarget(m.main.width)),available);
    assert.ok(Math.abs(m.conversation.width-expected)<=2,`${label}: column ${m.conversation.width} vs ${expected}`);
-   const cardTarget=Math.min(m.conversation.width+32,m.main.width-32);
+   const cardTarget=Math.min(Math.round(columnTarget(m.main.width))+32,m.main.width-32);
    assert.ok(Math.abs(m.composer.width-cardTarget)<=2,`${label}: composer ${m.composer.width} vs ${cardTarget}`);
    assert.equal(m.userRow.right,m.conversation.right,`${label}: user row is not right-aligned to the column`);
    assert.equal(m.bubble.right,m.userRow.right,`${label}: bubble is not right-aligned`);
-   assert.ok(Math.abs(m.processRow.height-28)<=1,`${label}: process row ${m.processRow.height} vs 28`);
+   assert.ok(Math.abs(m.processRow.height-26)<=1,`${label}: process row ${m.processRow.height} vs 26`);
    assert.equal(m.assistant.left,m.conversation.left,`${label}: assistant text is not column-aligned`);
    layouts[label]=m;
    await page.screenshot({path:path.join(output,`message-layout-${label}.png`)});
@@ -134,6 +138,7 @@ try{
  await page.waitForFunction(()=>!document.body.classList.contains('rightbar-open'));
  const id=await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
  await page.reload();await page.locator(`.session-row[data-session-id="${id}"]`).click();
+ await expandTurnProcess(page);
  await page.waitForFunction(()=>document.querySelector('.execution-group.execution-edit'));
  await page.locator('.execution-group.execution-edit .execution-toggle').last().click();
  await page.waitForFunction(()=>document.querySelectorAll('.execution-group.execution-edit .execution-file-row').length===2);

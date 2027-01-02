@@ -189,7 +189,7 @@ try {
   await page.locator('button[aria-label="重新扫描浏览器"]').click();
   await waitReady();
   await rowFor('Slow Browser').locator('button', { hasText: '设为默认' }).click();
-  await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('浏览器默认已保存'), null, { timeout: 30000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
   assert.match(await readFile(configPath, 'utf8'), /\[browser\][\s\S]*default = "custom-slow-browser"/);
   assert.match(await content.innerText(), /无需重启 Runtime/);
   assert.ok(!(await content.innerText()).includes('正在保存'), 'save completed');
@@ -208,10 +208,10 @@ try {
   await page.waitForSelector('.menu');
   await page.locator('.menu .menu-item').filter({ hasText: /^自动/ }).first().click();
   await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
-  await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('浏览器默认已保存'), null, { timeout: 30000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
   assert.doesNotMatch(await readFile(configPath, 'utf8'), /\n\[browser\]\ndefault/);
   await rowFor('Slow Browser').locator('button', { hasText: '移除' }).click();
-  await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('已移除浏览器配置'), null, { timeout: 30000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('已移除手动浏览器')), null, { timeout: 30000 });
   const afterRemove = await readFile(configPath, 'utf8');
   assert.doesNotMatch(afterRemove, /custom-slow-browser/);
   assert.ok(afterRemove.includes('default_model'));
@@ -241,7 +241,7 @@ try {
     await page.screenshot({ path: path.join(output, 'r2-real-manual-browser.png') });
     evidence.real_manual_browser = { id: realAdd.added.id, name: realAdd.added.name };
     await realRow.locator('button', { hasText: '移除' }).click();
-    await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('已移除浏览器配置'), null, { timeout: 30000 });
+    await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('已移除手动浏览器')), null, { timeout: 30000 });
   }
 
   // Long text + narrow layout overflow and keyboard focus.

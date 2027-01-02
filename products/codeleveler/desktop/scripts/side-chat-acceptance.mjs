@@ -29,6 +29,11 @@ execFileSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=accept', 'commit
 
 const requests = [];
 let held = null;
+let sideHold;
+let sideCancel;
+const sideHoldReady = new Promise(resolve => { sideHold = resolve; });
+const sideCancelReady = new Promise(resolve => { sideCancel = resolve; });
+let sideResponse;
 let heldReady;
 const heldPromise = new Promise(resolve => { heldReady = resolve; });
 const server = createServer(async (request, response) => {
@@ -58,6 +63,19 @@ const server = createServer(async (request, response) => {
   // Side follow-ups win over forwarded text so context carried in the side
   // prompt cannot hijack the scripted reply; parent forwarding runs before the
   // broad side-probe fallback.
+  if (last.endsWith('side-hold')) {
+    sideResponse = response;
+    write(`data: ${chunk({ role: 'assistant', content: 'SIDE-BEGIN ' }, null)}\n\n`);
+    sideHold(() => finish('SIDE-RESUMED'));
+    return;
+  }
+  if (last.endsWith('side-cancel')) {
+    sideResponse = response;
+    write(`data: ${chunk({ role: 'assistant', content: 'SIDE-PENDING' }, null)}\n\n`);
+    sideCancel({ closed: new Promise(resolve => response.once('close', resolve)) });
+    return;
+  }
+  if (last.endsWith('side-recover')) { finish('SIDE-RECOVERED'); return; }
   if (last.endsWith('progress-probe')) { finish('SIDE-PROGRESS-OK'); return; }
   if (last.includes('写个 hello')) { finish('PARENT-HELLO-OK'); return; }
   if (last.includes('SIDE-FORWARD-EDIT')) { finish('PARENT-FORWARD-OK'); return; }
@@ -198,10 +216,13 @@ try {
   const sessionId = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
 
   await send('hold-parent turn');
-  await Promise.race([
-    heldPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('provider never received hold-parent')), 30000)),
-  ]);
+  let holdTimer;
+  try {
+    await Promise.race([
+      heldPromise,
+      new Promise((_, reject) => { holdTimer = setTimeout(() => reject(new Error('provider never received hold-parent')), 30000); }),
+    ]);
+  } finally { clearTimeout(holdTimer); }
   assert.ok(held, 'provider holds the main request');
   assert.equal(held.writableEnded, false);
   await page.waitForFunction(() => document.querySelector('#stop') && !document.querySelector('#stop').hidden);
@@ -213,7 +234,8 @@ try {
   assert.ok(baselineTabs.length > 0, 'the right workspace has existing tabs before opening a side question');
   assert.equal(baselineTabs.some(tab => tab.title === '侧边聊天'), false, 'no side-question tab exists before opening');
 
-  await page.locator('#header-side-question').click();
+  assert.equal(await page.locator('#conversation-header #header-side-question, #conversation-header #header-terminal').count(), 0);
+  await page.locator('#right-panes .start-card').filter({ hasText: '侧边聊天' }).click();
   await page.waitForFunction(() => !document.querySelector('#rightbar')?.hidden);
   await waitSelectedTitle('侧边聊天');
   assert.equal((await page.locator('#right-panes .pane-tab[aria-selected="true"] .tab-title').innerText()).trim(), '侧边聊天', 'a fresh side chat starts as unnumbered 侧边聊天');
@@ -363,7 +385,7 @@ try {
 
   // Open workspace content from that blank so side history reopens beside it.
   await page.waitForSelector('#right-panes .start-card');
-  await page.locator('#right-panes .start-card').filter({ hasText: '工作区文件' }).click();
+  await page.locator('#right-panes .workspace-files').click();
   await page.locator('#right-panes .files-view').waitFor();
   const contentTabsBeforeReopen = await paneTabs();
   assert.deepEqual(
@@ -428,7 +450,7 @@ try {
   const newPageCards = page.locator('#right-panes .start-cards .start-card');
   await newPageCards.first().waitFor({ state: 'visible' });
   assert.match(await newPageCards.first().innerText(), /侧边聊天/, 'the first start card is 侧边聊天');
-  for (const label of ['工作区文件', '新建终端', '浏览器']) {
+  for (const label of ['变更', '终端', '页面']) {
     assert.ok(await page.locator('#right-panes .start-card').filter({ hasText: label }).count() >= 1, `start keeps the ${label} card`);
   }
 
@@ -529,6 +551,45 @@ try {
   await page.screenshot({ path: path.join(output, 'side-chat-progress-context.png') });
   Object.assign(evidence.cases, { direct_parent_submit: true, main_hello_once: true, side_followup_carries_main_progress: true });
 
+  const sideSend = async text => {
+    // The last streamed text can paint before the Runtime settles its turn.
+    await firstSideAgain.locator('#stop').waitFor({ state: 'hidden' });
+    await firstSideAgain.locator('#message').fill(text);
+    await firstSideAgain.locator('#send').click();
+  };
+  const bounded = async promise => {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Side stream did not settle')), 15000);
+      })]);
+    } finally { clearTimeout(timer); }
+  };
+  await sideSend('side-hold');
+  const finishSide = await bounded(sideHoldReady);
+  await firstSideAgain.getByText('SIDE-BEGIN').first().waitFor();
+  await page.locator('#header-summary-toggle').click();
+  await page.waitForSelector('#summary-panel.summary-float');
+  await page.screenshot({ path: path.join(output, 'side-chat-stream-summary.png') });
+  await page.keyboard.press('Escape');
+  await page.locator('#rightbar [aria-label="收起右侧边栏"]').click();
+  await page.locator('#rightbar').waitFor({ state: 'hidden' });
+  assert.equal(sideResponse.destroyed, false);
+  finishSide();
+  await openDock();
+  await firstSideAgain.getByText('SIDE-BEGIN SIDE-RESUMED').first().waitFor();
+  assert.equal(requests.filter(item => item.hasTools && item.last.endsWith('side-hold')).length, 1);
+  evidence.cases.side_stream_survives_overlay_and_collapse = true;
+  await sideSend('side-cancel');
+  const { closed } = await bounded(sideCancelReady);
+  await firstSideAgain.locator('#stop').click();
+  await bounded(closed);
+  await firstSideAgain.locator('#stop').waitFor({ state: 'hidden' });
+  await sideSend('side-recover');
+  await firstSideAgain.getByText('SIDE-RECOVERED').first().waitFor();
+  assert.equal(await page.locator('#message').inputValue(), 'MAIN-DRAFT-KEEP');
+  evidence.cases.side_cancel_and_next_turn = true;
+
   Object.assign(evidence, { passed: true, sessionId });
   await writeFile(path.join(output, 'side-chat-acceptance.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   console.log(JSON.stringify(evidence, null, 2));
@@ -540,5 +601,6 @@ try {
 } finally {
   if (app) await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
   if (held && !held.destroyed) held.destroy();
+  sideResponse?.destroy();
   await new Promise(resolve => server.close(resolve));
 }

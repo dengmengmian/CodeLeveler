@@ -4,6 +4,7 @@
 // copies or prints provider keys. The model is asked to read, run a successful
 // and a failing command, and edit one file; the assertions check the rendered
 // conversation, not just the model's claim.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, symlink, rm } from 'node:fs/promises';
@@ -34,6 +35,12 @@ let page;
 const errors = [];
 async function settled() {
   await page.waitForFunction(() => ['已回答', '已完成', '失败', '已取消', '已中断'].includes(document.querySelector('#conversation-status')?.textContent), null, { timeout: 300000 });
+}
+async function expandProcesses() {
+  // Failed or answer-only turns may have no disclosure at all.
+  for (const toggle of await page.locator('#conversation button.turn-process-toggle').all()) {
+    await expandTurnProcess(page, toggle);
+  }
 }
 async function allowApprovals(deadline) {
   while (Date.now() < deadline) {
@@ -111,6 +118,7 @@ try {
   }
   await page.screenshot({ path: path.join(output, 'real-provider-presentation.png') });
 
+  await expandProcesses();
   const view = await page.evaluate(() => {
     const list = document.querySelector('#conversation');
     return {
@@ -174,6 +182,7 @@ try {
     await allowApprovals(Date.now() + 180000);
     await settled();
     await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('FAIL_COMMAND_DONE')), null, { timeout: 30000 }).catch(() => {});
+    await expandProcesses();
     rows = await expandAndReadRows();
     evidence.expandedRowsAfterFailureTurn = rows;
     failedObserved = rows.some(row => row.status === 'failed')
@@ -258,9 +267,11 @@ try {
   await page.waitForFunction(({ users }) => document.querySelectorAll('.message.user').length >= users
     && document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…',
   { users: before.users }, { timeout: 60000 });
-  await page.waitForFunction(({ receipts, groups }) => document.querySelectorAll('.turn-receipt').length >= receipts
-    && document.querySelectorAll('.execution-group').length >= groups,
-  { receipts: before.receipts, groups: before.groups }, { timeout: 60000 });
+  await page.waitForFunction(count => document.querySelectorAll('.turn-receipt').length >= count,
+    before.receipts, { timeout: 60000 });
+  await expandProcesses();
+  await page.waitForFunction(count => document.querySelectorAll('.execution-group').length >= count,
+    before.groups, { timeout: 60000 });
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
   const after = await page.evaluate(() => {
     const clone = document.querySelector('#conversation').cloneNode(true);

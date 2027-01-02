@@ -155,6 +155,8 @@ try {
     await editRow.locator('button', { hasText: '查看完整变更' }).first().click();
   }
   await page.waitForSelector('.turn-delivery', { timeout: 30000 });
+  const disclosure = page.locator('.turn-delivery');
+  if (!(await disclosure.evaluate(node => node.open))) await disclosure.locator('summary').click();
   const delivery = await page.locator('.turn-delivery').innerText();
   evidence.steps.delivery = delivery.slice(0, 600);
   assert.match(delivery, /本轮执行/);

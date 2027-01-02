@@ -199,7 +199,8 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   let deferredDisconnect = false;
   let choice;
   let bots = [], groups = [], transcript = null, selected = null;
-  let epoch = 0, navigating = 0, refreshTimer, connected = false, sessionId;
+  let epoch = 0, navigating = 0, refreshTimer, sessionId;
+  let directoryState = 'idle';
   let liveDialog, listRender, requestVersion = 0;
   let attention = attentionIndex([]);
   const membersById = new Map();
@@ -265,7 +266,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     routedTarget = { target: targetWorkspace, source };
   }
   async function visit(entry, recipient, transfer, newSession = false, options = {}) {
-    if (!connected || attaching || visiting || busy()) return;
+    if (directoryState !== 'ready' || attaching || visiting || busy()) return;
     // A click during navigation must never edit the previous group or Bot.
     visiting = true;
     syncNavigation();
@@ -524,7 +525,7 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     modelCatalogRequested = true;
     try { await modelCatalog.load(null); }
     catch { modelCatalogRequested = false; return; }
-    if (connected) draw();
+    if (directoryState === 'ready') draw();
   }
   function modelCatalogFor(entry) {
     const path = entry.config?.default_workspace || '';
@@ -615,28 +616,36 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   }
 
   function draw() {
+    const total = bots.length + groups.length;
     const fold = $('bot-fold');
-    if (fold.getAttribute('aria-expanded') !== String(!prefs.folded)) {
-      fold.setAttribute('aria-expanded', String(!prefs.folded));
-      fold.replaceChildren(iconNode('bot'), el('span', '', 'Bots'), iconNode(prefs.folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
+    const expanded = total ? String(!prefs.folded) : null;
+    if (!fold.firstElementChild || fold.getAttribute('aria-expanded') !== expanded) {
+      fold.disabled = !total;
+      fold.replaceChildren(iconNode('bot'), el('span', '', 'Bots'));
+      if (total) {
+        fold.setAttribute('aria-expanded', expanded);
+        fold.append(iconNode(prefs.folded ? 'chevronRight' : 'chevronDown', { size: 13 }));
+      } else fold.removeAttribute('aria-expanded');
     }
+    if (total) fold.dataset.tooltip = prefs.folded ? ui('展开 Bots', 'Expand Bots') : ui('折叠 Bots', 'Collapse Bots');
+    else delete fold.dataset.tooltip;
     fold.dataset.locale = locale();
-    fold.dataset.tooltip = prefs.folded ? ui('展开 Bots', 'Expand Bots') : ui('折叠 Bots', 'Collapse Bots');
     const add = $('bot-add');
-    add.dataset.tooltip = ui('新建 Bot 或群组', 'New Bot or group');
+    add.dataset.tooltip = directoryState === 'failed'
+      ? ui('Bots 加载失败，可重试或新建', 'Could not load Bots. Retry or create a Bot or group.')
+      : ui('新建 Bot 或群组', 'New Bot or group');
     add.setAttribute('aria-label', add.dataset.tooltip);
     const inbox = $('nav-needs');
-    const pending = connected && attention.complete ? attention.rows.length : null;
+    const pending = directoryState === 'ready' && attention.complete ? attention.rows.length : null;
     setBadge(inbox, pending, 'Bots');
-    inbox.hidden = pending === 0;
-    inbox.disabled = !connected;
+    inbox.hidden = !total || pending === 0;
+    inbox.disabled = directoryState !== 'ready';
     const { items } = shortcutSections(bots, groups, { pins: prefs.pins, recent: shortcutRecent });
-    quick.hidden = prefs.folded;
+    quick.hidden = prefs.folded || !total;
     const existing = new Map([...quick.children].map(node => [node.dataset.entryId, node]));
     const rows = items.map(entry => row(entry, null, existing.get(entry.id)));
     if (rows.length !== quick.children.length || rows.some((node, i) => node !== quick.children[i])) quick.replaceChildren(...rows);
     const more = $('nav-bots');
-    const total = bots.length + groups.length;
     more.hidden = prefs.folded || !total;
     const text = ui('查看全部', 'View all') + ' (' + total + ')';
     if (more.textContent !== text) more.textContent = text;
@@ -646,10 +655,19 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
 
   function createMenu(anchor, dialog) {
     const select = fn => () => { if (dialog) closeDialog(dialog); fn(); };
-    openMenu({ anchor, width: 190, items: [
+    const items = [
       { label: ui('新建 Bot', 'New Bot'), icon: 'bot', onSelect: select(() => manage({ modal: { type: 'new-bot', workspace: workspace() || null } })) },
       { label: ui('创建群组', 'Create group'), icon: 'network', onSelect: select(() => edit(null)) },
-    ] });
+    ];
+    if (directoryState === 'failed') {
+      items.push({ divider: true }, { heading: ui('Bots 加载失败', 'Could not load Bots') },
+        { label: ui('重试加载', 'Retry loading'), icon: 'refresh', onSelect: () => {
+          if (directoryState === 'failed') void connect({ reportFailure: true });
+        } });
+    } else if (directoryState === 'loading') {
+      items.push({ heading: ui('正在加载 Bots…', 'Loading Bots…') });
+    }
+    openMenu({ anchor, width: 190, items });
   }
 
   function dialogBox(id, title) {
@@ -887,20 +905,27 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
   }
 
   let latestDirectoryRead;
-  function refresh() {
-    latestDirectoryRead = readDirectory();
+  function beginDirectoryLoad() {
+    if (directoryState === 'idle' || directoryState === 'failed') {
+      directoryState = 'loading';
+      draw();
+    }
+  }
+  function refresh(options) {
+    latestDirectoryRead = readDirectory(options);
     return latestDirectoryRead;
   }
 
-  async function readDirectory() {
+  async function readDirectory({ reportFailure = false } = {}) {
     if (attaching) return;
+    beginDirectoryLoad();
     const token = ++requestVersion;
     try {
       const [directory, membership] = await Promise.all([request({ type: 'list' }), request({ type: 'group_list' })]);
       if (token !== requestVersion) return;
       const priorSessions = new Set(bots.flatMap(b => b.sessions.map(s => JSON.stringify([s.source_id, s.session_id]))));
       setDirectory(directory.bots, membership.groups);
-      connected = true;
+      directoryState = 'ready';
       onDirectory();
       void loadModelCatalog();
       const sessions = bots.flatMap(b => b.sessions.map(s => JSON.stringify([s.source_id, s.session_id])));
@@ -912,19 +937,15 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
       syncSession(true);
     } catch (e) {
       if (token === requestVersion) {
-        clear();
-        quick.hidden = prefs.folded;
-        const retry = el('button', 'bot-show-all', ui('重新连接 Bots', 'Reconnect Bots'));
-        retry.onclick = connect;
-        quick.append(retry);
-        retry.dataset.tooltip = e.message;
+        clear('failed');
+        if (reportFailure) error(e);
       }
     }
   }
-  function clear() {
+  function clear(state = 'idle') {
     ++epoch; ++requestVersion; ++navigating;
     clearTimeout(refreshTimer);
-    connected = false;
+    directoryState = state;
     selected = null;
     resetSearch();
     choice = null;
@@ -941,9 +962,10 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     quick.replaceChildren();
     $('group-recipient').hidden = true;
   }
-  async function connect() {
-    try { await api.botsSubscribe(); await refresh(); }
-    catch (e) { clear(); error(e); }
+  async function connect(options) {
+    beginDirectoryLoad();
+    try { await api.botsSubscribe(); await refresh(options); }
+    catch (e) { clear('failed'); error(e); }
   }
   function invalidate(frame) {
     const reason = frame.data?.reason || frame.state;
@@ -1266,7 +1288,6 @@ export function botSidebar({ api, locale, session, sessionScope, openSession, ma
     $('bot-add').onclick = () => createMenu($('bot-add'));
     $('bot-fold').onclick = () => { prefs.folded = !prefs.folded; save(); draw(); };
     $('group-recipient').onclick = pickRecipient;
-    draw();
     void connect();
   }
   return { init, draw, syncNavigation, invalidate, openCreated, owner, transferDraft, welcome, visit, request, recordBotContext, noteRuntimeSwitch,

@@ -1,8 +1,9 @@
 // @generated-by docs/dev/desktop-s1-s4/split.mjs
 // Sections: full tool output.
 // Factory with explicit live-binding accessors passed through `deps`.
+import { workspacePdf } from './workspace.mjs';
 import { renderMarkdown } from './markdown.mjs';
-import { toolLabel, safeToolText, planStepLabel, toolOutputUnavailableLabel, toolOutputReferenceLabel } from './presentation.mjs';
+import { toolLabel, safeToolText, toolOutputUnavailableLabel, toolOutputReferenceLabel } from './presentation.mjs';
 import { el, iconNode, iconButton, toast, openMenu, copyText } from './ui.mjs';
 export function createToolOutputModule(deps) {
 /* ------------------------------------------------------- full tool output */
@@ -304,7 +305,7 @@ function previewView(tab) {
     toast(ok ? '已复制文件内容' : '复制失败', { tone: ok ? 'success' : 'error', holdMs: 1600 });
   });
   const diffFile = deps.previewDiffFile(path);
-  const review = iconButton('diff', '查看本轮改动', { size: 15, tooltip: '查看本轮改动' });
+  const review = iconButton('diff', '查看工作区变更', { size: 15, tooltip: '查看工作区变更' });
   review.hidden = !diffFile;
   review.addEventListener('click', () => {
     const changes = deps.openRightbarTab('changes');
@@ -314,7 +315,7 @@ function previewView(tab) {
     deps.renderRightbar();
   });
   const reload = iconButton('refresh', '重新读取文件', { size: 15, tooltip: '重新读取文件' });
-  reload.disabled = !deps.previewIsText(selected.id) && !deps.previewIsImage(selected.id);
+  reload.disabled = selected.id !== 'pdf' && !deps.previewIsText(selected.id) && !deps.previewIsImage(selected.id);
   reload.addEventListener('click', () => void deps.loadPreview(tab, { force: true }));
   const open = el('div', 'open-in-app-pane');
   const reference = iconButton('paperclip', '引用到消息', { size: 15, tooltip: '引用到消息' });
@@ -338,7 +339,9 @@ function previewView(tab) {
     return el('div', 'review-status', deps.previewIsImage(selected.id) ? '正在读取图片…' : '正在读取文件…');
   };
 
-  if (deps.previewIsImage(selected.id)) {
+  if (selected.id === 'pdf') {
+    body.append(tab.loading || !tab.pdf || tab.error ? loadingState() : workspacePdf(tab.pdf));
+  } else if (deps.previewIsImage(selected.id)) {
     if (tab.loading || tab.image === undefined || tab.error) body.append(loadingState());
     else {
       const image = el('img', 'preview-image');
@@ -374,7 +377,7 @@ function previewView(tab) {
     });
     body.append(markdown);
   } else if (selected.id === 'csv') body.append(deps.previewCsvBody(tab.content, path));
-  else if (selected.id === 'code') body.append(deps.previewCodeBody(tab.content, path));
+  else if (selected.id === 'code') body.append(deps.previewCodeBody(tab.content, path, tab));
   else body.append(el('pre', undefined, tab.content));
   if (tab.truncated) body.append(el('div', 'preview-truncated', '文件超过 1 MiB，仅显示开头 1 MiB。'));
 
@@ -390,26 +393,6 @@ function previewView(tab) {
     });
   }
   view.append(toolbar, body);
-  return view;
-}
-
-function planView() {
-  const steps = deps.current?.plan?.steps ?? [];
-  if (!steps.length) {
-    const empty = el('div', 'right-empty');
-    empty.append(el('h3', undefined, '暂无执行计划'), el('p', undefined, 'Agent 创建计划后，步骤会显示在这里。'));
-    return empty;
-  }
-  const view = el('div', 'plan-view');
-  const stateLabel = deps.current?.plan?.state === 'completed' ? '（已完成）' : deps.current?.plan?.state === 'interrupted' ? '（已中断）' : '';
-  view.append(el('h2', 'plan-title', `计划${stateLabel}`));
-  for (const step of steps) {
-    const row = el('div', 'plan-step-row');
-    row.dataset.planStatus = step.status;
-    row.append(el('span', 'step-mark', { pending: '○', running: '●', done: '✓', failed: '✕', skipped: '–', abandoned: '⊘' }[step.status] ?? '?'));
-    row.append(el('span', 'step-text', step.description), el('span', 'step-status', planStepLabel(step.status)));
-    view.append(row);
-  }
   return view;
 }
 
@@ -497,7 +480,6 @@ function subagentView() {
     openToolOutput,
     toolOutputView,
     previewView,
-    planView,
     subagentView,
   };
 }

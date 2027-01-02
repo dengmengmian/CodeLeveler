@@ -112,98 +112,23 @@ function makeFakeDocument() {
   return doc;
 }
 
-test('T01: #header-terminal renders with workspace awareness, active state, and invokes openTerminalEntry', () => {
+test('T01: the session header retains the menu without side chat or terminal shortcuts', () => {
   const prevDoc = globalThis.document;
   const doc = makeFakeDocument();
   globalThis.document = /** @type {any} */ (doc);
   try {
-    const actionsHost = doc.registerById('header-session-actions', doc.createElement('div'));
-    doc.registerById('conversation-title', doc.createElement('div'));
-    doc.registerById('header-bot-project-slot', doc.createElement('div'));
-    const modeBtn = doc.registerById('mode-picker', doc.createElement('button'));
-    modeBtn.dataset.mode = 'chat';
-    let terminalClicks = 0;
-    let activeWorkspace = '/tmp/project-a';
-    let activeTabKind = null;
-    let rightbarOpen = false;
-    const deps = {
+    const menu = doc.registerById('header-session-menu', doc.createElement('button'));
+    let opened;
+    const header = createHeaderModule({
       $: id => doc.getElementById(id) ?? doc.registerById(id, doc.createElement('div')),
-      sideMode: false,
-      get current() { return { session: { id: 'sess-1', title: 'Test Session', repository: activeWorkspace } }; },
-      get currentSource() { return 'main'; },
-      get currentBot() { return null; },
-      get loading() { return false; },
-      get rightbarOpen() { return rightbarOpen; },
-      get activeTab() { return activeTabKind ? { kind: activeTabKind, mode: null } : null; },
-      sessionFileRoot: session => session?.repository ?? '',
-      hasWorkspace: () => Boolean(activeWorkspace),
-      openTerminalEntry: () => { terminalClicks += 1; },
-      openSideQuestionTab: () => {},
-      activePane: () => ({ activeId: activeTabKind ? 'tab-1' : null }),
-      get rightbarTabs() { return activeTabKind ? { 'tab-1': { kind: activeTabKind, mode: null } } : {}; },
-      sideQuestionEnabled: () => true,
-      sessionTitle: () => 'Test Session',
-      botById: () => null,
-      groupById: () => null,
-      renderBotProjectPicker: () => {},
-      updateTitleTooltip: () => {},
-      openWorkspaceSwitcher: () => {},
-      layout: () => {},
-      controls: () => {},
-      modeLabel: () => '对话',
-      hasBot: () => false,
-      tasks: [],
-      rightbarExpanded: false,
-      rightbarOverlay: false,
-      activeView: 'chat',
-      agentDrilldown: null,
-      drilldownChild: () => null,
-      currentBotGroup: null,
-      pendingTaskCount: () => 0,
-      setActiveView: () => {},
-      exitAgentDrilldown: () => {},
-      openWorkspaceDiff: () => {},
-      toggleRightbar: () => {},
-      openModeMenu: () => {},
-      openSessionMenu: () => {},
-      openWorkspaceMenu: () => {},
-      openMoreMenu: () => {},
-      openInApp: () => {},
-      setTitleEditing: () => {},
-      renameSession: () => {},
-      formatBotName: () => '',
-    };
-    const header = createHeaderModule(new Proxy(deps, {
-      get(target, prop) {
-        if (prop in target) return Reflect.get(target, prop, target);
-        return () => {};
-      },
-    }));
+      installConversationPlan() {},
+      openConversationMenu: anchor => { opened = anchor; },
+    });
     header.ensureHeaderActions();
-    header.renderHeader();
-    const terminalBtn = actionsHost.children.find(node => node.id === 'header-terminal') ?? doc.getElementById('header-terminal');
-    assert.ok(terminalBtn, '#header-terminal must be rendered in #header-session-actions');
-    assert.equal(terminalBtn.getAttribute('aria-keyshortcuts'), 'Control+`');
-    assert.equal(terminalBtn.getAttribute('aria-disabled'), 'false');
-    assert.equal(terminalBtn.classList.contains('is-unavailable'), false);
-    assert.equal(terminalBtn.classList.contains('active'), false);
-
-    terminalBtn.dispatch('click');
-    assert.equal(terminalClicks, 1, 'clicking #header-terminal must invoke openTerminalEntry');
-
-    // Active terminal highlights button
-    rightbarOpen = true;
-    activeTabKind = 'terminal';
-    header.renderHeader();
-    assert.equal(terminalBtn.classList.contains('active'), true, 'open terminal marks #header-terminal active');
-
-    // Projectless session disables entry with explanatory reason
-    activeWorkspace = '';
-    activeTabKind = null;
-    header.renderHeader();
-    assert.equal(terminalBtn.getAttribute('aria-disabled'), 'true');
-    assert.equal(terminalBtn.classList.contains('is-unavailable'), true);
-    assert.match(terminalBtn.dataset.tooltip ?? '', /没有工作区/);
+    menu.dispatch('click');
+    assert.equal(opened, menu);
+    assert.equal(doc.getElementById('header-side-question'), null);
+    assert.equal(doc.getElementById('header-terminal'), null);
   } finally {
     globalThis.document = prevDoc;
   }

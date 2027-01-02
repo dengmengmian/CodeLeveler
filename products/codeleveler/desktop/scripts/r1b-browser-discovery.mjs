@@ -159,7 +159,7 @@ try {
   // Save default, reopen settings, then restore auto.
   await selectControl('Agent 默认浏览器', /^Google Chrome/);
   await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
-  await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('浏览器默认已保存'), null, { timeout: 30000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
   assert.match(await readFile(configPath, 'utf8'), /\[browser\]\s*\ndefault = "chrome"/);
   // R2: browser configuration is hot-applied without restarting Runtime.
   assert.match(await content.innerText(), /无需重启 Runtime/);
@@ -170,7 +170,7 @@ try {
   assert.match(await page.locator('.select-button[aria-label="Agent 默认浏览器"]').innerText(), /^Google Chrome/);
   await selectControl('Agent 默认浏览器', /^自动/);
   await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
-  await page.waitForFunction(() => document.querySelector('.toast-text')?.textContent.includes('浏览器默认已保存'), null, { timeout: 30000 });
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
   const autoConfig = await readFile(configPath, 'utf8');
   assert.doesNotMatch(autoConfig, /\[browser\]/);
   // Empty-state rendering with an explicit empty IPC payload (UI branch; real

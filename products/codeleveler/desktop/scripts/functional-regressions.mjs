@@ -19,6 +19,12 @@ const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-function
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 await mkdir(home); await mkdir(workspace);
+// macOS resolves Documents independently of HOME. Isolate new chats and forks too.
+const profile = path.join(temporary, 'profile');
+const managedBase = path.join(temporary, 'managed');
+await mkdir(profile);
+await mkdir(managedBase);
+await writeFile(path.join(profile, 'managed-workspace.json'), JSON.stringify({ path: managedBase }));
 await writeFile(path.join(workspace, 'a.txt'), 'a\n');
 execFileSync('git', ['init', '-q'], { cwd: workspace });
 execFileSync('git', ['add', '-A'], { cwd: workspace });
@@ -82,7 +88,7 @@ const evidence = { scope: 'permanent functional regressions on real Electron/Run
 const cases = {};
 let app, page;
 async function launch() {
-  app = await electron.launch({ args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${profile}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
   page = await app.firstWindow(); page.setDefaultTimeout(30000);
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
@@ -101,9 +107,9 @@ try {
   // 1. Plan dock refreshes from plan_updated before any work message commits.
   await send('PLAN regression');
   const planSession = await selectedId();
-  await page.waitForSelector('#conversation-plan', { timeout: 30000 });
-  // The summary is over the conversation viewport. Full steps are in the right panel.
-  const planCardText = await page.locator('#conversation-plan').first().innerText();
+  await page.waitForSelector('[data-section="plan"]', { timeout: 30000 });
+  // Current plan steps are inline in the summary.
+  const planCardText = await page.locator('[data-section="plan"]').first().innerText();
   assert.match(planCardText, /执行计划/);
   assert.match(planCardText, /\d+\s*\/\s*\d+/);
   assert.equal(await page.locator('.todo-dock').count(), 0, 'plan steps must not be duplicated');
@@ -119,15 +125,13 @@ try {
     if (await stop.isVisible()) {
       await stop.click();
       await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已中断', null, { timeout: 10000 });
-      await page.locator('#conversation-plan[data-state="interrupted"]').waitFor({ timeout: 10000 });
+      await page.locator('[data-section="plan"][data-state="interrupted"]').waitFor({ timeout: 10000 });
     }
   } catch (error) {
     console.warn(`plan interrupt not observed: ${error.message}`);
   }
-  await page.locator('#conversation-plan').first().click();
-  await page.waitForSelector('.plan-view');
-  await page.locator('#conversation-plan').waitFor({ state: 'hidden' });
-  const planViewText = await page.locator('.plan-view').innerText();
+  assert.equal(await page.locator('#conversation-plan,.plan-view').count(),0);
+  const planViewText = await page.locator('[data-section="plan"]').textContent();
   assert.match(planViewText, /已中断|已完成|进行中|待执行/);
 
   // 2. The session ··· menu rename enters the header editor and lands in Runtime.
@@ -169,6 +173,8 @@ try {
   cases.single_question_clarification = true;
 
   // 5. Cross-pane tab drag moves the tab; it must not become a floating window.
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1560,920));
+  await page.waitForFunction(() => innerWidth >= 1500);
   await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 1));
   const address = page.locator('.browser-address-wrap input');
@@ -196,7 +202,10 @@ try {
   await page.locator('#message').fill('DRAFT-SURVIVES-RESTART');
   await page.waitForFunction(() => {
     const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
-    try { return JSON.parse(localStorage.getItem('codeleveler.drafts.v1') || '{}')[id] === 'DRAFT-SURVIVES-RESTART'; }
+    try {
+      const drafts = JSON.parse(localStorage.getItem('codeleveler.drafts.v1') || '{}');
+      return Object.entries(drafts).some(([key, text]) => key.endsWith(':' + id) && text === 'DRAFT-SURVIVES-RESTART');
+    }
     catch { return false; }
   }, null, { timeout: 15000 });
   await app.evaluate(({ app }) => app.exit(0));

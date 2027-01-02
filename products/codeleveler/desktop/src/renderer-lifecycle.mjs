@@ -172,6 +172,7 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
   deps.botNav.syncNavigation();
   deps.activeView = 'chat';
   deps.renderHeader();
+  deps.renderSummary();
   deps.renderContextMeter();
   deps.renderTrajectory();
   deps.renderConversation();
@@ -244,6 +245,7 @@ async function openTask(task, { restoring = false, executionKind = null } = {}) 
       deps.openingTask = null;
       deps.botNav.syncNavigation();
       deps.renderHeader();
+      deps.renderSummary();
       deps.renderContextMeter();
       deps.renderConversation();
     }
@@ -349,7 +351,7 @@ async function refreshMetadata() {
   deps.current = attachExtras(applySessionMetadata(deps.current, snapshot, { liveProjection: false }), snapshot);
   deps.reconcileUserShellTabs();
   deps.renderHeader();
-  deps.renderConversationPlan();
+  deps.renderSummary();
   deps.renderComposerMeta();
   deps.renderContextMeter();
   deps.renderSidebar();
@@ -467,7 +469,7 @@ async function deliver(command, envelope = commandEnvelope(deps.current.session.
     if (!result.ok) {
       const stillUnknown = deliveryUncertainRetryable(result.error.kind);
       if (stillUnknown) {
-        deps.uncertain = envelope;
+        if (!readOnly) deps.uncertain = envelope;
       } else if (deps.uncertain?.command_id === envelope.command_id) {
         // A definite refusal (unresolvable, conflict or runtime error) is not
         // a success and not a pending gate. Release the freeze and let the

@@ -115,8 +115,8 @@ const waitRowState = async (name, pattern, timeout = 45000) => {
 const waitNoProfileName = async name => {
   await page.waitForFunction(name => ![...document.querySelectorAll('.browser-profile-item .browser-discovery-name')].some(node => node.textContent.includes(name)), name, { timeout: 45000 });
 };
-const waitToast = async pattern => {
-  await page.waitForFunction(pattern => new RegExp(pattern).test(document.querySelector('.toast-text')?.textContent ?? ''), pattern, { timeout: 30000 });
+const waitProfileFeedback = async pattern => {
+  await page.waitForFunction(pattern => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes(pattern)), pattern, { timeout: 30000 });
 };
 const waitProfilesFile = async (pattern, timeout = 20000) => {
   const deadline = Date.now() + timeout;
@@ -159,7 +159,7 @@ try {
   await nameInput.fill('Personal');
   await chooseMenu({ label: '环境默认运行模式', item: '有界面运行' });
   await page.locator('.browser-profile-editor button', { hasText: '保存环境' }).click();
-  await waitToast('浏览器环境已保存');
+  await waitProfileFeedback('浏览器环境已保存');
   await waitRowState('Personal', '未打开');
   const personalRow = profileRow('Personal');
   const personalText = await personalRow.innerText();
@@ -173,7 +173,7 @@ try {
 
   step = 'set-default';
   await personalRow.locator('button', { hasText: '设为默认' }).click();
-  await waitToast('浏览器环境设置已保存');
+  await waitProfileFeedback('浏览器环境设置已保存');
   await page.waitForFunction(() => document.querySelector('#browser-profiles-section')?.innerText.includes('默认'), null, { timeout: 30000 });
   assert.match(await readFile(profilesPath, 'utf8'), new RegExp(`default_environment = "${personalId}"`));
   await reopenSettings();
@@ -185,7 +185,7 @@ try {
   await profileRow('Personal').locator('button', { hasText: '编辑' }).click();
   await page.locator('.browser-profile-editor input[aria-label="环境名称"]').fill('Personal QA');
   await page.locator('.browser-profile-editor button', { hasText: '保存环境' }).click();
-  await waitToast('浏览器环境已保存');
+  await waitProfileFeedback('浏览器环境已保存');
   await waitRowState('Personal QA', '未打开');
   const renamed = await profileRow('Personal QA').innerText();
   assert.ok(renamed.includes(personalId), `stable id must not change: ${renamed}`);
@@ -231,7 +231,7 @@ try {
   await page.locator('#browser-profiles-section > .search-save-row button', { hasText: '新建环境' }).click();
   await page.locator('.browser-profile-editor input[aria-label="环境名称"]').fill('Business');
   await page.locator('.browser-profile-editor button', { hasText: '保存环境' }).click();
-  await waitToast('浏览器环境已保存');
+  await waitProfileFeedback('浏览器环境已保存');
   await waitRowState('Business', '未打开');
   const businessId = (await profileRow('Business').innerText()).match(/prof_[a-z0-9]{12}/)[0];
   const businessDir = path.join(home, 'browser', 'profiles', businessId, 'data');
@@ -260,7 +260,7 @@ try {
   await profileRow('Business').locator('button', { hasText: '删除数据…' }).click();
   await page.waitForSelector('.browser-profile-confirm');
   await page.locator('.browser-profile-confirm button', { hasText: '确认删除数据' }).click();
-  await waitToast('浏览器数据已删除');
+  await waitProfileFeedback('浏览器数据已删除');
   await page.waitForFunction(id => {
     const row = [...document.querySelectorAll('.browser-profile-item')].find(item => item.textContent.includes(id));
     return row && !row.textContent.includes('数据在磁盘');
@@ -284,7 +284,7 @@ try {
   await profileRow('Business').locator('button', { hasText: '移除配置' }).click();
   await page.waitForSelector('.browser-profile-confirm');
   await page.locator('.browser-profile-confirm button', { hasText: '确认移除配置' }).click();
-  await waitToast('已移除浏览器环境');
+  await waitProfileFeedback('已移除浏览器环境');
   await waitNoProfileName('Business');
   const afterRemoveConfig = await readFile(profilesPath, 'utf8');
   assert.ok(!afterRemoveConfig.includes(businessId), 'config entry removed');
@@ -304,7 +304,7 @@ try {
   await page.locator('.browser-profile-editor input[aria-label="环境名称"]').fill('Legacy Demo');
   await chooseMenu({ label: '环境默认运行模式', item: '无界面运行' });
   await page.locator('.browser-profile-editor button', { hasText: '启用为环境' }).click();
-  await waitToast('浏览器环境已保存');
+  await waitProfileFeedback('浏览器环境已保存');
   await waitRowState('Legacy Demo', '未打开');
   const legacyRowText = await profileRow('Legacy Demo').innerText();
   assert.match(legacyRowText, /旧版兼容/);
@@ -312,7 +312,7 @@ try {
   assert.equal(await readFile(path.join(legacyDir, 'LegacyFixture'), 'utf8'), 'legacy-bytes');
   await profileRow('Legacy Demo').locator('button', { hasText: '移除配置' }).click();
   await page.locator('.browser-profile-confirm button', { hasText: '确认移除配置' }).click();
-  await waitToast('已移除浏览器环境');
+  await waitProfileFeedback('已移除浏览器环境');
   await waitNoProfileName('Legacy Demo');
   assert.ok(existsSync(path.join(legacyDir, 'LegacyFixture')), 'legacy data untouched after remove');
   evidence.legacy = 'detected in place; explicitly enabled by reference; original files untouched';
@@ -326,7 +326,7 @@ try {
   await page.locator('#browser-profiles-section > .search-save-row button', { hasText: '新建环境' }).click();
   await page.locator('.browser-profile-editor input[aria-label="环境名称"]').fill(longName);
   await page.locator('.browser-profile-editor button', { hasText: '保存环境' }).click();
-  await waitToast('浏览器环境已保存');
+  await waitProfileFeedback('浏览器环境已保存');
   await waitRowState('这是一个很长', '未打开');
   await page.setViewportSize({ width: 640, height: 720 });
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.hasAttribute('hidden'));
@@ -353,7 +353,7 @@ try {
   const longRow = page.locator('.browser-profile-item').filter({ has: page.locator('.browser-discovery-name', { hasText: '这是一个很长' }) }).first();
   await longRow.locator('button', { hasText: '移除配置' }).click();
   await page.locator('.browser-profile-confirm button', { hasText: '确认移除配置' }).click();
-  await waitToast('已移除浏览器环境');
+  await waitProfileFeedback('已移除浏览器环境');
 
   step = 'bilingual-en';
   await writeFile(configPath, `lang="en"\n${baseConfig}`, { mode: 0o600 });

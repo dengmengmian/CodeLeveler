@@ -64,6 +64,7 @@ function renderAttachments() {
     list.append(chip);
   }
   deps.controls();
+  deps.renderSummary();
 }
 
 async function uploadAttachment(previous = null, pasted = null) {

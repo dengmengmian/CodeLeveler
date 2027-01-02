@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
+import { createLifecycleModule } from '../src/renderer-lifecycle.mjs';
 import {
   confirmedChangeFiles, conversationItems, executionStatusLabel, executionView, receiptMarker,
   recapDetail, recapStopLabel, turnDelivery,
@@ -523,6 +524,86 @@ test('a live coordination notice omitted from history does not duplicate the fol
   assert.deepEqual(items.filter(i => i.kind === 'user').map(i => i.message.id), ['next']);
 });
 
+test('a terminal refresh before the first history response keeps the answer after its tools', async () => {
+  const user = { id: 'u', role: 'user', text: '核对项目名称' };
+  const answer = '已收到子智能体的结果。';
+  const events = [
+    { type: 'user_message_added', message: user },
+    { type: 'tool_call_started', id: 'enable', name: 'capability', model_step: 1, arguments: '{}', answer_effect: 'work' },
+    { type: 'tool_call_completed', id: 'enable', ok: true, preview: 'ok' },
+    { type: 'tool_call_started', id: 'child', name: 'spawn_agent', model_step: 2, arguments: '{}', answer_effect: 'work' },
+    { type: 'tool_call_completed', id: 'child', ok: true, preview: 'ok' },
+    { type: 'assistant_message_started', message_id: 'a' },
+    { type: 'assistant_text_delta', message_id: 'a', delta: answer },
+    { type: 'assistant_message_completed', message_id: 'a' },
+    { type: 'delivery_committed', text: answer },
+    { type: 'turn_answered' },
+  ];
+  const live = events.reduce(applyEvent, state());
+  const snapshot = { id: 's1', task_status: 'answered', last_sequence: 10, messages: [
+    { ...user, id: 'snapshot-u' }, { id: 'snapshot-a', role: 'assistant', text: answer },
+  ] };
+  const deps = {
+    current: { ...live, approvals: [{ id: 'old' }] }, history: [], historyLoaded: true, lastEventSeq: 10,
+    api: { snapshot: async () => snapshot }, staleSequence: seq => seq < deps.lastEventSeq,
+    reconcileUserShellTabs() {}, setStateSyncing() {}, render() {},
+  };
+  const lifecycle = createLifecycleModule(deps);
+  assert.equal(await lifecycle.refreshSnapshot(), false);
+  const interim = deps.current;
+  assert.deepEqual(interim.approvals, []);
+  const history = events.map((event, i) => ({ event, turn_start: i === 0, turn_elapsed_ms: i * 100 }));
+  const restored = mergeRestoredConversation(projectSnapshot(snapshot, history), interim);
+  for (const view of [live, interim, restored]) {
+    const parts = conversationItems(view);
+    assert.deepEqual(kinds(parts), ['user', 'execution', 'execution', 'final', 'turn_receipt']);
+    assert.equal(parts.at(-2).text, answer);
+    assert.equal(parts.at(-1).terminal.status, 'answered');
+  }
+  assert.equal(restored.turnTerminals[0].elapsedMs, 900);
+
+  const next = send(live, 'user_message_added', { message: { id: 'next', role: 'user', text: '再查一次' } });
+  deps.current = next;
+  snapshot.last_sequence = 9;
+  snapshot.pending_interactions = [{ type: 'approval', request: { id: 'new' } }];
+  await lifecycle.refreshSnapshot();
+  assert.equal(deps.current, next);
+  snapshot.last_sequence = 11;
+  snapshot.task_status = 'waiting_user';
+  await lifecycle.refreshSnapshot();
+  const waiting = deps.current;
+  assert.deepEqual(waiting.approvals, [{ id: 'new' }]);
+  assert.equal(waiting.status, 'waiting_user');
+  assert.deepEqual(kinds(conversationItems(waiting)), ['user', 'execution', 'execution', 'final', 'turn_receipt', 'user']);
+  const unanswered = send(tool(next, 'retry', 'spawn_agent'), 'turn_answered');
+  const refreshed = mergeRestoredConversation(projectSnapshot(snapshot, []), unanswered);
+  assert.deepEqual(conversationItems(refreshed).filter(item => item.kind === 'turn_receipt').map(item => item.terminal.status),
+    ['answered', 'no_final_answer']);
+});
+
+test('a context fallback still shows another client’s new messages or a longer reply', () => {
+  const user = { id: 'u1', role: 'user', text: '第一问' };
+  const first = assistant(tool(send(state(), 'user_message_added', { message: user }), 't1', 'spawn_agent'), 'a1', '第一答');
+  const live = send(first, 'turn_answered');
+  const fallback = messages => mergeRestoredConversation(projectSnapshot({
+    id: 's1', last_sequence: 9, task_status: 'answered', messages,
+  }, [], { awaitingHistory: false }), live);
+  const remote = [
+    { ...user, id: 'u2' }, { id: 'a2', role: 'assistant', text: '第一答' },
+    { id: 'u3', role: 'user', text: '第二问' }, { id: 'a3', role: 'assistant', text: '第二答' },
+  ];
+  const extended = fallback(remote);
+  assert.deepEqual(extended.messages.map(message => message.text), ['第一问', '第一答', '第二问', '第二答']);
+  assert.ok(extended.messages[2].seq > extended.turnTerminals[0].seq);
+  assert.ok(Number.isInteger(extended.nextSeq));
+  assert.deepEqual(kinds(conversationItems(extended)).slice(0, 5), ['user', 'execution', 'final', 'turn_receipt', 'user']);
+  for (const id of ['a1', 'a2']) {
+    const longer = fallback([user, { id, role: 'assistant', text: '第一答补全' }]);
+    assert.deepEqual(longer.messages.map(message => message.text), ['第一问', '第一答补全']);
+    assert.deepEqual(kinds(conversationItems(longer)), ['user', 'execution', 'final', 'turn_receipt']);
+  }
+});
+
 test('a snapshot active context is not promoted into the transcript once history exists', () => {
   const restored = projectSnapshot({ id: 's', messages: [], task_status: 'answered' }, [
     { turn_elapsed_ms: 0, turn_start: true, event: { type: 'user_message_added', message: { id: 'u1', role: 'user', text: '真正的问题' } } },
@@ -892,4 +973,49 @@ test('localizing the Goal warning never translates user text or tool output', ()
   assert.equal(s.tools.find(t => t.id === 't1').preview, EXECUTABLE_VERIFICATION_TEMPLATE);
   const receipt = items.find(item => item.kind === 'turn_receipt');
   assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
+});
+
+test('a late runtime notice cannot move the replay boundary past a delivered answer', () => {
+  const history = [
+    { type: 'user_message_added', message: { id: 'u', role: 'user', text: '进展' } },
+    { type: 'assistant_message_started', message_id: 'a' },
+    { type: 'assistant_text_delta', message_id: 'a', delta: '已核对' },
+    { type: 'assistant_message_completed', message_id: 'a' },
+    { type: 'delivery_committed', text: '已核对' },
+    { type: 'user_message_added', message: { id: 'n', role: 'user', kind: 'runtime_notice', text: '后台工作已记录' } },
+    { type: 'turn_answered' },
+  ];
+  const live = history.reduce((s, event) => applyEvent(s, event), state());
+  const restored = projectSnapshot({ id: 's1', messages: [], task_status: 'answered' }, history);
+  for (const view of [live, restored]) {
+    const parts = conversationItems(view);
+    assert.deepEqual(kinds(parts), ['user', 'final', 'turn_receipt']);
+    assert.equal(parts.at(-1).terminal.status, 'answered');
+    assert.equal(view.messages.find(m => m.id === 'n').kind, 'runtime_notice');
+  }
+});
+
+test('a recorded turn starting with a notice does not borrow the previous answer or its delivery', () => {
+  const history = [
+    { turn_start: true, event: { type: 'user_message_added', message: { id: 'u', role: 'user', text: '检查' } } },
+    { event: { type: 'assistant_text_delta', message_id: 'a', delta: '第一答' } },
+    { event: { type: 'delivery_committed', text: '第一答' } },
+    { event: { type: 'turn_answered' } },
+    { turn_start: true, event: { type: 'user_message_added', message: { id: 'n', role: 'user', kind: 'runtime_notice', text: '后台工作已记录' } } },
+  ];
+  const project = (...entries) => projectSnapshot({ id: 's1', messages: [], task_status: 'answered' },
+    [...history, ...entries, { event: { type: 'turn_answered' } }]);
+  const empty = project();
+  assert.deepEqual(empty.turnTerminals.map(item => item.status), ['answered', 'no_final_answer']);
+  assert.equal(empty.lastTerminal, 'no_final_answer');
+  assert.deepEqual(conversationItems(empty).filter(item => item.kind === 'turn_receipt').map(item => item.terminal.status),
+    ['answered', 'no_final_answer']);
+  const resumed = projectSnapshot({ id: 's1', messages: [], task_status: 'running' }, history);
+  assert.equal(applyEvent(resumed, { type: 'turn_answered' }).lastTerminal, 'no_final_answer');
+  const answered = project(
+    { event: { type: 'assistant_text_delta', message_id: 'repeat', delta: '第一答' } },
+    { event: { type: 'assistant_text_delta', message_id: 'b', delta: '第二答' } },
+  );
+  assert.deepEqual(answered.messages.filter(message => message.final).map(message => message.id), ['a', 'b']);
+  assert.deepEqual(conversationItems(answered).filter(item => item.kind === 'final').map(item => item.message.id), ['a', 'b']);
 });

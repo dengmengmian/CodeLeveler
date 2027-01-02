@@ -318,7 +318,7 @@ const LABELS = {
 };
 const TAB_ICON = {
   start: 'compass', 'new-tab': 'compose', files: 'folder', preview: 'file', terminal: 'terminal',
-  browser: 'globe', changes: 'diff', plan: 'list', subagent: 'bot', 'bot-tasks': 'list',
+  browser: 'globe', changes: 'diff', subagent: 'bot', 'bot-tasks': 'list',
   background: 'clock', review: 'review', 'tool-output': 'terminal', 'side-question': 'chat',
 };
 const PERMISSION_MODES = [
@@ -422,7 +422,8 @@ let agentOptionsNote = null;
 // facts read through the bridge; the forms hold the person's draft, never a
 // second copy of what the file currently says.
 let thinkingSettingsState = { status: 'idle', data: null, error: null, request: 0 };
-let thinkingDraft = null;
+// Undefined is not loaded yet. Null explicitly follows the product default.
+let thinkingDraft;
 let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
@@ -435,6 +436,7 @@ const botWorkspace = () => current?.session.repository || selection?.path || '';
 const preferencesModule = createPreferencesModule(moduleDeps(['defaultFonts', 'root']));
 for (const name of ['applyContentFont', 'applyTheme', 'foldedGroups', 'rememberOpenApp', 'saveSettings', 'savedOpenApp', 'settings']) moduleOwners[name] = preferencesModule;
 const appStateModule = createAppStateModule(moduleDeps([
+  'liveWorkspaceTerminals', 'renderSummary',
   '$', 'agentDrilldown', 'api', 'attachmentDrafts', 'botNav', 'botReturn', 'busy', 'childFollowupRunning', 'cleanDrafts', 'composerSubmitting',
   'connectionState', 'current', 'currentSource', 'drafts', 'drilldownChild', 'legacyDrafts', 'loadHistory', 'loading', 'mcpTransportLost',
   'memoryActionTimer', 'memoryActions', 'memoryView', 'migrateLegacyDrafts', 'openingTask', 'paintMemoryDialog', 'paintReviewEntry',
@@ -449,6 +451,7 @@ for (const name of [
   'stashDraft', 'uploadPending',
 ]) moduleOwners[name] = appStateModule;
 const sidebarModule = createSidebarModule(moduleDeps([
+  'dropWorkspace',
   '$', 'LABELS', 'action', 'activeView', 'api', 'attachmentDrafts', 'beginTitleEdit', 'botNav', 'botText', 'chosenWorkspaces', 'cleanDrafts',
   'closeNarrowSidebar', 'composerError', 'contentSearch', 'contentSearchSeq', 'contentSearchTimer', 'createTaskInWorkspace', 'current',
   'currentSource', 'deliver', 'dismissPage', 'draftKeyFor', 'draftScanSeq', 'drafts', 'foldedGroups', 'history', 'legacyDrafts', 'loading',
@@ -465,10 +468,10 @@ for (const name of [
 const headerModule = createHeaderModule(moduleDeps([
   '$', 'LABELS', 'action', 'activeView', 'agentDrilldown', 'api', 'botLocale', 'botNav', 'botReturn', 'botTasks', 'botText', 'childIsSettled',
   'closeAgentDrilldown', 'closeRightbar', 'connectionState', 'controls', 'current', 'currentExecutionKind', 'currentSource', 'deliver',
-  'displayedGoalTerminal', 'displayedTaskStatus', 'drilldownChild', 'goalStops', 'hasWorkspace', 'installConversationPlan', 'isHome', 'loading',
-  'openAgentDrilldown', 'openBotSession', 'openConversationMenu', 'openPage', 'openRightbar', 'openSideQuestionTab', 'openTask', 'openTerminalEntry', 'openingTask',
+  'displayedGoalTerminal', 'displayedTaskStatus', 'drilldownChild', 'goalStops', 'isHome', 'loading',
+  'openAgentDrilldown', 'openBotSession', 'openConversationMenu', 'openPage', 'openRightbar', 'openTask', 'openingTask',
   'paintSettingsRuntime', 'pendingReturnScroll', 'persistRightbar', 'publishMindspaceSession', 'refreshMetadata', 'refreshTasks',
-  'releaseSideChatOnOwnerChange', 'renderConversation', 'renderOpenInAppControls', 'renderSummary', 'renderTrajectory', 'rightbarOpen',
+  'releaseSideChatOnOwnerChange', 'renderConversation', 'renderOpenInAppControls', 'renderSummary', 'renderTrajectory', 'restoreTranscriptScrollPosition', 'rightbarOpen',
   'rightbarTabs', 'selectedTask', 'sideMode', 'stateSyncing', 'summaryMode', 'titleComposing', 'titleEditing', 'uncertain', 'updateSummaryButtons',
   'workspaceDisplayName',
 ]));
@@ -513,14 +516,14 @@ const conversationModule = createConversationModule(moduleDeps([
   'syncTurnRailPreview', 'updateConversationScrollChrome', 'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'userShellNode',
 ]));
 for (const name of [
-  'activityPill', 'assistantTextNode', 'currentTranscriptOwner', 'diagnosticRequests', 'displayedConversationPlan', 'estimateTranscriptBlock',
-  'fillExecutionBody', 'installConversationPlan', 'installTranscriptResizeObserver', 'jumpToTranscriptBlockKey', 'measureTranscriptBlocks',
+  'activityPill', 'assistantTextNode', 'currentTranscriptOwner', 'diagnosticRequests', 'estimateTranscriptBlock',
+  'fillExecutionBody', 'installTranscriptResizeObserver', 'jumpToTranscriptBlockKey', 'measureTranscriptBlocks',
   'observeLiveToolClock', 'onConversationScroll', 'onTranscriptSelectionChange', 'openCheckpointDialog', 'openConfirmedChanges',
-  'openDiagnosticsDialog', 'openImageLightbox', 'openRecoveryDialog', 'openSideParentPreview', 'openTokenStats', 'openTurnUsage', 'paintTokenStats',
-  'renderConversation', 'renderConversationPlan', 'renderToolDetails', 'requestDiagnostics', 'resetTranscriptSurface',
+  'storedImageData', 'presentedFiles', 'openDiagnosticsDialog', 'openImageLightbox', 'openRecoveryDialog', 'openSideParentPreview', 'openTokenStats', 'openTurnUsage', 'paintTokenStats',
+  'renderConversation', 'renderToolDetails', 'requestDiagnostics', 'resetTranscriptSurface',
   'refreshMountedToolTitles', 'restoreTranscriptScrollPosition', 'revealTranscriptMessage', 'scheduleTranscriptWindowPaint', 'scrollTranscriptRowIntoCenter', 'tokenStatsRows',
   'toolContextMenu', 'transcriptFindCache', 'transcriptFollowSmooth', 'transcriptPlan', 'transcriptPlanVersion', 'transcriptProgrammaticScrollTop',
-  'transcriptWindow', 'turnDeliveryPanel', 'usagePill', 'visiblePlanDetail',
+  'transcriptWindow', 'turnDeliveryPanel', 'usagePill',
 ]) moduleOwners[name] = conversationModule;
 const memoryModule = createMemoryModule(moduleDeps([
   '$', 'action', 'activeTranscriptState', 'activeView', 'agentDrilldown', 'api', 'composerError', 'current', 'deliver', 'emptyMemoryView',
@@ -583,7 +586,7 @@ const lifecycleModule = createLifecycleModule(moduleDeps([
   'openingTask', 'pendingCollaboration', 'pendingCreation', 'pendingModel', 'pendingReturnScroll', 'pendingSubmit',
   'providerConfigurationBlocksStart', 'providerSetupMessage', 'providerState', 'queueDraftScan', 'reconcileUserShellTabs', 'refreshContextUsage',
   'refreshProviders', 'refreshRunTelemetry', 'render', 'renderAttachments', 'renderComposerMeta', 'renderContextMeter', 'renderConversation',
-  'renderConversationPlan', 'renderHeader', 'renderInteractions', 'renderSidebar', 'renderTrajectory', 'resetMcpForSessionChange',
+  'renderSummary', 'renderHeader', 'renderInteractions', 'renderSidebar', 'renderTrajectory', 'resetMcpForSessionChange',
   'resetMemoryForSessionChange', 'resetScheduleProjection', 'resetSkillsForSessionChange', 'resetSyncState', 'resetTranscriptSurface',
   'resizeComposer', 'restoreTranscriptScrollPosition', 'saveDrafts', 'saveSettings', 'selectedTask', 'selection', 'sessionDraft', 'setStateSyncing',
   'settings', 'showError', 'sideMode', 'skillDetail', 'skillRead', 'sourceErrors', 'staleSequence', 'startupRecovery', 'stashDraft',
@@ -596,6 +599,7 @@ for (const name of [
   'scheduleBackgroundStatusRefresh',
 ]) moduleOwners[name] = lifecycleModule;
 const attachmentsModule = createAttachmentsModule(moduleDeps([
+  'renderSummary',
   '$', 'action', 'agentDrilldown', 'api', 'attachmentDrafts', 'attachmentEarly', 'attachments', 'composerError', 'controls', 'createTask', 'current',
   'draftKey', 'loading', 'uncertain', 'uploadPending', 'uploadingKey',
 ]));
@@ -616,19 +620,21 @@ for (const name of [
   'reviewHistoryQueryId', 'reviewReportQueries',
 ]) moduleOwners[name] = reviewModule;
 const rightbarModule = createRightbarModule(moduleDeps([
+  'renderHeader', 'currentGoalStatus', 'renderGoalStatus', 'storedImageData', 'openImageLightbox', 'uploadAttachment', 'openMessageLink', 'presentedFiles',
+  'botLocale', 'botText', 'LABELS', 'attachments', 'uploadPending', 'openingTask',
   '$', 'TAB_ICON', 'action', 'activeView', 'api', 'backgroundTasksView', 'botNav', 'botTasks', 'childIsSettled', 'clearedJobsFor', 'connectionState',
-  'controls', 'current', 'currentSource', 'deliver', 'displayedConversationPlan', 'draftKey', 'hasWorkspace', 'historyLoaded', 'isHome', 'layout',
-  'loading', 'planView', 'previewView', 'render', 'renderAttachments', 'renderConversation', 'renderConversationPlan', 'renderFileDirectoryControl',
-  'openMessageLink', 'renderOpenInAppInto', 'resizeComposer', 'reviewDetailView', 'sessionDraft', 'sessionFileRoot', 'sideMode', 'startUserShellTerminalExecution',
+  'controls', 'current', 'currentSource', 'deliver', 'draftKey', 'draftKeyFor', 'hasWorkspace', 'historyLoaded', 'isHome', 'layout',
+  'loading', 'previewView', 'render', 'renderAttachments', 'renderConversation', 'renderFileDirectoryControl',
+  'renderOpenInAppInto', 'resizeComposer', 'reviewDetailView', 'sessionDraft', 'sessionFileRoot', 'sideMode', 'startUserShellTerminalExecution',
   'stashDraft', 'subagentView', 'toolOutputView', 'toolOutputViews', 'turnDeliveryPanel', 'uncertain', 'updateBackgroundClock',
   'wideSidebarCollapsed', 'workspaceDisplayName',
 ]));
 for (const name of [
   'activePane', 'activeTranscriptState', 'agentDrilldown', 'agentDrilldownDrafts', 'browserCommand', 'browserData', 'bufferChildHistory',
   'childFollowupRunning', 'childHistoryBuffers', 'childPendingSubmissions', 'clearAcceptedChildDraft', 'clearAgentDrilldown', 'closeAgentDrilldown',
-  'closeRightbar', 'closeTab', 'closeTemporarySummary', 'drilldownChild', 'drilldownDraftKey', 'dropChildPendingSubmission', 'ensureBrowserTab',
+  'liveWorkspaceTerminals', 'dropWorkspace', 'closeRightbar', 'closeTab', 'closeTemporarySummary', 'drilldownChild', 'drilldownDraftKey', 'dropChildPendingSubmission', 'ensureBrowserTab',
   'ensureRightbarSession', 'floatTab', 'loadPreview', 'loadRightbar', 'markChildFollowupRunning', 'mergeChildHistoryEntries', 'nextSummaryMode',
-  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab', 'openTerminalEntry',
+  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab',
   'persistRightbar', 'previewCodeBody', 'previewCsvBody', 'previewDiffFile', 'previewIsImage', 'previewIsText', 'previewRenderers',
   'previewUnavailable', 'refreshWorkspaceViews', 'releaseSideChatOnOwnerChange', 'renderRightbar', 'renderSummary', 'renderedRightWidth',
   'requestDiff', 'rightbarActivePane', 'rightbarExpanded', 'rightbarFloats', 'rightbarOpen', 'rightbarPanes', 'rightbarSessionKey', 'rightbarTabs',
@@ -641,7 +647,7 @@ const toolOutputModule = createToolOutputModule(moduleDeps([
   'previewCsvBody', 'previewDiffFile', 'previewIsImage', 'previewIsText', 'previewRenderers', 'previewUnavailable', 'renderOpenInAppInto',
   'renderRightbar', 'rightbarOpen', 'rightbarTabs', 'sessionFileRoot',
 ]));
-for (const name of ['openToolOutput', 'planView', 'previewView', 'subagentView', 'toolOutputRequests', 'toolOutputView', 'toolOutputViews']) moduleOwners[name] = toolOutputModule;
+for (const name of ['openToolOutput', 'previewView', 'subagentView', 'toolOutputRequests', 'toolOutputView', 'toolOutputViews']) moduleOwners[name] = toolOutputModule;
 const layoutModule = createLayoutModule(moduleDeps([
   '$', 'nextSummaryMode', 'positionContextOverview', 'renderSummary', 'renderedRightWidth', 'rightbarExpanded', 'rightbarOpen', 'rightbarWidth',
   'root', 'scheduleBrowserSurface', 'summaryMode', 'updateSummaryButtons', 'wideSidebarCollapsed',
@@ -684,7 +690,7 @@ for (const name of [
 const entryPagesModule = createEntryPagesModule(moduleDeps([
   '$', 'api', 'appendBotDraft', 'botNav', 'botReturn', 'botText', 'botsPage', 'current', 'currentSource', 'entryPage', 'layout',
   'openPreviewForPath', 'openRightbarTab', 'openSchedulesPage', 'openTask', 'refreshTasks', 'render', 'renderAutomationPage', 'renderComposerMeta',
-  'renderConversationPlan', 'renderHeader', 'selectedTask', 'sideMode', 'stopSchedulePolling', 'switchBotProject', 'tasks',
+  'renderHeader', 'selectedTask', 'sideMode', 'stopSchedulePolling', 'switchBotProject', 'tasks',
 ]));
 for (const name of ['closePage', 'openBotSession', 'openPage', 'renderEntryPage']) moduleOwners[name] = entryPagesModule;
 const automationModule = createAutomationModule(moduleDeps([
@@ -719,7 +725,7 @@ const eventsModule = createEventsModule(moduleDeps([
   'sessionUsageQuery', 'setStateSyncing', 'showError', 'sideMode', 'staleSequence', 'startupRecovery', 'summaryMode', 'suspendedSessions',
   'terminals', 'toolOutputRequests', 'trajectoryNodeLimit', 'trajectoryRange', 'trajectorySelectedId', 'trajectoryViewport', 'transcriptFindCache',
   'transcriptPlan', 'transcriptPlanVersion', 'transcriptProgrammaticScrollTop', 'transcriptWindow', 'uncertain', 'updateBackgroundOutput',
-  'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'uploadingKey', 'visiblePlanDetail',
+  'updateFind', 'updateScrollBottom', 'updateTurnRailActive', 'uploadingKey',
 ]));
 for (const name of ['scheduleConversation', 'unknownEvents']) moduleOwners[name] = eventsModule;
 for (const name of [
@@ -891,7 +897,8 @@ const botsPage = createBotsPage({
     runtimeApi.closePage();
   },
 });
-let browserDraft = null;
+// Null is the user's explicit automatic browser selection.
+let browserDraft;
 let browserSaving = false;
 let browserNote = null;
 let browserTestStates = new Map();
@@ -1322,7 +1329,7 @@ function boot() {
     for (const tab of Object.values(runtimeApi.rightbarTabs)) {
       if (tab.kind !== 'browser' || !tab.browserId) continue;
       const found = data.tabs.find(item => item.id === tab.browserId);
-      if (!found) { tab.browserId = null; continue; }
+      if (!found) continue;
       tab.title = found.url && found.url !== 'about:blank' ? browserChrome(found).title : '浏览器';
     }
     if (runtimeApi.rightbarOpen) {
@@ -1393,8 +1400,8 @@ function boot() {
     runtimeApi.action(() => runtimeApi.deliver({ type: 'interrupt_current_turn', session_id: current.session.id, start_next: true }));
   });
   $('header-summary-toggle').addEventListener('click', () => runtimeApi.toggleSummary());
-  $('header-right-toggle').addEventListener('click', () => (runtimeApi.rightbarOpen ? runtimeApi.closeRightbar() : runtimeApi.openRightbar()));
-  $('floating-right-toggle').addEventListener('click', () => (runtimeApi.rightbarOpen ? runtimeApi.closeRightbar() : runtimeApi.openRightbar()));
+  $('header-right-toggle').addEventListener('click', () => runShortcut('rightbar'));
+  $('floating-right-toggle').addEventListener('click', () => runShortcut('rightbar'));
   $('find-input').addEventListener('input', () => { findSelected = 0; runtimeApi.updateFind(true); });
   $('find-input').addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); runtimeApi.moveFind(event.shiftKey ? -1 : 1); }
@@ -1476,6 +1483,13 @@ function boot() {
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && (event.defaultPrevented || event.isComposing || event.keyCode === 229 || runtimeApi.composingCommand)) return;
+    if (event.key === 'Escape' && runtimeApi.summaryMode === 'float' && !document.querySelector('dialog[open], .menu, .header-popover')) {
+      event.preventDefault();
+      runtimeApi.closeTemporarySummary();
+      $('header-summary-toggle')?.focus({ preventScroll: true });
+      return;
+    }
     const approval = current?.approvals?.[0];
     const approvalKey = approval && document.body.classList.contains('composer-takeover')
       && !document.querySelector('dialog[open], .menu')
@@ -1538,24 +1552,18 @@ function boot() {
       },
     });
     if (shortcut?.allowed) { event.preventDefault(); runShortcut(shortcut.id); return; }
-    if (event.key === 'Escape' && runtimeApi.summaryMode === 'float' && !document.querySelector('dialog[open], .menu')) {
-      event.preventDefault();
-      runtimeApi.closeTemporarySummary();
-      $('header-summary-toggle')?.focus({ preventScroll: true });
-      return;
-    }
-    if (event.key === 'Escape' && document.body.classList.contains('rightbar-expanded')) { event.preventDefault(); runtimeApi.toggleRightbarFullscreen(); }
+    if (event.key === 'Escape' && document.body.classList.contains('rightbar-expanded')) { event.preventDefault(); runtimeApi.toggleRightbarFullscreen(); return; }
     if (event.key === 'Escape' && current && ['running', 'waiting_user'].includes(current.status)
       && !document.querySelector('dialog[open], .menu')) {
       const now = Date.now();
       if (isStopEscape(now, lastEscapeAt)) { lastEscapeAt = 0; $('stop').click(); }
       else lastEscapeAt = now;
     }
-    if (event.key === 'Tab' && document.body.classList.contains('rightbar-overlay') && runtimeApi.rightbarOpen) trapTab($('rightbar'), event);
+    if (event.key === 'Tab' && runtimeApi.summaryMode !== 'float' && document.body.classList.contains('rightbar-overlay') && runtimeApi.rightbarOpen) trapTab($('rightbar'), event);
   });
   document.addEventListener('pointerdown', event => {
     if (runtimeApi.summaryMode !== 'float') return;
-    if (event.target.closest?.('#summary-panel, .conversation-header')) return;
+    if (event.target.closest?.('#summary-panel, #header-summary-toggle, .popover, .menu, .header-popover')) return;
     if (document.querySelector('dialog[open], .menu')) return;
     runtimeApi.closeTemporarySummary();
   }, true);
@@ -1572,6 +1580,7 @@ function boot() {
     runtimeApi.floatTab(pane, tabId);
   });
   window.addEventListener('resize', () => {
+    closeMenu();
     if ($('context-overview')) {
       closePopover();
       $('context-occupancy')?.focus({ preventScroll: true });
@@ -1605,15 +1614,8 @@ function runShortcut(id) {
   else if (id === 'rightbar') { if (runtimeApi.rightbarOpen) runtimeApi.closeRightbar(); else runtimeApi.openRightbar(); }
   else if (id === 'sidebar') toggleSidebar();
   else if (id === 'summary') runtimeApi.toggleSummary();
-  else if (id === 'terminal') {
-    runtimeApi.ensureRightbarSession();
-    const existing = Object.values(runtimeApi.rightbarTabs).find(tab => tab.kind === 'terminal');
-    if (existing) {
-      const pane = runtimeApi.rightbarPanes.find(item => item.tabs.includes(existing.id));
-      if (pane) { pane.activeId = existing.id; runtimeApi.rightbarActivePane = pane.id; }
-      runtimeApi.openRightbar();
-    } else runtimeApi.openRightbarTab('terminal');
-  } else if (id === 'close-tab') {
+  else if (id === 'terminal') runtimeApi.openRightbarTab('terminal', { reuse: true });
+  else if (id === 'close-tab') {
     if (runtimeApi.rightbarOpen) {
       const pane = runtimeApi.activePane();
       if (pane?.activeId) runtimeApi.closeTab(pane, pane.activeId); else runtimeApi.closeRightbar();

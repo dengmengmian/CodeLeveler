@@ -1,6 +1,7 @@
 // @generated-by docs/dev/desktop-s1-s4/split.mjs
 // Sections: skills.
 // Factory with explicit live-binding accessors passed through `deps`.
+import { runtimeReloadNote } from './provider-settings.mjs';
 import { commandEnvelope } from './state.mjs';
 import { el, toast, wireTabs } from './ui.mjs';
 import {
@@ -349,15 +350,9 @@ async function saveSearchSettings() {
     deps.searchState = { status: 'ready', data: result, error: null, request: deps.searchState.request };
     deps.searchForm = searchFormFromData(result);
     deps.searchForm.advancedOpen = form.advancedOpen;
-    const reload = result.runtime_reload ?? {};
-    if (reload.requested) deps.searchSaveNote = { text: '已保存，Runtime 已请求重新加载；下一回合生效。', tone: 'ok' };
-    else if (reload.reason === 'no_runtime') deps.searchSaveNote = { text: '已保存；当前没有运行中的 Runtime，下次启动时生效。', tone: 'ok' };
-    else if (reload.reason === 'request_failed') deps.searchSaveNote = { text: `已保存；Runtime 重载请求失败：${reload.message ?? '未知原因'}`, tone: 'error' };
-    else deps.searchSaveNote = { text: '已保存。', tone: 'ok' };
-    toast('搜索设置已保存', { tone: 'success', holdMs: 1800 });
+    deps.searchSaveNote = runtimeReloadNote(result.runtime_reload, '搜索设置已保存');
   } catch (error) {
     deps.searchSaveNote = { text: `保存失败：${error?.message ?? '未知错误'}`, tone: 'error' };
-    toast('搜索设置保存失败', { tone: 'error', holdMs: 3800 });
   } finally {
     deps.searchSaving = false;
     if (deps.$('settings-dialog').open && deps.settingsSection === 'search') deps.renderSettings();
@@ -393,12 +388,7 @@ async function saveAgentOptions() {
       prompt_suggestions: result.prompt_suggestions,
       away_summary: result.away_summary,
     };
-    const reload = result.runtime_reload ?? {};
-    if (reload.requested) deps.agentOptionsNote = { text: '已保存，Runtime 已请求重新加载；下一回合生效。', tone: 'ok' };
-    else if (reload.reason === 'no_runtime') deps.agentOptionsNote = { text: '已保存；当前没有运行中的 Runtime，下次启动时生效。', tone: 'ok' };
-    else if (reload.reason === 'request_failed') deps.agentOptionsNote = { text: `已保存；Runtime 重载请求失败：${reload.message ?? '未知原因'}`, tone: 'error' };
-    else deps.agentOptionsNote = { text: '已保存。', tone: 'ok' };
-    toast('执行选项已保存', { tone: 'success', holdMs: 1600 });
+    deps.agentOptionsNote = runtimeReloadNote(result.runtime_reload, '执行选项已保存');
   } catch (error) {
     deps.agentOptionsNote = { text: `保存失败：${error?.message ?? '未知错误'}`, tone: 'error' };
   } finally {
@@ -414,7 +404,7 @@ async function refreshThinkingSettings() {
     const data = await deps.api.thinkingSettings();
     if (request !== deps.thinkingSettingsState.request) return;
     deps.thinkingSettingsState = { status: 'ready', data, error: null, request };
-    if (deps.thinkingDraft === undefined || deps.thinkingDraft === null) deps.thinkingDraft = data.configured;
+    if (deps.thinkingDraft === undefined) deps.thinkingDraft = data.configured;
   } catch (error) {
     if (request !== deps.thinkingSettingsState.request) return;
     deps.thinkingSettingsState = { status: 'error', data: null, error: error?.message ?? '无法读取 Thinking 默认', request };
@@ -426,16 +416,12 @@ async function saveThinkingSettings() {
   if (deps.thinkingSaving) return;
   deps.thinkingSaving = true;
   deps.thinkingNote = null;
+  if (deps.$('settings-dialog').open && deps.settingsSection === 'presets') deps.renderSettings();
   try {
     const result = await deps.api.saveThinkingSettings({ level: deps.thinkingDraft ?? null });
     deps.thinkingSettingsState = { status: 'ready', data: result, error: null, request: deps.thinkingSettingsState.request };
     deps.thinkingDraft = result.configured ?? null;
-    const reload = result.runtime_reload ?? {};
-    if (reload.requested) deps.thinkingNote = { text: '已保存，Runtime 已请求重新加载；下一回合生效。', tone: 'ok' };
-    else if (reload.reason === 'no_runtime') deps.thinkingNote = { text: '已保存；当前没有运行中的 Runtime，下次启动时生效。', tone: 'ok' };
-    else if (reload.reason === 'request_failed') deps.thinkingNote = { text: `已保存；Runtime 重载请求失败：${reload.message ?? '未知原因'}`, tone: 'error' };
-    else deps.thinkingNote = { text: '已保存。', tone: 'ok' };
-    toast('Thinking 默认已保存', { tone: 'success', holdMs: 1600 });
+    deps.thinkingNote = runtimeReloadNote(result.runtime_reload, 'Thinking 默认已保存');
   } catch (error) {
     deps.thinkingNote = { text: `保存失败：${error?.message ?? '未知错误'}`, tone: 'error' };
   } finally {
@@ -464,7 +450,7 @@ function renderThinkingSettings(content) {
     }
     return;
   }
-  if (deps.thinkingDraft === null || deps.thinkingDraft === undefined) deps.thinkingDraft = deps.thinkingSettingsState.data.configured ?? null;
+  if (deps.thinkingDraft === undefined) deps.thinkingDraft = deps.thinkingSettingsState.data.configured ?? null;
   const data = deps.thinkingSettingsState.data;
   const labels = { auto: '自动', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', max: '最高' };
   const options = [
@@ -474,8 +460,9 @@ function renderThinkingSettings(content) {
   const group = el('div', 'settings-group');
   group.append(deps.settingRow('默认强度', '选择显式默认，或移除默认让模型使用产品默认（高）', deps.menuControl(deps.thinkingDraft, options, value => {
     deps.thinkingDraft = value;
+    deps.thinkingNote = null;
     deps.renderSettings();
-  }, { label: 'Thinking 默认强度' })));
+  }, { label: 'Thinking 默认强度', disabled: deps.thinkingSaving })));
   const row = el('div', 'search-save-row');
   if (deps.thinkingNote) row.append(el('span', `search-save-note ${deps.thinkingNote.tone ?? ''}`, deps.thinkingNote.text));
   const save = el('button', 'button primary', deps.thinkingSaving ? '正在保存…' : '保存 Thinking 默认');
@@ -516,17 +503,12 @@ async function saveBrowserSettings(override) {
   const isEn = deps.browserSettingsState.data?.language === 'en';
   deps.browserSaving = true;
   deps.browserNote = null;
+  if (deps.$('settings-dialog').open && deps.settingsSection === 'presets') deps.renderSettings();
   try {
     const result = await deps.api.saveBrowserSettings({ default: value });
     deps.browserSettingsState = { status: 'ready', data: result, error: null, request: deps.browserSettingsState.request };
     deps.browserDraft = result.configured ?? null;
-    deps.browserNote = {
-      text: isEn
-        ? 'Saved. Applied from the next turn without restarting the Runtime.'
-        : '已保存，从下一回合起生效，无需重启 Runtime。',
-      tone: 'ok',
-    };
-    toast(isEn ? 'Browser default saved' : '浏览器默认已保存', { tone: 'success', holdMs: 1800 });
+    deps.browserNote = runtimeReloadNote(result.runtime_reload, browserText(isEn, 'Browser default saved', '浏览器默认已保存'), isEn);
   } catch (error) {
     deps.browserNote = {
       text: `${isEn ? 'Save failed' : '保存失败'}：${error?.message ?? (isEn ? 'unknown error' : '未知错误')}`,
@@ -637,7 +619,6 @@ async function addCustomBrowser() {
         text: browserText(isEn, `Added ${added?.name ?? 'browser'}. Run Test connection to verify it.`, `已添加 ${added?.name ?? '浏览器'}，请点击“测试连接”验证。`),
         tone: 'ok',
       };
-      toast(browserText(isEn, 'Browser added', '已添加浏览器'), { tone: 'success' });
     }
   } catch (error) {
     deps.browserNote = { text: `${browserText(isEn, 'Add failed', '添加失败')}：${error?.message ?? '未知错误'}`, tone: 'error' };
@@ -664,7 +645,6 @@ async function removeCustomBrowser(item) {
         : browserText(isEn, 'Manual browser configuration removed. The browser application itself was not deleted.', '已移除手动浏览器配置。浏览器应用本身未被删除。'),
       tone: 'ok',
     };
-    toast(browserText(isEn, 'Browser configuration removed', '已移除浏览器配置'), { tone: 'success' });
   } catch (error) {
     deps.browserNote = { text: `${browserText(isEn, 'Remove failed', '移除失败')}：${error?.message ?? '未知错误'}`, tone: 'error' };
   } finally {
@@ -901,11 +881,7 @@ async function saveBrowserProfileEditor() {
     }
     deps.browserProfilesState = { status: 'ready', data: result, error: null, request: deps.browserProfilesState.request };
     deps.browserProfilesFingerprint = JSON.stringify(result);
-    deps.browserProfileNote = {
-      text: browserText(isEn, 'Saved. Applied from the next turn without restarting the Runtime.', '已保存，从下一回合起生效，无需重启 Runtime。'),
-      tone: 'ok',
-    };
-    toast(browserText(isEn, 'Browser environment saved', '浏览器环境已保存'), { tone: 'success' });
+    deps.browserProfileNote = runtimeReloadNote(result.runtime_reload, browserText(isEn, 'Browser environment saved', '浏览器环境已保存'), isEn);
     deps.browserProfileEditor = null;
   } catch (error) {
     deps.browserProfileNote = {
@@ -918,7 +894,7 @@ async function saveBrowserProfileEditor() {
   }
 }
 
-async function saveBrowserProfilesSettings(patch, successText) {
+async function saveBrowserProfilesSettings(patch) {
   if (deps.browserProfileBusy) return;
   const isEn = deps.browserSettingsState.data?.language === 'en';
   deps.browserProfileBusy = true;
@@ -928,11 +904,7 @@ async function saveBrowserProfilesSettings(patch, successText) {
     const result = await deps.api.saveBrowserProfilesSettings(patch);
     deps.browserProfilesState = { status: 'ready', data: result, error: null, request: deps.browserProfilesState.request };
     deps.browserProfilesFingerprint = JSON.stringify(result);
-    deps.browserProfileNote = {
-      text: successText ?? browserText(isEn, 'Saved. Applied from the next turn without restarting the Runtime.', '已保存，从下一回合起生效，无需重启 Runtime。'),
-      tone: 'ok',
-    };
-    toast(browserText(isEn, 'Browser environment settings saved', '浏览器环境设置已保存'), { tone: 'success' });
+    deps.browserProfileNote = runtimeReloadNote(result.runtime_reload, browserText(isEn, 'Browser environment settings saved', '浏览器环境设置已保存'), isEn);
   } catch (error) {
     deps.browserProfileNote = {
       text: `${browserText(isEn, 'Save failed', '保存失败')}：${error?.message ?? 'unknown error'}`,
@@ -1015,16 +987,14 @@ async function confirmBrowserProfileAction() {
         text: browserText(isEn, `Browser data deleted${freed !== undefined ? ` (${freed} bytes freed)` : ''}; configuration retained.`, `浏览器数据已删除${freed !== undefined ? `（释放 ${freed} 字节）` : ''}；配置保留。`),
         tone: 'ok',
       };
-      toast(browserText(isEn, 'Browser data deleted', '浏览器数据已删除'), { tone: 'success' });
     } else {
       const cleared = result.removed?.default_cleared === true;
       deps.browserProfileNote = {
         text: cleared
-          ? browserText(isEn, 'Configuration removed and default reset; browser data kept on disk.', '配置已移除并重置默认环境；浏览器数据仍保留在磁盘。')
-          : browserText(isEn, 'Configuration removed; browser data kept on disk.', '配置已移除；浏览器数据仍保留在磁盘。'),
+          ? browserText(isEn, 'Configuration removed and default reset; browser data kept on disk.', '已移除浏览器环境配置并重置默认环境；浏览器数据仍保留在磁盘。')
+          : browserText(isEn, 'Configuration removed; browser data kept on disk.', '已移除浏览器环境配置；浏览器数据仍保留在磁盘。'),
         tone: 'ok',
       };
-      toast(browserText(isEn, 'Browser environment removed', '已移除浏览器环境'), { tone: 'success' });
     }
     deps.browserProfileConfirm = null;
   } catch (error) {
@@ -1485,8 +1455,9 @@ function renderBrowserSettings(content) {
     browserText(isEn, 'Used when a browser tool call does not name a browser', 'Agent 浏览器调用未显式指定产品时使用'),
     deps.menuControl(deps.browserDraft, options, value => {
       deps.browserDraft = value;
+      deps.browserNote = null;
       deps.renderSettings();
-    }, { label: browserText(isEn, 'Agent default browser', 'Agent 默认浏览器') }),
+    }, { label: browserText(isEn, 'Agent default browser', 'Agent 默认浏览器'), disabled: deps.browserSaving }),
   ));
   for (const option of data.options ?? []) {
     if (option.note) group.append(el('div', 'settings-note', `${option.label}：${option.note}`));

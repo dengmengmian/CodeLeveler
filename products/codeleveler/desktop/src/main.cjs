@@ -80,6 +80,10 @@ function trackSnapshot(snapshot){
   if(typeof snapshot.repository==='string'){
     addRoot(snapshot.repository);
     try{sessionRoots.set(snapshot.id,realpathSync(snapshot.repository));}catch{sessionRoots.delete(snapshot.id);}
+  }else{
+    // A restored copy in another source may reuse this id without a project.
+    // Never let the old repository override its managed or absent workspace.
+    sessionRoots.delete(snapshot.id);
   }
   if(typeof snapshot.execution_workspace==='string'){
     managedSessionRoots.set(snapshot.id,snapshot.execution_workspace);
@@ -352,7 +356,7 @@ app.whenReady().then(async()=>{
   ipcContract.assertRendererSend('main','desktop:quit-inspect-result');
   ipcContract.assertRendererSend('mindspace','desktop:quit-inspect-result');
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','terminal-actions.mjs','terminal-command.mjs','terminal-rendering.mjs','terminal-navigation.mjs','user-shell.mjs','renderer.mjs','renderer-preferences.mjs','renderer-app-state.mjs','renderer-sidebar.mjs','renderer-header.mjs','renderer-open-in-app.mjs','renderer-composer-docks.mjs','renderer-goals.mjs','renderer-conversation.mjs','renderer-memory.mjs','renderer-trajectory.mjs','renderer-interactions.mjs','renderer-secret-custody.mjs','renderer-user-shell.mjs','renderer-composer.mjs','renderer-lifecycle.mjs','renderer-attachments.mjs','renderer-message-links.mjs','renderer-find.mjs','renderer-review.mjs','renderer-rightbar.mjs','renderer-tool-output.mjs','renderer-layout.mjs','renderer-settings.mjs','renderer-provider-settings.mjs','renderer-skills.mjs','renderer-entry-pages.mjs','renderer-automation.mjs','renderer-mcp.mjs','renderer-events.mjs','event-registry.mjs','summary.mjs','background-tab.mjs','side-chat.mjs','side-parent.mjs','state.mjs','presentation.mjs','shortcuts.mjs','tool-presentation.mjs','tool-text.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','transcript-window.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/memory-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs','code-block.mjs','tokens.css']);
+  const assets=new Set(['index.html','bots.mjs','bot-sidebar.mjs','bot-editor.mjs','bot-tasks.mjs','bot-display.mjs','terminal.mjs','terminal-actions.mjs','terminal-command.mjs','terminal-rendering.mjs','terminal-navigation.mjs','user-shell.mjs','renderer.mjs','renderer-preferences.mjs','renderer-app-state.mjs','renderer-sidebar.mjs','renderer-header.mjs','renderer-open-in-app.mjs','renderer-composer-docks.mjs','renderer-goals.mjs','renderer-conversation.mjs','renderer-memory.mjs','renderer-trajectory.mjs','renderer-interactions.mjs','renderer-secret-custody.mjs','renderer-user-shell.mjs','renderer-composer.mjs','renderer-lifecycle.mjs','renderer-attachments.mjs','renderer-message-links.mjs','renderer-find.mjs','renderer-review.mjs','renderer-rightbar.mjs','renderer-tool-output.mjs','renderer-layout.mjs','renderer-settings.mjs','renderer-provider-settings.mjs','renderer-skills.mjs','renderer-entry-pages.mjs','renderer-automation.mjs','renderer-mcp.mjs','renderer-events.mjs','event-registry.mjs','summary.mjs','summary-view.mjs','summary-view.css','workspace.mjs','workspace.css','background-tab.mjs','side-chat.mjs','side-parent.mjs','state.mjs','presentation.mjs','shortcuts.mjs','tool-presentation.mjs','tool-text.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','transcript-window.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs','knowledge.mjs','mindspace.html','mindspace-window.mjs','vendor/codemirror6.mjs','vendor/markdown-deps.mjs','mindspace/store.mjs','mindspace/frontmatter.mjs','mindspace/related.mjs','mindspace/editor-adapter.mjs','mindspace/pdf-reader.mjs','mindspace/note-view.mjs','mindspace/reader-view.mjs','mindspace/graph-view.mjs','mindspace/graph-layout.mjs','mindspace/graph-layout-worker.mjs','mindspace/review-view.mjs','mindspace/home-view.mjs','mindspace/memory-view.mjs','mindspace/maintenance-view.mjs','mindspace/workspace.mjs','mindspace/question.mjs','mindspace/search.mjs','mindspace/errors.mjs','mindspace/error-view.mjs','mindspace/graph-state.mjs','mindspace/links.mjs','code-block.mjs','tokens.css']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs','node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs','node_modules/@xterm/addon-unicode11/lib/addon-unicode11.mjs','node_modules/@xterm/addon-search/lib/addon-search.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(['node_modules/pdfjs-dist/build/pdf.mjs','node_modules/pdfjs-dist/build/pdf.worker.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(/^node_modules\/pdfjs-dist\/(cmaps|standard_fonts|wasm|iccs)\/[A-Za-z0-9._-]+$/.test(name)){const root=path.resolve(__dirname,'../node_modules/pdfjs-dist');const target=path.resolve(__dirname,'..',name);if(!target.startsWith(root+path.sep))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(target).toString());}if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
@@ -379,15 +383,31 @@ app.whenReady().then(async()=>{
       reject(new Error(error?.killed?'检查更新超时':'检查更新失败'));
     });
   }));
+  const searches = new Map();
   handle('desktop:files-list',request=>{
     if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');
+    if(Object.hasOwn(request,'searchId')){
+      const {sessionId,searchId,query}=request;
+      if(typeof searchId!=='string'||!/^[a-z0-9-]{1,64}$/i.test(searchId)
+        ||Object.keys(request).some(key=>!['sessionId','query','searchId'].includes(key)))throw new Error('Invalid file search');
+      const files=workspaceFiles(sessionId);
+      const key=JSON.stringify([sessionId,searchId]);
+      searches.get(key)?.abort();
+      if(query===null)return;
+      const controller=new AbortController();
+      searches.set(key,controller);
+      return withFileSlot(()=>files.search(query,controller.signal)).finally(()=>{
+        if(searches.get(key)===controller)searches.delete(key);
+      });
+    }
     if(Object.keys(request).some(key=>!['sessionId','path'].includes(key)))throw new Error('Invalid file request');
     return withFileSlot(()=>workspaceFiles(request.sessionId).list(request.path??''));
   });
   handle('desktop:files-read',request=>{
     if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');
-    if(Object.keys(request).some(key=>!['sessionId','path'].includes(key)))throw new Error('Invalid file request');
-    return withFileSlot(()=>workspaceFiles(request.sessionId).read(request.path));
+    if(Object.keys(request).some(key=>!['sessionId','path','format'].includes(key))||!([undefined,'pdf'].includes(request.format)))throw new Error('Invalid file request');
+    const files=workspaceFiles(request.sessionId);
+    return withFileSlot(()=>request.format==='pdf'?files.readPdf(request.path):files.read(request.path));
   });
   handle('desktop:files-image',request=>{
     if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');

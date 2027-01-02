@@ -2,11 +2,13 @@
 //! draining output and owns every child from spawn through process-group exit.
 //! Mutation accounting and agent/session decisions stay in the client runtime.
 
+use crate::background::StopAuthority;
 use crate::{
     BackgroundTaskLifetime, BackgroundTaskObservation, BackgroundTaskRegistry,
     BackgroundTaskSnapshot, BackgroundTaskStatus, ProcessRequest, TerminalError, WriteScope,
 };
 use fs2::FileExt;
+use leveler_coding_grants::ResourceIdentity;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -48,6 +50,7 @@ pub const REQUIRED_CAPABILITIES: &[&str] = &[
 /// before sending [`Request::OwnerLost`]; a host that predates it has no way to
 /// represent the fact and keeps its previous behaviour.
 pub const OWNER_LOSS_CAPABILITY: &str = "process.owner-loss";
+const TERMINAL_CONTROL_CAPABILITY: &str = "process.terminal-control";
 const FRAME_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -346,11 +349,16 @@ enum Request {
         #[serde(default)]
         unrestricted: bool,
     },
+    TaskControl {
+        id: String,
+    },
     Stop {
         id: String,
         owner: String,
         #[serde(default)]
         unrestricted: bool,
+        #[serde(default)]
+        authority: StopAuthority,
     },
     TerminalWrite {
         id: String,
@@ -388,6 +396,10 @@ enum Reply {
         instance: String,
     },
     Tasks(Vec<HostedTask>),
+    TaskControl {
+        owner: Option<String>,
+        terminal: Option<ResourceIdentity>,
+    },
     Task(BackgroundTaskSnapshot),
     Observation(BackgroundTaskObservation),
     TerminalObservation(crate::background::TerminalObservation),
@@ -418,7 +430,7 @@ fn hosted_wire_lifetime(
 
 /// Whether a request asks for control outside its owner scope.
 fn optional_host_capabilities() -> Vec<&'static str> {
-    let mut capabilities = vec![OWNER_LOSS_CAPABILITY];
+    let mut capabilities = vec![OWNER_LOSS_CAPABILITY, TERMINAL_CONTROL_CAPABILITY];
     // Both POSIX PTY and Windows ConPTY sessions are hosted by the durable
     // Execution Host; other targets have no terminal substrate.
     if cfg!(any(unix, windows)) {
@@ -434,6 +446,7 @@ fn optional_host_capabilities() -> Vec<&'static str> {
 
 fn request_is_unrestricted(request: &Request) -> bool {
     match request {
+        Request::TaskControl { .. } => true,
         Request::Acknowledge { unrestricted, .. }
         | Request::Get { unrestricted, .. }
         | Request::Stop { unrestricted, .. }
@@ -1708,30 +1721,66 @@ impl ExecutionHostClient {
             _ => Err("invalid Execution Host inspect reply".into()),
         }
     }
+    pub(crate) async fn peek_task_control(
+        &self,
+        id: &str,
+    ) -> Result<(Option<String>, Option<ResourceIdentity>), String> {
+        if !self.supports(TERMINAL_CONTROL_CAPABILITY) {
+            if self.supports("terminal.pty") {
+                return Err("Execution Host cannot verify user terminal identity".into());
+            }
+            // Major 1 exposes owner metadata in List but cannot perform an
+            // unrestricted Get. Stop still checks the caller against the owner.
+            return self
+                .list()
+                .await?
+                .into_iter()
+                .find(|task| task.snapshot.id == id)
+                .map(|task| (task.snapshot.owner_scope, None))
+                .ok_or_else(|| "unknown hosted task".into());
+        }
+        self.require_unrestricted_control()?;
+        match self.call(Request::TaskControl { id: id.into() }).await? {
+            Reply::TaskControl { owner, terminal } => Ok((owner, terminal)),
+            _ => Err("invalid task control reply".into()),
+        }
+    }
+
     pub async fn kill_owned(
         &self,
         id: &str,
         owner: &str,
     ) -> Result<BackgroundTaskSnapshot, String> {
-        match self
-            .call(Request::Stop {
-                id: id.into(),
-                owner: owner.into(),
-                unrestricted: false,
-            })
-            .await?
-        {
-            Reply::Task(t) => Ok(t),
-            _ => Err("invalid Execution Host stop reply".into()),
-        }
+        self.stop(id, Some(owner), StopAuthority::Direct).await
     }
     pub async fn kill_unrestricted(&self, id: &str) -> Result<BackgroundTaskSnapshot, String> {
-        self.require_unrestricted_control()?;
+        self.stop(id, None, StopAuthority::Direct).await
+    }
+
+    pub(crate) async fn stop(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        authority: StopAuthority,
+    ) -> Result<BackgroundTaskSnapshot, String> {
+        if owner.is_none() {
+            self.require_unrestricted_control()?;
+        }
+        // Older peers ignore unknown Stop fields. Never give a PTY-capable
+        // peer an agent request unless it can enforce the restriction.
+        if !self.supports(TERMINAL_CONTROL_CAPABILITY)
+            && (matches!(authority, StopAuthority::Once(_))
+                || (matches!(authority, StopAuthority::BackgroundOnly)
+                    && self.supports("terminal.pty")))
+        {
+            return Err("Execution Host cannot verify user terminal control".into());
+        }
         match self
             .call(Request::Stop {
                 id: id.into(),
-                owner: String::new(),
-                unrestricted: true,
+                owner: owner.unwrap_or_default().into(),
+                unrestricted: owner.is_none(),
+                authority,
             })
             .await?
         {
@@ -2294,10 +2343,25 @@ impl Host {
                 }
                 Ok(Reply::Task(task.snapshot))
             }
+            Request::TaskControl { id } => {
+                let (owner, terminal) =
+                    if let Some(local) = self.lookup_local(&id, "", true).await? {
+                        self.registry.peek_local_control(&local, &id).await?
+                    } else {
+                        let tasks = self.persisted_tasks().await?;
+                        let task = tasks
+                            .iter()
+                            .find(|t| t.snapshot.id == id && t.snapshot.status.is_terminal())
+                            .ok_or("unknown hosted task")?;
+                        (task.snapshot.owner_scope.clone(), None)
+                    };
+                Ok(Reply::TaskControl { owner, terminal })
+            }
             Request::Stop {
                 id,
                 owner,
                 unrestricted,
+                authority,
             } => {
                 let persisted = self.persisted_tasks().await?;
                 if let Some(task) = persisted.iter().find(|t| {
@@ -2317,7 +2381,12 @@ impl Host {
                 let local = self.local(&id, &owner, unrestricted).await?;
                 let mut t = self
                     .registry
-                    .kill_authorized(&local, &owner, unrestricted)
+                    .kill_local(
+                        &local,
+                        &id,
+                        (!unrestricted).then_some(owner.as_str()),
+                        authority,
+                    )
                     .await?;
                 t.lifetime = persisted
                     .iter()
@@ -2982,6 +3051,163 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn user_terminal_stop_is_bound_to_the_host_process_and_single_call() {
+        use crate::{
+            AuthorizationEvidence, NetworkScope, PermissionProfile, ResolvedExecutionPolicy,
+        };
+        use leveler_coding_grants::{Capability, GrantBinding, GrantRequest, GrantScope};
+        let id = format!("host-{}", fresh_id().unwrap());
+        let mut previous = None;
+        for _ in 0..2 {
+            // The same public terminal ID in a different host is not the same process.
+            let root = tempfile::tempdir().unwrap();
+            let config = idle_host_config(root.path());
+            let server = tokio::spawn(serve(config.clone()));
+            let mut legacy = connect_until_ready(&config).await;
+            legacy
+                .peer_capabilities
+                .retain(|c| c != TERMINAL_CONTROL_CAPABILITY);
+            let registry = BackgroundTaskRegistry::new().with_execution_host(config.clone());
+            let mut request = ProcessRequest::new(
+                "/bin/sh",
+                vec!["-c".into(), "read line".into()],
+                config.repo_root.clone(),
+            );
+            request.unrestricted_execution = true;
+            request.write_scope = WriteScope::Unrestricted;
+            request.pty = Some(crate::command::PtySize { cols: 80, rows: 24 });
+            let pid = registry
+                .create_terminal(&id, request.clone(), "owner")
+                .await
+                .unwrap()
+                .snapshot
+                .pid
+                .unwrap();
+            let (owner, terminal) = registry.peek_task_control(&id).await.unwrap();
+            assert_eq!(owner.as_deref(), Some("owner"));
+            let resource = terminal.unwrap();
+            let grant = |resource, scope| AuthorizationEvidence::ResourceGrant {
+                scope,
+                request: GrantRequest {
+                    project_identity: "project".into(),
+                    bindings: vec![GrantBinding {
+                        capability: Capability::BackgroundTaskControl,
+                        resource,
+                    }],
+                },
+            };
+            let policy = |evidence| {
+                ResolvedExecutionPolicy::new(WriteScope::Unrestricted, NetworkScope::None, evidence)
+            };
+            let once = policy(grant(resource.clone(), GrantScope::Once));
+            let mut wrong_process = resource.clone();
+            let ResourceIdentity::BackgroundTask {
+                process_identity, ..
+            } = &mut wrong_process
+            else {
+                panic!("expected task identity");
+            };
+            process_identity.push('0');
+            let wrong_pid = policy(grant(wrong_process, GrantScope::Once));
+            assert!(
+                registry
+                    .kill_for_agent(&id, "owner", true, Some(&wrong_pid))
+                    .await
+                    .is_err()
+            );
+            let result = registry.kill_for_agent(&id, "owner", false, None).await;
+            assert!(
+                result.is_err(),
+                "hosted PTY stopped without consent: {result:?}"
+            );
+            for evidence in [
+                AuthorizationEvidence::Rule,
+                AuthorizationEvidence::Reviewer,
+                AuthorizationEvidence::ApprovedOnce,
+                AuthorizationEvidence::ApprovedAlways,
+                AuthorizationEvidence::SessionGrant {
+                    signature: "session".into(),
+                },
+                grant(resource.clone(), GrantScope::Project),
+                grant(resource.clone(), GrantScope::Session),
+            ] {
+                assert!(
+                    registry
+                        .kill_for_agent(&id, "owner", true, Some(&policy(evidence)))
+                        .await
+                        .is_err()
+                );
+            }
+            assert!(legacy.peek_task_control(&id).await.is_err());
+            assert!(
+                legacy
+                    .stop(&id, None, StopAuthority::Once(resource.clone()))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                legacy
+                    .stop(&id, Some("owner"), StopAuthority::BackgroundOnly)
+                    .await
+                    .is_err()
+            );
+            if let Some(stale) = previous.as_ref() {
+                assert!(
+                    registry
+                        .kill_for_agent(&id, "other", false, Some(stale))
+                        .await
+                        .is_err()
+                );
+            }
+            assert!(process_alive(pid));
+            assert!(
+                registry
+                    .write_reservations("owner", "different-writer")
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.task_id == id)
+            );
+            // A replacement runtime still addresses the same host and shell.
+            let next = BackgroundTaskRegistry::new().with_execution_host(config);
+            assert_eq!(next.peek_task_control(&id).await.unwrap().1, Some(resource));
+            let full = policy(AuthorizationEvidence::Policy {
+                profile: PermissionProfile::FullAccess,
+            });
+            assert!(
+                next.kill_for_agent(&id, "other", false, Some(&full))
+                    .await
+                    .is_err(),
+                "the caller did not have cross-session authority"
+            );
+            let approved = if previous.is_none() { &once } else { &full };
+            let sibling = format!("host-{}", fresh_id().unwrap());
+            let sibling_pid = next
+                .create_terminal(&sibling, request, "owner")
+                .await
+                .unwrap()
+                .snapshot
+                .pid
+                .unwrap();
+            next.kill_for_agent(&id, "other", previous.is_some(), Some(approved))
+                .await
+                .unwrap();
+            wait_until_dead(pid).await;
+            assert!(
+                next.kill_for_agent(&sibling, "owner", true, Some(&once))
+                    .await
+                    .is_err()
+            );
+            assert!(process_alive(sibling_pid));
+            legacy.kill_owned(&sibling, "owner").await.unwrap();
+            wait_until_dead(sibling_pid).await;
+            previous = Some(once);
+            server.abort();
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unrestricted_host_task_control_crosses_sessions_without_owner_spoofing() {
@@ -3022,6 +3248,28 @@ mod tests {
                 Some("owner-session"),
                 BackgroundTaskLifetime::Persistent,
             )
+            .await
+            .unwrap();
+        assert_eq!(
+            registry.peek_task_control(&id).await.unwrap(),
+            (Some("owner-session".into()), None)
+        );
+        let ordinary = registry
+            .spawn_owned_with_lifetime(
+                ProcessRequest::new(
+                    "sh",
+                    vec!["-c".into(), "sleep 30".into()],
+                    client.config.repo_root.clone(),
+                ),
+                None,
+                Some("owner-session"),
+                BackgroundTaskLifetime::Session,
+            )
+            .await
+            .unwrap();
+        assert_eq!(registry.peek_task_control(&ordinary).await.unwrap().1, None);
+        registry
+            .kill_for_agent(&ordinary, "owner-session", false, None)
             .await
             .unwrap();
         assert!(
@@ -3138,6 +3386,7 @@ mod tests {
             );
         }
         assert!(capabilities.contains(&OWNER_LOSS_CAPABILITY));
+        assert!(capabilities.contains(&TERMINAL_CONTROL_CAPABILITY));
     }
     #[test]
     fn incompatible_major_and_missing_capability_are_rejected() {
@@ -3673,6 +3922,57 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_non_pty_control_preserves_owner_scoped_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let config = idle_host_config(root.path());
+        let server = tokio::spawn(serve(config.clone()));
+        let mut client = connect_until_ready(&config).await;
+        // Use the original wire major against the compatibility endpoint.
+        client.peer_major = SUPPORTED_LEGACY_MAJORS[0];
+        client
+            .peer_capabilities
+            .retain(|c| REQUIRED_CAPABILITIES.contains(&c.as_str()));
+        let id = format!("host-{}", fresh_id().unwrap());
+        let task = client
+            .spawn(
+                &id,
+                ProcessRequest::new("sleep", vec!["30".into()], config.repo_root),
+                "owner",
+                "owner",
+                BackgroundTaskLifetime::Session,
+                crate::BackgroundTaskOrigin::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let pid = task.pid.unwrap();
+        assert_eq!(
+            client.peek_task_control(&id).await.unwrap(),
+            (Some("owner".into()), None)
+        );
+        assert!(
+            client
+                .stop(&id, Some("other"), StopAuthority::BackgroundOnly)
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .stop(&id, None, StopAuthority::BackgroundOnly)
+                .await
+                .is_err()
+        );
+        assert!(process_alive(pid));
+        client
+            .stop(&id, Some("owner"), StopAuthority::BackgroundOnly)
+            .await
+            .unwrap();
+        wait_until_dead(pid).await;
+        server.abort();
     }
 
     /// A major-1 host predates the `Runtime` owner tag. The same contract is

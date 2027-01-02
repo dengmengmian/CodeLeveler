@@ -15,6 +15,8 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-terminal-'));
 const workspace = path.join(temporary, 'workspace');
 const home = path.join(temporary, 'home');
+const output = process.env.LEVELER_ACCEPTANCE_OUTPUT;
+if (output) await mkdir(output, { recursive: true });
 await mkdir(workspace); await mkdir(home);
 await writeFile(path.join(home, 'config.toml'), 'default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:9"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="fixture"\ncontext_window=131072\n');
 let app;
@@ -59,6 +61,7 @@ try {
   // innerText inserts newlines at xterm's soft wraps on long temporary paths.
   const cwd = await realpath(workspace);
   await page.waitForFunction(path => document.querySelector('.xterm-rows')?.textContent.includes('CWD_BEGIN' + path + 'CWD_END'), cwd);
+  if (output) await page.screenshot({ path: path.join(output, 'real-terminal.png') });
   const terminalId = await page.locator('.terminal-view').getAttribute('data-terminal-id');
   terminalParams={session_id:id,terminal_id:terminalId};
   await input.focus();
@@ -108,12 +111,26 @@ try {
   });
   await openBlankStart();
   await page.getByRole('button', { name: '新建终端' }).click();
-  await page.waitForFunction(() => document.querySelector('.terminal-status')?.textContent.includes('不支持终端'), null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'unknown', null, { timeout: 10000 });
   const staleSummary = await page.locator('.terminal-status').innerText();
   assert.match(staleSummary, /当前执行宿主不支持终端/);
   await page.locator('.terminal-error summary').click();
   const staleRaw = await page.locator('.terminal-error-text').innerText();
   assert.match(staleRaw, /missing terminal\.pty/);
+  // Keep the original pasteboard in this isolated Main process only.
+  await app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    const original = [];
+    for (const item of await clipboard.read()) {
+      const data = {};
+      for (const type of item.types) data[type] = await item.getType(type);
+      original.push(new ClipboardItem(data));
+    }
+    globalThis.restoreClipboard = async () => {
+      if (!/terminal\.pty|PASTE_MARK|COPY_MARK_123/.test(await clipboard.readText())) return;
+      if (original.length) await clipboard.write(original);
+      else clipboard.clear();
+    };
+  });
   await page.locator('.terminal-error-copy').click();
   await page.waitForTimeout(150);
   assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), staleRaw);
@@ -160,13 +177,14 @@ try {
   };
 
   const ansiId = await newTerminal();
-  await line("printf '\\033[31mANSI_RED\\033[0m\\n'");
+  // Split each output sentinel so the PTY echo cannot satisfy waitRows.
+  await line("printf '\\033[31mANSI_%s\\033[0m\\n' RED");
   await waitRows('ANSI_RED');
   const ansiColor = await page.evaluate(() => {
     const rows = document.querySelector('.terminal-view .xterm-rows');
     const normal = getComputedStyle(rows).color;
     const hits = [...rows.querySelectorAll('span')].filter(span => span.textContent.includes('ANSI_RED'));
-    const colored = [...rows.querySelectorAll('span')].filter(span => {
+    const colored = hits.filter(span => {
       const color = getComputedStyle(span).color;
       return color !== normal && /\S/.test(span.textContent ?? '');
     });
@@ -174,7 +192,7 @@ try {
   });
   assert.ok(ansiColor.colored.length > 0, `ANSI color was not rendered: ${JSON.stringify(ansiColor)}`);
 
-  await line("seq 1 3000; printf 'LONG_END\\n'");
+  await line("seq 1 3000; printf 'LONG_%s\\n' END");
   await waitRows('LONG_END', 30000);
   assert.equal(await activeTerminal().getAttribute('data-status'), 'running');
 
@@ -187,7 +205,7 @@ try {
   await app.evaluate(({ clipboard }) => clipboard.writeText('PASTE_MARK'));
   await capture('paste.bin', async () => { await page.keyboard.press(shortcut('v')); await page.waitForTimeout(250); });
   assert.match((await readFile(path.join(workspace, 'paste.bin'), 'utf8')).replace(/\n$/, ''), /PASTE_MARK/);
-  await line("printf 'COPY_MARK_123\\n'");
+  await line("printf 'COPY_MARK_%s\\n' 123");
   await waitRows('COPY_MARK_123');
   const copyRow = page.locator('.terminal-view .xterm-rows > div').filter({ hasText: 'COPY_MARK_123' }).last();
   const copyBox = await copyRow.boundingBox();
@@ -211,11 +229,12 @@ try {
   await page.locator('.pane-chrome [aria-label="全屏"]').click();
   await page.waitForTimeout(600);
   const sizeFull = await sizeLine('FULL');
+  if (output) await page.screenshot({ path: path.join(output, 'terminal-fullscreen.png') });
   assert.ok(sizeFull.cols > sizeBefore.cols, `fullscreen did not resize the PTY: ${JSON.stringify({ sizeBefore, sizeFull })}`);
   await page.locator('.pane-chrome [aria-label="退出全屏"]').click();
   await page.waitForTimeout(400);
 
-  await line("sleep 2; printf 'HIDDEN_DONE\\n'");
+  await line("sleep 2; printf 'HIDDEN_%s\\n' DONE");
   await page.locator('#rightbar-head [aria-label="收起右侧边栏"], .pane-chrome [aria-label="收起右侧边栏"]').first().click().catch(() => {});
   await page.waitForFunction(() => document.querySelector('#rightbar')?.hidden);
   await page.waitForTimeout(3000);
@@ -244,12 +263,14 @@ try {
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 10000 });
   assert.equal(await activeTerminal().getAttribute('data-terminal-id'), ansiId, 'the terminal tab was lost on a session switch');
 
+  // Kill as soon as the PTY is visible, even if the session history read
+  // is still in flight. Its failure must not freeze the tab controls.
   const bridgePid = Number(execFileSync('pgrep', ['-P', String(app.process().pid), '-f', 'desktop-bridge'], { encoding: 'utf8' }).trim().split('\n')[0]);
   process.kill(bridgePid, 'SIGKILL');
   await page.waitForTimeout(2500);
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 20000 });
   console.error('POST-KILL STATE', JSON.stringify(await page.evaluate(() => ({ status: document.querySelector('.terminal-view')?.dataset.status, error: document.querySelector('.terminal-error-text')?.textContent }))));
-  await line("printf 'AFTER_RECONNECT\\n'");
+  await line("printf 'AFTER_%s\\n' RECONNECT");
   await waitRows('AFTER_RECONNECT', 20000).catch(async error => {
     console.error('RECONNECT SCREEN', JSON.stringify(await page.evaluate(() => ({ status: document.querySelector('.terminal-view')?.dataset.status, text: document.querySelector('.terminal-status')?.innerText, rows: document.querySelector('.terminal-view .xterm-rows')?.textContent?.slice(-500) }))));
     throw error;
@@ -263,7 +284,7 @@ try {
   await page.waitForFunction(id => !document.querySelector(`.terminal-view[data-terminal-id="${id}"]`), exitId);
 
   const thirdId = await newTerminal();
-  await line("printf 'TERM_C\\n'");
+  await line("printf 'TERM_%s\\n' C");
   await waitRows('TERM_C');
   const thirdTabId = await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
   const previousTab = page.locator(`.pane-tab:not([data-tab-id="${thirdTabId}"])`).first();
@@ -286,6 +307,7 @@ try {
   assert.equal(thirdId.length > 0, true);
   console.log('Terminal dogfood: ANSI, long output, Tab/arrow bytes, IME insert, copy/paste, fullscreen resize, hidden output, session switch, bridge reconnect, exit code, tab isolation and orphan cleanup passed.');
 } finally {
+  if (app) await app.evaluate(() => globalThis.restoreClipboard?.()).catch(() => {});
   if(app && terminalParams) { const page=await app.firstWindow().catch(()=>null); await page?.evaluate(params=>window.desktop.closeTerminal(params),terminalParams).catch(()=>{}); }
   if (app) { await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); await app.close().catch(() => {}); }
   await rm(temporary, { recursive: true, force: true });

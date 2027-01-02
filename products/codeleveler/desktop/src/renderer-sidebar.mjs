@@ -4,7 +4,7 @@
 import { sessionInSource } from './bot-sidebar.mjs';
 import { botSessionTitle } from './bots.mjs';
 import {
-  workspaceLabel, conversationMarkdown, relativeActivity, renameCommand, splitPinnedTasks, togglePinnedIds, workspaceTaskGroups,
+  taskDisplayStatus, workspaceLabel, conversationMarkdown, relativeActivity, renameCommand, splitPinnedTasks, togglePinnedIds, workspaceTaskGroups,
 } from './presentation.mjs';
 import { commandEnvelope } from './state.mjs';
 import { el, iconNode, iconButton, toast, openMenu, confirmDialog, copyText, openDialog } from './ui.mjs';
@@ -201,8 +201,7 @@ const groupLimits = new Map();
 // The selected session has a live task projection. A directory read can
 // predate it, and session.status can remain running during a user wait.
 function displayedTaskStatus() {
-  if (deps.current.approvals.length || deps.current.clarifications.length || deps.current.definitionTrust.length) return 'waiting_user';
-  return deps.current.status ?? 'unknown';
+  return taskDisplayStatus(deps.current);
 }
 
 function childIsSettled(child) {
@@ -273,7 +272,8 @@ function groupToggle(key, name, path, collapsed) {
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', String(!collapsed));
   toggle.setAttribute('aria-label', path ? `${name} 项目` : name);
-  toggle.dataset.tooltip = path || name;
+  if (path) toggle.setAttribute('aria-description', path);
+  else toggle.dataset.tooltip = name;
   if (path) toggle.append(iconNode(collapsed ? 'projectFolder' : 'projectFolderOpen', { size: 15, stroke: 1.35 }));
   toggle.append(el('span', 'group-name-text', name));
   if (!path) toggle.append(iconNode(collapsed ? 'chevronRight' : 'chevronDown', { size: 13 }));
@@ -466,7 +466,8 @@ function renderSidebarList(list) {
     section.setAttribute('aria-expanded', String(!collapsed));
     const head = el('div', 'workspace-group-head');
     head.draggable = !!(space || group.path);
-    head.append(groupToggle(key, group.name, group.path, collapsed));
+    const groupButton = groupToggle(key, group.name, group.path, collapsed);
+    head.append(groupButton);
     if (!group.flat) {
       const create = el('button', 'group-new');
       create.type = 'button';
@@ -525,12 +526,12 @@ function renderSidebarList(list) {
       head.insertBefore(more, head.lastChild);
     }
     if (group.path) {
-      head.addEventListener('mouseenter', () => showHoverCard(head, () => ({
+      groupButton.addEventListener('mouseenter', () => showHoverCard(head, () => ({
         title: group.name,
         lines: [homeAbbreviated(group.path)],
         copy: group.path,
       })));
-      head.addEventListener('mouseleave', hideHoverCard);
+      groupButton.addEventListener('mouseleave', hideHoverCard);
     }
     if (head.draggable) {
       head.addEventListener('dragstart', event => {
@@ -962,6 +963,9 @@ async function deleteTask(task) {
 async function removeStoredTask(task) {
   const result = await deps.api.deleteTask({ id: task.id, source_id: task.source_id });
   if (result.status !== 'deleted') return false;
+  deps.dropWorkspace(task);
+  try { localStorage.removeItem('codeleveler.summary.v1:' + deps.draftKeyFor(task.source_id, task.id)); }
+  catch { toast('无法清理会话摘要偏好', { tone: 'warning' }); }
   if (deps.settings.pinnedSessions.includes(task.id)) {
     deps.settings.pinnedSessions = deps.settings.pinnedSessions.filter(id => id !== task.id);
     deps.saveSettings();

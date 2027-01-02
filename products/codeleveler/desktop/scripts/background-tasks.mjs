@@ -80,7 +80,7 @@ const openJobs = async () => {
     await page.locator('#header-summary-toggle').click();
   }
   await page.waitForFunction(() => !document.querySelector('#summary-panel').hidden);
-  const link = page.locator('#summary-panel .summary-section-link').filter({ hasText: '后台任务' }).first();
+  const link = page.locator('#summary-panel .summary-section-link').filter({ hasText: '后台进程' }).first();
   await link.waitFor();
   await link.click();
   await page.waitForFunction(() => !document.querySelector('#rightbar').hidden
@@ -133,7 +133,7 @@ try {
   // The header is a window drag region; the controls must opt out or macOS
   // consumes their real mouse events before the page sees them.
   assert.equal(
-    await page.locator('#header-session-actions').evaluate(node => getComputedStyle(node).webkitAppRegion),
+    await page.locator('#conversation-header .header-actions').evaluate(node => getComputedStyle(node).webkitAppRegion),
     'no-drag',
   );
   view = await openJobs();
@@ -167,6 +167,15 @@ try {
   const snapshot = await page.evaluate(id => window.desktop.snapshot(id), snapshotId);
   assert.deepEqual(snapshot.active_background_tasks ?? [], []);
   evidence.snapshot_has_no_active_task = true;
+  // A background result enters model context under the user transport role.
+  // Its persisted origin, not its text, must keep it out of the user's turns.
+  const authored = ['SEED workspace session', 'BG_COMPLETE', 'BG_FAIL', 'BG_RUN'];
+  const userRows = () => page.locator('#conversation .message.user .bubble').allTextContents();
+  const notices = snapshot.messages.filter(row => row.kind === 'runtime_notice');
+  evidence.background_context_rows = notices.length;
+  assert.ok(notices.length >= 2, 'the successful and failed jobs both delivered context');
+  assert.deepEqual(snapshot.messages.filter(row => row.role === 'user' && row.kind !== 'runtime_notice').map(row => row.text), authored);
+  assert.deepEqual(await userRows(), authored);
   await page.screenshot({ path: path.join(output, 'background-tasks.png') });
   assert.deepEqual(errors, []);
   Object.assign(evidence, { page_errors: errors, passed: true });

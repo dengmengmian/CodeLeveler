@@ -1,5 +1,5 @@
 // Real Electron acceptance for right-dock tab and pane lifecycle: blank tabs
-// are closable, closing the last tab collapses the dock, an emptied pane
+// are closable, closing the last tab returns to the launcher, an emptied pane
 // collapses, and closing a view never touches the session or its running turn.
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
@@ -118,7 +118,7 @@ const openFiles = async () => {
     else await page.locator('.right-pane .add-tab').first().click();
   }
   await page.waitForSelector('.start-card');
-  await page.locator('.start-card').filter({ hasText: '工作区文件' }).click();
+  await page.locator('.workspace-files').click();
   await page.waitForSelector('.files-view');
 };
 const savedLayout = () => page.evaluate(() => {
@@ -146,51 +146,50 @@ try {
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await waitConnected();
 
-  // T01: one start is a closable blank page; closing it collapses the dock.
+  // T01: closing the last tab leaves a fresh launcher.
   await openDock();
   const initial = await paneState();
   assert.equal(initial.length, 1);
-  assert.deepEqual(initial[0].tabs, ['开始']);
-  assert.equal(initial[0].selected, '开始');
+  assert.deepEqual(initial[0].tabs, ['新标签页']);
+  assert.equal(initial[0].selected, '新标签页');
   const firstStart = await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
-  await openTabMenu(0, '开始');
+  await openTabMenu(0, '新标签页');
   let items = await menuState();
   assert.equal(items.find(item => item.label === '关闭')?.disabled, false, 'the lone blank tab is closable');
   assert.equal(items.find(item => item.label === '关闭其他')?.disabled, true);
   await page.screenshot({ path: path.join(output, 'single-start-close-enabled.png') });
   await closeMenu();
-  await tabIn(0, '开始').focus();
+  await tabIn(0, '新标签页').focus();
   await page.keyboard.press('Delete');
-  await page.waitForFunction(() => document.querySelector('#rightbar').hidden);
-  await openDock();
+  assert.equal(await page.locator('#rightbar').isVisible(), true);
   const afterCollapse = await paneState();
-  assert.deepEqual(afterCollapse.map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual(afterCollapse.map(pane => pane.tabs), [['新标签页']]);
   assert.notEqual(await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id'), firstStart, 'reopening creates a fresh blank page');
-  cases.single_start_closable_and_collapses = true;
+  cases.single_start_closable_and_renewed = true;
 
   // T02: two start panes; the left one closes and the right one fills.
   await split();
   assert.equal((await paneState()).length, 2);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始'], ['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页'], ['新标签页']]);
   await page.screenshot({ path: path.join(output, 'two-starts.png') });
-  await openTabMenu(0, '开始');
+  await openTabMenu(0, '新标签页');
   items = await menuState();
   await page.screenshot({ path: path.join(output, 'two-starts-close-menu.png') });
   assert.equal(items.find(item => item.label === '关闭')?.disabled, false, 'a start with another pane is closable');
   assert.equal(items.find(item => item.label === '关闭其他')?.disabled, true);
   await menuItem('关闭').click();
   await page.waitForFunction(() => document.querySelectorAll('.right-pane').length === 1);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
   await page.screenshot({ path: path.join(output, 'after-close-left.png') });
   assert.deepEqual(await savedLayout(), { panes: [{ id: 'pane1', tabs: 1 }], activePane: 'pane1' });
   cases.two_starts_close_left = true;
   // T03: the symmetric close from the right pane.
   await split();
-  await closeViaMenu(1, '开始');
+  await closeViaMenu(1, '新标签页');
   await page.waitForFunction(() => document.querySelectorAll('.right-pane').length === 1);
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
   await page.screenshot({ path: path.join(output, 'after-close-right.png') });
-  await openTabMenu(0, '开始');
+  await openTabMenu(0, '新标签页');
   items = await menuState();
   assert.equal(items.find(item => item.label === '关闭其他')?.disabled, true, 'a lone start has nothing else to close');
   await closeMenu();
@@ -204,7 +203,7 @@ try {
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await waitConnected();
   await openDock();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
   assert.equal(await page.locator('.right-pane').count(), 1);
   await page.screenshot({ path: path.join(output, 'after-restart.png') });
   cases.restart_does_not_resurrect_pane = true;
@@ -278,13 +277,13 @@ try {
   await tabIn(0, '新标签页').click();
   await split();
   assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['新标签页']]);
-  // A fresh blank keeps the blank tab while Meta+T consumes the active blank.
-  await addBlank(1);
+  // Meta+T consumes the active blank; add one adjacent blank for close-others.
   // A browser tab is the second, non-singleton tab of the right pane.
   await page.keyboard.press('Meta+T');
   await page.waitForFunction(() => [...document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab')]
     .some(tab => tab.querySelector('.tab-title')?.textContent === '浏览器'));
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['新标签页', '浏览器']]);
+  await addBlank(1);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['文件'], ['浏览器', '新标签页']]);
   await openTabMenu(1, '浏览器');
   await menuItem('关闭其他').click();
   await page.waitForFunction(() => document.querySelectorAll('.right-pane')[1].querySelectorAll('.pane-tab').length === 1);
@@ -384,7 +383,7 @@ try {
   await page.locator(`.session-row[data-session-id="${secondWorkspace}"]`).click();
   await waitConnected();
   await openDock();
-  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['开始']]);
+  assert.deepEqual((await paneState()).map(pane => pane.tabs), [['新标签页']]);
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await waitConnected();
   await openDock();

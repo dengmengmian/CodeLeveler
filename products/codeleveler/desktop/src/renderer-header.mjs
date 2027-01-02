@@ -5,6 +5,7 @@ import { connectionUsable } from './connection-state.mjs';
 import { botMessageText, botSessionTitle } from './bots.mjs';
 import { BACKGROUND_FILTERS, selectBackgroundTasks } from './background-tab.mjs';
 import { renameCommand, goalContinuationStopLabel, goalStatus } from './presentation.mjs';
+import { GOAL_PHASE } from './summary.mjs';
 import { settledJobState } from './state.mjs';
 import { el, iconNode, iconButton, toast, openMenu, openPopover, copyText, trapTab, openDialog, wireTabs } from './ui.mjs';
 export function createHeaderModule(deps) {
@@ -22,7 +23,7 @@ function formatJobDuration(ms) {
 // another session's real history.
 const clearedJobsBySession = new Map();
 function clearedJobsFor(sessionId) {
-  const key = sessionId || '';
+  const key = JSON.stringify([deps.currentSource, sessionId]);
   if (!clearedJobsBySession.has(key)) clearedJobsBySession.set(key, new Set());
   return clearedJobsBySession.get(key);
 }
@@ -318,19 +319,6 @@ function refreshBackgroundTab() {
 }
 
 function ensureHeaderActions() {
-  const sessionActions = deps.$('header-session-actions');
-  const sideQuestionButton = iconButton('chat', '新建侧边聊天', {
-    size: 15, className: 'icon-button header-side-question', tooltip: '新建侧边聊天',
-  });
-  sideQuestionButton.id = 'header-side-question';
-  sideQuestionButton.addEventListener('click', () => { void deps.openSideQuestionTab(); });
-  const terminalButton = iconButton('terminal', '打开终端', {
-    size: 15, className: 'icon-button header-terminal', tooltip: '打开终端 (⌃ `)',
-  });
-  terminalButton.id = 'header-terminal';
-  terminalButton.setAttribute('aria-keyshortcuts', 'Control+`');
-  terminalButton.addEventListener('click', () => { deps.openTerminalEntry?.(); });
-  sessionActions.append(sideQuestionButton, terminalButton);
   const sessionMenu = deps.$('header-session-menu');
   if (sessionMenu && sessionMenu.dataset.bound !== 'true') {
     sessionMenu.dataset.bound = 'true';
@@ -338,7 +326,6 @@ function ensureHeaderActions() {
   }
   installViewTabs();
   installGoalStatus();
-  deps.installConversationPlan();
 }
 
 /** One delegated handler owns both tabs. It survives any header re-render and
@@ -556,7 +543,7 @@ function renderHeaderCrumbs(text) {
         // A successful history request may still be showing the loading row.
         // Restore only after the real transcript has a scroll range.
         if (deps.current.historyPending) deps.pendingReturnScroll = route.origin;
-        else deps.$('conversation-scroll').scrollTop = route.origin.scroll;
+        else deps.restoreTranscriptScrollPosition(route.origin.scroll);
       } else if (route.view.returnSession) {
         const view = route.view;
         const restored = await deps.openBotSession(view.returnSession, view.returnWorkspace, {
@@ -588,10 +575,9 @@ function renderHeaderCrumbs(text) {
     back.onclick = edit;
     nav.insertBefore(back, title);
     const mode = { leader: deps.botText('负责人协调', 'Leader'), collaborative: deps.botText('自主协作', 'Collaborative'), manual: deps.botText('手动指定', 'Manual') };
+    // Session activity belongs to renderTaskIndicator, including pending approvals.
     title.textContent = binding ? binding.group.members.length + ' · ' + mode[binding.group.mode]
-      : [scope, owner.lifecycle === 'paused' ? deps.botText('已暂停', 'Paused')
-        : deps.current.status === 'running' ? deps.botText('正在处理', 'Working')
-        : deps.current.approvals.length || deps.current.clarifications.length ? deps.botText('待我处理', 'Needs you') : ''].filter(Boolean).join(' · ');
+      : owner.lifecycle === 'paused' ? scope + ' · ' + deps.botText('已暂停', 'Paused') : scope;
     buttons.push(add('bot-tasks', 'list', deps.botText('任务', 'Tasks'), () => deps.botNav.manage({
       selectedBot: owner.id, view: 'tasks', groupId: binding?.group.id,
     })));
@@ -602,11 +588,6 @@ function renderHeaderCrumbs(text) {
   title.className = 'header-crumb header-crumb-current';
   title.setAttribute('aria-current', 'page');
 }
-
-const GOAL_PHASE = {
-  running: '执行中', queued: '待继续', waiting: '需要处理', budget: '预算停止',
-  completed: '已完成', cancelled: '已取消', failed: '执行失败', unknown: '状态未知',
-};
 
 function currentGoalStatus() {
   if (deps.openingTask || deps.isHome() || !deps.$('entry-page').hidden) return null;
@@ -624,8 +605,8 @@ function currentGoalStatus() {
 function renderGoalStatus() {
   const bar = deps.$('goal-status');
   const model = currentGoalStatus();
-  bar.hidden = !model || !!deps.agentDrilldown;
-  if (!model || deps.agentDrilldown) return;
+  bar.hidden = !model || !!deps.agentDrilldown || (deps.summaryMode && deps.summaryMode !== 'none');
+  if (bar.hidden) return;
   bar.dataset.phase = model.phase;
   const objective = deps.$('goal-status-objective');
   const display = botMessageText(model.objective, deps.botLocale());
@@ -709,20 +690,8 @@ function renderHeader() {
   }
   if (!deps.titleEditing) renderHeaderCrumbs(botSessionTitle(deps.current.session.title || deps.current.session.goal) || '新建会话');
   renderTaskIndicator();
-  const sideQuestionButton = deps.$('header-side-question');
-  if (sideQuestionButton) sideQuestionButton.hidden = home || pageOpen || !deps.current;
-  const terminalButton = deps.$('header-terminal');
-  if (terminalButton) {
-    terminalButton.hidden = home || pageOpen || !deps.current || deps.sideMode;
-    const hasWs = Boolean(deps.hasWorkspace?.());
-    terminalButton.dataset.tooltip = hasWs ? '打开终端 (⌃ `)' : '当前会话没有工作区';
-    terminalButton.setAttribute('aria-disabled', String(!hasWs));
-    terminalButton.classList.toggle('is-unavailable', !hasWs);
-    const termOpen = Boolean(deps.rightbarOpen && Object.values(deps.rightbarTabs ?? {}).some(tab => tab?.kind === 'terminal'));
-    terminalButton.classList.toggle('active', termOpen);
-  }
   deps.updateSummaryButtons();
-  for (const id of ['header-mode-slot', 'header-session-actions', 'header-session-menu', 'open-in-app']) {
+  for (const id of ['header-mode-slot', 'header-session-menu', 'open-in-app']) {
     const node = deps.$(id);
     if (node) node.hidden = drilldown;
   }

@@ -7,12 +7,14 @@
 <title>CodeLeveler</title>
 <link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="summary-view.css">
+<link rel="stylesheet" href="workspace.css">
 </head>
 <body class="home">
 <div id="app-frame" class="app-frame">
   <aside id="sidebar" class="sidebar" aria-label="导航">
     <div class="sidebar-topstrip">
-      <button id="sidebar-toggle" class="icon-button sidebar-toggle" type="button" aria-label="收起侧边栏" data-tooltip="收起侧边栏" data-keys="⌥ ⌘ B"></button>
+      <button id="sidebar-toggle" class="icon-button sidebar-toggle" type="button" aria-label="收起侧边栏" data-tooltip="收起侧边栏" data-keys="⌘ B"></button>
     </div>
     <div class="sidebar-brand">
       <span class="brand-mark" aria-hidden="true"></span>
@@ -61,10 +63,10 @@
 
   <main id="main" class="main">
     <div id="leading-seat" class="leading-seat" hidden>
-      <button id="leading-toggle" class="icon-button" type="button" aria-label="打开侧边栏" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>
+      <button id="leading-toggle" class="icon-button" type="button" aria-label="打开侧边栏" data-tooltip="打开侧边栏" data-keys="⌘ B"></button>
       <button id="leading-new" class="icon-button" type="button" aria-label="新建会话" data-tooltip="新建会话" data-keys="⌘ N"></button>
     </div>
-    <button id="floating-right-toggle" class="icon-button floating-right-toggle" type="button" aria-label="打开右侧边栏" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>
+    <button id="floating-right-toggle" class="icon-button floating-right-toggle" type="button" aria-label="打开右侧工作区" data-tooltip="打开右侧工作区" data-keys="⌥ ⌘ B"></button>
 
     <header id="conversation-header" class="conversation-header" hidden>
       <div class="conversation-head-row">
@@ -73,15 +75,14 @@
             <h1 id="conversation-title"></h1>
           </nav>
           <span id="header-mode-slot" class="header-mode-slot"></span>
-          <div id="header-session-actions" class="header-session-actions"></div>
           <span id="conversation-status" class="conversation-status" role="status"></span>
         </div>
         <div class="header-actions">
           <div id="bot-controls" hidden></div>
           <button id="header-session-menu" class="icon-button" type="button" aria-label="会话菜单" aria-haspopup="menu" data-tooltip="会话菜单"></button>
           <div id="open-in-app" class="header-open-in-app" hidden></div>
-          <button id="header-summary-toggle" class="icon-button" type="button" aria-label="打开会话摘要" aria-pressed="false" data-tooltip="打开会话摘要" data-keys="⌥ ⌘ S"></button>
-          <button id="header-right-toggle" class="icon-button" type="button" aria-label="打开右侧边栏" aria-pressed="false" data-tooltip="打开侧边栏" data-keys="⌥ ⌘ B"></button>
+          <button id="header-summary-toggle" aria-controls="summary-panel" class="icon-button" type="button" aria-label="打开会话摘要" aria-pressed="false" data-tooltip="打开会话摘要" data-keys="⌥ ⌘ S"></button>
+          <button id="header-right-toggle" class="icon-button" type="button" aria-label="打开右侧工作区" aria-pressed="false" data-tooltip="打开右侧工作区" data-keys="⌥ ⌘ B"></button>
         </div>
       </div>
       <div id="view-tabs" class="view-tabs" role="tablist" aria-label="会话视图" hidden>
@@ -110,19 +111,6 @@
     <div id="recovery-banner" class="connection-banner" role="status" hidden></div>
 
     <div id="conversation-viewport" class="conversation-viewport">
-      <button id="conversation-plan" class="conversation-plan" type="button" aria-controls="right-panes" hidden>
-        <span class="conversation-plan-head">
-          <span class="conversation-plan-mark" aria-hidden="true"></span>
-          <span class="conversation-plan-title">执行计划</span>
-          <span class="conversation-plan-state" hidden></span>
-          <span class="conversation-plan-count" hidden></span>
-          <span class="conversation-plan-arrow" aria-hidden="true"></span>
-        </span>
-        <span class="conversation-plan-detail">
-          <progress class="conversation-plan-progress" aria-hidden="true" hidden></progress>
-          <span class="conversation-plan-current" hidden></span>
-        </span>
-      </button>
       <div id="conversation-scroll" class="conversation-scroll">
         <div id="conversation" class="conversation" aria-label="对话"></div>
       </div>
@@ -172,7 +160,7 @@
           <button id="group-recipient" type="button" class="composer-trigger" aria-haspopup="menu" hidden></button>
           <div class="composer-input-wrap">
             <div id="composer-highlight" class="composer-highlight" aria-hidden="true"></div>
-            <textarea id="message" class="composer-input" rows="1" placeholder="描述任务，/ 调用指令" aria-label="消息"></textarea>
+            <textarea id="message" disabled class="composer-input" rows="1" placeholder="描述任务，/ 调用指令" aria-label="消息"></textarea>
           </div>
           <div id="attachment-chips" class="attachment-chips" aria-label="待发送附件" hidden></div>
           <div class="composer-row">
@@ -198,8 +186,8 @@
   </main>
 
   <aside id="summary-panel" class="summary-panel" aria-label="会话摘要" hidden></aside>
-  <div id="right-resize" class="right-resize" role="separator" aria-label="调整右侧边栏宽度" aria-orientation="vertical" tabindex="0" hidden></div>
-  <aside id="rightbar" class="rightbar" aria-label="右侧边栏" hidden>
+  <div id="right-resize" class="right-resize" role="separator" aria-label="调整右侧工作区宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+  <aside id="rightbar" class="rightbar" aria-label="右侧工作区" hidden>
     <div id="right-panes" class="right-panes"></div>
   </aside>
 </div>

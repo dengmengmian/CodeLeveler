@@ -293,6 +293,16 @@ already receives ordinary user-shell output; echo-off input is not among them,
 because the terminal never echoes it. The same-UID non-sandbox boundary above
 still applies: a process outside the Agent sandbox can read the control token.
 
+In Auto and Restricted, an agent requesting `kill_task` for a live user
+terminal needs a trusted local interactive decision for that one call.
+Session ownership, standing rules, stored grants and automatic reviewers
+cannot provide this consent. The host binds the approval to the terminal's
+owner, task and process instance, then checks the binding again before
+signalling it. A write reservation remains in force until settlement.
+If a PTY-capable Execution Host cannot verify that binding, scoped agent
+control fails closed. Users can still close their own terminals directly.
+FullAccess retains unrestricted task control.
+
 The Desktop composer uses the same direct-execution path. A plain `!command`
 runs without a PTY and shows its real output and exit status; a command that
 needs a terminal binds to the runtime-owned PTY in the existing integrated

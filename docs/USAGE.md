@@ -88,6 +88,8 @@ Open background tasks from the footer to inspect output or stop an individual ta
 
 Without `timeout_seconds`, a foreground command still running after 15 seconds moves to the background and returns a `task_id`. With `timeout_seconds`, the call waits for the command: a deadline up to 120 seconds ends it in that call, and a longer deadline is waited for up to 120 seconds before the still-running process moves to the background (the deadline continues to follow it). A move is not a successful exit: observe it with `get_task` / `wait_task` and stop it with `kill_task`. `timeout_seconds` is a process execution deadline counted from process start. Start a long-lived service with `background=true`; its lifetime follows `background_lifetime` (`goal` by default, or `runtime` / `session` / `persistent`), not the wait budget.
 
+If an agent asks to stop an integrated terminal you opened, Auto and Restricted require **Allow once** from a trusted local interactive client, even in the same session. Denying leaves the terminal running. A write conflict does not authorize stopping the terminal. Finish your work and close the terminal when you want to release its write reservation. FullAccess keeps its no-approval behavior.
+
 Tool summaries show elapsed time from dispatch to completion where reliable timing is available. Reconnecting restores the recorded timing. Approval dialogs start on **Allow once**. Press Esc to deny.
 
 ## Credential custody

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   TranscriptWindow, transcriptOwnerKey, updateStreamingPlanItem,
 } from '../src/transcript-window.mjs';
-import { conversationItems } from '../src/presentation.mjs';
+import { conversationItems, taskDisplayStatus } from '../src/presentation.mjs';
 
 const eventsSource = readFileSync(new URL('../src/renderer-events.mjs', import.meta.url), 'utf8');
 const conversationSource = readFileSync(new URL('../src/renderer-conversation.mjs', import.meta.url), 'utf8');
@@ -599,7 +599,7 @@ test('updateStreamingPlanItem rejects terminal, mismatched or replaced turn proj
 function loadTranscriptPlanBuilder() {
   const section = sourceSlice(conversationSource, 'function transcriptBlockKeyForItem', 'function transcriptSpeakerNode');
   return new Function(
-    'deps', 'composerCommandSpan', 'botNotice', 'displaySideMessage', 'botMessageText', 'compactionBody', 'presentedFiles',
+    'deps', 'composerCommandSpan', 'botNotice', 'displaySideMessage', 'botMessageText', 'compactionBody', 'presentedFiles', 'taskDisplayStatus',
     `${section}\nreturn buildTranscriptPlan;`,
   )(
     {
@@ -613,11 +613,37 @@ function loadTranscriptPlanBuilder() {
       stateSyncing: false,
       modelRetry: null,
     },
-    () => null, () => null, text => text, text => text, text => text, () => [],
+    () => null, () => null, text => text, text => text, text => text, () => [], taskDisplayStatus,
   );
 }
 
 const buildFullTranscriptPlan = loadTranscriptPlanBuilder();
+
+test('one process disclosure spans continuation blocks without losing find entries or the final answer', () => {
+  const question = { kind: 'user', message: { id: 'q', text: 'Question' } };
+  const narration = Array.from({ length: 70 }, (_, i) => ({
+    kind: 'narration', message: { id: 'n' + i }, text: 'Step ' + i,
+  }));
+  const operation = { kind: 'execution', execution: { id: 'group', tools: ['a', 'b'], failed: 1 } };
+  const final = { kind: 'final', message: { id: 'answer' }, text: 'Answer' };
+  const items = [question, ...narration, operation, final];
+  const process = { key: 'answer', label: '用时 35 秒', failed: 1 };
+  const processes = new Map([...narration, operation].map(item => [item, process]));
+  const state = { session: { id: 's1' }, status: 'idle' };
+  const compact = buildFullTranscriptPlan(state, false, items, [], processes);
+  assert.deepEqual(compact.blocks.flatMap(block => block.parts.map(part => part.kind)), ['user', 'process', 'assistant']);
+  assert.equal(compact.blocks[0].parts.at(-1).item, final);
+  assert.equal(compact.turnEntries[0].finalText, 'Answer');
+  assert.equal(compact.entryByKey.get('message:n69').text, 'Step 69');
+  assert.equal(compact.hiddenProcesses.get('message:n69'), process.key);
+  const expanded = buildFullTranscriptPlan(state, false, items, [], processes, new Set([process.key]));
+  assert.ok(expanded.blocks.length > 1);
+  const parts = expanded.blocks.flatMap(block => block.parts);
+  assert.equal(parts.filter(part => part.kind === 'process').length, 1);
+  assert.deepEqual(parts.filter(part => part.kind !== 'process').map(part => part.item), items);
+  assert.equal(expanded.hiddenProcesses.size, 0);
+  assert.notEqual(expanded.entryByKey.get('message:n69').blockKey, compact.entryByKey.get('message:n69').blockKey);
+});
 
 function fullTranscriptPlan(messages, streamingMessageId) {
   const state = {

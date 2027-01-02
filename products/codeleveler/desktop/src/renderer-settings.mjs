@@ -1,6 +1,7 @@
 // @generated-by docs/dev/desktop-s1-s4/split.mjs
 // Sections: settings, budget settings.
 // Factory with explicit live-binding accessors passed through `deps`.
+import { runtimeReloadNote } from './provider-settings.mjs';
 import { runtimeOf } from './connection-state.mjs';
 import { botSessionTitle } from './bots.mjs';
 import { productVersionLabel } from './presentation.mjs';
@@ -1131,13 +1132,7 @@ async function saveBudgetSettings({ reset = false } = {}) {
       max_duration_minutes: global.max_duration_seconds == null ? '' : String(global.max_duration_seconds / 60),
       soft_limit_percent: global.soft_limit_percent == null ? '' : String(global.soft_limit_percent),
     };
-    budgetNote = {
-      tone: 'success',
-      text: result.runtime_reload
-        ? '已保存，下一回合生效。'
-        : '已保存。Runtime 下次启动时读取。',
-    };
-    toast('预算设置已保存', { tone: 'success', holdMs: 1800 });
+    budgetNote = runtimeReloadNote(result.runtime_reload, '预算设置已保存');
     deps.refreshBudget();
   } catch (error) {
     budgetNote = { tone: 'error', text: error.message };

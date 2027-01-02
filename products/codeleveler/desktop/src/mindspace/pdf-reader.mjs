@@ -1,5 +1,5 @@
 // Real PDF.js controller. It decodes the bounded original bytes delivered by
-// ReadMindSpaceAsset and renders genuine PDF pages into a canvas; it never
+// ReadMindSpaceAsset or WorkspaceFiles and renders genuine PDF pages into a canvas; it never
 // fabricates page content from extracted chunks.
 import * as pdfjsLib from '../../node_modules/pdfjs-dist/build/pdf.mjs';
 
@@ -61,7 +61,7 @@ export function createPdfDocumentController(base64) {
       const pdf = await open();
       return pdf.numPages;
     },
-    async renderPageToCanvas(pageNumber, canvas, { width = 0, zoom = 1 } = {}) {
+    async renderPageToCanvas(pageNumber, canvas, { width = 0, zoom = 1, maxPixels = Infinity } = {}) {
       const pdf = await open();
       const pageIndex = Math.max(1, Math.min(pdf.numPages, Number(pageNumber) || 1));
       const page = await pdf.getPage(pageIndex);
@@ -70,6 +70,8 @@ export function createPdfDocumentController(base64) {
       const fitScale = available / baseViewport.width;
       const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
       const viewport = page.getViewport({ scale: fitScale * zoom * ratio });
+      const pixels = viewport.width * viewport.height;
+      if (!Number.isFinite(pixels) || pixels > maxPixels) throw new Error('PDF 页面尺寸过大');
       const cssWidth = Math.max(1, Math.floor(viewport.width / ratio));
       const cssHeight = Math.max(1, Math.floor(viewport.height / ratio));
       canvas.width = Math.max(1, Math.floor(viewport.width));

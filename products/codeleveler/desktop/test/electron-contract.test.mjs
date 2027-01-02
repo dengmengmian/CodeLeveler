@@ -57,7 +57,7 @@ function extractExposedMethods(source) {
 function preloadEntries(windowName, source) {
   const entries = [];
   for (const [method, body] of extractExposedMethods(source)) {
-    const invokes = [...body.matchAll(/\binvoke\('([^']+)'/g)].map(match => match[1]);
+    const invokes = [...body.matchAll(/\b(?:invoke|terminalInvoke)\('([^']+)'/g)].map(match => match[1]);
     const sends = [...body.matchAll(/ipcRenderer\.send\('([^']+)'/g)].map(match => match[1]);
     const events = [...body.matchAll(/(?:ipcRenderer\.on|subscribe)\('([^']+)'/g)].map(match => match[1]);
     if (invokes.length === 1 && sends.length === 0 && events.length === 0) {

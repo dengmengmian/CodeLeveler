@@ -92,6 +92,8 @@ api_key_env = "A2AGENT_API_KEY"
 
 拿到 `task_id` 后，可用 `get_task` 或 `wait_task` 查看最终结果，用 `kill_task` 停止。要直接在后台启动长期服务，设置 `background=true`。用 `background_lifetime` 指定它跟随 Goal、运行时或会话结束，或设为 `persistent`。默认值是 `goal`。
 
+在 Auto 和 Restricted 下，即使是同一会话，Agent 也需要你在受信任的本地交互界面选择**仅允许本次**，才能停止你打开的内置终端。拒绝后终端继续运行。写入冲突不会自动授权停止终端。你可以先完成终端里的工作，再关闭终端释放写入预留。FullAccess 仍无需审批。
+
 工具组摘要显示从实际调度到执行结束的耗时，重连后沿用运行时记录。有可靠计时数据的执行才会显示耗时。权限对话框默认选中**仅允许本次**，按 Esc 拒绝。
 
 ## 凭据接管

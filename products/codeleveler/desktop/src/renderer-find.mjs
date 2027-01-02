@@ -239,7 +239,8 @@ function findTranscriptRow(list, key) {
 }
 
 function findWindowedActive() {
-  return !!(deps.transcriptPlan && deps.transcriptWindow && !deps.transcriptWindow.fullRender
+  return !!(deps.transcriptPlan && deps.transcriptWindow
+    && (!deps.transcriptWindow.fullRender || deps.transcriptPlan.processKeys?.size)
     && deps.transcriptPlan.owner === deps.currentTranscriptOwner());
 }
 
@@ -283,7 +284,10 @@ function revealTranscriptMatch(match) {
   if (!list || !match) return false;
   let row = findTranscriptRow(list, match.entryKey);
   if (!row) {
-    deps.jumpToTranscriptBlockKey(match.blockKey, { align: 'center' });
+    // Revealing a folded turn can move this entry into a continuation block.
+    deps.transcriptPlan.revealProcess?.(match.entryKey);
+    const blockKey = deps.transcriptPlan.entryByKey.get(match.entryKey)?.blockKey ?? match.blockKey;
+    deps.jumpToTranscriptBlockKey(blockKey, { align: 'center' });
     row = findTranscriptRow(list, match.entryKey);
   }
   if (!row) return false;

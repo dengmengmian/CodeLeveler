@@ -55,6 +55,13 @@ for (let index = 1; index <= 48; index += 1) {
   );
 }
 const sessions = {
+  awaiting: {
+    entries: [{ event: { type: 'user_message_added', message: { id: 'u-wait', role: 'user', text: '等待授权' } } }],
+    status: 'running',
+    pending: ['a', 'b'].map(id => ({ type: 'approval', request: {
+      id, call_id: id, tool: 'write_file', summary: '写入同名文件', risks: [], requires_human_consent: true,
+    } })),
+  },
   'short-cancel': {
     entries: [
       { at: '2026-12-24T03:27:00Z', event: { type: 'user_message_added', message: { id: 'u-short', role: 'user', text: shortText } } },
@@ -75,7 +82,7 @@ const sessions = {
   rail: { entries: railEntries, status: 'answered' },
   'rail-long': { entries: longEntries, status: 'answered' },
 };
-const snapshotOf = id => ({ id, goal: id, repository: null, model: null, task_status: sessions[id].status, messages: [], pending_interactions: [], active_tools: [], history: { entries: sessions[id].entries } });
+const snapshotOf = id => ({ id, goal: id, repository: null, model: null, task_status: sessions[id].status, messages: [], pending_interactions: sessions[id].pending ?? [], active_tools: [], history: { entries: sessions[id].entries } });
 let selected = null;
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -89,12 +96,22 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   else if (request.method === 'open') { selected = params.session_id; reply({ session: snapshotOf(selected), source_id: 'layout-fixture' }); }
   else if (request.method === 'snapshot') reply(snapshotOf(params.session_id));
   else if (request.method === 'providers') reply({ providers: [], models: [], resolved_default_model: null });
+  else if (request.method === 'search_settings' || request.method === 'search_save') reply({
+    enabled: false, defaults: [{ id: 'local', label: 'Local' }],
+    runtime_reload: { reason: 'request_failed', message: 'reload unavailable' },
+  });
   else if (request.method === 'secret_scan') reply({ findings: [], use_targets: [], use_fields: [] });
   else if (request.method === 'deliver') {
     reply({ ok: true });
     const command = params.envelope.command;
     const session = params.envelope.session_id;
-    if (command.type === 'query_session_history') {
+    if (command.type === 'query_memory') {
+      send({ event: 'runtime', session_id: session, data: { type: 'memory_loaded', query_id: command.query_id,
+        status: { enabled: true, rollout: 'on', global: { scope: 'global', files: [] }, workspace: { scope: 'workspace', files: [] } } } });
+    } else if (command.type === 'toggle_memory') {
+      send({ event: 'runtime', session_id: session, data: { type: 'memory_action_finished', query_id: command.query_id,
+        result: { ok: false, message: 'toggle rejected' } } });
+    } else if (command.type === 'query_session_history') {
       send({ event: 'runtime', session_id: session, data: { type: 'session_history_loaded', query_id: command.query_id, entries: sessions[session]?.entries ?? [] } });
     }
   } else reply({});

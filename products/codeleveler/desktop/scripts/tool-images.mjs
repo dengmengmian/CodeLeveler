@@ -3,6 +3,7 @@
 // reopened session (and a deleted store object) says the truth about what is
 // available. The provider is test-only; the tool, media store, Runtime and
 // Electron surface are the real ones.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -139,6 +140,7 @@ try {
   await page.locator('#message').fill('TOOL_IMAGES 看两个文件');
   await page.locator('#send').click();
   await waitAnswer('TOOL_IMAGES_DONE');
+  await expandTurnProcess(page);
 
   // Tool rows are built when their execution group opens.
   await page.evaluate(() => {
@@ -160,6 +162,7 @@ try {
   assert.deepEqual(lightbox, [4, 3], 'the first tool image opens at full size');
   await page.screenshot({ path: path.join(output, 'r5-tool-image-lightbox.png') });
   await page.locator('#image-lightbox .modal-actions button', { hasText: '关闭' }).click();
+  await page.locator('#image-lightbox').waitFor({ state: 'detached' });
   evidence.lightbox = lightbox;
 
   // A user image becomes a real thumbnail of the stored attachment. Windows
@@ -214,13 +217,49 @@ try {
   const userSha = await historyMessage.locator('.message-image-tile').first().getAttribute('data-sha256');
   assert.match(userSha, /^[a-f0-9]{64}$/);
   evidence.user_image = { dimensions: userImage, sha256: userSha };
+  const sources = page.locator('[data-section="sources"]');
+  await sources.waitFor();
+  const dimensions = () => sources.locator('.summary-thumbnail img').evaluateAll(images =>
+    images.map(image => [image.naturalWidth, image.naturalHeight].join('x')).sort());
+  assert.deepEqual(await dimensions(), ['3x4', '4x3', '6x4']);
+  assert.equal(await sources.locator('.summary-more').count(), 0);
+  await sources.locator('[data-kind="image"]').first().click();
+  await page.waitForFunction(() => document.querySelector('#image-lightbox img.image-lightbox-image')?.naturalWidth === 6);
+  await page.locator('#image-lightbox .modal-actions button', { hasText: '关闭' }).click();
+  await page.locator('#image-lightbox').waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(output, 'r5-history-image.png') });
+
+  // Two more distinct imports in the scoped draft. Opening the picker, the
+  // summary, and the lightbox must not submit the draft or send a turn.
+  const turnsBefore = await page.locator('.message.user').count();
+  for (const width of [7, 8]) {
+    const file = path.join(temporary, 'extra-' + width + '.png');
+    await writeFile(file, png(width, 5, [200, 80, 20]));
+    await app.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }); }, file);
+    await sources.getByRole('button', { name: '添加附件到草稿' }).click();
+    await page.waitForFunction(count => document.querySelectorAll('.attachment-chip[data-attachment-status="ready"]').length === count, width - 6);
+  }
+  const more = sources.locator('.summary-more');
+  await more.waitFor();
+  assert.equal(await sources.locator('[data-kind="image"]:visible').count(), 4);
+  await more.click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.summary-thumbnail img')].filter(image => image.naturalWidth > 0).length === 5);
+  assert.deepEqual(await dimensions(), ['3x4', '4x3', '6x4', '7x5', '8x5']);
+  await page.screenshot({ path: path.join(output, 'summary-all-sources.png') });
+  await more.click();
+  assert.equal(await sources.locator('[data-kind="image"]:visible').count(), 4);
+  await page.locator('.attachment-remove').first().click();
+  await page.locator('.attachment-remove').first().click();
+  assert.equal(await page.locator('.message.user').count(), turnsBefore);
+  assert.equal(await sources.locator('.summary-more').count(), 0);
+  evidence.summary = { userAndToolThumbnails:true, addToDraft:true, preview:4, expanded:5, lightbox:true };
 
   // Restart: both the tool image and the user image are reopened from the
   // durable record and the media store.
   await close();
   await launch();
   await openSession();
+  await expandTurnProcess(page);
   await page.waitForSelector('.tool-row[data-tool-name="view_image"], details.execution-group');
   for (const summary of await page.locator('details.execution-group:not([open]) > .execution-summary').all()) {
     await summary.click();
@@ -261,7 +300,8 @@ try {
   }, null, { timeout: 60000 });
   const unavailable = await page.locator('.message.user').filter({ hasText: 'IMG_HISTORY' }).locator('.message-image-tile.unavailable').first().innerText();
   assert.match(unavailable, /图片不可用/);
-  evidence.missing_media = { tile: unavailable };
+  await page.locator('[data-section="sources"]').locator('[data-tone="error"]').filter({ hasText: '图片不可用' }).waitFor();
+  evidence.missing_media = { tile: unavailable, summary:true };
   await page.screenshot({ path: path.join(output, 'r5-image-unavailable.png') });
 
   assert.deepEqual(errors, []);

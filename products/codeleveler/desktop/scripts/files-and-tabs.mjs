@@ -14,7 +14,7 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-files-acceptance-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
-const output = path.join(root, '../../../test-output/desktop/round4-files');
+const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../../test-output/desktop/round4-files');
 await mkdir(home);
 await mkdir(path.join(workspace, 'src', 'nested'), { recursive: true });
 await mkdir(path.join(workspace, 'empty'));
@@ -58,7 +58,7 @@ model_id="fixture"
 context_window=131072
 `, { mode: 0o600 });
 
-const evidence = { scope: 'isolated real Electron/Runtime, dialog seam for workspace choice, no provider request' };
+const evidence = { scope: 'isolated real Electron/Runtime, dialog seam for workspace choice, loopback test provider' };
 let app;
 let page;
 const errors = [];
@@ -88,12 +88,12 @@ try {
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), created.sessionId);
   await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).click();
-  await page.waitForFunction(id => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id && !document.body.classList.contains('home') && document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…', created.sessionId);
+  await page.waitForFunction(id => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id && !document.querySelector('#message')?.disabled && !['连接 Runtime…', '正在同步状态…'].includes(document.querySelector('#conversation-status')?.textContent?.trim()), created.sessionId);
 
   // Chat / Trajectory: 20 real mouse alternations, keyboard, and draft retention.
   await page.locator('#message').fill('fixture tab seed');
   await page.locator('#send').click();
-  await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('TAB_SEED_OK'));
+  await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('TAB_SEED_OK')));
   const chat = page.locator('#view-tabs [data-view="chat"]');
   const trajectory = page.locator('#view-tabs [data-view="trajectory"]');
   await page.locator('#message').fill('TAB_DRAFT_SENTINEL');
@@ -135,7 +135,7 @@ try {
         else await page.locator('.right-pane .add-tab').first().click();
       }
       await page.waitForSelector('.start-card');
-      const workspaceCard = page.locator('.start-card').filter({ hasText: '工作区文件' });
+      const workspaceCard = page.locator('.workspace-files');
       if (await workspaceCard.count()) await mouseClick(workspaceCard);
       else await page.keyboard.press(shortcut('p'));
     }
@@ -164,6 +164,7 @@ try {
   await page.waitForSelector('.preview-md-image');
   assert.equal(await page.locator('.preview-md-image').evaluate(image => image.naturalWidth), 1);
   evidence.markdownImageInline = true;
+  await page.screenshot({ path: path.join(output, 'workspace-markdown.png') });
   evidence.markdownPreviewMs = Date.now() - markdownStart;
   const readme = await readFile(path.join(workspace, 'README.md'), 'utf8');
   assert.ok((await page.locator('.pane-body .markdown').textContent()).includes(readme.split('\n')[2]));
@@ -182,6 +183,9 @@ try {
   await openFilesTab();
   await mouseClick(page.locator('.files-row[data-path="large.txt"]'));
   await page.waitForSelector('.preview-truncated');
+  assert.equal(await page.locator('.preview-code-line').count(), 1000);
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await page.waitForSelector('.preview-code-line[data-line="1001"]');
   evidence.largeTruncated = true;
 
   await openFilesTab();
@@ -206,7 +210,7 @@ try {
   evidence.readOnly = true;
   await page.screenshot({ path: path.join(output, 'files-tree.png') });
 
-  // Format coverage: JSON/YAML/TOML, CSV, image, damaged image, PDF/Office UI_ONLY.
+  // Format coverage: JSON/YAML/TOML, CSV, image, damaged image, PDF, Office fallback.
   const openFromFiles = async filePath => {
     await openFilesTab();
     await page.waitForSelector(`.files-row[data-path=${JSON.stringify(filePath)}]`);
@@ -233,10 +237,22 @@ try {
   await page.waitForFunction(() => /图片无法解码|不支持的图片格式/.test(document.querySelector('.preview-body')?.textContent ?? ''));
   evidence.brokenImage = await page.locator('.preview-body').innerText();
   await openFromFiles('doc.pdf');
-  await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('PDF 预览尚未接入'));
+  await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('PDF 无法预览'));
+  const printed = await app.evaluate(async ({ BrowserWindow }) =>
+    (await BrowserWindow.getAllWindows()[0].webContents.printToPDF({ printBackground: true })).toString('base64'));
+  await writeFile(path.join(workspace, 'doc.pdf'), Buffer.from(printed, 'base64'));
+  await page.locator('.preview-toolbar [aria-label="重新读取文件"]').click();
+  const pdf = page.locator('workspace-pdf canvas:visible');
+  await pdf.waitFor();
+  assert.equal(await pdf.evaluate(canvas => {
+    const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    return data.some(value => value !== 255);
+  }), true);
+  evidence.pdfPreview = true;
+  await page.screenshot({ path: path.join(output, 'workspace-pdf.png') });
   await openFromFiles('sample.docx');
   await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('Office 预览尚未接入'));
-  evidence.pdfOfficeUiOnly = true;
+  evidence.officeFallback = true;
 
   // Conversation file link with line target; draft and transcript stay intact.
   await openFilesTab();
@@ -250,23 +266,92 @@ try {
   await page.locator('#message').fill('');
 
   // Current Git diff -> Review -> full file -> back to Review.
+  // Make the changed-file menu taller and wider than the viewport.
+  const longFile = `zz-${'w'.repeat(180)}.js`;
+  const changes = [...Array.from({ length: 40 }, (_, i) => `module-${i}.js`), longFile];
+  const writeChanges = text => Promise.all(changes.map(file => writeFile(path.join(workspace, file), text)));
+  await writeChanges('before\n');
   execFileSync('git', ['init', '-q'], { cwd: workspace });
   execFileSync('git', ['add', '.'], { cwd: workspace });
   execFileSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'fixture'], { cwd: workspace });
+  await writeChanges('after\n');
   await writeFile(path.join(workspace, 'README.md'), '# Files fixture\n\n真实 Markdown 内容。\n\nREVIEW_ADDED_LINE\n');
   await page.locator('#message').fill('/diff');
   await page.locator('#message').press('Enter');
   await page.waitForSelector('.review-head');
   await page.waitForFunction(() => [...document.querySelectorAll('.review-line.added')].some(line => line.textContent.includes('REVIEW_ADDED_LINE')));
   evidence.reviewDiff = true;
+  await page.locator('.workspace-sources').getByText('会话更改').click();
+  await page.locator('.review-status').filter({ hasText: '运行时没有提供已确认的变更。' }).waitFor();
+  assert.equal(await page.locator('.review-line.added').count(), 0);
+  await page.locator('.workspace-sources').getByText('工作区').click();
+  await page.locator('.review-line.added').filter({ hasText: 'REVIEW_ADDED_LINE' }).first().waitFor();
+  assert.equal(await page.locator('.pane-tab').filter({ hasText: '工作区变更' }).count(), 1);
+  evidence.manualGitChangeExcludedFromSession = true;
+  await page.locator('.review-file').click();
+  await page.locator('.menu-item').filter({ hasText: 'README.md' }).first().waitFor();
+  await page.screenshot({ path: path.join(output, 'workspace-change-files.png') });
+  const menu = page.locator('.menu[role="menu"]');
+  assert.ok(await menu.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight
+      && node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth;
+  }), 'the changed-file menu must fit the window and scroll vertically');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  await page.locator('.review-file').click();
+  await menu.locator('.menu-item').filter({ hasText: longFile }).click();
+  await page.locator('.review-path').filter({ hasText: longFile }).waitFor();
+  await page.locator('.review-file').click();
+  const focusedFile = () => menu.evaluate(node => {
+    const row = node.querySelector('.menu-item:focus');
+    if (!row) return null;
+    const rect = row.getBoundingClientRect(), bounds = node.getBoundingClientRect();
+    return rect.top >= bounds.top && rect.bottom <= bounds.bottom ? row.querySelector('.menu-label').textContent : null;
+  });
+  assert.ok((await focusedFile())?.startsWith(longFile), 'reopening reveals the current file');
+  await page.keyboard.press('ArrowDown');
+  assert.ok((await focusedFile())?.startsWith('README.md'), 'wrapping to the first file scrolls it into view');
+  await page.keyboard.press('Enter');
+  await page.locator('.review-path').filter({ hasText: 'README.md' }).waitFor();
+  // A fixed-position menu must not keep focus offscreen after a resize.
+  await page.locator('.review-file').click();
+  const previousSize = await page.evaluate(() => [innerWidth, innerHeight]);
+  const resizeWindow = async size => {
+    await app.evaluate(({ BrowserWindow }, dims) => BrowserWindow.getAllWindows()[0].setContentSize(...dims), size);
+    await page.waitForFunction(width => innerWidth === width, size[0]);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await resizeWindow([520, 520]);
+  assert.equal(await menu.count(), 0, 'resize must dismiss the menu before it can strand focus offscreen');
+  await resizeWindow(previousSize);
+  evidence.changeMenuOverflow = true;
   await mouseClick(page.locator('.review-tools button[aria-label="打开完整文件"]'));
   await page.waitForSelector('.preview-body .markdown');
   await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('REVIEW_ADDED_LINE'));
   evidence.reviewToPreview = true;
-  await mouseClick(page.locator('.preview-toolbar button[aria-label="查看本轮改动"]'));
+  await mouseClick(page.locator('.preview-toolbar button[aria-label="查看工作区变更"]'));
   await page.waitForSelector('.review-head');
   evidence.previewToReview = true;
   await page.screenshot({ path: path.join(output, 'preview-review.png') });
+
+  // Switching with an overflowed strip must reveal the selected tab by
+  // the next paint, including after the strip is rebuilt for another tab.
+  const revealed = await page.evaluate(async () => {
+    const tabs = () => document.querySelectorAll('.right-pane .tab-items .pane-tab');
+    const original = Array.from(tabs()).findIndex(tab => tab.getAttribute('aria-selected') === 'true');
+    const checks = [];
+    for (const index of [0, tabs().length - 1, original]) {
+      tabs()[index].click();
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const tab = tabs()[index];
+      const strip = tab.closest('.tab-items').getBoundingClientRect();
+      const box = tab.getBoundingClientRect();
+      checks.push(tab.getAttribute('aria-selected') === 'true' && box.left >= strip.left - 1 && box.right <= strip.right + 1);
+    }
+    return checks;
+  });
+  assert.deepEqual(revealed, [true, true, true]);
 
   const closeTab = async title => {
     const tab = page.locator('.pane-tab').filter({ hasText: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).first();
@@ -278,7 +363,7 @@ try {
     await page.waitForSelector('.start-card');
   };
   await openStart();
-  await mouseClick(page.locator('.start-card').filter({ hasText: '新建终端' }));
+  await mouseClick(page.locator('.start-card').filter({ hasText: '终端' }));
   await page.waitForSelector('.terminal-view .terminal-screen');
   // The built-in terminal is connected to the execution host now; a live PTY
   // reports a real status instead of the former not-connected placeholder.
@@ -288,7 +373,7 @@ try {
   await page.locator('.pane-tab[aria-selected="true"] .tab-close').first().click();
   await page.waitForSelector('.terminal-view', { state: 'detached' });
   await openStart();
-  await mouseClick(page.locator('.start-card').filter({ hasText: '浏览器' }));
+  await mouseClick(page.locator('.start-card').filter({ hasText: '页面' }));
   await page.waitForSelector('.browser-address-wrap input');
   evidence.browserTab = true;
   await closeTab('浏览器');
@@ -368,7 +453,7 @@ try {
   // state is persisted. Expand it before looking for the session row.
   if (!(await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).count())) {
     const group = page.locator('.workspace-group').filter({ hasText: path.basename(workspace) }).first();
-    if (await group.count()) await group.locator('.workspace-group-head').first().click();
+    if (await group.getAttribute('aria-expanded') === 'false') await group.locator('.workspace-group-head').first().click();
   }
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), created.sessionId);
   await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).click();
@@ -392,6 +477,7 @@ try {
   evidence.passed = true;
   console.log(JSON.stringify(evidence, null, 2));
 } catch (error) {
+  if (page && !page.isClosed()) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
   evidence.passed = false;
   evidence.error = error.message;
   evidence.pageErrors = errors;

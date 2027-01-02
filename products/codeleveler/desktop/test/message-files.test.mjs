@@ -67,3 +67,14 @@ test('the displayed and copied patch keeps each line marker when private text sp
   assert.deepEqual(safe.split('\n').map(line => line[0]), raw.split('\n').map(line => line[0]));
   assert.match(safe,/\+public/);
 });
+
+test('a confirmed deletion identifies only a safe source with an empty destination hunk', () => {
+  const deleted = source => `--- a/${source}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n`;
+  const session = { repository: '/work' };
+  assert.deepEqual(diffFiles(deleted('src/old.ts'), session), [{ path: 'src/old.ts', added: 0, removed: 2, patch: deleted('src/old.ts') }]);
+  assert.equal(diffFiles(deleted('/work/src/old.ts'), session)[0].path, 'src/old.ts');
+  for (const path of ['../out', '/work-copy/old.ts', '/private/x', '/work/../old.ts', 'C:/x']) {
+    assert.deepEqual(diffFiles(deleted(path), session), []);
+  }
+  assert.deepEqual(diffFiles(deleted('src/old.ts') + '+new\n', session), []);
+});

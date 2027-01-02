@@ -59,6 +59,50 @@ class WorkspaceFiles {
     return { absolute: real, relative: path.relative(this.root, real) };
   }
 
+  // Search the same canonical tree as list/read, without following directory
+  // aliases. Stream large directories and expose any incomplete result.
+  /** @param {string} query @param {AbortSignal} [signal] */
+  async search(query, signal) {
+    if (typeof query !== 'string' || !query.trim() || query.length > MAX_PATH_LENGTH || query.includes('\0')) {
+      throw new Error('无效的文件搜索');
+    }
+    /** @param {string} value */
+    const normalize = value => value.normalize('NFC').toLowerCase();
+    const needle = normalize(query.trim().replace(/^\.\//, ''));
+    const dirs = [''];
+    const paths = [];
+    let count = 0;
+    let truncated = false;
+    for (let i = 0; i < dirs.length; i++) {
+      signal?.throwIfAborted();
+      const dir = dirs[i];
+      try {
+        const entry = await this.realEntry(dir);
+        signal?.throwIfAborted();
+        const stream = await fsp.opendir(entry.absolute, { bufferSize: 128 });
+        for await (const item of stream) {
+          signal?.throwIfAborted();
+          if (++count > 100000) return { paths, truncated: true };
+          const child = displayRelative(path.join(entry.relative, item.name));
+          if (item.isDirectory()) {
+            // Keep generated trees out of ordinary queries. A path query
+            // can still intentionally name a dependency/build directory.
+            if (['.git', 'node_modules', 'target'].includes(item.name) && !needle.split('/').includes(item.name)) continue;
+            dirs.push(child);
+          } else if (item.isFile() && normalize(child).includes(needle)) {
+            if (paths.length === 50) return { paths, truncated: true };
+            paths.push(child);
+          }
+        }
+      } catch {
+        signal?.throwIfAborted();
+        if (!dir) throw new Error('无法读取工作区');
+        truncated = true;
+      }
+    }
+    return { paths, truncated };
+  }
+
   async list(relative = '') {
     const entry = await this.realEntry(relative);
     const stat = await fsp.stat(entry.absolute);
@@ -108,6 +152,24 @@ class WorkspaceFiles {
       mime,
       dataUrl: `data:${mime};base64,${content.toString('base64')}`,
     };
+  }
+
+  /** @param {string} relative */
+  async readPdf(relative) {
+    const entry = await this.realEntry(relative);
+    if (path.extname(entry.absolute).toLowerCase() !== '.pdf') throw new Error('文件不是 PDF');
+    const handle = await fsp.open(entry.absolute, READ_FLAGS | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw new Error('不是普通文件');
+      if (stat.size > 12 * 1024 * 1024) throw new Error('PDF 超过 12 MiB，请使用外部应用打开');
+      const buffer = Buffer.alloc(stat.size);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== stat.size || buffer.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('PDF 文件已变化或格式无效');
+      return { base64: buffer.toString('base64') };
+    } finally {
+      await handle.close();
+    }
   }
 
   /** @param {string} relative */

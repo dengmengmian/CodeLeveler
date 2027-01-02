@@ -1,6 +1,6 @@
 // Windowed transcript performance and interaction acceptance with the synthetic bridge.
 // Test-only evidence: no Runtime, provider, or real execution is claimed.
-import { inspectTool } from './tool-inspector.mjs';
+import { expandTurnProcess, inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
@@ -462,6 +462,9 @@ async function openFind() {
 
 async function revealToolRow(toolRow) {
   const summary = toolRow.locator('summary').first();
+  if (await summary.isVisible()) return;
+  const first = page.locator('#conversation button.turn-process-toggle').first();
+  if (await first.isVisible()) await expandTurnProcess(page, first);
   if (await summary.isVisible()) return;
   await page.waitForFunction(() => document.querySelector('.execution-group') || document.querySelector('.tool-row[data-tool-id="tool-0"]'), null, { timeout: 5000 });
   await scrollToSelector('.execution-group');
