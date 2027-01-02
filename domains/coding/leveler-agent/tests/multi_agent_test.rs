@@ -4893,9 +4893,14 @@ async fn cancellation_drains_background_children_without_orphans() {
         ModelRef::new("mock", "m"),
         12,
     );
+    // Synchronize cancellation on `SubAgentStarted` rather than a wall-clock
+    // sleep so slow startup work (e.g. discovering many user skills) can never
+    // cancel the parent before the child is spawned.
+    let child_started = Arc::new(tokio::sync::Notify::new());
+    let child_started_wait = child_started.clone();
     let cancel_clone = cancel.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        child_started_wait.notified().await;
         cancel_clone.cancel();
     });
     let started = Instant::now();
@@ -4903,7 +4908,12 @@ async fn cancellation_drains_background_children_without_orphans() {
     let outcome = executor
         .run(
             "delegate slow work",
-            &mut |e| events.push(e),
+            &mut |e| {
+                if matches!(e, AgentEvent::SubAgentStarted { .. }) {
+                    child_started.notify_one();
+                }
+                events.push(e);
+            },
             &mut NoopSink,
             cancel,
         )
