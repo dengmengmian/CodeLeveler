@@ -183,7 +183,11 @@ pub fn inspect_local_model_dir(model_dir: &Path) -> MindSpaceResult<LocalEmbeddi
     let config_sha256 = sha256_file(&config_path)?;
     let model_version = format!("sha256:{}", &model_sha256[..16]);
     let identity = LocalEmbeddingIdentity {
-        license: if model_id.to_ascii_lowercase().contains("e5") { "MIT".to_owned() } else { "Apache-2.0".to_owned() },
+        license: if model_id.to_ascii_lowercase().contains("e5") {
+            "MIT".to_owned()
+        } else {
+            "Apache-2.0".to_owned()
+        },
         model_id,
         model_version,
         dimension: bert_cfg.hidden_size,
@@ -234,7 +238,9 @@ impl CandleBertEmbedder {
             max_length: MAX_SEQUENCE_TOKENS,
             ..Default::default()
         }));
-        let pad_id = tokenizer.token_to_id("<pad>").unwrap_or(bert_cfg.pad_token_id as u32);
+        let pad_id = tokenizer
+            .token_to_id("<pad>")
+            .unwrap_or(bert_cfg.pad_token_id as u32);
         tokenizer.with_padding(Some(PaddingParams {
             strategy: PaddingStrategy::BatchLongest,
             pad_id,
@@ -277,7 +283,9 @@ impl CandleBertEmbedder {
         let encodings = self
             .tokenizer
             .encode_batch(texts.to_vec(), true)
-            .map_err(|error| MindSpaceError::InvalidModel(format!("tokenization failed: {error}")))?;
+            .map_err(|error| {
+                MindSpaceError::InvalidModel(format!("tokenization failed: {error}"))
+            })?;
         let batch_size = encodings.len();
         let seq_len = encodings
             .iter()
@@ -304,8 +312,9 @@ impl CandleBertEmbedder {
             .map_err(|e| MindSpaceError::InvalidModel(format!("tensor ids error: {e}")))?;
         let token_type_ids = Tensor::from_vec(flat_types, (batch_size, seq_len), &self.device)
             .map_err(|e| MindSpaceError::InvalidModel(format!("tensor types error: {e}")))?;
-        let attention_mask_u32 = Tensor::from_vec(flat_mask, (batch_size, seq_len), &self.device)
-            .map_err(|e| MindSpaceError::InvalidModel(format!("tensor mask error: {e}")))?;
+        let attention_mask_u32 =
+            Tensor::from_vec(flat_mask, (batch_size, seq_len), &self.device)
+                .map_err(|e| MindSpaceError::InvalidModel(format!("tensor mask error: {e}")))?;
 
         let hidden = self
             .model

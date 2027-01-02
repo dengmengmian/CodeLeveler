@@ -1424,9 +1424,7 @@ impl StateStore {
         space_id: &str,
         states: Option<&[NodeStatus]>,
     ) -> MindSpaceResult<Vec<Node>> {
-        let mut sql = format!(
-            "{NODE_SELECT} WHERE space_id = ?1 AND path LIKE '06-Memory/%'"
-        );
+        let mut sql = format!("{NODE_SELECT} WHERE space_id = ?1 AND path LIKE '06-Memory/%'");
         let mut bind: Vec<rusqlite::types::Value> = vec![space_id.to_owned().into()];
         if let Some(statuses) = states {
             if statuses.is_empty() {

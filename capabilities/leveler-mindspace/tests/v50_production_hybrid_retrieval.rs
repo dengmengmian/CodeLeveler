@@ -33,7 +33,11 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
     assert_eq!(identity.license, "Apache-2.0");
     assert_eq!(identity.model_sha256.len(), 64);
     assert_eq!(identity.tokenizer_sha256.len(), 64);
-    assert_eq!(cached_model_count(), 0, "inspect must not load model weights into RAM");
+    assert_eq!(
+        cached_model_count(),
+        0,
+        "inspect must not load model weights into RAM"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault");
@@ -129,8 +133,17 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
         4096,
     )
     .unwrap();
-    assert_eq!(cached_model_count(), 0, "Lexical mode must load 0 embedding models");
-    assert!(!lex_cn_to_en.items.iter().any(|i| i.node_id == en_note.node_id.clone().unwrap()));
+    assert_eq!(
+        cached_model_count(),
+        0,
+        "Lexical mode must load 0 embedding models"
+    );
+    assert!(
+        !lex_cn_to_en
+            .items
+            .iter()
+            .any(|i| i.node_id == en_note.node_id.clone().unwrap())
+    );
 
     // Switch to production Auto/Hybrid mode with verified local model
     let mut hyb_cfg = MindSpaceConfig::for_paths(vault.clone(), state.clone());
@@ -151,9 +164,16 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
     )
     .unwrap();
     let cold_ms = t0.elapsed().as_millis();
-    assert_eq!(cached_model_count(), 1, "model lazily loaded once and cached");
+    assert_eq!(
+        cached_model_count(),
+        1,
+        "model lazily loaded once and cached"
+    );
     assert!(
-        cn_to_en.items.iter().any(|i| i.node_id == en_note.node_id.clone().unwrap()),
+        cn_to_en
+            .items
+            .iter()
+            .any(|i| i.node_id == en_note.node_id.clone().unwrap()),
         "production Hybrid Recall must match CN->EN coffee note, got: {:?}",
         cn_to_en.items.iter().map(|i| &i.title).collect::<Vec<_>>()
     );
@@ -170,9 +190,14 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
     )
     .unwrap();
     let warm_ms = t1.elapsed().as_millis();
-    eprintln!("Production MiniLM-L12-v2 Hybrid Recall: cold_load+index+query={cold_ms}ms, warm_query={warm_ms}ms");
+    eprintln!(
+        "Production MiniLM-L12-v2 Hybrid Recall: cold_load+index+query={cold_ms}ms, warm_query={warm_ms}ms"
+    );
     assert!(
-        en_to_zh.items.iter().any(|i| i.node_id == zh_note.node_id.clone().unwrap()),
+        en_to_zh
+            .items
+            .iter()
+            .any(|i| i.node_id == zh_note.node_id.clone().unwrap()),
         "production Hybrid Recall must match EN->CN editor theme note, got: {:?}",
         en_to_zh.items.iter().map(|i| &i.title).collect::<Vec<_>>()
     );
@@ -224,7 +249,12 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
         4096,
     )
     .unwrap();
-    assert!(!cross_proj.items.iter().any(|i| i.node_id == proj_a_note.node_id.clone().unwrap()));
+    assert!(
+        !cross_proj
+            .items
+            .iter()
+            .any(|i| i.node_id == proj_a_note.node_id.clone().unwrap())
+    );
 
     let cross_bot = recall_memory(
         &hyb_svc,
@@ -240,7 +270,12 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
         4096,
     )
     .unwrap();
-    assert!(!cross_bot.items.iter().any(|i| i.node_id == bot_a_note.node_id.clone().unwrap()));
+    assert!(
+        !cross_bot
+            .items
+            .iter()
+            .any(|i| i.node_id == bot_a_note.node_id.clone().unwrap())
+    );
 
     // 3f. Supersede invalidation: updating coffee preference replaces old fact & invalidates stale vector
     let en_path = en_note.path.clone();
@@ -263,15 +298,31 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
         4096,
     )
     .unwrap();
-    assert!(after_update.items.iter().any(|i| i.excerpt.contains("green tea")));
-    assert!(!after_update.items.iter().any(|i| i.excerpt.contains("dark roast espresso")));
+    assert!(
+        after_update
+            .items
+            .iter()
+            .any(|i| i.excerpt.contains("green tea"))
+    );
+    assert!(
+        !after_update
+            .items
+            .iter()
+            .any(|i| i.excerpt.contains("dark roast espresso"))
+    );
 
     // 3g. Forget invalidation (V16): forgotten note disappears IMMEDIATELY from semantic recall
     let zh_nid = zh_note.node_id.clone().unwrap();
-    let zh_node = hyb_svc.state().get_node(&space.space_id, &zh_nid).unwrap().unwrap();
+    let zh_node = hyb_svc
+        .state()
+        .get_node(&space.space_id, &zh_nid)
+        .unwrap()
+        .unwrap();
     let fgt = hyb_svc
         .forget(
-            ForgetTarget::Node { node_id: zh_nid.clone() },
+            ForgetTarget::Node {
+                node_id: zh_nid.clone(),
+            },
             &zh_node.content_hash,
             ForgetReason::Privacy,
             true,
@@ -303,4 +354,3 @@ fn v14_v15_v16_v17_production_hybrid_recall_cross_lang_scope_forget_and_fallback
     assert_eq!(unload_cached_models(), 1);
     assert_eq!(cached_model_count(), 0);
 }
-

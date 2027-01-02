@@ -42,6 +42,10 @@ use leveler_mindspace::config::MindSpaceConfig;
 use leveler_mindspace::memory_engine::consolidation::ConsolidationStore;
 use leveler_mindspace::memory_engine::{CaptureScopeLayout, MemoryScope, ObservationFormat};
 #[cfg(test)]
+use leveler_mindspace::memory_engine::{
+    ConsolidationLease, DreamClaimRequest, DreamEligibilityConfig,
+};
+#[cfg(test)]
 use leveler_mindspace::model::ObservationStatus;
 use leveler_mindspace::model::now_utc_rfc3339;
 use leveler_mindspace::{MindSpaceService, StateStore};

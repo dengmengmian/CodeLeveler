@@ -128,7 +128,10 @@ impl MindSpaceConfig {
                 return Some(p);
             }
         }
-        let default_dir = self.state_path.join("models").join(&self.embedding_model_id);
+        let default_dir = self
+            .state_path
+            .join("models")
+            .join(&self.embedding_model_id);
         if default_dir.is_dir() {
             Some(default_dir)
         } else {

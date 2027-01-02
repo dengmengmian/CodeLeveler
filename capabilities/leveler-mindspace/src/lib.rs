@@ -17,6 +17,7 @@ pub mod health;
 pub mod ids;
 pub mod index;
 pub mod layout;
+pub mod local_embedding;
 pub mod markdown;
 pub mod memory;
 pub mod memory_engine;
@@ -27,7 +28,6 @@ pub mod proposal;
 pub mod reconcile;
 pub mod recovery;
 pub mod secret;
-pub mod local_embedding;
 pub mod semantic_index;
 pub mod service;
 pub mod state;
@@ -41,13 +41,13 @@ pub use asset::{
     ParseStatus,
 };
 pub use config::MindSpaceConfig;
-pub use local_embedding::{CandleBertEmbedder, LocalEmbeddingIdentity, RetrievalMode};
 pub use error::{MindSpaceError, MindSpaceResult};
 pub use forget::{ForgetOutcome, ForgetReason, ForgetTarget};
 pub use layout::{
     LayoutConflict, LayoutMigrationOutcome, LayoutMigrationPlan, LayoutRename, VaultLayout,
     VaultLayoutDetection, VaultSystemDir, detect_layout, migrate_layout, plan_layout_migration,
 };
+pub use local_embedding::{CandleBertEmbedder, LocalEmbeddingIdentity, RetrievalMode};
 pub use model::*;
 pub use promotion::{KnowledgePromotionOutcome, promote_memory_notes};
 pub use reconcile::ReconcileReport;

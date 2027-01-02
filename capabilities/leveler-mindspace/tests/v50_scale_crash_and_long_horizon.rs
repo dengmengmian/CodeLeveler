@@ -60,7 +60,12 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
 
     let mut scale_metrics = Vec::new();
     let tiers: Vec<(&str, usize)> = if run_full {
-        vec![("S_100", 100), ("M_1000", 1_000), ("L_10000", 10_000), ("XL_50000", xl_docs)]
+        vec![
+            ("S_100", 100),
+            ("M_1000", 1_000),
+            ("L_10000", 10_000),
+            ("XL_50000", xl_docs),
+        ]
     } else {
         vec![("S_100", 100), ("M_2000", xl_docs)]
     };
@@ -80,13 +85,23 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
             ).unwrap();
             while inserted < *target {
                 let nid = format!("nd_synth_{inserted:06}");
-                let path = format!("01-Knowledge/shard-{:02}/doc-{inserted:06}.md", inserted % 50);
+                let path = format!(
+                    "01-Knowledge/shard-{:02}/doc-{inserted:06}.md",
+                    inserted % 50
+                );
                 let title = format!("Knowledge Doc {inserted}");
                 let rev = format!("rev_{inserted:06}");
                 let hash = format!("{inserted:064x}");
                 stmt.execute(rusqlite::params![
-                    &space.space_id, nid, path, title, rev, hash, "2026-01-01T00:00:00Z"
-                ]).unwrap();
+                    &space.space_id,
+                    nid,
+                    path,
+                    title,
+                    rev,
+                    hash,
+                    "2026-01-01T00:00:00Z"
+                ])
+                .unwrap();
                 inserted += 1;
             }
         }
@@ -110,7 +125,8 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         assert!(all_nodes.len() >= *target + 50);
 
         let t_rec = Instant::now();
-        let recalled = recall_memory(&svc, "REF_SCALE_25", &[MemoryScope::Global], 6, 1024, 4096).unwrap();
+        let recalled =
+            recall_memory(&svc, "REF_SCALE_25", &[MemoryScope::Global], 6, 1024, 4096).unwrap();
         let rec_ms = t_rec.elapsed().as_secs_f64() * 1000.0;
         assert!(!recalled.items.is_empty());
 
@@ -142,7 +158,11 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         vec![99, 100, 101, 1_999, 2_000, 2_001]
     };
     let total_rows: usize = raw_conn
-        .query_row("SELECT COUNT(*) FROM nodes WHERE space_id = ?1", [&space.space_id], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM nodes WHERE space_id = ?1",
+            [&space.space_id],
+            |r| r.get(0),
+        )
         .unwrap();
     for off in check_offsets {
         let count: usize = raw_conn
@@ -154,7 +174,8 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
             .unwrap();
         let expected = total_rows.saturating_sub(off).min(50);
         assert_eq!(count, expected, "pagination mismatch at offset {off}");
-        pagination_checks.push(json!({"offset": off, "returned": count, "expected": expected, "pass": true}));
+        pagination_checks
+            .push(json!({"offset": off, "returned": count, "expected": expected, "pass": true}));
     }
 
     // XL Hybrid recall (scale guard prevents 50k full scan!)
@@ -166,9 +187,18 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
             hcfg.retrieval_mode = RetrievalMode::Hybrid;
             hcfg.embedding_model_dir = Some(mdir);
             let hsvc = MindSpaceService::open_existing(&hcfg, Some(&space.space_id)).unwrap();
-            let _ = recall_memory(&hsvc, "deterministic Rust tools", &[MemoryScope::Global], 6, 1024, 4096).unwrap();
+            let _ = recall_memory(
+                &hsvc,
+                "deterministic Rust tools",
+                &[MemoryScope::Global],
+                6,
+                1024,
+                4096,
+            )
+            .unwrap();
             let t_h = Instant::now();
-            let hr = recall_memory(&hsvc, "REF_SCALE_25", &[MemoryScope::Global], 6, 1024, 4096).unwrap();
+            let hr = recall_memory(&hsvc, "REF_SCALE_25", &[MemoryScope::Global], 6, 1024, 4096)
+                .unwrap();
             let ms = t_h.elapsed().as_secs_f64() * 1000.0;
             assert!(!hr.items.is_empty());
             println!("[V26 XL Hybrid] 50k Vault warm hybrid recall = {ms:.2}ms (0 full scan!)");
@@ -214,7 +244,10 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
             )
             .unwrap();
         let g2 = ScopeLeaseGuard::new(lsvc.state(), l2);
-        assert!(g2.verify_still_valid(chrono::Utc::now().timestamp()).is_ok());
+        assert!(
+            g2.verify_still_valid(chrono::Utc::now().timestamp())
+                .is_ok()
+        );
         drop(g2);
         h.join().unwrap();
         l_passed += 1;
@@ -227,7 +260,12 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         let res = std::panic::catch_unwind(move || {
             let st = StateStore::open_existing(&dbp).unwrap();
             let l = st
-                .acquire_scope_lease(&lk, &format!("panicker-{r}"), 2000 + r as i64, Duration::from_secs(60))
+                .acquire_scope_lease(
+                    &lk,
+                    &format!("panicker-{r}"),
+                    2000 + r as i64,
+                    Duration::from_secs(60),
+                )
                 .unwrap();
             let _guard = ScopeLeaseGuard::new(&st, l);
             panic!("simulated mid-write panic #{r}");
@@ -235,7 +273,12 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         assert!(res.is_err());
         let l = lsvc
             .state()
-            .acquire_scope_lease(&lease_key, &format!("survivor-{r}"), 2000 + r as i64, Duration::from_secs(5))
+            .acquire_scope_lease(
+                &lease_key,
+                &format!("survivor-{r}"),
+                2000 + r as i64,
+                Duration::from_secs(5),
+            )
             .unwrap();
         let _g = ScopeLeaseGuard::new(lsvc.state(), l);
         l_passed += 1;
@@ -246,16 +289,29 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         let t0 = 3000 + (r as i64) * 100;
         let l_old = lsvc
             .state()
-            .acquire_scope_lease(&lease_key, &format!("old-owner-{r}"), t0, Duration::from_secs(10))
+            .acquire_scope_lease(
+                &lease_key,
+                &format!("old-owner-{r}"),
+                t0,
+                Duration::from_secs(10),
+            )
             .unwrap();
         let g_old = ScopeLeaseGuard::new(lsvc.state(), l_old.clone());
         let l_new = lsvc
             .state()
-            .acquire_scope_lease(&lease_key, &format!("new-owner-{r}"), t0 + 20, Duration::from_secs(30))
+            .acquire_scope_lease(
+                &lease_key,
+                &format!("new-owner-{r}"),
+                t0 + 20,
+                Duration::from_secs(30),
+            )
             .unwrap();
         let g_new = ScopeLeaseGuard::new(lsvc.state(), l_new.clone());
         assert!(l_new.generation > l_old.generation);
-        assert!(matches!(g_old.verify_still_valid(t0 + 20), Err(MindSpaceError::Busy(_))));
+        assert!(matches!(
+            g_old.verify_still_valid(t0 + 20),
+            Err(MindSpaceError::Busy(_))
+        ));
         assert!(g_new.verify_still_valid(t0 + 20).is_ok());
         drop(g_old);
         assert!(g_new.verify_still_valid(t0 + 20).is_ok());
@@ -268,7 +324,12 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         let now_u = chrono::Utc::now().timestamp();
         let l_hold = lsvc
             .state()
-            .acquire_scope_lease(&lease_key, &format!("long-holder-{r}"), now_u, Duration::from_secs(60))
+            .acquire_scope_lease(
+                &lease_key,
+                &format!("long-holder-{r}"),
+                now_u,
+                Duration::from_secs(60),
+            )
             .unwrap();
         let _g_hold = ScopeLeaseGuard::new(lsvc.state(), l_hold);
         let err = lsvc
@@ -315,10 +376,18 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
         for h in handles {
             h.join().unwrap();
         }
-        assert!(lsvc.state().get_node(&lspace.space_id, &note.node_id.unwrap()).unwrap().is_some());
+        assert!(
+            lsvc.state()
+                .get_node(&lspace.space_id, &note.node_id.unwrap())
+                .unwrap()
+                .is_some()
+        );
         l_passed += 1;
     }
-    assert_eq!(l_passed, 30, "All 30 S03 L01..L30 lease scenarios must pass");
+    assert_eq!(
+        l_passed, 30,
+        "All 30 S03 L01..L30 lease scenarios must pass"
+    );
 
     // V25 Fault Injection: Real subprocess SIGKILL while holding SQLite lease + PRAGMA integrity_check!
     let crash_dir = tempfile::tempdir().unwrap();
@@ -368,7 +437,12 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
     assert_eq!(integrity, "ok");
     let reclaimed = csvc
         .state()
-        .acquire_scope_lease(&lk_crash, "post-sigkill-recovery", chrono::Utc::now().timestamp(), Duration::from_secs(30))
+        .acquire_scope_lease(
+            &lk_crash,
+            "post-sigkill-recovery",
+            chrono::Utc::now().timestamp(),
+            Duration::from_secs(30),
+        )
         .unwrap();
     let _rg = ScopeLeaseGuard::new(csvc.state(), reclaimed);
     drop(_rg);
@@ -427,16 +501,31 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
             active_ids[slot].1 = new_tok;
         } else if day % 17 == 0 && active_ids.len() > 10 {
             let (nid, tok) = active_ids.remove(0);
-            let node = ssvc.state().get_node(&sspace.space_id, &nid).unwrap().unwrap();
+            let node = ssvc
+                .state()
+                .get_node(&sspace.space_id, &nid)
+                .unwrap()
+                .unwrap();
             let f = ssvc
-                .forget(ForgetTarget::Node { node_id: nid }, &node.content_hash, ForgetReason::Privacy, true)
+                .forget(
+                    ForgetTarget::Node { node_id: nid },
+                    &node.content_hash,
+                    ForgetReason::Privacy,
+                    true,
+                )
                 .unwrap();
             assert_eq!(f.status, "completed");
             forgotten_tokens.push(tok);
         }
 
         if day == 30 || day == 90 || day == 365 {
-            let active_now = list_memory_nodes(&ssvc, &[MemoryScope::Global], Some(&[NodeStatus::Active]), None).unwrap();
+            let active_now = list_memory_nodes(
+                &ssvc,
+                &[MemoryScope::Global],
+                Some(&[NodeStatus::Active]),
+                None,
+            )
+            .unwrap();
             let mut resurrections = 0usize;
             for ftok in &forgotten_tokens {
                 let r = recall_memory(&ssvc, ftok, &[MemoryScope::Global], 5, 512, 2048).unwrap();
@@ -445,14 +534,23 @@ fn v25_v26_v28_s03_scale_crash_lease_and_365_day_simulation() {
                 }
             }
             assert_eq!(resurrections, 0, "Forgotten fact resurrected at day {day}!");
-            assert_eq!(active_now.len(), active_ids.len(), "Duplicate growth detected at day {day}!");
+            assert_eq!(
+                active_now.len(),
+                active_ids.len(),
+                "Duplicate growth detected at day {day}!"
+            );
             let total_bytes: usize = active_now
                 .iter()
                 .map(|m| m.node.title.len() + m.node.path.len())
                 .sum();
             println!(
                 "[V28 Day {:3}] active_notes={:>2} (expected {:>2}) | forgotten={:>2} | resurrections=0 | idle_days={:>2} | meta_bytes={}",
-                day, active_now.len(), active_ids.len(), forgotten_tokens.len(), idle_days, total_bytes
+                day,
+                active_now.len(),
+                active_ids.len(),
+                forgotten_tokens.len(),
+                idle_days,
+                total_bytes
             );
             checkpoints.push(json!({
                 "day": day,

@@ -546,7 +546,9 @@ impl MindSpaceService {
     }
 
     /// Verified local embedding model identity when configured and present.
-    pub fn local_embedding_identity(&self) -> Option<crate::local_embedding::LocalEmbeddingIdentity> {
+    pub fn local_embedding_identity(
+        &self,
+    ) -> Option<crate::local_embedding::LocalEmbeddingIdentity> {
         self.config
             .effective_embedding_model_dir()
             .and_then(|dir| crate::local_embedding::inspect_local_model_dir(&dir).ok())
@@ -560,8 +562,9 @@ impl MindSpaceService {
             return Ok(0);
         };
         let embedder = crate::local_embedding::load_or_get_embedder(&model_dir)?;
-        let sem_index =
-            crate::semantic_index::SemanticVectorIndex::open_or_create(&self.config.semantic_db_path())?;
+        let sem_index = crate::semantic_index::SemanticVectorIndex::open_or_create(
+            &self.config.semantic_db_path(),
+        )?;
         let id_info = embedder.identity();
         let vault_id = self.space.space_id.clone();
         let nodes = self.state.list_nodes(&self.space.space_id, false)?;
@@ -632,7 +635,8 @@ impl MindSpaceService {
     pub fn purge_semantic_vectors_for_node(&self, node_id: &str) {
         let sem_path = self.config.semantic_db_path();
         if sem_path.is_file()
-            && let Ok(sem_index) = crate::semantic_index::SemanticVectorIndex::open_or_create(&sem_path)
+            && let Ok(sem_index) =
+                crate::semantic_index::SemanticVectorIndex::open_or_create(&sem_path)
         {
             let _ = sem_index.remove_document(&self.space.space_id, node_id);
         }
@@ -1026,8 +1030,9 @@ impl MindSpaceService {
         // is installed (zero download, zero load, transparent lexical fallback).
         if let Some(model_dir) = self.config.effective_embedding_model_dir()
             && let Ok(embedder) = crate::local_embedding::load_or_get_embedder(&model_dir)
-            && let Ok(sem_index) =
-                crate::semantic_index::SemanticVectorIndex::open_or_create(&self.config.semantic_db_path())
+            && let Ok(sem_index) = crate::semantic_index::SemanticVectorIndex::open_or_create(
+                &self.config.semantic_db_path(),
+            )
         {
             let id_info = embedder.identity();
             let vault_id = self.space.space_id.clone();
@@ -1142,7 +1147,10 @@ impl MindSpaceService {
                     .collect();
                 let mut fused_items = Vec::with_capacity(fused_ids.len());
                 for id in fused_ids {
-                    if let Some(node) = eligible.remove(&id).or_else(|| authorized_nodes.remove(&id)) {
+                    if let Some(node) = eligible
+                        .remove(&id)
+                        .or_else(|| authorized_nodes.remove(&id))
+                    {
                         let score = lexical_scores
                             .get(&id)
                             .copied()
@@ -1783,14 +1791,16 @@ fn bounded_excerpt(text: &str, max_bytes: usize) -> String {
     format!("{}{marker}", &text[..end])
 }
 
-
 fn semantic_scope_key_for_path(path: &str) -> String {
     if let Some(info) = crate::memory::classify_memory_path(path) {
         match info.scope {
             crate::memory::MemoryScope::Global => "global".to_owned(),
             crate::memory::MemoryScope::Project { project_key } => format!("project:{project_key}"),
             crate::memory::MemoryScope::Bot { bot_id } => format!("bot:{bot_id}"),
-            crate::memory::MemoryScope::BotProject { bot_id, project_key } => {
+            crate::memory::MemoryScope::BotProject {
+                bot_id,
+                project_key,
+            } => {
                 format!("bot:{bot_id}:project:{project_key}")
             }
         }

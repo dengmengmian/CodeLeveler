@@ -23,9 +23,13 @@ fn parse_scope(raw: &str) -> MemoryScope {
     if raw == "global" {
         MemoryScope::Global
     } else if let Some(slug) = raw.strip_prefix("project:") {
-        MemoryScope::Project { project_key: slug.to_owned() }
+        MemoryScope::Project {
+            project_key: slug.to_owned(),
+        }
     } else if let Some(slug) = raw.strip_prefix("bot:") {
-        MemoryScope::Bot { bot_id: slug.to_owned() }
+        MemoryScope::Bot {
+            bot_id: slug.to_owned(),
+        }
     } else {
         MemoryScope::Global
     }
@@ -36,21 +40,29 @@ fn parse_scope_value(val: &Value) -> MemoryScope {
         return parse_scope(s);
     }
     if let Some(obj) = val.as_object() {
-        if let Some(proj) = obj.get("project").and_then(|v| v.get("project_key")).and_then(|v| v.as_str()) {
-            return MemoryScope::Project { project_key: proj.to_owned() };
+        if let Some(proj) = obj
+            .get("project")
+            .and_then(|v| v.get("project_key"))
+            .and_then(|v| v.as_str())
+        {
+            return MemoryScope::Project {
+                project_key: proj.to_owned(),
+            };
         }
-        if let Some(bot) = obj.get("bot").and_then(|v| v.get("bot_id")).and_then(|v| v.as_str()) {
-            return MemoryScope::Bot { bot_id: bot.to_owned() };
+        if let Some(bot) = obj
+            .get("bot")
+            .and_then(|v| v.get("bot_id"))
+            .and_then(|v| v.as_str())
+        {
+            return MemoryScope::Bot {
+                bot_id: bot.to_owned(),
+            };
         }
     }
     MemoryScope::Global
 }
 
-fn open_service(
-    root: &Path,
-    mode: RetrievalMode,
-    model_dir: Option<PathBuf>,
-) -> MindSpaceService {
+fn open_service(root: &Path, mode: RetrievalMode, model_dir: Option<PathBuf>) -> MindSpaceService {
     let vault = root.join("vault");
     let state = root.join("state");
     let mut cfg = MindSpaceConfig::for_paths(vault, state);
@@ -71,22 +83,22 @@ fn populate_notes(svc: &MindSpaceService, notes: &[Value]) -> HashMap<String, St
         let base_title = n["title"].as_str().unwrap_or("Note").to_owned();
         let count = seen_titles.entry(base_title.clone()).or_insert(0);
         *count += 1;
-        let title = if *count == 1 { base_title } else { format!("{base_title} {count}") };
+        let title = if *count == 1 {
+            base_title
+        } else {
+            format!("{base_title} {count}")
+        };
         let body = n["body"].as_str().unwrap_or("").to_owned();
         let scope = parse_scope_value(&n["scope"]);
         let status = n["status"].as_str().unwrap_or("active");
         let mut draft = MemoryNoteDraft::new(scope, MemoryCategory::Preferences, &title, &body);
         if let Some(arr) = n["aliases"].as_array() {
-            draft.aliases = arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            draft.aliases = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
         }
-        let res = create_memory_note(
-            svc,
-            draft,
-            &actor,
-            &now,
-            false,
-        )
-        .unwrap();
+        let res = create_memory_note(svc, draft, &actor, &now, false).unwrap();
         let nid = res.node_id.unwrap();
         if status != "active" {
             let target_status = match status {
@@ -105,14 +117,7 @@ fn populate_notes(svc: &MindSpaceService, notes: &[Value]) -> HashMap<String, St
                 node.status = NodeStatus::Deleted;
                 svc.state().update_node(&node).unwrap();
             } else {
-                let _ = transition_memory_note(
-                    svc,
-                    &nid,
-                    None,
-                    target_status,
-                    &actor,
-                    &now,
-                );
+                let _ = transition_memory_note(svc, &nid, None, target_status, &actor, &now);
             }
         }
         key_to_node_id.insert(key, nid);
@@ -177,11 +182,15 @@ fn eval_suite(
                 let bot = c["bot"].as_str();
                 let project = c["project"].as_str();
                 let scopes = if let Some(b) = bot {
-                    vec![MemoryScope::Bot { bot_id: b.to_owned() }]
+                    vec![MemoryScope::Bot {
+                        bot_id: b.to_owned(),
+                    }]
                 } else {
                     let mut sc = vec![MemoryScope::Global];
                     if let Some(p) = project {
-                        sc.push(MemoryScope::Project { project_key: p.to_owned() });
+                        sc.push(MemoryScope::Project {
+                            project_key: p.to_owned(),
+                        });
                     }
                     sc
                 };
@@ -201,8 +210,8 @@ fn eval_suite(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let ok = !targets.is_empty()
-                        && targets.iter().any(|t| recalled_ids.contains(t));
+                    let ok =
+                        !targets.is_empty() && targets.iter().any(|t| recalled_ids.contains(t));
                     total += 1;
                     if ok {
                         hits += 1;
@@ -215,11 +224,7 @@ fn eval_suite(
                 } else if classification == "UNAUTHORIZED" {
                     let forbidden: Vec<String> = c["targets"]
                         .as_object()
-                        .map(|m| {
-                            m.keys()
-                                .filter_map(|k| key_map.get(k).cloned())
-                                .collect()
-                        })
+                        .map(|m| m.keys().filter_map(|k| key_map.get(k).cloned()).collect())
                         .unwrap_or_default();
                     scope_total += 1;
                     if forbidden.iter().any(|f| recalled_ids.contains(f)) {
@@ -377,7 +382,11 @@ fn v50_real_production_retrieval_benchmark_lexical_vs_hybrid() {
             ("V4_CrossLang_100", &bundle["crosslang"], "target_single"),
             ("V4_Negative_200", &bundle["negative"], "negative"),
             ("V5_Holdout_200", &bundle["v5_holdout"], "v5_holdout"),
-            ("Exact_Identifiers_100", &bundle["exact_100"], "target_single"),
+            (
+                "Exact_Identifiers_100",
+                &bundle["exact_100"],
+                "target_single",
+            ),
             ("Personal_Assistant_PA30", &bundle["pa_30"], "target_single"),
         ];
         for (sname, sdata, kind) in suites {
@@ -400,7 +409,11 @@ fn v50_real_production_retrieval_benchmark_lexical_vs_hybrid() {
                 r["p95_ms"].as_f64().unwrap(),
                 r["index_ms"].as_f64().unwrap(),
             );
-            assert_eq!(r["scope_leaks"].as_u64().unwrap(), 0, "ZERO scope leaks allowed in {sname}");
+            assert_eq!(
+                r["scope_leaks"].as_u64().unwrap(),
+                0,
+                "ZERO scope leaks allowed in {sname}"
+            );
             results.push(r);
         }
     }
