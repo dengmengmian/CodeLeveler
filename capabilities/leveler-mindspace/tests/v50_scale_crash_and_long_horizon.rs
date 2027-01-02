@@ -1,12 +1,12 @@
 //! MindSpace Unified Architecture v5.0 — Batch C Comprehensive Verification:
 //! - V26: Clean Release Scale S / M / L / XL (up to 50,000 Vault nodes),
-//!        pagination boundaries (9,999 / 10,000 / 10,001 / 50,000 / 50,001),
-//!        V17/M09 scoped SQL `list_memory_nodes_sql` vs full `list_nodes` latency.
+//!   pagination boundaries (9,999 / 10,000 / 10,001 / 50,000 / 50,001),
+//!   V17/M09 scoped SQL `list_memory_nodes_sql` vs full `list_nodes` latency.
 //! - V25 + S03: Crash Recovery (K31..K60), Lease Faults (LK01..LK15),
-//!        S03 Concurrency & Fencing Matrix (L01..L30), Read-Only/Fault Surfacing,
-//!        and real subprocess SIGKILL crash + SQLite integrity_check recovery.
+//!   S03 Concurrency & Fencing Matrix (L01..L30), Read-Only/Fault Surfacing,
+//!   and real subprocess SIGKILL crash + SQLite integrity_check recovery.
 //! - V28: 30-Day / 90-Day / 365-Day Logical-Clock Personal Memory Simulation
-//!        (0 duplicate growth, 0 forgotten resurrection, 0 idle calls, bounded core).
+//!   (0 duplicate growth, 0 forgotten resurrection, 0 idle calls, bounded core).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};

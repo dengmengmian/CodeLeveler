@@ -1489,7 +1489,7 @@ impl MindSpaceService {
         )?;
         // Immediately physically remove derived semantic vectors for forgotten nodes (V16).
         if outcome.target_kind == "node" {
-            let _ = self.purge_semantic_vectors_for_node(&outcome.target_id);
+            self.purge_semantic_vectors_for_node(&outcome.target_id);
         }
         Ok(outcome)
     }

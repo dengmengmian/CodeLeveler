@@ -78,7 +78,7 @@ fn populate_notes(svc: &MindSpaceService, notes: &[Value]) -> HashMap<String, St
     let mut seen_titles: HashMap<String, usize> = HashMap::new();
     let now = now_utc_rfc3339();
     let actor = MemoryActor::user();
-    for (_idx, n) in notes.iter().enumerate() {
+    for n in notes {
         let key = n["key"].as_str().unwrap().to_owned();
         let base_title = n["title"].as_str().unwrap_or("Note").to_owned();
         let count = seen_titles.entry(base_title.clone()).or_insert(0);
