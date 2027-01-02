@@ -1520,7 +1520,7 @@ fn long_documents_are_bounded_and_partially_reported() {
 #[test]
 fn real_cupsfilter_pdf_fixtures_extract_normalized_chinese_pages() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/dev/mindspace-r4/fixtures");
+        .join("tests/fixtures/r4");
     let pdf = std::fs::read(fixtures.join("manual-zh.pdf")).unwrap();
     let fx = common::fixture();
     let src = tempfile::tempdir().unwrap();
