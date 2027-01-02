@@ -179,7 +179,15 @@ const submitTurn = async text => {
 const settle = () => page.waitForFunction(async () => {
   const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
   if (!id) return false;
-  try { const value = await window.desktop.snapshot(id); return !['running', 'waiting_user'].includes(value.task_status ?? value.status); } catch { return false; }
+  // The host can settle before the renderer consumes the terminal event.
+  // Wait for both sides before submitting an idle-only memory command.
+  try {
+    const value = await window.desktop.snapshot(id);
+    return !['running', 'waiting_user'].includes(value.task_status ?? value.status)
+      && document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id
+      && document.querySelector('#stop')?.hidden === true
+      && document.querySelector('#send')?.hidden === false;
+  } catch { return false; }
 }, null, { timeout: 90000 });
 // The Runtime's own task state is the signal that the held turn is executing;
 // button visibility or a fixture delay is not.
@@ -517,11 +525,14 @@ try {
   check('remember writes a global 06-Memory Markdown note in the isolated Vault', true, note.relative);
   evidence.remember = { vault, file: note.relative, bytes: note.text.length, outcome: rememberOutcome.text };
 
-  // `/memory` projects the runtime's listing and previews the same bytes.
+  // The preview keeps user text, but system metadata stays in the Vault.
   await openMemory();
   await selectMemoryNote(note.relative);
   const previewText = await page.locator('.memory-dialog .memory-content').innerText();
   check('memory preview contains the remembered note', previewText.includes(TOKEN));
+  assert.ok(previewText.includes('<img src=x onerror=alert(1)>'), 'the preview keeps literal user text');
+  assert.match(note.text, /^mkp_node:/m, 'the Vault note contains managed metadata');
+  assert.doesNotMatch(previewText, /^mkp_/m, 'the memory preview hides managed metadata');
   assert.equal(await page.locator('.memory-dialog .memory-content img').count(), 0, 'untrusted memory HTML stays text');
   const rolloutText = await page.locator('.memory-rollout').innerText();
   check('memory page states the configured rollout', /active|开启/.test(rolloutText), rolloutText);

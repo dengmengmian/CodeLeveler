@@ -2,6 +2,7 @@
 // Sections: cross-session memory.
 // Factory with explicit live-binding accessors passed through `deps`.
 import { renderMarkdown } from './markdown.mjs';
+import { withoutManagedMetadataLines } from './mindspace/frontmatter.mjs';
 import { sanitizeOutputText } from './presentation.mjs';
 import { el, iconNode, iconButton, toast, confirmDialog, copyText, openDialog, closeDialog } from './ui.mjs';
 import { MEMORY_ACTION_SETTLE_MS } from './memory-action.mjs';
@@ -688,7 +689,7 @@ function paintMemoryPreview(host) {
   }
   // Memory content is untrusted input. It is painted as text, never parsed as
   // HTML or promoted to a control instruction.
-  host.append(el('pre', 'memory-content', preview.content));
+  host.append(el('pre', 'memory-content', withoutManagedMetadataLines(preview.content)));
   if (preview.truncated) {
     host.append(el('div', 'memory-note', `文件较大（${preview.total_bytes} 字节），仅显示前一部分；截断的预览不能用于遗忘。`));
   }
