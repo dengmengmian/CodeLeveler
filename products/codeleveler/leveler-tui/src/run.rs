@@ -2229,7 +2229,7 @@ fn persist_input_before_exit(state: &mut AppState) {
         if state.session_id == *state.boot_session_id() && state.session_identity.is_none() {
             // An attachment is never transferable to the next fresh Session.
             if state.pending_attachments.is_empty() {
-                persist_draft(path, &state.composer.canonical_text());
+                persist_draft(path, &state.composer.persisted_text());
             } else {
                 let _ = std::fs::remove_file(path);
             }
@@ -2338,7 +2338,7 @@ fn load_session_draft(base: &std::path::Path, key: &DraftKey) -> Option<StoredDr
 fn persist_session_draft(base: &std::path::Path, key: &DraftKey, state: &AppState) {
     let path = session_draft_path(base, key);
     let media = path.with_extension("json");
-    let text = state.composer.canonical_text();
+    let text = state.composer.persisted_text();
     if state.pending_attachments.is_empty() || has_secret_candidate(&text) {
         let _ = std::fs::remove_file(media);
         persist_draft(&path, &text);
@@ -2668,6 +2668,25 @@ mod tests {
                 lifetime: Some("goal".into()),
             });
         snapshot
+    }
+
+    #[test]
+    fn quitting_while_browsing_history_keeps_the_unsent_draft() {
+        let mut state = state();
+        state
+            .composer
+            .set_history(vec!["older".into(), "newer".into()]);
+        let pasted = "one\ntwo\nthree\nfour\nfive";
+        state.composer.insert_paste(pasted);
+        state.composer.insert_str(" tail");
+        state.composer.up();
+        assert_eq!(state.composer.text(), "newer");
+        let base_dir = tempfile::tempdir().unwrap();
+        let base = base_dir.path().join("draft.txt");
+        let key = draft_key(None, &state.session_id);
+        persist_session_draft(&base, &key, &state);
+        let restored = load_session_draft(&base, &key).unwrap();
+        assert_eq!(restored.text, format!("{pasted} tail"));
     }
 
     #[tokio::test]

@@ -256,6 +256,118 @@ fn accepted_edit_reuses_the_composer_and_restores_the_previous_draft() {
     assert_eq!(s.composer.text_before_cursor(), cursor);
 }
 
+#[test]
+fn a_rejected_command_from_another_session_does_not_steal_the_draft() {
+    let mut s = state();
+    s.composer.replace("keep-a");
+    let mut other = idle_snapshot();
+    other.id = SessionId::new("other");
+    other.branch = Some("stolen".into());
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: CommandId::generate(),
+            command: ClientCommand::QueryDiagnostics {
+                requester_session_id: SessionId::new("other"),
+                query_id: CommandId::generate(),
+                locale: None,
+            },
+            message: "no".into(),
+            snapshot: Some(Box::new(other)),
+            code: None,
+        }),
+    );
+    assert_eq!(s.session_id.as_str(), "s1");
+    assert_eq!(s.composer.text(), "keep-a");
+    assert_ne!(s.branch.as_deref(), Some("stolen"));
+}
+
+#[test]
+fn a_same_session_rejection_still_applies_its_snapshot() {
+    let mut s = state();
+    s.composer.replace("keep-a");
+    let mut same = idle_snapshot();
+    same.branch = Some("topic".into());
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: CommandId::generate(),
+            command: ClientCommand::QueryDiagnostics {
+                requester_session_id: SessionId::new("s1"),
+                query_id: CommandId::generate(),
+                locale: None,
+            },
+            message: "no".into(),
+            snapshot: Some(Box::new(same)),
+            code: None,
+        }),
+    );
+    assert_eq!(s.session_id.as_str(), "s1");
+    assert_eq!(s.composer.text(), "keep-a");
+    assert_eq!(s.branch.as_deref(), Some("topic"));
+}
+
+#[test]
+fn an_uncertain_command_from_another_session_does_not_steal_the_draft() {
+    let mut s = state();
+    s.composer.replace("keep-a");
+    let mut other = idle_snapshot();
+    other.id = SessionId::new("other");
+    other.branch = Some("stolen".into());
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: CommandId::generate(),
+            command: ClientCommand::QueryDiagnostics {
+                requester_session_id: SessionId::new("other"),
+                query_id: CommandId::generate(),
+                locale: None,
+            },
+            snapshot: Some(Box::new(other)),
+        }),
+    );
+    assert_eq!(s.session_id.as_str(), "s1");
+    assert_eq!(s.composer.text(), "keep-a");
+    assert_ne!(s.branch.as_deref(), Some("stolen"));
+}
+
+#[test]
+fn saving_a_steer_edit_sends_the_pasted_text_not_its_chip() {
+    use leveler_client_protocol::SteerAction;
+    let mut s = state();
+    s.transcript.push_input(
+        MessageId::new("editable"),
+        "initial".into(),
+        crate::transcript::InputDelivery::Pending,
+    );
+    reduce(
+        &mut s,
+        Action::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)),
+    );
+    let begin = key(&mut s, KeyCode::Char('e'));
+    let [Effect::Send(command)] = begin.as_slice() else {
+        panic!("expected a Runtime edit reservation: {begin:?}");
+    };
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::SteerCommandDelivered(command.clone())),
+    );
+    let pasted = "one\ntwo\nthree\nfour\nfive";
+    s.composer.insert_paste(pasted);
+    let save = key(&mut s, KeyCode::Enter);
+    let [
+        Effect::Send(ClientCommand::ManageSteer {
+            action: SteerAction::SaveEdit { content, .. },
+            ..
+        }),
+    ] = save.as_slice()
+    else {
+        panic!("expected a Runtime save: {save:?}");
+    };
+    assert_eq!(content, &format!("initial{pasted}"));
+    assert!(!content.contains("[Pasted:"));
+}
+
 fn texts(s: &AppState) -> Vec<String> {
     s.pending_inputs.iter().map(|p| p.text.clone()).collect()
 }
