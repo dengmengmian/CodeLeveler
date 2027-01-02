@@ -371,8 +371,26 @@ fn unpublished_history_never_reaches_a_new_branch() {
     git(&f.repo, &["commit", "-qm", "local"]);
     let local = git(&f.repo, &["rev-parse", "HEAD"]);
     let out = run_ship(&f, "--push");
-    assert!(!out.status.success());
-    assert!(!git(&f.remote, &["rev-list", "--all"]).contains(&local));
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let remote_objects = git(&f.remote, &["rev-list", "--all"]);
+    assert!(
+        !remote_objects.contains(&local),
+        "private commit was published:\n{remote_objects}"
+    );
+    let events = strict_events(&out.stdout);
+    let ship = shipping_event(&events);
+    let error = ship["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("local_history_not_published"),
+        "the refusal must name unpublished history, not a generic failure: {ship}"
+    );
+    assert_eq!(ship["push_status"], "skipped", "{ship}");
+    assert_eq!(ship["committed"], true, "{ship}");
+    let head = git(&f.repo, &["rev-parse", "HEAD"]);
+    assert!(
+        !remote_objects.contains(&head),
+        "the agent commit was published with the private parent:\n{remote_objects}"
+    );
 }
 
 #[cfg(unix)]

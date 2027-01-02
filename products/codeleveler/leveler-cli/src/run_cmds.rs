@@ -2402,6 +2402,49 @@ pub(crate) async fn cmd_run_resume(
     finish(result, &id, output, execution, DeliverySummary::default())
 }
 
+/// Localize a delivery failure for the terminal. JSONL keeps the stable
+/// `code: detail` text. The match is on that code, never on Git's own prose.
+fn human_delivery_message(message: &str) -> String {
+    let zh = matches!(leveler_tui::Locale::resolve(None), leveler_tui::Locale::Zh);
+    translate_delivery_message(message, zh)
+}
+
+fn translate_delivery_message(message: &str, zh: bool) -> String {
+    if !zh {
+        return message.to_string();
+    }
+    let Some(rest) = message.strip_prefix("automatic delivery stopped: ") else {
+        return message.to_string();
+    };
+    let code = rest.split_once(':').map(|(code, _)| code).unwrap_or(rest);
+    let translated = match code {
+        "local_history_not_published" => {
+            "当前分支包含尚未发布的本地提交。为避免将这些提交一起推送，本次自动推送已停止。你的本地修改已保留，请检查提交历史和目标分支后再决定如何发布。"
+        }
+        "remote_ahead" => {
+            "远端分支比本次交付的父提交更新。为避免覆盖远端历史，本次自动推送已停止。你的本地修改已保留。"
+        }
+        "remote_diverged" => {
+            "本地历史与远端历史已经分叉。本次自动推送已停止。你的本地修改已保留，请检查两边的提交后再决定如何发布。"
+        }
+        "delivery_base_mismatch" => {
+            "自动发布只能从远端分支的当前尖端快进。当前父提交不是该尖端，本次自动推送已停止。你的本地修改已保留。"
+        }
+        "remote_destination_changed" => {
+            "推送地址在交付基线之后发生了变化。本次自动推送已停止。你的本地修改已保留。"
+        }
+        "pre_push_hook" => {
+            "仓库安装了 pre-push 钩子。为避免钩子改变发布结果，本次自动推送已停止。本地提交已保留。"
+        }
+        "push_unconfirmed" => {
+            "推送结果未能与远端引用核对。请先检查远端分支，不要立刻再次推送。本地提交已保留。"
+        }
+        "gh_unavailable" => "没有找到 gh，拉取请求这一步已跳过。已经完成的本地提交和推送仍然保留。",
+        _ => return message.to_string(),
+    };
+    format!("自动交付已停止：{translated}")
+}
+
 /// Run the git/GitHub workflow for the produced changes and print the result.
 struct DeliverySummary {
     status: DeliveryEffect,
@@ -2459,7 +2502,10 @@ fn print_shipping(
         }
     }
     if let Some(error) = &report.failure {
-        eprintln!("Delivery failed: {}", error.message);
+        eprintln!(
+            "Delivery failed: {}",
+            human_delivery_message(&error.message)
+        );
         if [facts.commit, facts.push, facts.pr].contains(&Effect::Unknown) {
             eprintln!(
                 "Delivery receipt missing. Check the branch, remote ref and PR before retrying."
@@ -4084,9 +4130,22 @@ mod handover_recovery_tests {
 
 #[cfg(test)]
 mod outcome_exit_code_tests {
-    use super::{NOT_COMPLETED_EXIT_CODE, incomplete_line, outcome_exit_code};
+    use super::{
+        NOT_COMPLETED_EXIT_CODE, incomplete_line, outcome_exit_code, translate_delivery_message,
+    };
     use leveler_agent::StopReason;
     use leveler_app::CollaborationExecution;
+
+    #[test]
+    fn delivery_codes_translate_without_reading_git_prose() {
+        let raw = "automatic delivery stopped: local_history_not_published: kept";
+        assert_eq!(translate_delivery_message(raw, false), raw);
+        let zh = translate_delivery_message(raw, true);
+        assert!(zh.contains("尚未发布的本地提交"), "{zh}");
+        assert!(!zh.contains("local_history_not_published"), "{zh}");
+        let other = "automatic delivery stopped: something_else: detail";
+        assert_eq!(translate_delivery_message(other, true), other);
+    }
 
     /// A run that stopped Incomplete must show the runtime's own reason. The
     /// generic sentence is the fallback for a stop that carried none, never a
