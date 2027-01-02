@@ -52,6 +52,10 @@ def main() -> int:
         if mode == "correct":
             old = os.environ["LEVELER_TUI_PROBE_OLD"]
             new = os.environ["LEVELER_TUI_PROBE_NEW"]
+            pty.key("t")
+            if not pty.wait_for("status=active", timeout=10):
+                raise RuntimeError(f"status=active filter did not apply:\n{pty.screen.text()}")
+            pty.wait_stable(0.6, 8)
             if not pty.wait_for(token, timeout=10):
                 raise RuntimeError(f"filtered note not visible before correction:\n{pty.screen.text()}")
             pty.key("c")

@@ -292,6 +292,11 @@ idle_secs = 3600
                 raise RuntimeError(f"TUI memory did not load:\n{pty.screen.text()}")
             # Filter narrows to the note; Enter opens its detail.
             pty.key("\r")
+            pty.wait_for("mkp_status: active", timeout=15)
+            check("J20", "TUI detail shows supersedes history link in frontmatter", "type: supersedes" in pty.screen.text(), pty.screen.text()[-400:])
+            for _ in range(12):
+                pty.key("\x1b[B")
+                time.sleep(0.05)
             if not pty.wait_for("修正后的第一条事实", timeout=20):
                 raise RuntimeError(f"TUI detail did not show the corrected fact:\n{pty.screen.text()}")
             check("J20", "corrected fact from CLI is visible in a real TUI detail", True)
@@ -323,6 +328,10 @@ idle_secs = 3600
             if not pty.wait_for("JOURNEY_MULTI", timeout=15):
                 raise RuntimeError(f"TUI memory did not load:\n{pty.screen.text()}")
             pty.key("\r")
+            pty.wait_for("mkp_status: active", timeout=15)
+            for _ in range(12):
+                pty.key("\x1b[B")
+                time.sleep(0.05)
             if not pty.wait_for("修正后的第一条事实", timeout=20):
                 raise RuntimeError(f"restarted TUI detail missing corrected fact:\n{pty.screen.text()}")
             detail = pty.screen.text()

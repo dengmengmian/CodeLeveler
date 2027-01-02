@@ -562,7 +562,7 @@ recall_max_bytes = 4096
   let govFactOneNew = `${govToken} 事实一：喜欢 Go。`;
   const govFactTwo = `${govToken} 事实二：住在长沙。`;
   const rowMenu = async (token, itemLabel) => {
-    const row = page.locator('.ms-memory-row').filter({ hasText: token }).filter({ hasNotText: '已替代' }).first();
+    const row = page.locator('.ms-memory-row').filter({ hasText: token }).filter({ hasNotText: '已取代' }).first();
     await row.locator('.ms-memory-more-btn').click();
     await page.locator('.ms-context-menu .ms-context-item').filter({ hasText: itemLabel }).click();
   };
@@ -620,7 +620,7 @@ recall_max_bytes = 4096
   await page.waitForFunction(token => {
     const row = [...document.querySelectorAll('.ms-memory-row')].find(item => {
       const t = item.innerText ?? '';
-      return t.includes(token) && !t.includes('已替代');
+      return t.includes(token) && !t.includes('已取代');
     });
     return (row?.innerText ?? '').includes('已归档');
   }, govToken, { timeout: 30000 });
@@ -634,7 +634,7 @@ recall_max_bytes = 4096
   await page.waitForFunction(token => {
     const row = [...document.querySelectorAll('.ms-memory-row')].find(item => {
       const t = item.innerText ?? '';
-      return t.includes(token) && !t.includes('已替代');
+      return t.includes(token) && !t.includes('已取代');
     });
     const text = row?.innerText ?? '';
     return text.includes('有效') && !text.includes('已归档');
@@ -693,7 +693,10 @@ recall_max_bytes = 4096
     if (text.includes(`正式知识正文 ${govToken}`)) knowledgeFiles.push(path.relative(vault, file).split(path.sep).join('/'));
   }
   await page.waitForFunction(token => {
-    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => (item.innerText ?? '').includes(token));
+    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => {
+      const t = item.innerText ?? '';
+      return t.includes(token) && !t.includes('已取代');
+    });
     return (row?.innerText ?? '').includes('已归档');
   }, govToken, { timeout: 30000 });
   check('promotion creates a knowledge note and archives the source memory', knowledgeFiles.length === 1 && knowledgeFiles[0].startsWith('03-Knowledge/'), knowledgeFiles);
@@ -775,10 +778,13 @@ ${j14Token} 第二条事实：保持不变。`);
   }, null, { timeout: 15000 });
   const j15TrailError = await j15Correct.locator('.ms-error-line').innerText();
   const j15Notes = await notesWithToken(j15Token);
-  check('J15 simultaneous Desktop and TUI fact edits keep one TUI result and reject the stale Desktop write',
+  const j15Active = j15Notes.filter(n => n.text.includes('mkp_status: active'));
+  const j15Superseded = j15Notes.filter(n => n.text.includes('mkp_status: superseded'));
+  check('J15 simultaneous Desktop and TUI fact edits keep one active TUI result, preserve superseded history, and reject stale Desktop write',
     j15Probe.status === 0 && j15ProbeResult.ok === true && j15TrailError.trim().length > 0
-    && j15Notes.length === 1 && j15Notes[0].text.includes(j15Tui) && !j15Notes[0].text.includes(j15Desktop)
-    && j15Notes[0].text.includes('第二条事实：保持不变。'),
+    && j15Active.length === 1 && j15Active[0].text.includes(j15Tui) && !j15Active[0].text.includes(j15Desktop)
+    && j15Active[0].text.includes('第二条事实：保持不变。')
+    && j15Superseded.length === 1 && j15Superseded[0].text.includes(j15Old),
     { status: j15Probe.status, probe: j15ProbeResult, error: j15TrailError.slice(0, 200), notes: j15Notes.map(note => note.relative) });
   await j15Correct.getByRole('button', { name: '取消' }).click();
   await dialogGone();
@@ -974,10 +980,12 @@ ${j14Token} 第二条事实：保持不变。`);
   await page.waitForFunction(token => [...document.querySelectorAll('.ms-memory-row')].some(row => (row.innerText ?? '').includes(token)), govToken, { timeout: 30000 });
   const restartedRows = await page.evaluate(() => [...document.querySelectorAll('.ms-memory-row')].map(row => ({ path: row.dataset.path ?? '', text: row.innerText ?? '' })));
   const govAfterRestart = await notesWithToken(govToken);
-  check('J20 Desktop app restart keeps the persisted memory page and archived promoted source',
+  const govArchivedAfterRestart = govAfterRestart.filter(n => n.text.includes('mkp_status: archived'));
+  const govSupersededAfterRestart = govAfterRestart.filter(n => n.text.includes('mkp_status: superseded'));
+  check('J20 Desktop app restart keeps the persisted memory page, archived promoted source, and superseded history',
     restartedRows.some(row => row.path === globalRelative) && restartedRows.some(row => row.text.includes(govToken))
     && !restartedRows.some(row => row.text.includes(UI_TOKEN))
-    && govAfterRestart.length === 1 && govAfterRestart[0].text.includes('mkp_status: archived'),
+    && govArchivedAfterRestart.length === 1 && govSupersededAfterRestart.length === 2,
     { rows: restartedRows.map(row => row.path), gov: govAfterRestart.map(note => note.relative) });
 
   const defaultVaultExists = await stat(defaultVault).then(() => true).catch(() => false);

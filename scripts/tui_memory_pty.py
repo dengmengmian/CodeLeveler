@@ -309,7 +309,7 @@ def main() -> int:
             ]
             check("fact-level correction replaces one line in active Markdown and preserves superseded history",
                   "mkp_status: active" in note and NEW_FACT in note and GLOBAL_TEXT not in note and len(superseded_notes) == 1,
-                  {"active_tail": note[-300:], "superseded_count": len(superseded_notes)})
+                  json.dumps({"active_tail": note[-300:], "superseded_count": len(superseded_notes)}, ensure_ascii=False))
 
             # Narrow to active status so subsequent actions target the active note
             # rather than the newly created Superseded history note.
@@ -328,12 +328,16 @@ def main() -> int:
 
             # Switch status filter back to all so archived note stays visible for restore,
             # while selecting the updated active note by search token.
-            for _ in range(6):
+            for _ in range(10):
+                if "status=all" in pty.screen.text():
+                    break
                 pty.key("t")
-            pty.wait_for("status=all", timeout=10)
+                time.sleep(0.15)
+            if not pty.wait_for("status=all", timeout=10):
+                raise RuntimeError(f"could not return to status=all:\n{pty.screen.text()}")
             pty.key("/")
             time.sleep(0.2)
-            pty.write("Neovim")
+            pty.write("先给结论再解释")
             time.sleep(0.3)
             pty.key("\r")
             pty.wait_stable(0.6, 8)
@@ -392,6 +396,12 @@ def main() -> int:
 
             # Preview detail shows the corrected fact, Esc closes it.
             pty.key("\r")
+            pty.wait_for("mkp_status: active", timeout=15)
+            for _ in range(12):
+                if NEW_FACT in pty.screen.text():
+                    break
+                pty.key("\x1b[B")
+                time.sleep(0.05)
             if not pty.wait_for(NEW_FACT, timeout=20):
                 raise RuntimeError(f"note detail did not show the fact:\n{pty.screen.text()}")
             detail_text = pty.screen.text()
