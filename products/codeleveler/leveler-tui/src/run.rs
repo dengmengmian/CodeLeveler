@@ -3308,6 +3308,37 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn drafts_restore_in_both_directions_across_repeated_switches() {
+        let mut state = state();
+        let mut drafts = SessionDrafts::default();
+        let mut first = quit_snapshot().await;
+        first.id = SessionId::new("same-number");
+        first.repository = Some("/projects/a".into());
+        let mut second = first.clone();
+        second.repository = Some("/projects/b".into());
+        state.session_id = first.id.clone();
+        state.repository = first.repository.clone();
+        state.composer.replace("草稿A");
+        drafts.reduce_event(
+            &mut state,
+            RuntimeEvent::SessionOpened {
+                session: second.clone(),
+            },
+        );
+        assert!(state.composer.is_empty(), "the other store starts empty");
+        state.composer.replace("草稿B");
+        for turn in 0..20 {
+            let (next, expect) = if turn % 2 == 0 {
+                (first.clone(), "草稿A")
+            } else {
+                (second.clone(), "草稿B")
+            };
+            drafts.reduce_event(&mut state, RuntimeEvent::SessionOpened { session: next });
+            assert_eq!(state.composer.canonical_text(), expect, "switch {turn}");
+        }
+    }
+
     #[test]
     fn error_notification_is_sticky() {
         let mut s = state();
