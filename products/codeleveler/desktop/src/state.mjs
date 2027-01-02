@@ -391,6 +391,23 @@ export function mergeRestoredConversation(restored, live) {
     }
     if (cursor === candidates.length) break;
   }
+  // A terminal refresh can beat the first history response. Active context
+  // omits tool calls, so its row numbers would move the answer before its
+  // tools. Preserve the observed order for a known context prefix, while
+  // accepting longer replies and new rows from another client.
+  if (live.turnTerminals?.length && !live.historyPending && !restored.tools.length
+      && matched.size && restored.messages.every(message => message.snapshotContext)) {
+    const prefix = new Map(restored.messages.slice(0, matched.size).map(message => [message.id, message]));
+    if ([...matched.values()].every(id => prefix.has(id))) {
+      const messages = liveMessages.filter(message => !message.snapshotContext || matched.has(message.id)).map(message => {
+        const update = prefix.get(matched.get(message.id));
+        return (update?.text?.length ?? 0) > (message.text?.length ?? 0) ? { ...message, text: update.text } : message;
+      });
+      let seq = Math.ceil(Math.max(live.nextSeq ?? 0, seqMax(messages), seqMax(live.tools), seqMax(live.turnTerminals)));
+      for (const row of restored.messages.slice(matched.size)) messages.push({ ...row, seq: seq++ });
+      return { ...live, messages, nextSeq: seq, historyPending: false };
+    }
+  }
   const messages = restored.messages.map(message => {
     const current = liveMessageById.get(message.id);
     if (!current) return message;

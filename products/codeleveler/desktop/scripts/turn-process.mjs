@@ -120,8 +120,13 @@ try {
   assert.equal(await second.getAttribute('aria-expanded'), 'true');
   assert.equal(await answer.isVisible(), true);
   assert.deepEqual(errors, []);
-  console.log('Turn process disclosure passed: live, settled, keyboard, drill-down, approval, failure, history and search.');
 } finally {
-  if (app) await app.evaluate(({ app }) => app.exit(0));
-  await rm(dir, { recursive: true, force: true });
+  if (app) {
+    const child = app.process();
+    // Let Playwright detach its debugger and wait for the process before removing the profile.
+    await app.close();
+    assert.equal(child.exitCode, 0, 'Electron must exit cleanly before removing the profile');
+  }
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 }
+console.log('Turn process disclosure passed: live, settled, keyboard, drill-down, approval, failure, history and search.');

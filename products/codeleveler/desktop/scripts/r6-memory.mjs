@@ -176,26 +176,32 @@ const submitTurn = async text => {
   await page.waitForFunction(marker => [...document.querySelectorAll('.message.assistant .markdown')]
     .some(node => node.textContent.includes(`MEMORY_TURN_OK ${marker}`)), text, { timeout: 90000 });
 };
-const settle = () => page.waitForFunction(async () => {
-  const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+// Resolve the IPC call before testing its value. The Electron driver accepts
+// the Promise from an async waitForFunction predicate even if it resolves false.
+async function waitForHost(predicate, timeout, description) {
+  const deadline = Date.now() + timeout;
+  do {
+    if (await page.evaluate(predicate)) return;
+    await sleep(50);
+  } while (Date.now() < deadline);
+  assert.fail(`Timed out waiting for ${description}`);
+}
+const waitConnected = () => waitForHost(async () =>
+  (await window.desktop.connectionStatus()).state === 'connected', 60000, 'the Runtime connection');
+const settle = () => waitForHost(async () => {
+  const selected = () => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+  const id = selected();
   if (!id) return false;
-  // The host can settle before the renderer consumes the terminal event.
-  // Wait for both sides before submitting an idle-only memory command.
-  try {
-    const value = await window.desktop.snapshot(id);
-    return !['running', 'waiting_user'].includes(value.task_status ?? value.status)
-      && document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === id
-      && document.querySelector('#stop')?.hidden === true
-      && document.querySelector('#send')?.hidden === false;
-  } catch { return false; }
-}, null, { timeout: 90000 });
-// The Runtime's own task state is the signal that the held turn is executing;
-// button visibility or a fixture delay is not.
-const waitRunning = () => page.waitForFunction(async () => {
+  const value = await window.desktop.snapshot(id);
+  return selected() === id && !!value.task_terminal
+    && ['answered', 'completed'].includes(value.task_status ?? value.status)
+    && document.querySelector('#stop')?.hidden === true
+    && document.querySelector('#send')?.hidden === false;
+}, 90000, 'the selected session to answer and the composer to become idle');
+const waitRunning = () => waitForHost(async () => {
   const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
-  if (!id) return false;
-  try { return (await window.desktop.snapshot(id)).task_status === 'running'; } catch { return false; }
-}, null, { timeout: 60000 });
+  return !!id && (await window.desktop.snapshot(id)).task_status === 'running';
+}, 60000, 'the held turn to run');
 // The runtime's MemoryActionFinished result is the only outcome: the inline result or
 // toast text is `${label}完成 · <message>` or `${label}失败 · <message>`.
 const memoryOutcome = async (label, timeout = 60000) => {
@@ -416,7 +422,7 @@ async function launch() {
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'), null, { timeout: 60000 });
-  await page.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } }, null, { timeout: 60000 });
+  await waitConnected();
 }
 async function openWorkspace(folder) {
   await app.evaluate(({ dialog }, target) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] }); }, folder);
@@ -636,7 +642,7 @@ try {
   // Restart: the persisted note is still the listing and the preview, and it
   // is still recalled from durable state.
   await restart();
-  await page.waitForFunction(async () => (await window.desktop.connectionStatus()).state === 'connected', null, { timeout: 60000 });
+  await waitConnected();
   await page.locator(`.session-row[data-session-id="${firstSession}"]`).waitFor({ state: 'visible', timeout: 60000 });
   await page.locator(`.session-row[data-session-id="${firstSession}"]`).click();
   await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'),
