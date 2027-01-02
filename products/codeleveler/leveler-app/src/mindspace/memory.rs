@@ -1135,7 +1135,7 @@ impl MindSpaceRuntime {
         let mut removed = 0usize;
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.extension().is_some_and(|ext| ext == "md") {
+            if path.extension().is_none_or(|ext| ext != "md") {
                 continue;
             }
             if let Ok(obs) = super::observation::parse_capture_observation(&path, space_id) {

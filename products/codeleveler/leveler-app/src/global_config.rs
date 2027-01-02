@@ -2294,6 +2294,31 @@ pub(crate) fn parse_protocol(s: &str) -> ProtocolKind {
     }
 }
 
+/// Unified least-privilege reconciliation between `[memory]` and `[mindspace]`
+/// automatic learning and Dream controls (V08 / M03): an explicit disable on
+/// either section wins across enqueue, claim, model admission, commit, flush,
+/// scheduler, and startup recovery.
+fn reconcile_memory_and_mindspace_policy(
+    memory: &mut leveler_mindspace::memory_engine::config::MemoryConfig,
+    mindspace: &mut crate::mindspace::MindSpaceSettings,
+) {
+    use leveler_mindspace::memory_engine::config::MemoryRollout;
+    if !mindspace.enabled || memory.rollout == MemoryRollout::Off {
+        memory.capture_enabled = false;
+        memory.automatic_dream_enabled = false;
+        mindspace.auto_capture = false;
+        mindspace.auto_dream = false;
+    } else {
+        let effective_capture = memory.capture_enabled && mindspace.auto_capture;
+        memory.capture_enabled = effective_capture;
+        mindspace.auto_capture = effective_capture;
+
+        let effective_dream = memory.automatic_dream_enabled && mindspace.auto_dream;
+        memory.automatic_dream_enabled = effective_dream;
+        mindspace.auto_dream = effective_dream;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4116,30 +4141,5 @@ provider = "deepseek"
             bundle.mindspace.state_path.as_deref(),
             Some(std::path::Path::new("/Users/example/.leveler/mindspace"))
         );
-    }
-}
-
-/// Unified least-privilege reconciliation between `[memory]` and `[mindspace]`
-/// automatic learning and Dream controls (V08 / M03): an explicit disable on
-/// either section wins across enqueue, claim, model admission, commit, flush,
-/// scheduler, and startup recovery.
-fn reconcile_memory_and_mindspace_policy(
-    memory: &mut leveler_mindspace::memory_engine::config::MemoryConfig,
-    mindspace: &mut crate::mindspace::MindSpaceSettings,
-) {
-    use leveler_mindspace::memory_engine::config::MemoryRollout;
-    if !mindspace.enabled || memory.rollout == MemoryRollout::Off {
-        memory.capture_enabled = false;
-        memory.automatic_dream_enabled = false;
-        mindspace.auto_capture = false;
-        mindspace.auto_dream = false;
-    } else {
-        let effective_capture = memory.capture_enabled && mindspace.auto_capture;
-        memory.capture_enabled = effective_capture;
-        mindspace.auto_capture = effective_capture;
-
-        let effective_dream = memory.automatic_dream_enabled && mindspace.auto_dream;
-        memory.automatic_dream_enabled = effective_dream;
-        mindspace.auto_dream = effective_dream;
     }
 }

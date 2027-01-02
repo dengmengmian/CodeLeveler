@@ -156,6 +156,7 @@ pub(crate) struct KnowledgeRoute {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum BindingResolution {
     Ready(ResolvedBinding),
     Disabled,
@@ -873,6 +874,7 @@ impl MindSpaceRuntime {
     /// capture scope. Idempotent; used after capture commits, on start, and
     /// before Dream so a crash between commit/import/claim is repaired.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn import_inbox_blocking(
         binding: &ResolvedBinding,
     ) -> Result<(usize, usize, Vec<String>), String> {
@@ -917,6 +919,7 @@ impl MindSpaceRuntime {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) async fn kick_automatic_dream(
         &self,
         binding: ResolvedBinding,
@@ -1013,6 +1016,7 @@ impl MindSpaceRuntime {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     async fn execute_dream(
         &self,
         binding: &ResolvedBinding,
@@ -1078,6 +1082,7 @@ impl MindSpaceRuntime {
 
     #[allow(clippy::too_many_arguments)]
     #[cfg(test)]
+    #[allow(dead_code)]
     async fn execute_dream_lease(
         &self,
         store: &Arc<ConsolidationStore>,

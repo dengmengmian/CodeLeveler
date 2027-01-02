@@ -432,6 +432,7 @@ pub(crate) fn settle_observations(
 /// Mark claimed observations as `claimed` when the Dream worker takes its
 /// durable snapshot. Idempotent and preserves forgotten observations.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn mark_observations_claimed(
     service: &MindSpaceService,
     claimed: &[ClaimedObservationInfo],
