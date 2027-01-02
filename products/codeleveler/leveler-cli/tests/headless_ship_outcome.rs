@@ -371,7 +371,11 @@ fn unpublished_history_never_reaches_a_new_branch() {
     git(&f.repo, &["commit", "-qm", "local"]);
     let local = git(&f.repo, &["rev-parse", "HEAD"]);
     let out = run_ship(&f, "--push");
-    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let remote_objects = git(&f.remote, &["rev-list", "--all"]);
     assert!(
         !remote_objects.contains(&local),
