@@ -1556,12 +1556,19 @@ mod tests {
     use super::*;
     use leveler_mindspace::{SpaceKind, init_space};
 
+    fn toml_path(path: &Path) -> String {
+        path.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    }
+
     fn write_config(home: &Path, vault: &Path, state: &Path, space_id: &str) -> PathBuf {
         let config_path = home.join("config.toml");
         let text = format!(
             "# user comment must survive\n[memory]\nrollout = \"active\"\n\n[mindspace]\nenabled = false\nvault_path = \"{}\"\nstate_path = \"{}\"\nspace_id = \"{}\"\n",
-            vault.display(),
-            state.display(),
+            toml_path(vault),
+            toml_path(state),
             space_id
         );
         std::fs::write(&config_path, text).unwrap();

@@ -2917,6 +2917,7 @@ fn parse_nul_paths(bytes: &[u8]) -> ParsedPaths {
     parsed
 }
 
+#[cfg(not(windows))]
 fn parse_name_status_z(bytes: &[u8]) -> ParsedPaths {
     let tokens: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
     let mut parsed = ParsedPaths::default();
@@ -4058,6 +4059,7 @@ impl Drop for ReviewObjectWorktree {
     }
 }
 
+#[cfg(not(windows))]
 fn safe_git_text(git: &SafeGit, args: &[&str]) -> Result<String, String> {
     let output = git.run_str(args)?;
     if !output.status.success() {
@@ -4070,12 +4072,14 @@ fn safe_git_text(git: &SafeGit, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[cfg(not(windows))]
 fn safe_git_trimmed(git: &SafeGit, args: &[&str]) -> Result<Option<String>, String> {
     let text = safe_git_text(git, args)?;
     let trimmed = text.trim().to_string();
     Ok((!trimmed.is_empty()).then_some(trimmed))
 }
 
+#[cfg(not(windows))]
 fn fixed_object_notes(diff: &str, files: &ParsedPaths, mut notes: Vec<String>) -> Vec<String> {
     if files.undecodable > 0 {
         notes.push(format!(
@@ -7138,39 +7142,47 @@ mod tests {
     #[test]
     fn workspace_paths_are_not_trimmed_or_split_on_newlines() {
         let dir = repo();
-        let names = [
+        // Win32 paths cannot represent embedded newlines or trailing/leading
+        // spaces; keep those Git `-z` edge cases on Unix.
+        #[cfg(unix)]
+        let names: Vec<&str> = vec![
             "中文 空格.txt",
+            "-dash.txt",
             " lead.txt",
             "trail.txt ",
-            "-dash.txt",
             "line\nbreak.txt",
         ];
-        for name in names {
+        #[cfg(not(unix))]
+        let names: Vec<&str> = vec!["中文 空格.txt", "-dash.txt"];
+        for name in &names {
             std::fs::write(dir.path().join(name), "draft\n").unwrap();
         }
         let resolved =
             resolve_for_test(&task_context(dir.path(), &[]), &UiReviewScope::Workspace).unwrap();
-        for name in names {
+        for name in &names {
             assert!(
                 resolved.object.untracked.iter().any(|entry| entry == name),
                 "path {name:?} missing from {:?}",
                 resolved.object.untracked
             );
         }
-        assert!(
-            !resolved
-                .object
-                .untracked
-                .iter()
-                .any(|entry| entry == "lead.txt" || entry == "trail.txt"),
-            "trimmed variants must not replace the real path: {:?}",
-            resolved.object.untracked
-        );
-        assert_eq!(
-            validate_paths(&[" lead.txt".into()]).unwrap(),
-            vec![" lead.txt".to_string()],
-            "an explicit path keeps its real leading space"
-        );
+        #[cfg(unix)]
+        {
+            assert!(
+                !resolved
+                    .object
+                    .untracked
+                    .iter()
+                    .any(|entry| entry == "lead.txt" || entry == "trail.txt"),
+                "trimmed variants must not replace the real path: {:?}",
+                resolved.object.untracked
+            );
+            assert_eq!(
+                validate_paths(&[" lead.txt".into()]).unwrap(),
+                vec![" lead.txt".to_string()],
+                "an explicit path keeps its real leading space"
+            );
+        }
     }
 
     /// R2-03: the list parser must not silently replace a non-UTF-8 path with

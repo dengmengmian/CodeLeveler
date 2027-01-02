@@ -491,6 +491,36 @@ async fn wait_hosted_task(
     }
 }
 
+/// A replacement Runtime serves its first frame before host startup recovery
+/// settles, so a snapshot built during that window carries the recovery state
+/// and omits host-only tasks by contract. Wait for the bounded recovery grace
+/// to settle before requiring the preserved task to appear.
+async fn wait_active_task(
+    client: &LocalSocketRuntimeClient,
+    session: &str,
+    task_id: &str,
+) -> leveler_client_protocol::UiActiveBackgroundTask {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snapshot = client
+            .snapshot(&leveler_client_protocol::SessionId::new(session))
+            .await
+            .unwrap();
+        if let Some(task) = snapshot
+            .active_background_tasks
+            .iter()
+            .find(|task| task.task_id == task_id)
+        {
+            return task.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the preserved task never appeared after startup recovery: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 async fn wait_archived(
     state_dir: &Path,
     id: &str,
@@ -1178,14 +1208,12 @@ fn runtime_restart_preserves_the_same_runtime_lifetime_task() {
                 .as_str()
                 .unwrap()
                 .to_string();
+            // The fixture script appends with PowerShell `Add-Content`, which
+            // fails with a sharing violation while another process reads the
+            // file on Windows. Poll metadata only while the workload runs and
+            // read the contents after it exits.
             wait_until(
-                || {
-                    Ok(count_occurrences(
-                        &std::fs::read_to_string(&spawn_log).unwrap_or_default(),
-                        &nonce,
-                    ) == 1
-                        && heartbeat.exists())
-                },
+                || Ok(spawn_log.exists() && heartbeat.exists()),
                 "the PowerShell workload to start and heartbeat",
             )
             .await
@@ -1203,15 +1231,7 @@ fn runtime_restart_preserves_the_same_runtime_lifetime_task() {
             let client_b = LocalSocketRuntimeClient::connect(&env.socket())
                 .await
                 .unwrap();
-            let snapshot = client_b
-                .snapshot(&leveler_client_protocol::SessionId::new(&session))
-                .await
-                .unwrap();
-            let recovered = snapshot
-                .active_background_tasks
-                .iter()
-                .find(|task| task.task_id == task_id)
-                .unwrap_or_else(|| panic!("{snapshot:?}"));
+            let recovered = wait_active_task(&client_b, &session, &task_id).await;
             assert_eq!(recovered.pid, Some(pid));
 
             // Second real Runtime kill while the same task still runs.
@@ -1227,21 +1247,10 @@ fn runtime_restart_preserves_the_same_runtime_lifetime_task() {
             let client_c = LocalSocketRuntimeClient::connect(&env.socket())
                 .await
                 .unwrap();
-            let snapshot = client_c
-                .snapshot(&leveler_client_protocol::SessionId::new(&session))
-                .await
-                .unwrap();
-            let recovered = snapshot
-                .active_background_tasks
-                .iter()
-                .find(|task| task.task_id == task_id)
-                .unwrap_or_else(|| panic!("{snapshot:?}"));
+            let recovered = wait_active_task(&client_c, &session, &task_id).await;
             assert_eq!(recovered.pid, Some(pid), "same execution instance");
             assert!(
-                heartbeat.exists()
-                    && std::fs::read_to_string(&heartbeat)
-                        .unwrap_or_default()
-                        .contains(&nonce),
+                heartbeat.exists(),
                 "the workload kept running through both restarts"
             );
 
@@ -1254,6 +1263,12 @@ fn runtime_restart_preserves_the_same_runtime_lifetime_task() {
             )
             .await;
             assert_eq!(finished["snapshot"]["exit_code"], 0);
+            assert!(
+                std::fs::read_to_string(&heartbeat)
+                    .unwrap_or_default()
+                    .contains(&nonce),
+                "the heartbeat recorded the workload"
+            );
             assert_eq!(
                 count_occurrences(
                     &std::fs::read_to_string(&spawn_log).unwrap_or_default(),

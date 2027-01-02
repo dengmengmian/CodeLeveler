@@ -56,7 +56,7 @@ const appIcons=new Map();
 function runtimeBinary(){
   if(process.env.LEVELER_BINARY)return process.env.LEVELER_BINARY;
   if(app.isPackaged)return path.join(process.resourcesPath,'runtime',process.platform==='win32'?'leveler.exe':'leveler');
-  return path.resolve(__dirname,'../../../../target/debug/leveler');
+  return path.resolve(__dirname,'../../../../target/debug',process.platform==='win32'?'leveler.exe':'leveler');
 }
 function listSkillCatalog(workspace){
   let repo=workspace;
@@ -111,9 +111,11 @@ function workspaceFiles(sessionId){
 async function appIcon(bundle){
   if(appIcons.has(bundle))return appIcons.get(bundle);
   let icon=null;
-  try{icon=await applicationIcon(bundle);}
-  catch(error){
-    console.warn('Application bundle icon unavailable:',path.basename(bundle),error.message);
+  try{
+    if(process.platform==='darwin')icon=await applicationIcon(bundle);
+    else {const image=await app.getFileIcon(bundle,{size:'small'});if(!image.isEmpty())icon=image.toDataURL();}
+  }catch(error){
+    console.warn('Application icon unavailable:',path.basename(bundle),error.message);
     try{const image=await app.getFileIcon(bundle,{size:'small'});if(!image.isEmpty())icon=image.toDataURL();}
     catch(error){console.warn('System application icon unavailable:',path.basename(bundle),error.message);}
   }
@@ -848,8 +850,17 @@ app.whenReady().then(async()=>{
     const appId=text(value.appId,'application');
     const selected=installedCatalog().find(candidate=>candidate.id===appId);
     if(!selected)throw new Error('应用不可用');
-    const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});
-    child.unref();
+    if(process.platform==='darwin'){
+      const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});
+      child.unref();
+    }else if(selected.id==='explorer'){
+      if(statSync(target).isDirectory()){const error=await shell.openPath(target);if(error)throw new Error(error);}
+      else shell.showItemInFolder(target);
+    }else{
+      const child=spawn(selected.path,[target],{detached:true,stdio:'ignore',windowsHide:true});
+      child.on('error',()=>{});
+      child.unref();
+    }
     return {ok:true};
   });
   handle('desktop:bots-subscribe',()=>bridge.request('bots_subscribe',{}));

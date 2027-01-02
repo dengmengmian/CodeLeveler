@@ -107,10 +107,10 @@ LEVELER_BINARY=/abs/path/to/target/debug/leveler node scripts/mindspace-graph-10
 
 - 会话引用尚未接入；插件系统未开放。Skills 只读取已有文件，不提供商店、自动安装或启用/停用开关；外部修改在下一次刷新/查询时可见，没有文件系统 watcher。反馈会复制到剪贴板并打开 GitHub Issues，由用户自行提交，不会自动上传日志。
 - 文件预览暂不支持 PDF 和 Office。工具卡的长输出预览可打开 Runtime 记录的完整结果；大输出与命令流按页读取，引用文件被清理或历史被压缩时明确显示不可用，不会把截断预览当成全文。
-- 内置终端按当前系统用户权限运行，不受 Agent 权限模式的写入和网络限制，也不会请求审批。Windows 暂不支持内置终端。
+- 内置终端按当前系统用户权限运行，不受 Agent 权限模式的写入和网络限制，也不会请求审批。Windows 上由 Execution Host 通过 ConPTY 提供内置终端（默认 PowerShell）。
 - 切换会话期间的后台输出不会补回，任务状态仍会保留。
 - 子 Agent 状态可查看，子会话打开和输入暂未接入。
-- Windows 运行、macOS 原生全屏和真实输入法长文本尚未验证；「在应用中打开」目前仅在 macOS 验证。
+- Windows 原生运行、真实 Electron 窗口/菜单/快捷键、Explorer 打开与定位、内置 ConPTY 终端已验证；Windows 的 Explorer 文件拖放（M05）、macOS 原生全屏和真实输入法长文本尚未验证。
 
 安装命令行和配置模型见[首页](../../../README.zh-CN.md)。
 

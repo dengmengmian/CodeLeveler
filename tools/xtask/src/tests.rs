@@ -210,6 +210,43 @@ fn fmt_explicit_path_leaves_other_staged_file() {
 }
 
 #[test]
+fn fmt_batches_a_large_file_list_under_the_windows_command_line_limit() {
+    let tmp = Tmp::new();
+    let files: Vec<PathBuf> = (0..2000)
+        .map(|index| {
+            PathBuf::from(format!(
+                r"C:\repo\some\rather\long\source\directory\module_{index:05}.rs"
+            ))
+        })
+        .collect();
+    let host = FakeHost::new(|_| Ok(text("")));
+    crate::fmt::format_files(&host, &tmp.path, &files).unwrap();
+    let log = host.log();
+    assert!(
+        log.len() > 1,
+        "the list must split into several rustfmt calls"
+    );
+    let mut seen = Vec::new();
+    for spec in &log {
+        assert_eq!(spec.program, "rustfmt");
+        let total: usize = spec.args.iter().map(|arg| arg.len() + 3).sum();
+        assert!(
+            total < 32_767,
+            "one rustfmt argv would exceed the Windows CreateProcess limit: {total}"
+        );
+        assert_eq!(spec.args[0], "--edition");
+        assert_eq!(spec.args[1], "2024");
+        assert_eq!(spec.args[2], "--config-path");
+        seen.extend(spec.args.iter().skip(4).cloned());
+    }
+    let expected: Vec<String> = files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    assert_eq!(seen, expected, "every owned file is formatted exactly once");
+}
+
+#[test]
 fn fmt_reports_parse_failure() {
     let tmp = Tmp::new();
     let repo = tmp.path.as_path();

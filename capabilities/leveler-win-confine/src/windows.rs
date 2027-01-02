@@ -1773,8 +1773,33 @@ pub(crate) fn build_command_line(command: &[OsString]) -> Vec<u16> {
         if index > 0 {
             line.push(u16::from(b' '));
         }
-        if tail.is_some_and(|tail| index >= tail) {
-            line.extend(argument.encode_wide());
+        if let Some(tail_start) = tail {
+            if index < tail_start {
+                append_argument(&mut line, argument, index == 0);
+            } else if index == tail_start {
+                // The cmd tail is one script; join its arguments and protect a
+                // script that starts with a quoted program path from cmd's
+                // outer-quote stripping (see `cmd_tail_script`).
+                let mut script: Vec<u16> = Vec::new();
+                for (position, part) in command[index..].iter().enumerate() {
+                    if position > 0 {
+                        script.push(u16::from(b' '));
+                    }
+                    script.extend(part.encode_wide());
+                }
+                let starts_with_quote = script
+                    .iter()
+                    .copied()
+                    .find(|unit| *unit != u16::from(b' ') && *unit != u16::from(b'\t'))
+                    .is_some_and(|unit| unit == u16::from(b'"'));
+                if starts_with_quote {
+                    line.push(u16::from(b'"'));
+                }
+                line.extend(script);
+                if starts_with_quote {
+                    line.push(u16::from(b'"'));
+                }
+            }
         } else {
             append_argument(&mut line, argument, index == 0);
         }

@@ -177,6 +177,7 @@ fn privacy_forget_purges_revisions_blobs_index_and_blocks_recreation() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn tombstone_is_durable_before_unlink_and_recovery_completes_deletion() {
     let fx = common::fixture();

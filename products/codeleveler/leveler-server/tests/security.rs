@@ -422,27 +422,31 @@ async fn startup_refuses_token_files_outside_secrets_and_with_loose_permissions(
     };
     assert!(error.contains("secrets"), "{error}");
 
-    // Loose mode inside secrets is refused too.
-    common::write_tokens(&fx.home_path);
-    let token_path = fx.home_path.join("secrets/tokens.json");
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let config = ServerConfig::resolve(
-        ServerOptions {
-            listen: Some(common::free_addr()),
-            token_file: Some(token_path.clone()),
-            mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
-            shutdown_grace_secs: Some(2),
-            ..ServerOptions::default()
-        },
-        &fx.env,
-    )
-    .unwrap();
-    let error = match ServerHost::start(fx.layout.clone(), config, fx.env.clone()).await {
-        Ok(_) => panic!("0644 token file must be refused"),
-        Err(error) => format!("{error:#}"),
-    };
-    assert!(error.contains("0600"), "{error}");
+    // Loose mode inside secrets is refused too (POSIX mode bits; Windows
+    // token files are protected by the secrets-directory ACL instead).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        common::write_tokens(&fx.home_path);
+        let token_path = fx.home_path.join("secrets/tokens.json");
+        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let config = ServerConfig::resolve(
+            ServerOptions {
+                listen: Some(common::free_addr()),
+                token_file: Some(token_path.clone()),
+                mode: Some(leveler_client_protocol::PermissionProfile::Assisted),
+                shutdown_grace_secs: Some(2),
+                ..ServerOptions::default()
+            },
+            &fx.env,
+        )
+        .unwrap();
+        let error = match ServerHost::start(fx.layout.clone(), config, fx.env.clone()).await {
+            Ok(_) => panic!("0644 token file must be refused"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains("0600"), "{error}");
+    }
 }
 
 #[tokio::test]

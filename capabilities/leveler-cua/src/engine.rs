@@ -347,6 +347,7 @@ fn detail_of(reply: &Reply) -> String {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn accessibility_permission_state(accessibility: bool, all_apps: Option<bool>) -> PermissionState {
     if all_apps == Some(true) {
         PermissionState::Granted

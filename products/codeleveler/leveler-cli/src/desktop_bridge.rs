@@ -3529,7 +3529,7 @@ mod tests {
             "m",
             leveler_core::now(),
         );
-        let owned_path = home.projects_dir().join("owned/sessions.db");
+        let owned_path = home.projects_dir().join("owned").join("sessions.db");
         for path in [
             &owned_path,
             &home.no_workspace_state_dir().join("sessions.db"),
@@ -3567,7 +3567,10 @@ mod tests {
                 assert_eq!(task["identity_kind"], "bot");
                 assert!(!task.to_string().contains("private-id"));
             } else {
-                assert!(task.get("identity_kind").is_none());
+                assert!(
+                    task.get("identity_kind").is_none(),
+                    "non-owner task leaked identity kind: {task}"
+                );
             }
         }
     }

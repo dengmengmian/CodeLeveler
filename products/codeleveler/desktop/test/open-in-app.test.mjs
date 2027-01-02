@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createRequire} from 'node:module';
 
 const require=createRequire(import.meta.url);
-const {resolveTarget,installedCatalog,applicationIcon}=require('../src/open-in-app.cjs');
+const {resolveTarget,installedCatalog,applicationIcon,platformCandidates}=require('../src/open-in-app.cjs');
 
 test('open-in-app resolves a real path only inside a registered workspace root',()=>{
   const base=realpathSync(mkdtempSync(join(tmpdir(),'leveler-open-')));
@@ -41,6 +41,25 @@ test('open-in-app catalog lists installed applications only and keeps Finder fir
 
 // Exercise the real macOS icon decoder: getFileIcon(.app) returns the same
 // generic bundle image for these applications, despite their distinct icons.
+test('Windows candidates use native executables and keep Explorer first',()=>{
+  const env={SystemRoot:'C:\\Windows',LOCALAPPDATA:'C:\\Users\\demo\\AppData\\Local',ProgramFiles:'C:\\Program Files','ProgramFiles(x86)':'C:\\Program Files (x86)'};
+  const entries=platformCandidates('win32',env);
+  assert.equal(entries[0].id,'explorer');
+  assert.equal(entries[0].paths[0],'C:\\Windows\\explorer.exe');
+  const code=entries.find(entry=>entry.id==='vscode');
+  assert.ok(code.paths.every(path=>path.endsWith('Code.exe')),JSON.stringify(code.paths));
+  assert.ok(code.paths.includes('C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe'));
+  const installed=installedCatalog(entries,path=>path==='C:\\Windows\\explorer.exe'||path.endsWith('Cursor.exe'));
+  assert.deepEqual(installed.map(app=>app.id),['explorer','cursor']);
+  assert.ok(installed.every(app=>app.path.includes('\\')),JSON.stringify(installed));
+});
+
+test('macOS candidates remain the default shape for the macOS platform',()=>{
+  const entries=platformCandidates('darwin',{});
+  assert.equal(entries[0].id,'finder');
+  assert.equal(entries[0].path,'/System/Library/CoreServices/Finder.app');
+});
+
 test('macOS application icons use each bundle resource instead of the generic bundle icon', {skip:process.platform!=='darwin'}, async()=>{
   const catalog=installedCatalog();
   const icons=await Promise.all(catalog.map(candidate=>applicationIcon(candidate.path)));
