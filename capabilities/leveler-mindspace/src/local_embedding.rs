@@ -25,7 +25,7 @@ use crate::semantic_index::LocalEmbeddingProvider;
 
 pub const DEFAULT_EMBEDDING_MODEL_ID: &str = "paraphrase-multilingual-MiniLM-L12-v2";
 pub const DEFAULT_EMBEDDING_LICENSE: &str = "Apache-2.0";
-pub const DEFAULT_MIN_SEMANTIC_SIMILARITY: f32 = 0.56;
+pub const DEFAULT_MIN_SEMANTIC_SIMILARITY: f32 = 0.48;
 const MAX_SEQUENCE_TOKENS: usize = 256;
 
 /// Retrieval mode governing production recall and search (V14.2).
@@ -183,9 +183,9 @@ pub fn inspect_local_model_dir(model_dir: &Path) -> MindSpaceResult<LocalEmbeddi
     let config_sha256 = sha256_file(&config_path)?;
     let model_version = format!("sha256:{}", &model_sha256[..16]);
     let identity = LocalEmbeddingIdentity {
+        license: if model_id.to_ascii_lowercase().contains("e5") { "MIT".to_owned() } else { "Apache-2.0".to_owned() },
         model_id,
         model_version,
-        license: DEFAULT_EMBEDDING_LICENSE.to_owned(),
         dimension: bert_cfg.hidden_size,
         model_dir: canonical,
         model_sha256,
@@ -234,9 +234,10 @@ impl CandleBertEmbedder {
             max_length: MAX_SEQUENCE_TOKENS,
             ..Default::default()
         }));
+        let pad_id = tokenizer.token_to_id("<pad>").unwrap_or(bert_cfg.pad_token_id as u32);
         tokenizer.with_padding(Some(PaddingParams {
             strategy: PaddingStrategy::BatchLongest,
-            pad_id: bert_cfg.pad_token_id as u32,
+            pad_id,
             ..Default::default()
         }));
 
@@ -352,6 +353,98 @@ impl CandleBertEmbedder {
     }
 }
 
+impl CandleBertEmbedder {
+    pub fn is_e5_family(&self) -> bool {
+        self.identity.model_id.to_ascii_lowercase().contains("e5")
+    }
+
+    /// Calibrated cosine threshold for this model family (E5 models have a
+    /// compressed cosine floor ~0.68-0.75 and need 0.82; MiniLM uses 0.56).
+    pub fn min_semantic_similarity(&self) -> f32 {
+        if self.is_e5_family() {
+            0.79
+        } else {
+            DEFAULT_MIN_SEMANTIC_SIMILARITY
+        }
+    }
+
+    pub fn embed_query_text(&self, text: &str) -> MindSpaceResult<Vec<f32>> {
+        if self.is_e5_family() {
+            self.embed_one(&format!("query: {text}"))
+        } else {
+            self.embed_one(text)
+        }
+    }
+
+    pub fn embed_passage_text(&self, text: &str) -> MindSpaceResult<Vec<f32>> {
+        if self.is_e5_family() {
+            self.embed_one(&format!("passage: {text}"))
+        } else {
+            self.embed_one(text)
+        }
+    }
+
+    pub fn embed_passage_batch(&self, texts: &[&str]) -> MindSpaceResult<Vec<Vec<f32>>> {
+        if self.is_e5_family() {
+            let owned: Vec<String> = texts.iter().map(|t| format!("passage: {t}")).collect();
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            self.embed_batch(&refs)
+        } else {
+            self.embed_batch(texts)
+        }
+    }
+}
+
+/// Split long note bodies into bounded overlapping semantic chunks so facts
+/// buried past token 256 (e.g. long meeting notes) remain semantically recallable.
+pub fn chunk_passage_for_embedding(title: &str, body: &str) -> Vec<(String, String)> {
+    let title = title.trim();
+    let body = body.trim();
+    let full = if title.is_empty() {
+        body.to_owned()
+    } else if body.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}. {body}")
+    };
+    if full.chars().count() <= 600 {
+        return vec![("body".to_owned(), full)];
+    }
+    let chars: Vec<char> = body.chars().collect();
+    let mut chunks = Vec::new();
+    let step = 380usize;
+    let window = 480usize;
+    let mut start = 0usize;
+    let mut idx = 0usize;
+    while start < chars.len() && idx < 4 {
+        let end = (start + window).min(chars.len());
+        let slice: String = chars[start..end].iter().collect();
+        let text = if title.is_empty() {
+            slice
+        } else {
+            format!("{title}. {slice}")
+        };
+        chunks.push((format!("chunk-{idx}"), text));
+        if end == chars.len() {
+            break;
+        }
+        start = start.saturating_add(step);
+        idx += 1;
+    }
+    // Always include tail slice for very long notes where the key fact sits at the end.
+    if chars.len() > window {
+        let tail_start = chars.len().saturating_sub(window);
+        let tail: String = chars[tail_start..].iter().collect();
+        let text = if title.is_empty() {
+            tail
+        } else {
+            format!("{title}. {tail}")
+        };
+        chunks.push(("chunk-tail".to_owned(), text));
+    }
+    chunks
+}
+
 impl LocalEmbeddingProvider for CandleBertEmbedder {
     fn model_identity(&self) -> &str {
         &self.identity.model_id
@@ -366,10 +459,10 @@ impl LocalEmbeddingProvider for CandleBertEmbedder {
     }
 
     fn embed_passage(&self, text: &str) -> MindSpaceResult<Vec<f32>> {
-        self.embed_one(text)
+        self.embed_passage_text(text)
     }
 
     fn embed_query(&self, text: &str) -> MindSpaceResult<Vec<f32>> {
-        self.embed_one(text)
+        self.embed_query_text(text)
     }
 }

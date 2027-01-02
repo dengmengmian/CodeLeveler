@@ -310,15 +310,19 @@ pub fn rrf_fuse(
     const K: f64 = 40.0;
     let mut scores: HashMap<String, f64> = HashMap::new();
     for (idx, id) in lexical_ids.iter().enumerate() {
-        *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (K + (idx + 1) as f64);
+        *scores.entry(id.clone()).or_insert(0.0) += 1.6 / (K + (idx + 1) as f64);
     }
+    let mut seen_sem_docs = std::collections::HashSet::new();
     let mut sem_rank = 0usize;
     for hit in semantic_hits {
         if hit.similarity < min_semantic_similarity {
             continue;
         }
+        if !seen_sem_docs.insert(hit.document_identity.clone()) {
+            continue;
+        }
         sem_rank += 1;
-        *scores.entry(hit.document_identity.clone()).or_insert(0.0) += 1.2 / (K + sem_rank as f64);
+        *scores.entry(hit.document_identity.clone()).or_insert(0.0) += 1.0 / (K + sem_rank as f64);
     }
     let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
