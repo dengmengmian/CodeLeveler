@@ -27,7 +27,7 @@
 //! # executable = "/absolute/path/to/browser"
 //!
 //! [web.search]                 # optional; search backend, independent of models
-//! provider = "deepseek"        # deepseek | tavily
+//! provider = "deepseek"        # deepseek | tavily | keenable
 //! api_key_env = "DEEPSEEK_API_KEY"
 //! max_results = 5              # 1–50; the tool's own count is still capped at 10
 //! timeout_ms = 15000
@@ -410,10 +410,11 @@ struct GlobalWeb {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalWebSearch {
-    /// `deepseek` | `tavily`.
+    /// `deepseek` | `tavily` | `keenable`.
     provider: String,
     /// Environment variable holding the provider key. Defaults to
-    /// `DEEPSEEK_API_KEY` for DeepSeek and `LEVELER_SEARCH_API_KEY` for Tavily.
+    /// `DEEPSEEK_API_KEY` for DeepSeek, `LEVELER_SEARCH_API_KEY` for Tavily and
+    /// `KEENABLE_API_KEY` for Keenable.
     #[serde(default)]
     api_key_env: Option<String>,
     /// Preferred over the environment variable when non-empty.
@@ -1141,7 +1142,7 @@ impl GlobalConfig {
         };
         if SearchProviderKind::parse(&search.provider).is_none() {
             return Err(GlobalConfigError::Parse(format!(
-                "[web.search].provider must be deepseek or tavily; got `{}`",
+                "[web.search].provider must be deepseek, tavily or keenable; got `{}`",
                 search.provider
             )));
         }
@@ -2073,6 +2074,7 @@ fn default_search_key_env(provider: SearchProviderKind) -> &'static str {
     match provider {
         SearchProviderKind::DeepSeek => "DEEPSEEK_API_KEY",
         SearchProviderKind::Tavily => "LEVELER_SEARCH_API_KEY",
+        SearchProviderKind::Keenable => "KEENABLE_API_KEY",
     }
 }
 
@@ -4051,6 +4053,20 @@ provider = "deepseek"
     }
 
     #[test]
+    fn keenable_search_provider_defaults_to_its_own_key_variable() {
+        let config = GlobalConfig::from_toml_str(
+            r#"
+            [web.search]
+            provider = "keenable"
+            "#,
+        )
+        .unwrap();
+        let search = config.into_bundle().web_search.expect("search section");
+        assert_eq!(search.provider, SearchProviderKind::Keenable);
+        assert_eq!(search.api_key_env, "KEENABLE_API_KEY");
+    }
+
+    #[test]
     fn an_unknown_search_provider_is_named_at_load() {
         let error = GlobalConfig::from_toml_str(
             r#"
@@ -4060,7 +4076,7 @@ provider = "deepseek"
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("deepseek or tavily"), "{error}");
+        assert!(error.contains("deepseek, tavily or keenable"), "{error}");
         assert!(error.contains("openai"), "{error}");
     }
 

@@ -25,6 +25,9 @@ pub const DEEPSEEK_SEARCH_BASE_URL: &str = "https://api.deepseek.com/v1/tools";
 /// Default Tavily API base. `/search` is appended.
 pub const TAVILY_SEARCH_BASE_URL: &str = "https://api.tavily.com";
 
+/// Default Keenable API base. `/search` is appended.
+pub const KEENABLE_SEARCH_BASE_URL: &str = "https://api.keenable.ai/v1";
+
 /// DeepSeek accepts 1–50 results per request.
 pub const DEEPSEEK_MAX_RESULTS: usize = 50;
 
@@ -45,6 +48,7 @@ const MAX_SNIPPET_CHARS: usize = 1000;
 pub enum SearchProviderKind {
     DeepSeek,
     Tavily,
+    Keenable,
 }
 
 impl SearchProviderKind {
@@ -52,6 +56,7 @@ impl SearchProviderKind {
         match self {
             Self::DeepSeek => "deepseek",
             Self::Tavily => "tavily",
+            Self::Keenable => "keenable",
         }
     }
 
@@ -60,6 +65,7 @@ impl SearchProviderKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "deepseek" => Some(Self::DeepSeek),
             "tavily" => Some(Self::Tavily),
+            "keenable" => Some(Self::Keenable),
             _ => None,
         }
     }
@@ -405,6 +411,136 @@ impl SearchProvider for TavilySearchProvider {
     }
 }
 
+/// Keenable search, an opt-in backend selected with `provider = "keenable"`.
+pub struct KeenableSearchProvider {
+    api_key: String,
+    endpoint: String,
+    max_results: usize,
+    timeout: Duration,
+    /// Name of the environment variable the key came from, when the composition
+    /// root knows it. Used only to make a 401 actionable; the value never
+    /// leaves the provider.
+    credential_env: Option<String>,
+}
+
+impl KeenableSearchProvider {
+    pub fn new(
+        api_key: impl Into<String>,
+        base_url: Option<&str>,
+        max_results: usize,
+        timeout: Duration,
+    ) -> Result<Self, SearchError> {
+        let api_key = api_key.into();
+        if api_key.trim().is_empty() {
+            return Err(SearchError::Config("缺少 Keenable API Key".into()));
+        }
+        if max_results == 0 {
+            return Err(SearchError::Config("max_results 必须大于 0".into()));
+        }
+        if timeout.is_zero() {
+            return Err(SearchError::Config("timeout 必须大于 0".into()));
+        }
+        let endpoint = endpoint_from(base_url.unwrap_or(KEENABLE_SEARCH_BASE_URL))?;
+        Ok(Self {
+            api_key: api_key.trim().to_string(),
+            endpoint,
+            max_results,
+            timeout,
+            credential_env: None,
+        })
+    }
+
+    /// Record the variable the key was read from so a 401 can name it.
+    pub fn with_credential_env(mut self, env: impl Into<String>) -> Self {
+        self.credential_env = Some(env.into());
+        self
+    }
+
+    pub fn credential_env(&self) -> Option<&str> {
+        self.credential_env.as_deref()
+    }
+
+    fn body(&self, query: &str, count: usize) -> serde_json::Value {
+        serde_json::json!({
+            "query": query,
+            "max_results": count,
+        })
+    }
+}
+
+#[async_trait]
+impl SearchProvider for KeenableSearchProvider {
+    fn id(&self) -> &'static str {
+        SearchProviderKind::Keenable.as_str()
+    }
+
+    fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    fn max_results(&self) -> usize {
+        self.max_results
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        count: usize,
+        network: SearchNetwork<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<SearchResult, SearchError> {
+        if cancellation.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        let requested = count;
+        let count = count.clamp(1, 50).min(self.max_results);
+        let body = self.body(query, count);
+        let network_call = NetworkCall {
+            class: RequestClass::Search {
+                provider: self.id(),
+            },
+            session: network.session,
+            trace: network.trace,
+        };
+        let (response, _lease) = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(SearchError::Cancelled),
+            response = crate::network::send(
+                network.scope,
+                network.unrestricted,
+                &self.endpoint,
+                reqwest::Method::POST,
+                Some(&body),
+                Some(&self.api_key),
+                self.timeout,
+                network_call,
+            ) => map_transport(response, &self.api_key)?,
+        };
+
+        if cancellation.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        let status = response.status();
+        if !status.is_success() {
+            let message = redact(&error_detail(response).await, &self.api_key);
+            return Err(http_error_with_env(
+                status.as_u16(),
+                message,
+                self.credential_env.as_deref(),
+            ));
+        }
+        let bytes = read_body(response).await?;
+        if cancellation.is_cancelled() {
+            return Err(SearchError::Cancelled);
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| SearchError::InvalidResponse)?;
+        let mut result = map_keenable_response(&value, count)?;
+        result.truncated |= requested > count;
+        Ok(result)
+    }
+}
+
 /// Build `base + "/search"`, rejecting a base that is not an absolute HTTP(S)
 /// URL. The base deliberately never comes from a model provider's endpoint.
 fn endpoint_from(base: &str) -> Result<String, SearchError> {
@@ -611,6 +747,44 @@ fn map_tavily_response(
                 url: url.to_string(),
                 snippet: bounded_snippet(snippet),
                 published_at,
+            },
+        );
+    }
+    Ok(finish(sources, count))
+}
+
+/// Project Keenable's response. `snippet` is its excerpt field; `title` may be
+/// absent, and other fields stay out of the model's context.
+fn map_keenable_response(
+    value: &serde_json::Value,
+    count: usize,
+) -> Result<SearchResult, SearchError> {
+    let items = value
+        .get("results")
+        .and_then(serde_json::Value::as_array)
+        .ok_or(SearchError::InvalidResponse)?;
+    let mut sources = Vec::with_capacity(items.len().min(count));
+    for item in items {
+        let object = item.as_object().ok_or(SearchError::InvalidResponse)?;
+        let url = required_str(object.get("url"))?;
+        if url.is_empty() {
+            return Err(SearchError::InvalidResponse);
+        }
+        let title = match object.get("title") {
+            None | Some(serde_json::Value::Null) => "",
+            other => required_str(other)?,
+        };
+        let snippet = match object.get("snippet") {
+            None | Some(serde_json::Value::Null) => "",
+            other => required_str(other)?,
+        };
+        push_unique(
+            &mut sources,
+            SearchSource {
+                title: title.to_string(),
+                url: url.to_string(),
+                snippet: bounded_snippet(snippet),
+                published_at: None,
             },
         );
     }
@@ -903,6 +1077,50 @@ mod tests {
     }
 
     #[test]
+    fn keenable_maps_snippet_and_tolerates_missing_title() {
+        let body = serde_json::json!({"results": [
+            {"title": "A", "url": "https://a.test", "snippet": "excerpt for A", "description": "ignored"},
+            {"url": "https://b.test", "snippet": null},
+            {"title": "A again", "url": "https://a.test", "snippet": "duplicate"}
+        ]});
+        let result = map_keenable_response(&body, 5).unwrap();
+        assert_eq!(
+            result.sources,
+            vec![
+                SearchSource {
+                    title: "A".into(),
+                    url: "https://a.test".into(),
+                    snippet: "excerpt for A".into(),
+                    published_at: None,
+                },
+                SearchSource {
+                    title: String::new(),
+                    url: "https://b.test".into(),
+                    snippet: String::new(),
+                    published_at: None,
+                },
+            ]
+        );
+        assert_eq!(
+            map_keenable_response(&serde_json::json!({"results": [{"title": "A"}]}), 5),
+            Err(SearchError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn keenable_provider_builds_its_endpoint_and_request_body() {
+        let provider = KeenableSearchProvider::new("k", None, 5, Duration::from_secs(1)).unwrap();
+        assert_eq!(provider.id(), "keenable");
+        assert_eq!(provider.endpoint(), "https://api.keenable.ai/v1/search");
+        assert_eq!(
+            provider.body("rust", 3),
+            serde_json::json!({"query": "rust", "max_results": 3})
+        );
+        assert!(KeenableSearchProvider::new("", None, 5, Duration::from_secs(1)).is_err());
+        assert!(KeenableSearchProvider::new("k", None, 0, Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
     fn provider_kind_parses_the_config_spelling() {
         assert_eq!(
             SearchProviderKind::parse(" DeepSeek "),
@@ -911,6 +1129,10 @@ mod tests {
         assert_eq!(
             SearchProviderKind::parse("tavily"),
             Some(SearchProviderKind::Tavily)
+        );
+        assert_eq!(
+            SearchProviderKind::parse("Keenable"),
+            Some(SearchProviderKind::Keenable)
         );
         assert_eq!(SearchProviderKind::parse("openai"), None);
     }
