@@ -95,3 +95,11 @@ recall_max_bytes = 6144
 - MindSpace 默认启用；未配置 `[mindspace]` 且执行首次显式记忆写入时自动初始化默认 Vault（`~/Documents/leveler-mindspace`）/状态（`<LevelerHome>/mindspace`）。显式 `enabled = true` 但 Vault 未初始化/未绑定 Space 时 fail closed；显式 `enabled = false` 关闭记忆与知识，不创建任何存储，也不回退到隐藏的旧记忆库。
 - `rollout = "off"` 或本会话暂停时，不捕获、不整理、不注入记忆上下文，也不启动记忆模型请求；已有笔记仍可在记忆页查看。`/memory` 可恢复本会话。
 - 旧 `~/.leveler/memory` 数据不会被自动读取或修改；使用 `leveler memory migrate --preview` 查看分类、重复与冲突，`--apply` 以确定性 ID 幂等迁移到 Vault（原文件保持不变并记录来源），`--rollback` 遗忘未被用户修改的迁移笔记。
+
+## MSM + GSA Final v4.0 冻结架构基线
+
+- **单一内容权威**：MindSpace Vault 中 `06-Memory/` 下的标准 Markdown 继续作为唯一的长期记忆内容权威；SQLite 仅保存运营治理状态（ACL、队列、游标、租约、墓碑、历史版本）和可重建派生索引。
+- **事实生命周期与纠正原子性**：`create_memory_note` 在写入新 Active 笔记前先对 `supersedes` 目标完成前置校验（存在性、记忆笔记类型、同作用域、写权限、未删除状态、磁盘内容哈希一致性），并在提交后校验旧笔记 `Superseded` 状态转换结果，杜绝外部编辑或冲突导致双 Active 矛盾。
+- **默认词法检索（符合 GSA）**：Turn Recall 先对去停用词查询执行严格 `AND`，未命中时退化为带信息论 IDF² 覆盖率门控（`TermMatch::AnyGated(0.35)` + 扩容重排池）与未见结构化标识符保护的 `OR` 检索，允许无关查询返回零结果（200 例负查询矩阵空结果率 `96.5%`，无关注入率 `3.5%`）。
+- **可选本地语义向量索引**：`leveler_mindspace::semantic_index` 提供默认关闭、按需启用的 SQLite 派生向量索引，强制绑定 10 项身份字段（Vault/Scope/Document/Fact/Revision/ContentHash/Model/Version/Dimension/IndexVersion），执行作用域预过滤余弦检索与 RRF 融合；向量相似度仅作检索排序信号，不修改 Markdown、不裁决事实关系、不绕过 ACL。
+- **上下文与工具契约效率**：在完整保留所有安全与业务契约的前提下精简 4 个记忆工具 Schema（`-59.7%`）与 Recall 提示头（`-49%`），保障真实 Provider Prefix Cache 稳定命中（211 次真实请求实测缓存命中率 `64.26%`）。

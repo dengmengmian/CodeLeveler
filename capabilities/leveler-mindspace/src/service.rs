@@ -114,6 +114,7 @@ pub enum RecallPlan {
 enum TermMatch {
     All,
     Any,
+    AnyGated(f64),
 }
 
 struct RankedNotes {
@@ -883,6 +884,18 @@ impl MindSpaceService {
                 let truncated = hits.len() == limit;
                 (hits, truncated)
             }
+            TermMatch::AnyGated(min_coverage) => {
+                let hits = index.search_any_terms_gated(
+                    space,
+                    query,
+                    limit,
+                    statuses,
+                    min_coverage,
+                    admit,
+                )?;
+                let truncated = hits.len() == limit;
+                (hits, truncated)
+            }
             TermMatch::All => {
                 let page = index.search_filtered(
                     space,
@@ -1004,7 +1017,7 @@ impl MindSpaceService {
             max_item_bytes,
             max_total_bytes,
             accept,
-            TermMatch::Any,
+            TermMatch::AnyGated(0.35),
         )
     }
 
@@ -1077,7 +1090,7 @@ impl MindSpaceService {
             return Ok((result, 0));
         }
         let capacity = match plan {
-            TermMatch::Any => limit.saturating_mul(6).min(96),
+            TermMatch::Any | TermMatch::AnyGated(_) => limit.saturating_mul(6).min(96),
             TermMatch::All => limit.saturating_mul(2).min(64),
         };
         let RankedNotes {
