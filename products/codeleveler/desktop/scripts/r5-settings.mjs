@@ -123,12 +123,6 @@ try {
   assert.match(afterBrowser, /\[browser\]\s*\ndefault = "chrome"/, afterBrowser);
   assert.match(await page.locator('#settings-content').innerText(), /无需重启 Runtime/);
   evidence.browser_default = 'chrome';
-  await selectControl('Agent 默认浏览器', /^自动/);
-  await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
-  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
-  const afterAuto = await readFile(configPath, 'utf8');
-  assert.doesNotMatch(afterAuto, /\[browser\]/);
-  evidence.browser_auto_removed = true;
   await page.screenshot({ path: path.join(output, 'r5-settings-presets.png') });
   await page.keyboard.press('Escape');
 
@@ -159,6 +153,26 @@ try {
   await openPresets();
   assert.match(await page.locator('.select-button[aria-label="Thinking 默认强度"]').innerText(), /^低$/, 'the saved level survives restart');
   evidence.restart_persisted = true;
+  const savedBrowser = page.locator('.select-button[aria-label="Agent 默认浏览器"]');
+  evidence.browser_after_restart = await savedBrowser.innerText();
+  await selectControl('Thinking 默认强度', /^跟随默认/);
+  evidence.thinking_reset_selection = await page.locator('.select-button[aria-label="Thinking 默认强度"]').innerText();
+  assert.match(evidence.browser_after_restart, /^Google Chrome/);
+  assert.match(evidence.thinking_reset_selection, /跟随默认/);
+  await page.locator('#settings-content button', { hasText: '保存 Thinking 默认' }).click();
+  await page.locator('.search-save-note.ok').filter({ hasText: 'Thinking 默认已保存' }).waitFor();
+  assert.doesNotMatch(await readFile(configPath, 'utf8'), /^thinking\s*=/m);
+  await selectControl('Thinking 默认强度', /^低$/);
+  assert.equal(await page.locator('.search-save-note.ok').filter({ hasText: 'Thinking 默认已保存' }).count(), 0, 'the previous receipt cannot describe a new draft');
+  await selectControl('Agent 默认浏览器', /^自动/);
+  await page.locator('#settings-content button', { hasText: '保存浏览器默认' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('#settings-content .search-save-note.ok')].some(note => note.textContent.includes('浏览器默认已保存')), null, { timeout: 30000 });
+  const afterAuto = await readFile(configPath, 'utf8');
+  assert.doesNotMatch(afterAuto, /\[browser\]/);
+  evidence.browser_auto_removed = true;
+  await selectControl('Agent 默认浏览器', /^Google Chrome/);
+  assert.equal(await page.locator('.search-save-note.ok').filter({ hasText: '浏览器默认已保存' }).count(), 0, 'a new browser draft clears the previous receipt');
+
 
   assert.deepEqual(errors, []);
   evidence.passed = true;

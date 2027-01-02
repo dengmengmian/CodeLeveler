@@ -543,7 +543,7 @@ function renderHeaderCrumbs(text) {
         // A successful history request may still be showing the loading row.
         // Restore only after the real transcript has a scroll range.
         if (deps.current.historyPending) deps.pendingReturnScroll = route.origin;
-        else deps.$('conversation-scroll').scrollTop = route.origin.scroll;
+        else deps.restoreTranscriptScrollPosition(route.origin.scroll);
       } else if (route.view.returnSession) {
         const view = route.view;
         const restored = await deps.openBotSession(view.returnSession, view.returnWorkspace, {

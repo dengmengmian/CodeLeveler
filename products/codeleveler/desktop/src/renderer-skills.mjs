@@ -404,7 +404,7 @@ async function refreshThinkingSettings() {
     const data = await deps.api.thinkingSettings();
     if (request !== deps.thinkingSettingsState.request) return;
     deps.thinkingSettingsState = { status: 'ready', data, error: null, request };
-    if (deps.thinkingDraft === undefined || deps.thinkingDraft === null) deps.thinkingDraft = data.configured;
+    if (deps.thinkingDraft === undefined) deps.thinkingDraft = data.configured;
   } catch (error) {
     if (request !== deps.thinkingSettingsState.request) return;
     deps.thinkingSettingsState = { status: 'error', data: null, error: error?.message ?? '无法读取 Thinking 默认', request };
@@ -416,6 +416,7 @@ async function saveThinkingSettings() {
   if (deps.thinkingSaving) return;
   deps.thinkingSaving = true;
   deps.thinkingNote = null;
+  if (deps.$('settings-dialog').open && deps.settingsSection === 'presets') deps.renderSettings();
   try {
     const result = await deps.api.saveThinkingSettings({ level: deps.thinkingDraft ?? null });
     deps.thinkingSettingsState = { status: 'ready', data: result, error: null, request: deps.thinkingSettingsState.request };
@@ -449,7 +450,7 @@ function renderThinkingSettings(content) {
     }
     return;
   }
-  if (deps.thinkingDraft === null || deps.thinkingDraft === undefined) deps.thinkingDraft = deps.thinkingSettingsState.data.configured ?? null;
+  if (deps.thinkingDraft === undefined) deps.thinkingDraft = deps.thinkingSettingsState.data.configured ?? null;
   const data = deps.thinkingSettingsState.data;
   const labels = { auto: '自动', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', max: '最高' };
   const options = [
@@ -459,8 +460,9 @@ function renderThinkingSettings(content) {
   const group = el('div', 'settings-group');
   group.append(deps.settingRow('默认强度', '选择显式默认，或移除默认让模型使用产品默认（高）', deps.menuControl(deps.thinkingDraft, options, value => {
     deps.thinkingDraft = value;
+    deps.thinkingNote = null;
     deps.renderSettings();
-  }, { label: 'Thinking 默认强度' })));
+  }, { label: 'Thinking 默认强度', disabled: deps.thinkingSaving })));
   const row = el('div', 'search-save-row');
   if (deps.thinkingNote) row.append(el('span', `search-save-note ${deps.thinkingNote.tone ?? ''}`, deps.thinkingNote.text));
   const save = el('button', 'button primary', deps.thinkingSaving ? '正在保存…' : '保存 Thinking 默认');
@@ -501,6 +503,7 @@ async function saveBrowserSettings(override) {
   const isEn = deps.browserSettingsState.data?.language === 'en';
   deps.browserSaving = true;
   deps.browserNote = null;
+  if (deps.$('settings-dialog').open && deps.settingsSection === 'presets') deps.renderSettings();
   try {
     const result = await deps.api.saveBrowserSettings({ default: value });
     deps.browserSettingsState = { status: 'ready', data: result, error: null, request: deps.browserSettingsState.request };
@@ -1452,8 +1455,9 @@ function renderBrowserSettings(content) {
     browserText(isEn, 'Used when a browser tool call does not name a browser', 'Agent 浏览器调用未显式指定产品时使用'),
     deps.menuControl(deps.browserDraft, options, value => {
       deps.browserDraft = value;
+      deps.browserNote = null;
       deps.renderSettings();
-    }, { label: browserText(isEn, 'Agent default browser', 'Agent 默认浏览器') }),
+    }, { label: browserText(isEn, 'Agent default browser', 'Agent 默认浏览器'), disabled: deps.browserSaving }),
   ));
   for (const option of data.options ?? []) {
     if (option.note) group.append(el('div', 'settings-note', `${option.label}：${option.note}`));

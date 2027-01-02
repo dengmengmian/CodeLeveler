@@ -552,6 +552,8 @@ try {
   Object.assign(evidence.cases, { direct_parent_submit: true, main_hello_once: true, side_followup_carries_main_progress: true });
 
   const sideSend = async text => {
+    // The last streamed text can paint before the Runtime settles its turn.
+    await firstSideAgain.locator('#stop').waitFor({ state: 'hidden' });
     await firstSideAgain.locator('#message').fill(text);
     await firstSideAgain.locator('#send').click();
   };

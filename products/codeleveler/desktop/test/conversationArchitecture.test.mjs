@@ -893,3 +893,48 @@ test('localizing the Goal warning never translates user text or tool output', ()
   const receipt = items.find(item => item.kind === 'turn_receipt');
   assert.equal(receipt.terminal.detail, EXECUTABLE_VERIFICATION_CHINESE);
 });
+
+test('a late runtime notice cannot move the replay boundary past a delivered answer', () => {
+  const history = [
+    { type: 'user_message_added', message: { id: 'u', role: 'user', text: '进展' } },
+    { type: 'assistant_message_started', message_id: 'a' },
+    { type: 'assistant_text_delta', message_id: 'a', delta: '已核对' },
+    { type: 'assistant_message_completed', message_id: 'a' },
+    { type: 'delivery_committed', text: '已核对' },
+    { type: 'user_message_added', message: { id: 'n', role: 'user', kind: 'runtime_notice', text: '后台工作已记录' } },
+    { type: 'turn_answered' },
+  ];
+  const live = history.reduce((s, event) => applyEvent(s, event), state());
+  const restored = projectSnapshot({ id: 's1', messages: [], task_status: 'answered' }, history);
+  for (const view of [live, restored]) {
+    const parts = conversationItems(view);
+    assert.deepEqual(kinds(parts), ['user', 'final', 'turn_receipt']);
+    assert.equal(parts.at(-1).terminal.status, 'answered');
+    assert.equal(view.messages.find(m => m.id === 'n').kind, 'runtime_notice');
+  }
+});
+
+test('a recorded turn starting with a notice does not borrow the previous answer or its delivery', () => {
+  const history = [
+    { turn_start: true, event: { type: 'user_message_added', message: { id: 'u', role: 'user', text: '检查' } } },
+    { event: { type: 'assistant_text_delta', message_id: 'a', delta: '第一答' } },
+    { event: { type: 'delivery_committed', text: '第一答' } },
+    { event: { type: 'turn_answered' } },
+    { turn_start: true, event: { type: 'user_message_added', message: { id: 'n', role: 'user', kind: 'runtime_notice', text: '后台工作已记录' } } },
+  ];
+  const project = (...entries) => projectSnapshot({ id: 's1', messages: [], task_status: 'answered' },
+    [...history, ...entries, { event: { type: 'turn_answered' } }]);
+  const empty = project();
+  assert.deepEqual(empty.turnTerminals.map(item => item.status), ['answered', 'no_final_answer']);
+  assert.equal(empty.lastTerminal, 'no_final_answer');
+  assert.deepEqual(conversationItems(empty).filter(item => item.kind === 'turn_receipt').map(item => item.terminal.status),
+    ['answered', 'no_final_answer']);
+  const resumed = projectSnapshot({ id: 's1', messages: [], task_status: 'running' }, history);
+  assert.equal(applyEvent(resumed, { type: 'turn_answered' }).lastTerminal, 'no_final_answer');
+  const answered = project(
+    { event: { type: 'assistant_text_delta', message_id: 'repeat', delta: '第一答' } },
+    { event: { type: 'assistant_text_delta', message_id: 'b', delta: '第二答' } },
+  );
+  assert.deepEqual(answered.messages.filter(message => message.final).map(message => message.id), ['a', 'b']);
+  assert.deepEqual(conversationItems(answered).filter(item => item.kind === 'final').map(item => item.message.id), ['a', 'b']);
+});

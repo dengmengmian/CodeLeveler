@@ -295,6 +295,24 @@ try {
   evidence.previewToReview = true;
   await page.screenshot({ path: path.join(output, 'preview-review.png') });
 
+  // Switching with an overflowed strip must reveal the selected tab by
+  // the next paint, including after the strip is rebuilt for another tab.
+  const revealed = await page.evaluate(async () => {
+    const tabs = () => document.querySelectorAll('.right-pane .tab-items .pane-tab');
+    const original = Array.from(tabs()).findIndex(tab => tab.getAttribute('aria-selected') === 'true');
+    const checks = [];
+    for (const index of [0, tabs().length - 1, original]) {
+      tabs()[index].click();
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const tab = tabs()[index];
+      const strip = tab.closest('.tab-items').getBoundingClientRect();
+      const box = tab.getBoundingClientRect();
+      checks.push(tab.getAttribute('aria-selected') === 'true' && box.left >= strip.left - 1 && box.right <= strip.right + 1);
+    }
+    return checks;
+  });
+  assert.deepEqual(revealed, [true, true, true]);
+
   const closeTab = async title => {
     const tab = page.locator('.pane-tab').filter({ hasText: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).first();
     await tab.waitFor();

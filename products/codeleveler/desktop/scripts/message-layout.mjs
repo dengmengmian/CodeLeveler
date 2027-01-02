@@ -68,7 +68,7 @@ try{
  // Layout parity at the reference breakpoints. Expected values come from the
  // frozen reference CSS (ChatView/ConversationRoot), not from this render:
  // column = clamp(680, 64% of the conversation body, 920); composer card =
- // column + 32; process row = 28.
+ // column + 32. DUX v1 aligns tool, thought and execution rows at 26px.
  const resize = async (width,height) => {
    await app.evaluate(({BrowserWindow},size)=>BrowserWindow.getAllWindows()[0].setContentSize(size.width,size.height),{width,height});
    await page.waitForFunction(w=>innerWidth===w,width);
@@ -82,6 +82,7 @@ try{
    return {
      inner:[innerWidth,innerHeight],
      main:{width:Math.round(main.width)},
+     scrollPort:document.querySelector('#conversation-scroll').clientWidth,
      conversation:box(document.querySelector('#conversation')),
      bubble:box(document.querySelector('.message.user .bubble')),
      userRow:box(document.querySelector('.message.user')),
@@ -95,14 +96,15 @@ try{
  for(const [label,size] of [['1440',{width:1440,height:900}],['960',{width:960,height:600}]]){
    await resize(size.width,size.height);
    const m=await measure();
-   const available=Math.round(m.main.width-64);
+   // The stable scrollbar gutter is outside the CSS content box.
+   const available=m.scrollPort-64;
    const expected=Math.min(Math.round(columnTarget(m.main.width)),available);
    assert.ok(Math.abs(m.conversation.width-expected)<=2,`${label}: column ${m.conversation.width} vs ${expected}`);
-   const cardTarget=Math.min(m.conversation.width+32,m.main.width-32);
+   const cardTarget=Math.min(Math.round(columnTarget(m.main.width))+32,m.main.width-32);
    assert.ok(Math.abs(m.composer.width-cardTarget)<=2,`${label}: composer ${m.composer.width} vs ${cardTarget}`);
    assert.equal(m.userRow.right,m.conversation.right,`${label}: user row is not right-aligned to the column`);
    assert.equal(m.bubble.right,m.userRow.right,`${label}: bubble is not right-aligned`);
-   assert.ok(Math.abs(m.processRow.height-28)<=1,`${label}: process row ${m.processRow.height} vs 28`);
+   assert.ok(Math.abs(m.processRow.height-26)<=1,`${label}: process row ${m.processRow.height} vs 26`);
    assert.equal(m.assistant.left,m.conversation.left,`${label}: assistant text is not column-aligned`);
    layouts[label]=m;
    await page.screenshot({path:path.join(output,`message-layout-${label}.png`)});

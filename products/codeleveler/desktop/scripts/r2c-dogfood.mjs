@@ -165,6 +165,8 @@ try {
     await editRow.locator('button', { hasText: '查看完整变更' }).first().click();
   }
   await page.waitForSelector('.turn-delivery', { timeout: 30000 });
+  const disclosure = page.locator('.turn-delivery');
+  if (!(await disclosure.evaluate(node => node.open))) await disclosure.locator('summary').click();
   const deliveryText = await page.locator('.turn-delivery').innerText();
   assert.ok(deliveryText.includes('本轮执行'), deliveryText);
   // Any Runtime terminal is a valid delivery state; the dogfood records what

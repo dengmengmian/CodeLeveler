@@ -189,6 +189,13 @@ await botJourney('journeys', script, async fixture => {
   await preview('track deliverables');
   await message().fill(sourceDraft);
   const originalMode = (await snapshot(origin)).mode;
+  // Wait for the source layout and the initial follow-to-end paint before
+  // placing the reader at a reproducible offset in the transcript.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const originalScroll = await page.locator('#conversation-scroll').evaluate(el => {
     el.scrollTop = 330;
     return el.scrollTop;
@@ -208,6 +215,7 @@ await botJourney('journeys', script, async fixture => {
   assert.equal((await snapshot(origin)).model.model, 'alternate');
   await page.locator('.preview-body').filter({ hasText: 'track deliverables' }).waitFor();
   await page.locator('#conversation-title').filter({ hasText: 'Review local README' }).waitFor();
+  await page.waitForFunction(y => document.querySelector('#conversation-scroll').scrollTop === y, originalScroll, { timeout: 5000 });
   await screenshot('transfer-restored');
   evidence.restoredScroll = await page.locator('#conversation-scroll').evaluate(el => el.scrollTop);
   assert.equal(evidence.restoredScroll, originalScroll);

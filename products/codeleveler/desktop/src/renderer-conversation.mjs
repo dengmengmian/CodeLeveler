@@ -1358,14 +1358,22 @@ function presentedFilesCard() {
   return wrap;
 }
 
-function turnDeliveryPanel() {
+// Keep the disclosure across a diff refresh, never across a new tab or reload.
+const expandedDeliveries = new WeakSet();
+function turnDeliveryPanel(tab) {
   if (!deps.current) return null;
   const delivery = turnDelivery(deps.current);
   const report = deps.current?.session?.completion_report ?? deps.current?.completionReport ?? null;
   if (!delivery.terminal && !delivery.changed.length && !delivery.commands.length && !report) return null;
-  const panel = el('div', 'turn-delivery');
-  const head = el('div', 'turn-delivery-head');
-  head.append(el('span', 'turn-delivery-title', '本轮执行'));
+  const panel = el('details', 'turn-delivery');
+  panel.open = expandedDeliveries.has(tab);
+  panel.addEventListener('toggle', () => {
+    if (!panel.isConnected) return;
+    if (panel.open) expandedDeliveries.add(tab);
+    else expandedDeliveries.delete(tab);
+  });
+  const head = el('summary', 'turn-delivery-head');
+  head.append(iconNode('chevronDown', { size: 13 }), el('span', 'turn-delivery-title', '本轮执行'));
   if (delivery.terminal) {
     const marker = receiptMarker(delivery.terminal.status);
     const badge = el('span', 'turn-delivery-status');
@@ -1409,7 +1417,7 @@ function turnDeliveryPanel() {
       });
       section.append(row);
     }
-    section.append(el('div', 'turn-delivery-note', '来自工具确认的 applied_diff，是修改发生时的证据。'));
+    section.append(el('div', 'turn-delivery-note', '仅列本轮工具已确认的修改。'));
     panel.append(section);
   }
   if (delivery.commands.length) {
@@ -2404,7 +2412,7 @@ function revealTranscriptMessage(messageId, options = {}) {
   return node;
 }
 
-function restoreTranscriptScrollPosition() {
+function restoreTranscriptScrollPosition(offset) {
   const scroller = deps.$('conversation-scroll');
   if (!scroller) return;
   const win = transcriptWindow;
@@ -2413,6 +2421,20 @@ function restoreTranscriptScrollPosition() {
   if (!win || win.key !== owner || !transcriptPlan || transcriptPlan.owner !== owner) {
     scroller.scrollTop = scroller.scrollHeight;
     return;
+  }
+  if (Number.isFinite(offset)) {
+    transcriptFollowSmooth = false;
+    if (win.fullRender) {
+      // A native transcript can be much taller than its estimated blocks.
+      // Bind the handoff position to the same owner before the next repaint.
+      scroller.scrollTop = offset;
+      win.scrollTop = win.lastScrollTop = transcriptProgrammaticScrollTop = scroller.scrollTop;
+      win.following = scroller.scrollHeight - scroller.clientHeight - win.scrollTop <= win.followThreshold;
+      win.anchor = null;
+      deps.updateConversationScrollChrome();
+      return;
+    }
+    win.scrollToOffset(offset);
   }
   if (win.following) {
     transcriptFollowSmooth = false;
@@ -2544,12 +2566,13 @@ function renderConversation() {
     }, 1000);
   }
   if (!plan.clockNeeded && deps.runClockTimer) { clearInterval(deps.runClockTimer); deps.runClockTimer = null; }
-  if (deps.pendingReturnScroll && deps.selectedTask(deps.pendingReturnScroll)) {
-    win.scrollToOffset(deps.pendingReturnScroll.scroll);
-    deps.pendingReturnScroll = null;
-  }
   paintTranscriptWindow({ rebuildNodes: true });
-  restoreProcessAnchor(anchor);
+  if (deps.pendingReturnScroll && deps.selectedTask(deps.pendingReturnScroll)) {
+    restoreTranscriptScrollPosition(deps.pendingReturnScroll.scroll);
+    deps.pendingReturnScroll = null;
+  } else {
+    restoreProcessAnchor(anchor);
+  }
   // Moving a focused call into a newly formed group blurs its DOM node.
   if (focusedTool?.isConnected && document.activeElement === document.body) {
     focusedTool.focus({preventScroll:true});

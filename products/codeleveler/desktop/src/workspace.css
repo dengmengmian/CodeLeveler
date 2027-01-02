@@ -54,3 +54,13 @@ workspace-pdf canvas { max-width: 100%; height: auto !important; }
 .review-file { flex: 1; min-width: 88px; }
 .review-counts .change-type { color: var(--text-tertiary); }
 .review-tools { flex-wrap: wrap; }
+details.turn-delivery {
+  display: block; margin: 0; padding: 0 12px; flex: none;
+  border: 0; border-bottom: .5px solid var(--border-l1); border-radius: 0;
+  max-height: 36vh; overflow-y: auto; background: transparent;
+}
+summary.turn-delivery-head {
+  cursor: pointer; min-height: 34px; list-style: none; color: var(--text-tertiary);
+}
+details.turn-delivery:not([open]) .turn-delivery-head svg { transform: rotate(-90deg); }
+details.turn-delivery > :not(summary) { margin-bottom: var(--space-8); }

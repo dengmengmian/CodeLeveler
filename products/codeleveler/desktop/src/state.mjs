@@ -12,6 +12,7 @@ import {safeToolText} from './tool-text.mjs';
 // only carries the runtime facts the renderer and the conformance test project.
 import {
   committedFinalAnswer,
+  messageKind,
   toolStatusFromOutcome,
   turnTerminalFromEvent,
   turnAllowsAnswer,
@@ -118,6 +119,9 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       if(raw.type==='assistant_message_started')anchor=raw.message_id;
       if (entry.turn_start) {
         historyTurn++;
+        // A continuation may start with a runtime notice or no user row.
+        replay.turnMessageStart = state.messages.length;
+        replay.turnToolStart = state.tools.length;
         (state.turnStarts ??= []).push(index);
       }
       const compactionRawIdentity=raw.type==='context_compacted'?compactionIdentity(raw,entry):'';
@@ -614,7 +618,8 @@ function applyEventWithReplay(state,event,replay) {
   // every message and tool carries the same monotonic stamp.
   if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) {
     pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
-    if (replay) {
+    // Match projectTurn: a runtime notice must not cut off the current answer.
+    if (replay && messageKind(event.message) === 'user') {
       replay.turnMessageStart = next.messages.length - 1;
       replay.turnToolStart = next.tools.length;
     }
@@ -795,16 +800,20 @@ function applyEventWithReplay(state,event,replay) {
     let status;
     let answer;
     let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
-    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : next.messages;
-    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : next.tools;
+    const start = next.turnStarts?.at(-1);
+    const delivery = start != null && next.deliverySeq < start ? null : next.deliveryText;
+    // A live terminal can settle a turn restored halfway through its log.
+    const sinceStart = rows => start > 0 ? rows.filter(row => row.seq >= start) : rows;
+    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : sinceStart(next.messages);
+    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : sinceStart(next.tools);
     if (event.type === 'turn_completed' || event.type === 'turn_answered' || event.type === 'turn_completed_partially_unverified') {
-      answer = committedFinalAnswer(turnMsgs, turnTools, next.deliveryText);
+      answer = committedFinalAnswer(turnMsgs, turnTools, delivery);
       status = answer === null ? 'no_final_answer'
         : event.type === 'turn_answered' ? 'answered'
         : event.type === 'turn_completed' ? 'completed' : 'completed_partially_unverified';
     } else {
-      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, next.deliveryText);
-      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, next.deliveryText) : null;
+      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, delivery);
+      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, delivery) : null;
     }
     if (event.type === 'turn_interrupted') detail ??= '运行进程在本轮结束前停止。';
     if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}

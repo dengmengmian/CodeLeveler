@@ -80,6 +80,10 @@ function trackSnapshot(snapshot){
   if(typeof snapshot.repository==='string'){
     addRoot(snapshot.repository);
     try{sessionRoots.set(snapshot.id,realpathSync(snapshot.repository));}catch{sessionRoots.delete(snapshot.id);}
+  }else{
+    // A restored copy in another source may reuse this id without a project.
+    // Never let the old repository override its managed or absent workspace.
+    sessionRoots.delete(snapshot.id);
   }
   if(typeof snapshot.execution_workspace==='string'){
     managedSessionRoots.set(snapshot.id,snapshot.execution_workspace);

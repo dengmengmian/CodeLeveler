@@ -1142,7 +1142,7 @@ body.rightbar-open #floating-right-toggle { display: none; }
   -webkit-app-region: drag;
 }
 .tab-strip { display: flex; align-items: flex-end; flex: 1; min-width: 0; height: 38px; padding-top: 10px; gap: var(--space-4); -webkit-app-region: no-drag; }
-.tab-items { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; height: 28px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; scroll-behavior: smooth; }
+.tab-items { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; height: 28px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tab-items::-webkit-scrollbar { display: none; }
 .pane-tab {
   position: relative;
@@ -6622,20 +6622,26 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .message.user .bot-notice summary { cursor: pointer; color: var(--text-secondary); font-size: var(--text-caption); }
 .message.user .bot-notice pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); }
 
+/* Reserve a whole line for the mode, title and live status when the
+   combined tab strip and actions would cover a non-shrinking label. */
 @container (max-width: 620px) {
-  .conversation-header:has(#bot-controls:not([hidden])) {
+  .conversation-header:has(#bot-controls:not([hidden]), #view-tabs:not([hidden])) {
     height: auto;
     min-height: 74px;
     flex-wrap: wrap;
     align-content: center;
     row-gap: var(--space-4);
   }
-  .conversation-header:has(#bot-controls:not([hidden])) .conversation-heading {
+  .conversation-header:has(#bot-controls:not([hidden]), #view-tabs:not([hidden])) .conversation-heading {
     flex: 1 0 100%;
     max-width: 100%;
   }
-  .conversation-header:has(#bot-controls:not([hidden])) .view-tabs { margin-left: 0; }
-  .header-actions:has(#bot-controls:not([hidden])) { margin-left: auto; }
+  .conversation-header .view-tabs { margin-left: 0; }
+  .conversation-header .header-actions { margin-left: auto; }
+  /* Account for the extra 26px above the transcript (74px vs 48px). */
+  body.composer-takeover.clarification-only #takeover {
+    max-height: min(52vh, calc(100vh - 292px - 26px));
+  }
   .header-crumbs .bot-return { flex-shrink: 0; max-width: 62%; }
 }
 .bot-history-line { display: flex; align-items: center; gap: var(--space-8); }
@@ -6680,7 +6686,8 @@ body.summary-dock .app-frame .main {
   width: clamp(300px, 27vw, 380px);
   max-width: calc(100vw - 24px);
   height: auto;
-  max-height: min(72vh, calc(100vh - 96px));
+  /* Keep the stop/send controls reachable below the two-line header. */
+  max-height: min(72vh, calc(100vh - 180px));
   overscroll-behavior: contain;
   z-index: calc(var(--z-popover) + 1);
   border: .5px solid var(--border-l3);

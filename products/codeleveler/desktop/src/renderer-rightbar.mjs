@@ -828,6 +828,7 @@ function loadRightbar(sessionKey) {
   rightbarSource = deps.currentSource ?? null;
   const saved = readLayouts();
   const layout = saved.bySession[layoutKey(saved, sessionKey, rightbarSource)];
+  rightbarWidth = Number.isSafeInteger(layout?.width) && layout.width >= 300 ? layout.width : null;
   rightbarOpen = layout?.open === true;
   const savedOrder = [];
   if (layout && Array.isArray(layout.panes)) {
@@ -914,7 +915,7 @@ function persistRightbar() {
   const saved = readLayouts();
   const tabs = Object.fromEntries(Object.entries(rightbarTabs).map(([id, tab]) => [id, tabReference(tab)]));
   saved.bySession[layoutKey(saved, rightbarSessionKey, rightbarSource)] = {
-    open: rightbarOpen, source: rightbarSource,
+    open: rightbarOpen, source: rightbarSource, width: rightbarWidth,
     panes: rightbarPanes, tabs, activePane: rightbarActivePane,
     seq: rightbarSeq, expanded: rightbarExpanded, paneShare, floats: rightbarFloats,
     visitOrder: rightbarVisitOrder,
@@ -2217,7 +2218,7 @@ function changesView(tab) {
   }
   const view = el('div');
   view.style.display = 'flex'; view.style.flexDirection = 'column'; view.style.flex = '1'; view.style.minHeight = '0';
-  const deliveryPanel = tab.workerSessionId ? null : deps.turnDeliveryPanel();
+  const deliveryPanel = tab.workerSessionId ? null : deps.turnDeliveryPanel(tab);
   if (deliveryPanel) view.append(deliveryPanel);
   const allFiles = confirmed ? confirmedChangeFiles(toolIds, deps.current?.tools ?? [], deps.current?.session) : deps.current?.diff?.files ?? [];
   if (!tab.workerSessionId) {

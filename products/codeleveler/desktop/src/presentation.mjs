@@ -1455,17 +1455,17 @@ const FAILURE_TITLES = {
 /** @type {Record<string, string>} */
 const FAILURE_GUIDANCE = {
   network: '检查网络或代理连接后重新连接；也可以切换其他模型。',
-  timeout: '请求超时，请重新连接网络或切换模型后再试。',
+  timeout: '请重新连接网络或切换模型后再试。',
   authentication: '请检查模型凭据或 Provider 配置是否有效，也可以切换其他可用模型。',
-  rate_limit: '模型服务限流，请稍后重试或切换其他模型。',
-  provider: '模型服务暂时不可用，请稍后重试或切换其他模型。',
-  invalid_request: '模型服务拒绝了当前请求，请调整输入或切换其他模型。',
-  local_configuration: '本地没有可用的模型路由，请检查模型配置或切换模型。',
-  tool: '工具执行失败，请展开脱敏详情确认原因。',
-  runtime: '运行时发生错误，请重新连接；如仍失败请展开脱敏详情。',
-  permission: '权限被拒绝，请检查授权设置。',
-  cancelled: '本轮已取消，可重新输入内容继续。',
-  internal: '内部错误，请展开脱敏详情。',
+  rate_limit: '请稍后重试，或切换到未限流的模型。',
+  provider: '请稍后重试或切换其他模型。',
+  invalid_request: '请调整输入或切换其他模型。',
+  local_configuration: '请检查模型配置或切换模型。',
+  tool: '请展开脱敏详情确认原因。',
+  runtime: '请重新连接，如仍失败请展开脱敏详情。',
+  permission: '请检查授权设置。',
+  cancelled: '可重新输入内容继续。',
+  internal: '请展开脱敏详情。',
 };
 
 const RECONNECT_CATEGORIES = new Set(['network', 'timeout', 'runtime', 'internal']);
@@ -1636,7 +1636,7 @@ function conversationRuns(items, approvalIds, session) {
  * array. Classification (final vs narration, edit vs tools, receipt status)
  * happens here, never in the renderer.
  *
- * @param {{session?:DiffSession & {foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null,reopenedStreamNotice?:any}} state
+ * @param {{session?:DiffSession & {foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnStarts?:number[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null,reopenedStreamNotice?:any}} state
  */
 export function conversationItems(state) {
   /** @param {{seq?:number}|null|undefined} entry @param {number} index @returns {number} */
@@ -1665,7 +1665,10 @@ export function conversationItems(state) {
   }
   const segments = [];
   let start = -Infinity;
-  for (const seq of userSeqs) {
+  // A durable turn may have no user message. Retain the existing user
+  // boundaries as well, including steers and sessions without turn markers.
+  const starts = new Set([...userSeqs, ...(state.turnStarts ?? [])]);
+  for (const seq of [...starts].sort((a, b) => a - b)) {
     segments.push({ start, end: seq });
     start = seq;
   }

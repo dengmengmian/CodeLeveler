@@ -349,3 +349,10 @@ test('reopening a running session hints possible missing stream fragments withou
   const bot = projectSnapshot(snapshotFor('bot-1', 'running', { identity_kind: 'bot' }), history);
   assert.ok(conversationItems(bot).some(item => item.kind === 'reopen_hint'));
 });
+
+test('provider rejection keeps the reported cause and gives action-only guidance', () => {
+  const failure = failureEvent({ category: 'invalid_request', summary: '模型服务拒绝了当前请求。' });
+  const error = onlyError(failedState({ failure }));
+  assert.equal(error.text, failure.summary);
+  assert.equal(error.guidance, '请调整输入或切换其他模型。');
+});

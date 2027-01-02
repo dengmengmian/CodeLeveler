@@ -138,7 +138,27 @@ function changesSection({ session, tools = [], projectName }) {
   }]);
 }
 
-function sourcesSection({ messages = [], tools = [], attachments = [], presentedFiles = [] }) {
+// A successful read is a single file, never a directory listing. Keep only
+// its structured path. Opening it still goes through the workspace authority.
+function readSourcePath(tool, root) {
+  if (!root || typeof root !== 'string') return null;
+  let args = tool.arguments;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return null; }
+  }
+  let path = args?.path;
+  if (typeof path !== 'string') return null;
+  if (path.startsWith('/')) {
+    const prefix = root.endsWith('/') ? root : root + '/';
+    if (!path.startsWith(prefix)) return null;
+    path = path.slice(prefix.length);
+  }
+  if (path.startsWith('./')) path = path.slice(2);
+  return path;
+}
+
+function sourcesSection({ session, messages = [], tools = [], attachments = [], presentedFiles = [] }) {
+  const root = sessionWorkspaceRoot(session);
   const items = new Map();
   const image = ref => {
     if (!/^[a-f0-9]{64}$/.test(ref?.sha256)) return;
@@ -155,6 +175,8 @@ function sourcesSection({ messages = [], tools = [], attachments = [], presented
       items.set(id, { id, kind: 'url', label: ref.title || ref.label || url.host, url: url.href, title: url.href });
     } else if (validDiffPath(ref?.path)) {
       const id = 'file:' + ref.path;
+      if (items.has(id) || ref.path.split('/').some(part => !part || part === '.')
+          || ref.path.includes('[已脱敏]') || safeToolText(ref.path) !== ref.path) return;
       items.set(id, { id, kind: 'file', label: ref.name || workspaceLabel(ref.path), title: ref.path, path: ref.path });
     } else if (ref?.id && ref.name) {
       const id = 'attachment:' + ref.id;
@@ -174,7 +196,13 @@ function sourcesSection({ messages = [], tools = [], attachments = [], presented
   for (const file of presentedFiles) if (file.status === 'success') resource(file);
   for (const tool of tools) {
     for (const ref of tool.images ?? []) image(ref);
-    if (tool.status !== 'success' || toolPresentationKind(tool.name) !== 'web') continue;
+    if (tool.status !== 'success') continue;
+    const kind = toolPresentationKind(tool.name);
+    if (kind === 'read') {
+      const path = readSourcePath(tool, root);
+      if (path) resource({ path });
+    }
+    if (kind !== 'web') continue;
     let data;
     try { data = JSON.parse(safeToolText(tool.preview)); } catch { continue; }
     if (Array.isArray(data?.sources)) for (const source of data.sources) if (source?.url) resource(source);

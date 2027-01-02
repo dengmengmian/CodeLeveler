@@ -69,3 +69,23 @@ test('change type and counts come from structured patch metadata', async () => {
   assert.equal(workspaceChange({ patch: undefined }).counts, false);
   assert.equal(change('@@ -1,1 +1,2 @@').counts, true);
 });
+
+test('user width follows the owning layout and ignores invalid or absent preferences', () => {
+  const { dock, deps, state } = harness();
+  dock.rightbarWidth = 460;
+  dock.persistRightbar();
+  deps.currentSource = 'B';
+  dock.loadRightbar('s');
+  assert.equal(dock.rightbarWidth, null);
+  dock.rightbarWidth = 700;
+  dock.persistRightbar();
+  deps.currentSource = 'A';
+  dock.loadRightbar('s');
+  assert.equal(dock.rightbarWidth, 460);
+  const key = 'codeleveler.rightbar.v1';
+  const layouts = JSON.parse(state.get(key));
+  layouts.bySession.s.width = -15;
+  state.set(key, JSON.stringify(layouts));
+  dock.loadRightbar('s');
+  assert.equal(dock.rightbarWidth, null);
+});

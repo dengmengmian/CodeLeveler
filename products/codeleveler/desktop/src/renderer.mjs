@@ -422,7 +422,8 @@ let agentOptionsNote = null;
 // facts read through the bridge; the forms hold the person's draft, never a
 // second copy of what the file currently says.
 let thinkingSettingsState = { status: 'idle', data: null, error: null, request: 0 };
-let thinkingDraft = null;
+// Undefined is not loaded yet. Null explicitly follows the product default.
+let thinkingDraft;
 let thinkingSaving = false;
 let thinkingNote = null;
 let browserSettingsState = { status: 'idle', data: null, error: null, request: 0 };
@@ -470,7 +471,7 @@ const headerModule = createHeaderModule(moduleDeps([
   'displayedGoalTerminal', 'displayedTaskStatus', 'drilldownChild', 'goalStops', 'isHome', 'loading',
   'openAgentDrilldown', 'openBotSession', 'openConversationMenu', 'openPage', 'openRightbar', 'openTask', 'openingTask',
   'paintSettingsRuntime', 'pendingReturnScroll', 'persistRightbar', 'publishMindspaceSession', 'refreshMetadata', 'refreshTasks',
-  'releaseSideChatOnOwnerChange', 'renderConversation', 'renderOpenInAppControls', 'renderSummary', 'renderTrajectory', 'rightbarOpen',
+  'releaseSideChatOnOwnerChange', 'renderConversation', 'renderOpenInAppControls', 'renderSummary', 'renderTrajectory', 'restoreTranscriptScrollPosition', 'rightbarOpen',
   'rightbarTabs', 'selectedTask', 'sideMode', 'stateSyncing', 'summaryMode', 'titleComposing', 'titleEditing', 'uncertain', 'updateSummaryButtons',
   'workspaceDisplayName',
 ]));
@@ -896,7 +897,8 @@ const botsPage = createBotsPage({
     runtimeApi.closePage();
   },
 });
-let browserDraft = null;
+// Null is the user's explicit automatic browser selection.
+let browserDraft;
 let browserSaving = false;
 let browserNote = null;
 let browserTestStates = new Map();

@@ -211,3 +211,13 @@ test('Desktop terminology replaces client labels and separates the three searche
   const rows = shortcutRows('darwin');
   assert.equal(rows.find(row => row.id === 'find').label, '会话内搜索');
 });
+
+test('sidebar and workspace controls advertise their own shortcut and action', () => {
+  const markup = read('src/index.html');
+  for (const [id, shortcut] of [['leading-toggle', 'sidebar'], ['sidebar-toggle', 'sidebar'],
+    ['floating-right-toggle', 'rightbar'], ['header-right-toggle', 'rightbar']]) {
+    const control = markup.split('id="' + id + '"')[1].split('>')[0];
+    assert.equal(/data-tooltip="([^"]+)"/.exec(control)[1], /aria-label="([^"]+)"/.exec(control)[1]);
+    assert.equal(/data-keys="([^"]+)"/.exec(control)[1], shortcutDisplay('darwin', shortcut));
+  }
+});

@@ -178,3 +178,22 @@ test('summary indicator reports running or error state with error taking priorit
     settledBackgroundTasks: [{ task_id: 'ok', status: 'completed' }],
   }).state, null);
 });
+
+test('only successful structured file reads in the active root become sources', () => {
+  const session = { id: 's', repository: '/repo', execution_workspace: '/managed' };
+  const read = (path, name = 'read', status = 'success') => ({ name, status, arguments: JSON.stringify({ path }) });
+  const rejected = [read('/repo/other.md'), read('/managed2/other.md'), read('/managed/../other.md'),
+    read('/managed'), read('..'), read('dir/'), read('.'), read('dir/.'), read('[已脱敏]'), read('token=fixture'),
+    read('x', 'read', 'failed'), read('x', 'read', 'running'), read('dir', 'list_directory'), read('x', 'mcp__fs__read'),
+    { name: 'read', status: 'success', arguments: '{"path":', preview: 'src/file.md:1' }];
+  assert.deepEqual(buildSummary({ session, tools: rejected }), []);
+  assert.deepEqual(buildSummary({ session: { id: 's' }, tools: [read('README.md')] }), []);
+  const [files] = buildSummary({ session, tools: [
+    ...rejected, read('src/a.md'), read('/managed/src/a.md', 'read_file'),
+    { name: 'read', status: 'success', arguments: { path: 'docs/a.md' } },
+  ] });
+  assert.equal(files?.id, 'sources');
+  assert.deepEqual(files.items.map(file => file.path), ['src/a.md', 'docs/a.md']);
+  const [project] = buildSummary({ session: { repository: '/repo' }, tools: [read('/repo/README.md')] });
+  assert.deepEqual(project.items.map(file => file.path), ['README.md']);
+});

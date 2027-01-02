@@ -65,7 +65,16 @@ try {
   page = await application.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.stack ?? error.message));
-  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240, 900));
+  await application.evaluate(async ({ clipboard, ClipboardItem, BrowserWindow }) => {
+    const saved = [];
+    for (const item of await clipboard.read()) {
+      const parts = Object.create(null);
+      for (const type of item.types) parts[type] = await item.getType(type);
+      saved.push(new ClipboardItem(parts));
+    }
+    globalThis.savedClipboard = saved;
+    BrowserWindow.getAllWindows()[0].setSize(1240, 900);
+  });
   await page.waitForFunction(() => document.querySelector('.session-row[data-session-id="architecture"]'));
   await page.locator('.session-row[data-session-id="architecture"]').click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent === '就绪');
@@ -113,7 +122,7 @@ try {
   const commandSummary = await commands.locator('.execution-summary').innerText();
   assert.match(commandSummary, /共 5 项操作/);
   assert.equal(await commands.getAttribute('data-status'), 'failed');
-  assert.doesNotMatch(commandSummary, /项失败/);
+  assert.deepEqual(commandSummary.match(/\d+ 项失败/g), ['1 项失败']);
   assert.match(await commands.locator('.execution-summary').getAttribute('aria-label'), /1 项失败/);
   assert.doesNotMatch(commandSummary, /test mapping::recommended \.\.\. FAILED/, 'raw diagnostics belong in the expanded details');
   assert.equal(await commands.locator('.execution-label').evaluate(node => getComputedStyle(node).color === getComputedStyle(node.closest('summary')).color), true, 'one failed tool must not color the entire activity label');
@@ -245,7 +254,7 @@ try {
     source: document.querySelector('.review-file')?.title ?? null,
   }));
   evidence.confirmedView = { ...confirmedView, lines: confirmedView.lines.length };
-  assert.match(confirmedView.scope, /历史证据/);
+  assert.match(confirmedView.scope, /工具已确认的历史补丁/);
   assert.equal(confirmedView.file, 'src/b.ts');
   assert.match(confirmedView.counts, /\+2/);
   assert.ok(confirmedView.lines.some(line => line.includes('new-b1')), 'the selected file is not located in the diff');
@@ -383,7 +392,7 @@ try {
   const summary = mixed.locator('.execution-summary');
   await summary.waitFor();
   const status = await summary.getAttribute('aria-label');
-  assert.doesNotMatch(await summary.innerText(), /项失败|项已停止|项结果未知/);
+  assert.deepEqual((await summary.innerText()).match(/\d+ 项(?:失败|已取消)/g), ['1 项失败', '1 项已取消']);
   for (const outcome of ['运行中', '1 项失败', '1 项已停止', '1 项结果未知']) {
     assert.ok(status.includes(outcome), `missing ${outcome} in ${status}`);
   }
@@ -423,7 +432,12 @@ try {
   await writeFile(path.join(output, 'conversation-architecture-evidence.json'), JSON.stringify({ ...evidence, page_errors: errors }, null, 2) + '\n');
   throw error;
 } finally {
-  if (application) await application.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  if (application) await application.evaluate(async ({ app, clipboard }) => {
+    try {
+      if (globalThis.savedClipboard?.length) await clipboard.write(globalThis.savedClipboard);
+      else if (globalThis.savedClipboard) clipboard.clear();
+    } finally { app.exit(0); }
+  }).catch(() => {});
 }
 
 async function checkToolDisclosure(page, row) {
