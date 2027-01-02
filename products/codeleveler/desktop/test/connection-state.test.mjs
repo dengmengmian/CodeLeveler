@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import { createLifecycleModule } from '../src/renderer-lifecycle.mjs';
 import {
   connectionDetails, connectionProblem, connectionUsable, failureKindLabel, runtimeOf,
   startupRecoveryProblem, snapshotFailureRetryable, deliveryUncertainRetryable,
@@ -202,4 +203,18 @@ test('a rejected IPC probe with an uncertain kind stays unknown; a definite one 
     }),
     /rejected the envelope/,
   );
+});
+
+test('a lost history response never freezes tabs or replaces an unresolved write', async () => {
+  const write = { command_id: 'pending', session_id: 's', command: { type: 'submit_message', session_id: 's' } };
+  for (const uncertain of [null, write]) {
+    const deps = {
+      current: { session: { id: 's' } }, uncertain,
+      api: { deliver: async () => ({ ok: false, error: { kind: 'outcome_unknown', message: 'bridge lost' } }) },
+      renderInteractions() {},
+    };
+    const { deliver } = createLifecycleModule(deps);
+    await assert.rejects(deliver({ type: 'query_session_history', session_id: 's', query_id: 'q' }), /bridge lost/);
+    assert.equal(deps.uncertain, uncertain);
+  }
 });

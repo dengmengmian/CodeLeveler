@@ -357,3 +357,28 @@ await botJourney('journeys', script, async fixture => {
   assert.deepEqual(evidence.restored, {archived:null, host:false});
   record('History archived and restored a real private session by ID');
 });
+
+// While an approval is pending, the ordinary session status owns "waiting".
+// The Bot breadcrumb only carries workspace and independent lifecycle facts.
+let prompted = false;
+await botJourney('bot-status', () => {
+  if (prompted) return 'Decision received';
+  prompted = true;
+  return { tool: 'request_permissions', args: { action: 'Test consent without a network request', network: true } };
+}, async ({ project, page, workspace, screenshot }) => {
+  await project();
+  await page.locator('#bot-add').click();
+  await page.getByRole('menuitem', { name: '新建 Bot', exact: true }).click();
+  await page.locator('[data-bot-act=create-bot]').click();
+  await page.locator('.bot-welcome').waitFor();
+  await page.locator('#message').fill('Consent check');
+  await page.locator('#send').click();
+  await page.locator('.approval-card').waitFor();
+  await screenshot('waiting');
+  const title = await page.locator('#conversation-title').innerText();
+  const status = await page.locator('#conversation-status').getAttribute('data-status');
+  await page.locator('.approval-card [data-decision=deny]').click();
+  await page.locator('.message.assistant').filter({ hasText: 'Decision received' }).waitFor();
+  assert.equal(status, 'waiting_user');
+  assert.equal(title, path.basename(workspace));
+});

@@ -11,6 +11,12 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 const exec=promisify(execFile),root=path.resolve(fileURLToPath(new URL('..',import.meta.url))),temporary=await mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'leveler-desktop-views-')),home=path.join(temporary,'home'),workspace=path.join(temporary,'workspace'),output=process.env.LEVELER_ACCEPTANCE_OUTPUT||path.join(root, '../../../test-output/desktop');await mkdir(home);await mkdir(workspace);await mkdir(output,{recursive:true});
+// macOS resolves Documents independently of HOME. Isolate new chats and forks too.
+const profile = path.join(temporary, 'profile');
+const managedBase = path.join(temporary, 'managed');
+await mkdir(profile);
+await mkdir(managedBase);
+await writeFile(path.join(profile, 'managed-workspace.json'), JSON.stringify({ path: managedBase }));
 const shortBefore='first\nsecond\n',longBefore=Array.from({length:160},(_,i)=>`original-${i}: `+'x'.repeat(240)).join('\n')+'\n';await writeFile(path.join(workspace,'note.txt'),shortBefore);await writeFile(path.join(workspace,'long.txt'),longBefore);await exec('git',['init'],{cwd:workspace});await exec('git',['add','note.txt','long.txt'],{cwd:workspace});await exec('git',['-c','user.name=Desktop Fixture','-c','user.email=fixture@example.invalid','commit','-m','Test-only fixture baseline'],{cwd:workspace});await writeFile(path.join(workspace,'note.txt'),'first changed\nsecond changed\n');await writeFile(path.join(workspace,'long.txt'),Array.from({length:160},(_,i)=>`updated-${i}: `+'y'.repeat(240)).join('\n')+'\n');
 const steps = ['检查项目结构', '验证项目构建', '整理验证结果'];
 const planPrompt = '检查项目结构、验证构建，并整理结果。';
@@ -86,7 +92,7 @@ async function requestDiff(){const count=await page.evaluate(()=>globalThis.__vi
 
 async function launch() {
   app = await electron.launch({
-    args:[root, '--user-data-dir='+path.join(temporary,'profile')],
+    args:[root, '--user-data-dir='+profile],
     env:{...process.env, LEVELER_HOME:home, LEVELER_BINARY:process.env.LEVELER_BINARY ?? path.resolve(root,'../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'},
   });
   page = await app.firstWindow();
@@ -302,7 +308,7 @@ await rename(path.join(workspace,'.git'),path.join(workspace,'.git-unavailable')
 await writeFile(path.join(workspace,'note.txt'),shortBefore);await writeFile(path.join(workspace,'long.txt'),longBefore);const empty=await requestDiff();assert.equal(empty.type,'diff_updated');assert.equal(empty.diff.files.length,0);await page.waitForFunction(()=>/没有.*变更|暂无.*变更/.test(document.querySelector('.review-status')?.textContent??''));await capture('views-empty');evidence.real_diff_empty=true;
 await writeFile(path.join(workspace,'long.txt'),Array.from({length:160},(_,i)=>`narrow-${i}: `+'z'.repeat(240)).join('\n')+'\n');await requestDiff();await page.locator('.review-file').click();await page.locator('.menu .menu-item').filter({hasText:'long.txt'}).first().click();await page.waitForFunction(()=>document.querySelector('.review-body')?.textContent.includes('narrow-0'));await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(700,1000));await page.waitForFunction(()=>innerWidth===700);await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);const overflow=await page.locator('.review-half').first().evaluate(n=>({x:getComputedStyle(n).overflowX,y:getComputedStyle(n).overflowY,scrolls:n.scrollWidth>n.clientWidth}));assert.equal(overflow.x,'auto');assert.equal(overflow.scrolls,true);await capture('views-narrow-long-patch');await page.screenshot({path:path.join(output,'views-before-restart.png')});
 await app.evaluate(({app})=>app.exit(0));
-app=await electron.launch({args:[root,'--user-data-dir='+path.join(temporary,'profile')],env:{...process.env,LEVELER_HOME:home,LEVELER_BINARY:process.env.LEVELER_BINARY??path.resolve(root,'../../../target/debug/leveler'),LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});
+app=await electron.launch({args:[root,'--user-data-dir='+profile],env:{...process.env,LEVELER_HOME:home,LEVELER_BINARY:process.env.LEVELER_BINARY??path.resolve(root,'../../../target/debug/leveler'),LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});
 page=await app.firstWindow();page.setDefaultTimeout(15000);page.on('pageerror',err=>errors.push(err.message));
 await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&document.querySelector('#brand-version')?.textContent.startsWith('v'));
 await page.waitForFunction(id=>!!document.querySelector(`.session-row[data-session-id="${id}"]`),id);

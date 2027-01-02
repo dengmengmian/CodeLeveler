@@ -575,10 +575,9 @@ function renderHeaderCrumbs(text) {
     back.onclick = edit;
     nav.insertBefore(back, title);
     const mode = { leader: deps.botText('负责人协调', 'Leader'), collaborative: deps.botText('自主协作', 'Collaborative'), manual: deps.botText('手动指定', 'Manual') };
+    // Session activity belongs to renderTaskIndicator, including pending approvals.
     title.textContent = binding ? binding.group.members.length + ' · ' + mode[binding.group.mode]
-      : [scope, owner.lifecycle === 'paused' ? deps.botText('已暂停', 'Paused')
-        : deps.current.status === 'running' ? deps.botText('正在处理', 'Working')
-        : deps.current.approvals.length || deps.current.clarifications.length ? deps.botText('待我处理', 'Needs you') : ''].filter(Boolean).join(' · ');
+      : owner.lifecycle === 'paused' ? scope + ' · ' + deps.botText('已暂停', 'Paused') : scope;
     buttons.push(add('bot-tasks', 'list', deps.botText('任务', 'Tasks'), () => deps.botNav.manage({
       selectedBot: owner.id, view: 'tasks', groupId: binding?.group.id,
     })));

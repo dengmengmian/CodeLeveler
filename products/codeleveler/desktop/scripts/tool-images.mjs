@@ -162,6 +162,7 @@ try {
   assert.deepEqual(lightbox, [4, 3], 'the first tool image opens at full size');
   await page.screenshot({ path: path.join(output, 'r5-tool-image-lightbox.png') });
   await page.locator('#image-lightbox .modal-actions button', { hasText: '关闭' }).click();
+  await page.locator('#image-lightbox').waitFor({ state: 'detached' });
   evidence.lightbox = lightbox;
 
   // A user image becomes a real thumbnail of the stored attachment. Windows
@@ -225,6 +226,7 @@ try {
   await sources.locator('[data-kind="image"]').first().click();
   await page.waitForFunction(() => document.querySelector('#image-lightbox img.image-lightbox-image')?.naturalWidth === 6);
   await page.locator('#image-lightbox .modal-actions button', { hasText: '关闭' }).click();
+  await page.locator('#image-lightbox').waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(output, 'r5-history-image.png') });
 
   // Two more distinct imports in the scoped draft. Opening the picker, the

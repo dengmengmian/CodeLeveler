@@ -173,13 +173,14 @@ try {
   };
 
   const ansiId = await newTerminal();
-  await line("printf '\\033[31mANSI_RED\\033[0m\\n'");
+  // Split each output sentinel so the PTY echo cannot satisfy waitRows.
+  await line("printf '\\033[31mANSI_%s\\033[0m\\n' RED");
   await waitRows('ANSI_RED');
   const ansiColor = await page.evaluate(() => {
     const rows = document.querySelector('.terminal-view .xterm-rows');
     const normal = getComputedStyle(rows).color;
     const hits = [...rows.querySelectorAll('span')].filter(span => span.textContent.includes('ANSI_RED'));
-    const colored = [...rows.querySelectorAll('span')].filter(span => {
+    const colored = hits.filter(span => {
       const color = getComputedStyle(span).color;
       return color !== normal && /\S/.test(span.textContent ?? '');
     });
@@ -187,7 +188,7 @@ try {
   });
   assert.ok(ansiColor.colored.length > 0, `ANSI color was not rendered: ${JSON.stringify(ansiColor)}`);
 
-  await line("seq 1 3000; printf 'LONG_END\\n'");
+  await line("seq 1 3000; printf 'LONG_%s\\n' END");
   await waitRows('LONG_END', 30000);
   assert.equal(await activeTerminal().getAttribute('data-status'), 'running');
 
@@ -200,7 +201,7 @@ try {
   await app.evaluate(({ clipboard }) => clipboard.writeText('PASTE_MARK'));
   await capture('paste.bin', async () => { await page.keyboard.press(shortcut('v')); await page.waitForTimeout(250); });
   assert.match((await readFile(path.join(workspace, 'paste.bin'), 'utf8')).replace(/\n$/, ''), /PASTE_MARK/);
-  await line("printf 'COPY_MARK_123\\n'");
+  await line("printf 'COPY_MARK_%s\\n' 123");
   await waitRows('COPY_MARK_123');
   const copyRow = page.locator('.terminal-view .xterm-rows > div').filter({ hasText: 'COPY_MARK_123' }).last();
   const copyBox = await copyRow.boundingBox();
@@ -258,12 +259,14 @@ try {
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 10000 });
   assert.equal(await activeTerminal().getAttribute('data-terminal-id'), ansiId, 'the terminal tab was lost on a session switch');
 
+  // Kill as soon as the PTY is visible, even if the session history read
+  // is still in flight. Its failure must not freeze the tab controls.
   const bridgePid = Number(execFileSync('pgrep', ['-P', String(app.process().pid), '-f', 'desktop-bridge'], { encoding: 'utf8' }).trim().split('\n')[0]);
   process.kill(bridgePid, 'SIGKILL');
   await page.waitForTimeout(2500);
   await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', null, { timeout: 20000 });
   console.error('POST-KILL STATE', JSON.stringify(await page.evaluate(() => ({ status: document.querySelector('.terminal-view')?.dataset.status, error: document.querySelector('.terminal-error-text')?.textContent }))));
-  await line("printf 'AFTER_RECONNECT\\n'");
+  await line("printf 'AFTER_%s\\n' RECONNECT");
   await waitRows('AFTER_RECONNECT', 20000).catch(async error => {
     console.error('RECONNECT SCREEN', JSON.stringify(await page.evaluate(() => ({ status: document.querySelector('.terminal-view')?.dataset.status, text: document.querySelector('.terminal-status')?.innerText, rows: document.querySelector('.terminal-view .xterm-rows')?.textContent?.slice(-500) }))));
     throw error;
@@ -277,7 +280,7 @@ try {
   await page.waitForFunction(id => !document.querySelector(`.terminal-view[data-terminal-id="${id}"]`), exitId);
 
   const thirdId = await newTerminal();
-  await line("printf 'TERM_C\\n'");
+  await line("printf 'TERM_%s\\n' C");
   await waitRows('TERM_C');
   const thirdTabId = await page.locator('.pane-tab[aria-selected="true"]').getAttribute('data-tab-id');
   const previousTab = page.locator(`.pane-tab:not([data-tab-id="${thirdTabId}"])`).first();

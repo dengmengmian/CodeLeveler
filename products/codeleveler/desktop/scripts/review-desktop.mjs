@@ -178,6 +178,12 @@ await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[pro
 
 const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler');
 const profile = path.join(temporary, 'profile');
+// macOS resolves Electron's Documents outside HOME. Keep the projectless
+// session's managed workspace under this run's disposable directory as well.
+const managedBase = path.join(temporary, 'managed');
+await mkdir(managedBase, { recursive: true });
+await mkdir(profile, { recursive: true });
+await writeFile(path.join(profile, 'managed-workspace.json'), JSON.stringify({ path: managedBase }));
 const evidence = { scope: 'real Electron + real Runtime + test-only SSE provider; temporary HOME/workspace', checks: [] };
 const record = (id, detail) => { evidence.checks.push({ id, ...detail }); };
 let app;
@@ -195,6 +201,7 @@ const launch = async () => {
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
   await page.waitForFunction(async () => (await window.desktop.connectionStatus()).state === 'connected', null, { timeout: 30000 });
+  assert.equal((await page.evaluate(() => window.desktop.getManagedWorkspaceBase())).path, managedBase);
 };
 // A page reload drops listeners; the probe is installed after every (re)load
 // so the recorded stream is the one the app actually received.

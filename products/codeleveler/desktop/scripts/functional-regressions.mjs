@@ -19,6 +19,12 @@ const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-function
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 await mkdir(home); await mkdir(workspace);
+// macOS resolves Documents independently of HOME. Isolate new chats and forks too.
+const profile = path.join(temporary, 'profile');
+const managedBase = path.join(temporary, 'managed');
+await mkdir(profile);
+await mkdir(managedBase);
+await writeFile(path.join(profile, 'managed-workspace.json'), JSON.stringify({ path: managedBase }));
 await writeFile(path.join(workspace, 'a.txt'), 'a\n');
 execFileSync('git', ['init', '-q'], { cwd: workspace });
 execFileSync('git', ['add', '-A'], { cwd: workspace });
@@ -82,7 +88,7 @@ const evidence = { scope: 'permanent functional regressions on real Electron/Run
 const cases = {};
 let app, page;
 async function launch() {
-  app = await electron.launch({ args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${profile}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
   page = await app.firstWindow(); page.setDefaultTimeout(30000);
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));

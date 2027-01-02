@@ -132,7 +132,9 @@ const openDock = async () => {
 };
 const collapseDock = async () => {
   const toggle = page.locator('#header-right-toggle');
-  if (!await toggle.isVisible()) {
+  try {
+    await toggle.waitFor({ state: 'visible' });
+  } catch (cause) {
     const info = await page.evaluate(() => {
       const node = document.querySelector('#header-right-toggle');
       const header = document.querySelector('#conversation-header');
@@ -147,7 +149,7 @@ const collapseDock = async () => {
         currentSession: document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null,
       };
     });
-    throw new Error(`header-right-toggle not visible: ${JSON.stringify(info)}`);
+    throw new Error(`header-right-toggle not visible: ${JSON.stringify(info)}`, { cause });
   }
   await toggle.click();
   await page.waitForFunction(() => document.querySelector('#rightbar').hidden);

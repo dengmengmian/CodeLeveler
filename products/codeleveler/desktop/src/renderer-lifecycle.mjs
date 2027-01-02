@@ -469,7 +469,7 @@ async function deliver(command, envelope = commandEnvelope(deps.current.session.
     if (!result.ok) {
       const stillUnknown = deliveryUncertainRetryable(result.error.kind);
       if (stillUnknown) {
-        deps.uncertain = envelope;
+        if (!readOnly) deps.uncertain = envelope;
       } else if (deps.uncertain?.command_id === envelope.command_id) {
         // A definite refusal (unresolvable, conflict or runtime error) is not
         // a success and not a pending gate. Release the freeze and let the
