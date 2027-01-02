@@ -101,6 +101,71 @@ async function fixture(page, locale = 'zh') {
   }, locale);
 }
 
+test('empty Bots header offers a retry only in the creation menu after a failed read', async t => {
+  const browser = await chromium.launch(chromiumLaunchOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await fixture(page);
+  await page.evaluate(async html => {
+    const { botSidebar } = await import('./bot-sidebar.mjs');
+    const root = new window.DOMParser().parseFromString(html, 'text/html');
+    document.body.prepend(root.querySelector('.bot-sections'), root.querySelector('#group-recipient'));
+    window.directory = [];
+    window.sidebar = botSidebar({
+      api: {
+        async botsSubscribe() { await window.subscribeWait; },
+        async bots() {
+          if (!window.directory) throw new Error('offline');
+          return { bots: window.directory, groups: [] };
+        },
+      },
+      locale: () => 'en', session: () => null, openingSession: () => false,
+      onDirectory() {}, syncTasks() {}, headerChanged() {}, directoryChanged() {},
+    });
+    window.sidebar.init();
+  }, await readFile(new URL('../src/index.html', import.meta.url), 'utf8'));
+  const fold = page.locator('#bot-fold');
+  const badge = page.locator('#nav-needs');
+  await page.locator('#nav-needs[data-count="0"]').waitFor({ state: 'attached' });
+  assert.equal(await fold.isDisabled(), true);
+  assert.equal(await fold.getAttribute('aria-expanded'), null);
+  assert.equal(await fold.locator('svg').count(), 1);
+  const add = page.locator('#bot-add');
+  const retry = page.getByRole('menuitem', { name: 'Retry loading' });
+  await add.click();
+  assert.equal(await retry.count(), 0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.directory = [window.fixture.bot]; return window.sidebar.refresh(); });
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+  await fold.click();
+  await page.evaluate(() => { window.directory = null; return window.sidebar.refresh(); });
+  assert.equal(await badge.isVisible(), false);
+  assert.equal(await fold.isDisabled(), true);
+  assert.equal(await page.locator('#bot-shortcuts').isVisible(), false);
+  await add.click();
+  assert.equal(await page.getByRole('menuitem', { name: 'New Bot' }).isEnabled(), true);
+  assert.equal(await page.getByRole('menuitem', { name: 'Create group' }).isEnabled(), true);
+  assert.equal(await page.getByText('Could not load Bots').isVisible(), true);
+  await page.evaluate(() => { window.subscribeWait = new Promise(resolve => { window.resume = resolve; }); });
+  await retry.click();
+  await add.click();
+  assert.equal(await retry.count(), 0);
+  assert.equal(await page.getByText('Loading Bots…').isVisible(), true);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.resume());
+  await page.getByRole('alert').filter({ hasText: 'offline' }).waitFor();
+  await page.evaluate(() => { window.directory = [{ ...window.fixture.bot, attention: [{ key: 'approval' }] }]; });
+  await add.click();
+  await retry.click();
+  await page.locator('#bot-fold[aria-expanded="false"]').waitFor();
+  assert.equal(await badge.isVisible(), true);
+  assert.equal(await badge.textContent(), '1');
+  await fold.click();
+  assert.equal(await page.locator('#bot-shortcuts .bot-quick').isVisible(), true);
+  await add.click();
+  assert.equal(await retry.count(), 0);
+});
+
 test('the Bot manager is a real centered dialog that preserves chat state and edits across grouped tabs', async () => {
   const browser = await chromium.launch(chromiumLaunchOptions());
   const page = await browser.newPage();

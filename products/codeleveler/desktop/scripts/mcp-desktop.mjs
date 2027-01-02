@@ -6,6 +6,7 @@
 // call is covered by scripts/mcp-dogfood.mjs on the actual HOME.
 import { _electron as electron } from 'playwright';
 import { shortcut } from './shortcut.mjs';
+import { expandTurnProcess } from './tool-inspector.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -485,6 +486,7 @@ try {
     // the real server/tool label and adds only the catalog's schema title.
     planPhase = 'call';
     await sendTurn('R3A_TITLE_MCP 请调用 echo', { approval: 'deny' });
+    await expandTurnProcess(page);
     const rows = page.locator('#conversation .tool-row[data-tool-name="mcp__r3a-renamed__echo"]');
     await rows.first().waitFor({ state: 'attached', timeout: 30000 });
     const cards = await rows.evaluateAll(nodes => nodes.map(node => {

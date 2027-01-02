@@ -5,6 +5,7 @@
 // reducer, merge and DOM are the real ones. This is the visual companion to
 // the deterministic reducer tests: one final answer, one turn error after the
 // terminal-time history reload.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, chmod } from 'node:fs/promises';
@@ -144,6 +145,7 @@ try {
   await send('重复答案');
   await settled();
   await page.waitForTimeout(1500); // let the terminal-time history reload land
+  await expandTurnProcess(page);
   const answer = await page.evaluate(() => ({
     finals: [...document.querySelectorAll('#conversation .message.assistant.final')].map(node => node.innerText),
     narrations: [...document.querySelectorAll('#conversation .message.assistant.narration')].map(node => node.innerText),

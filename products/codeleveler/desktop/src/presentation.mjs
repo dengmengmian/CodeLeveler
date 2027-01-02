@@ -1792,6 +1792,39 @@ export function conversationItems(state) {
   return conversationRuns(items.sort((a, b) => a.seq - b.seq), approvalIds, state.session);
 }
 
+/**
+ * Only the runtime's terminal sequence closes a turn. A user steer can
+ * arrive in the middle, and a receipt's display position is synthetic.
+ * @param {{session?:{id?:string},turnTerminals?:any[]}} state
+ * @param {ReturnType<typeof conversationItems>} items
+ * @returns {Map<any, {key:string, label:string, failed:number, finalId:string}>}
+ */
+export function turnProcesses(state, items) {
+  const processes = new Map();
+  let cursor = 0;
+  for (const terminal of state.turnTerminals ?? []) {
+    if (!Number.isFinite(terminal.seq)) continue;
+    const start = cursor;
+    while (cursor < items.length && items[cursor].seq <= terminal.seq) cursor++;
+    if (terminal.derived || !['answered', 'completed', 'completed_with_warnings', 'completed_partially_unverified'].includes(terminal.status)) continue;
+    const turn = items.slice(start, cursor);
+    const finalId = turn.find(item => item.kind === 'final' && item.terminal?.seq === terminal.seq)?.message?.id;
+    if (!finalId || turn.some(item => item.streaming || item.execution?.running || item.execution?.waiting
+        || item.execution?.unknown || item.execution?.cancelled)) continue;
+    const members = turn.filter(item => item.kind === 'narration' || item.kind === 'execution');
+    if (!members.length) continue;
+    const elapsed = elapsedLabel(terminal.elapsedMs);
+    const process = {
+      key: JSON.stringify([state.session?.id, finalId]),
+      label: elapsed ? `用时 ${elapsed}` : '执行过程',
+      failed: members.reduce((sum, item) => sum + (item.execution?.failed ?? 0), 0),
+      finalId,
+    };
+    for (const member of members) processes.set(member, process);
+  }
+  return processes;
+}
+
 /** A side question belongs to one main session id + source. The desktop
  *  right-dock tab only persists this ownership identity, never its transcript.
  *  @param {string} sessionId

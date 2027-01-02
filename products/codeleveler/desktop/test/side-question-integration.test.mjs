@@ -162,15 +162,10 @@ test('side question view delegates to side chat stable DOM and releases on close
   assert.match(entrySource, /pagehide[\s\S]*sideChats\?\.dispose\(\)/);
 });
 
-test('header dynamic actions expose a discoverable new side question button', () => {
-  const ensure = functionSource('ensureHeaderActions') ?? '';
-  assert.ok(ensure, 'ensureHeaderActions is present');
-  assert.ok(moduleDepsFor('createHeaderModule')?.includes('openSideQuestionTab'),
-    'entry must inject the side question opener into the header module');
-  assert.match(ensure, /新建侧边聊天/);
-  assert.match(ensure, /header-side-question/);
-  assert.match(ensure, /deps\.openSideQuestionTab\(\)/);
-  assert.match(functionSource('renderHeader') ?? '', /header-side-question/);
+test('the right workspace offers side chat independently of the session header', () => {
+  assert.ok(!moduleDepsFor('createHeaderModule').includes('openSideQuestionTab'));
+  assert.match(functionSource('startView') ?? '', /'侧边聊天'.*openSideChat/);
+  assert.match(functionSource('openSideQuestionMenu') ?? '', /label: '新建侧边聊天'/);
 });
 
 test('side question entry covers assistant messages too', () => {

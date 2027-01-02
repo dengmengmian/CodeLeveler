@@ -9,7 +9,7 @@ import {
   toolLabel, toolTarget, toolSummary, toolPresentationKind, safeToolText, safeToolPatch, safeToolArguments, messageKind, composerCommandSpan,
   contractToolStatus, displayPreview, commandProgressToolId, confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusParts,
   elapsedLabel, conversationPlan, recapDetail, outputMayBeTruncated, canViewFullOutput, turnDelivery, receiptMarker, failureCardIsCurrent,
-  failureRetryDraft,
+  failureRetryDraft, turnProcesses,
 } from './presentation.mjs';
 import { TranscriptWindowStore, transcriptOwnerKey, anchorScrollDelta, centerScrollDelta, visibleRectBounds } from './transcript-window.mjs';
 import { mcpToolAuxTitle } from './tool-presentation.mjs';
@@ -255,7 +255,7 @@ function userMessageNode(existing, message) {
 /** One assistant message: interim narration and the committed answer share the
  * same node so a completed turn changes its weight without re-creating a row.
  * The classification itself comes from `conversationItems`, never from prose. */
-function assistantTextNode(existing, item) {
+function assistantTextNode(existing, item, processTime = false) {
   const message = item.message;
   const key = `message:${message.id}`;
   let row = existing.get(key);
@@ -278,7 +278,7 @@ function assistantTextNode(existing, item) {
     for (const reference of body.querySelectorAll('.markdown-file-link')) reference.prepend(fileIcon(reference.title.split('#')[0]));
     if (savedSelection) deps.restoreVisibleSelection(body, savedSelection);
   }
-  decorateMessageActions(row, message, item.terminal);
+  decorateMessageActions(row, message, item.terminal, processTime);
   return row;
 }
 
@@ -403,11 +403,11 @@ function renderUserExtras(row, message) {
   }
 }
 
-function decorateMessageActions(row, message, terminal = null) {
+function decorateMessageActions(row, message, terminal = null, processTime = false) {
   let actions = row.querySelector('.message-actions');
   if (!actions) { actions = el('div', 'message-actions'); row.append(actions); }
   const time = messageTime(message);
-  const signature = JSON.stringify([message.id, message.text, time, terminal?.usage, terminal?.elapsedMs]);
+  const signature = JSON.stringify([message.id, message.text, time, terminal?.usage, terminal?.elapsedMs, processTime]);
   if (actions.dataset.for === signature) return;
   actions.dataset.for = signature;
   const copy = el('button', 'message-copy');
@@ -466,7 +466,7 @@ function decorateMessageActions(row, message, terminal = null) {
     actions.append(button);
   }
   const elapsed = elapsedLabel(terminal?.elapsedMs);
-  if (elapsed && !time) actions.append(el('span', 'message-elapsed', `用时 ${elapsed}`));
+  if (elapsed && !time && !processTime) actions.append(el('span', 'message-elapsed', `用时 ${elapsed}`));
   if (time) {
     const stamp = el('time', 'message-time', new Date(time).toLocaleString('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }));
     stamp.title = new Date(time).toLocaleString('zh-CN', { year:'numeric', month:'long', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false });
@@ -701,9 +701,7 @@ function toolNode(existing, tool) {
   const extras = summary.querySelector('.tool-extras');
   extras.replaceChildren();
   if (row.dataset.kind === 'command' && tool.exit_code !== undefined && tool.exit_code !== null && tool.exit_code !== 0) {
-    const badge = el('span', 'tool-exit');
-    badge.append(el('span', 'tool-exit-dot'), el('span', undefined, `退出码 ${tool.exit_code}`));
-    extras.append(badge);
+    extras.append(el('span', 'tool-exit', `退出码 ${tool.exit_code}`));
   }
   if (row.dataset.kind === 'edit') {
     const patch = confirmedDiffOf(tool);
@@ -1506,6 +1504,8 @@ const transcriptWindowStore = new TranscriptWindowStore({
   overscan: 480,
   followThreshold: 120,
 });
+// The bounded transcript store already separates sessions, sources and children.
+const processDisclosures = new WeakMap();
 let transcriptWindow = null;
 let transcriptPlan = null;
 let transcriptPlanVersion = 0;
@@ -1604,7 +1604,7 @@ function estimateTranscriptBlock(block) {
   return Math.max(24, px);
 }
 
-function buildTranscriptPlan(state, drilldown, items, trailing) {
+function buildTranscriptPlan(state, drilldown, items, trailing, processes = new Map(), expanded = new Set()) {
   const binding = drilldown ? null : deps.botNav.active();
   const peers = binding ? deps.botNav.messages().filter(message => message.member !== binding.member) : [];
   let peerCursor = 0;
@@ -1616,6 +1616,9 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
   const messageBlock = new Map();
   const turnEntries = [];
   const turnEntryByKey = new Map();
+  const processKeys = new Set();
+  const processFinals = new Set();
+  const hiddenProcesses = new Map();
   let currentBlock = null;
   let hasLiveTool = false;
   let hasInlineToolStatus = false;
@@ -1712,13 +1715,22 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
       block = createBlock(`${base}:c:${transcriptBlockKeyForItem(item, index)}`);
       block.turnKey = base;
     }
+    const process = processes.get(item);
+    const folded = process && !expanded.has(process.key);
+    if (process && !processKeys.has(process.key)) {
+      processKeys.add(process.key);
+      if (process.finalId != null) processFinals.add(process.finalId);
+      addPart(block, { kind: 'process', process, expanded: !folded });
+    }
     if (item.kind === 'narration' || item.kind === 'final') {
       if (turnEntries.length) {
         const turn = turnEntries.at(-1);
         if (item.kind === 'final') turn.finalText = String(item.text ?? '');
         else turn.narrationText = String(item.text ?? '');
       }
-      addPart(block, { kind: 'assistant', item });
+      // Keep the search index intact even when the process has no mounted rows.
+      if (folded) hiddenProcesses.set(`message:${item.message.id}`, process.key);
+      else addPart(block, { kind: 'assistant', item, processTime: processFinals.has(item.message.id) });
       addEntry(block, `message:${item.message.id}`, String(item.text ?? ''), 'markdown', false, item.filePaths);
       rememberMessage(block, item.message);
     } else if (item.kind === 'clarification_answer') {
@@ -1732,7 +1744,7 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
     } else if (item.kind === 'review') {
       addPart(block, { kind: 'review', item });
       if (item.review?.id != null) messageBlock.set(String(item.review.id), block.key);
-    } else if (item.kind === 'execution') {
+    } else if (item.kind === 'execution' && !folded) {
       const view = item.execution;
       hasLiveTool ||= view.running;
       hasInlineToolStatus ||= view.running || view.waiting;
@@ -1791,7 +1803,7 @@ function buildTranscriptPlan(state, drilldown, items, trailing) {
   return {
     blocks, blockByKey, entries, entryByKey, messageBlock, turnEntries, turnEntryByKey, binding, drilldown,
     running, active, clockNeeded: running || (active && hasLiveTool),
-    showRunningRow, showThoughtElapsed, activity,
+    showRunningRow, showThoughtElapsed, activity, processKeys, hiddenProcesses,
   };
 }
 
@@ -1818,6 +1830,98 @@ function runningRowNode(existing, activity) {
   return row;
 }
 
+function expandedTurnProcesses(win, list, processes) {
+  if (!processDisclosures.has(win)) processDisclosures.set(win, new Set());
+  const expanded = processDisclosures.get(win);
+  if (transcriptPlan?.owner !== win.key) return { expanded };
+
+  // Only protect rows as they settle. Later explicit collapses take precedence
+  // over a still-open nested disclosure, including after virtual unmounts.
+  const settling = new Map();
+  for (const [item, process] of processes) {
+    if (transcriptPlan.processKeys.has(process.key)) continue;
+    const view = item.execution;
+    if (view && (deps.openExecution.has(view.id) || view.tools.some(id => deps.openTools.has(id)))) {
+      deps.rememberDisclosure(expanded, process.key);
+    }
+    settling.set(transcriptBlockKeyForItem(item), process.key);
+    for (const id of view?.tools ?? []) settling.set(`tool:${id}`, process.key);
+  }
+  const viewport = !win.following && !deps.pendingReturnScroll && deps.$('conversation-scroll').getBoundingClientRect();
+  if (!settling.size && !viewport) return { expanded };
+  const selection = window.getSelection();
+  const matches = window.CSS?.highlights?.get('find-current');
+  // A settlement snapshot can temporarily move the row before history puts
+  // it back. Keep the first visible row stable through both projections.
+  let anchor;
+  for (const node of list.children) {
+    const key = settling.get(node.dataset.key);
+    if (!key && (!viewport || anchor || !node.dataset.key)) continue;
+    const rect = viewport && node.getBoundingClientRect();
+    const reading = rect && rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
+    if (reading && !anchor) anchor = { node, top: rect.top };
+    if (!key || expanded.has(key)) continue;
+    if (node.open || node.contains(document.activeElement)
+        || (selection && !selection.isCollapsed && selection.containsNode(node, true))
+        || (matches && [...matches].some(range => range.intersectsNode(node)))
+        || reading) {
+      deps.rememberDisclosure(expanded, key);
+    }
+  }
+  return { expanded, anchor };
+}
+
+function restoreProcessAnchor(anchor) {
+  if (!anchor?.node.isConnected) return;
+  const scroller = deps.$('conversation-scroll');
+  const delta = anchorScrollDelta(anchor.top, anchor.node.getBoundingClientRect().top);
+  if (Math.abs(delta) < 0.5) return;
+  scroller.scrollTop += delta;
+  transcriptProgrammaticScrollTop = scroller.scrollTop;
+  onConversationScroll();
+}
+
+function setProcessExpanded(key, expanded, row = null) {
+  const win = transcriptWindow;
+  if (!win || win.key !== currentTranscriptOwner() || !transcriptPlan?.processKeys.has(key)) return;
+  deps.rememberDisclosure(processDisclosures.get(win), key, expanded);
+  const anchor = row && { node: row, top: row.getBoundingClientRect().top };
+  if (row) {
+    // Keep the clicked control in view even when expansion adds many chunks.
+    transcriptFollowSmooth = false;
+    win.following = false;
+    const blockKey = row.dataset.blockKey;
+    const first = findTranscriptBlockNode(deps.$('conversation'), blockKey);
+    const offset = first.getBoundingClientRect().top - deps.$('conversation-scroll').getBoundingClientRect().top;
+    win.anchor = { key: blockKey, offset };
+    win.updateBlock(blockKey);
+  }
+  renderConversation();
+  restoreProcessAnchor(anchor);
+}
+
+function turnProcessNode(existing, part) {
+  const { process, expanded } = part;
+  const key = `process:${process.key}`;
+  let row = existing.get(key);
+  if (!row) {
+    row = el('div', 'turn-process');
+    row.dataset.key = key;
+    const button = el('button', 'turn-process-toggle');
+    button.type = 'button';
+    button.dataset.processKey = process.key;
+    button.append(el('span'), iconNode('chevronRight', { size: 13 }));
+    button.onclick = () => setProcessExpanded(button.dataset.processKey, button.getAttribute('aria-expanded') !== 'true', row);
+    row.append(button);
+  }
+  const button = row.firstElementChild;
+  const text = process.label + (process.failed ? ` · ${process.failed} 项失败` : '');
+  if (button.firstChild.textContent !== text) button.firstChild.textContent = text;
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', (expanded ? '收起执行过程，' : '展开执行过程，') + text);
+  return row;
+}
+
 function buildTranscriptBlock(block, existing, plan) {
   const out = [];
   for (const part of block.parts) {
@@ -1831,9 +1935,11 @@ function buildTranscriptBlock(block, existing, plan) {
       built.push(node);
     } else if (part.kind === 'clarification_answer') {
       built.push(clarificationAnswerNode(existing, part.item));
+    } else if (part.kind === 'process') {
+      built.push(turnProcessNode(existing, part));
     } else if (part.kind === 'assistant') {
       if (plan.binding) built.push(transcriptSpeakerNode(existing, `speaker:assistant:${part.item.message.id}`, deps.botNav.memberName(plan.binding.member)));
-      const node = assistantTextNode(existing, part.item);
+      const node = assistantTextNode(existing, part.item, part.processTime);
       node.classList.add('flow-response');
       built.push(node);
     } else if (part.kind === 'notice' || part.kind === 'summary') {
@@ -2330,6 +2436,7 @@ function findMountedMessageNode(list, messageId) {
 
 function jumpToTranscriptMessage(messageId, options = {}) {
   if (!transcriptPlan) return false;
+  transcriptPlan.revealProcess(`message:${messageId}`);
   const blockKey = transcriptPlan.messageBlock.get(String(messageId));
   return blockKey ? jumpToTranscriptBlockKey(blockKey, options) : false;
 }
@@ -2470,7 +2577,13 @@ function renderConversation() {
   const items = conversationItems({ ...state, approvals: state.approvals ?? [] });
   const trailing = [];
   while (items.at(-1)?.kind === 'live_thought') trailing.unshift(items.pop());
-  const plan = buildTranscriptPlan(state, drilldown, items, trailing);
+  const processes = turnProcesses(state, items);
+  const { expanded, anchor } = expandedTurnProcesses(win, list, processes);
+  const plan = buildTranscriptPlan(state, drilldown, items, trailing, processes, expanded);
+  plan.revealProcess = entryKey => {
+    const key = plan.hiddenProcesses.get(entryKey);
+    if (key && plan === transcriptPlan) setProcessExpanded(key, true);
+  };
   plan.owner = owner;
   plan.version = ++transcriptPlanVersion;
   plan.onTurnEntryUpdated = deps.syncTurnRailPreview ?? null;
@@ -2493,6 +2606,7 @@ function renderConversation() {
     deps.pendingReturnScroll = null;
   }
   paintTranscriptWindow({ rebuildNodes: true });
+  restoreProcessAnchor(anchor);
   // Moving a focused call into a newly formed group blurs its DOM node.
   if (focusedTool?.isConnected && document.activeElement === document.body) {
     focusedTool.focus({preventScroll:true});

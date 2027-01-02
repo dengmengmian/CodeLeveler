@@ -1179,43 +1179,6 @@ function openRightbar(kind = null) {
   renderRightbar();
   deps.layout();
 }
-function openTerminalEntry() {
-  if (deps.sideMode) return null;
-  if (!deps.current) { toast('请先打开有工作区的会话', { tone: 'warning' }); return null; }
-  const workspace = typeof deps.sessionFileRoot(deps.current.session) === 'string' && deps.sessionFileRoot(deps.current.session) !== '';
-  if (!workspace) { toast('当前会话没有工作区，无法打开终端', { tone: 'warning' }); return null; }
-  sideChats?.cancelFocus();
-  ensureRightbarSession();
-  const interactive = Object.values(rightbarTabs).filter(tab => {
-    if (tab.kind !== 'terminal' || tab.mode === 'user-shell') return false;
-    const status = terminals.statusOf(tab, deps.current.session);
-    return status !== 'exited' && status !== 'killed';
-  });
-  interactive.sort((a, b) => rightbarVisitOrder.lastIndexOf(b.id) - rightbarVisitOrder.lastIndexOf(a.id));
-  const existing = interactive[0] ?? null;
-  if (existing) {
-    const ownerPane = rightbarPanes.find(pane => pane.tabs.includes(existing.id));
-    if (ownerPane) {
-      ownerPane.activeId = existing.id;
-      rightbarActivePane = ownerPane.id;
-    } else {
-      const floating = rightbarFloats.find(item => item.tabId === existing.id);
-      if (floating) dockFloat(floating);
-    }
-    noteTabVisit(existing.id);
-    rightbarOpen = true;
-    if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
-    persistRightbar();
-    renderRightbar();
-    deps.layout();
-    terminals.focus(existing, deps.current.session);
-    return existing;
-  }
-  const created = openRightbarTab('terminal');
-  if (innerWidth < 1024) document.body.classList.remove('sidebar-open');
-  return created;
-}
-
 function closeRightbar() {
   sideChats?.cancelFocus();
   rightbarOpen = false;
@@ -2645,7 +2608,6 @@ function previewUnavailable(label, path) {
     releaseSideChatOnOwnerChange,
     openSideQuestionTab,
     openSideChat,
-    openTerminalEntry,
     get sideChats() { return sideChats; },
     get browserData() { return browserData; },
     set browserData(nextValue) { browserData = nextValue; },

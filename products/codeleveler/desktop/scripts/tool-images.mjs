@@ -3,6 +3,7 @@
 // reopened session (and a deleted store object) says the truth about what is
 // available. The provider is test-only; the tool, media store, Runtime and
 // Electron surface are the real ones.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -139,6 +140,7 @@ try {
   await page.locator('#message').fill('TOOL_IMAGES 看两个文件');
   await page.locator('#send').click();
   await waitAnswer('TOOL_IMAGES_DONE');
+  await expandTurnProcess(page);
 
   // Tool rows are built when their execution group opens.
   await page.evaluate(() => {
@@ -221,6 +223,7 @@ try {
   await close();
   await launch();
   await openSession();
+  await expandTurnProcess(page);
   await page.waitForSelector('.tool-row[data-tool-name="view_image"], details.execution-group');
   for (const summary of await page.locator('details.execution-group:not([open]) > .execution-summary').all()) {
     await summary.click();

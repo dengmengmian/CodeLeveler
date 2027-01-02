@@ -6,7 +6,7 @@
 // Workbench, the turn receipt, running feedback, and durable-history resume.
 // The peer is a fixture; no provider, Runtime execution or tool result is
 // claimed by this script.
-import { inspectTool } from './tool-inspector.mjs';
+import { expandTurnProcess, inspectTool } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
@@ -48,6 +48,7 @@ function conversationShape() {
     if (node.classList.contains('message') && node.classList.contains('user')) return 'user';
     if (node.classList.contains('message') && node.classList.contains('narration')) return 'narration';
     if (node.classList.contains('message') && node.classList.contains('final')) return 'final';
+    if (node.classList.contains('turn-process')) return 'process';
     if (node.classList.contains('execution-group')) return `execution:${node.dataset.variant ?? [...node.classList].find(name => name.startsWith('execution-'))?.slice('execution-'.length)}`;
     if (node.classList.contains('tool-row')) return 'tool';
     if (node.classList.contains('turn-receipt')) return 'receipt';
@@ -95,11 +96,13 @@ try {
   await send('调查配置和测试');
   await settled();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('已定位问题')));
+  const processes = page.locator('#conversation button.turn-process-toggle');
+  await expandTurnProcess(page);
   shape = await conversationShape();
   evidence.investigationShape = shape;
   assert.deepEqual(shape, [
     'user', 'final', 'receipt',
-    'user', 'narration', 'execution:tools', 'narration', 'execution:edit', 'final', 'receipt',
+    'user', 'process', 'narration', 'execution:tools', 'narration', 'execution:edit', 'final', 'receipt',
   ]);
   // One contiguous run can include a failed operation. Do not claim that
   // every action took effect or repeat failure counters beside the icon.
@@ -187,6 +190,7 @@ try {
   await page.getByRole('button', { name: '拒绝', exact: true }).click();
   await settled();
   await page.waitForFunction(() => document.querySelector('#takeover')?.children.length === 0);
+  await expandTurnProcess(page, processes.nth(1));
   assert.equal(await page.locator('.tool-row[data-tool-id="w1"]').getAttribute('data-status'), 'failed');
   assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').innerText(), /失败/);
   await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').click();
@@ -322,6 +326,9 @@ try {
   await page.locator('.session-row[data-session-id="architecture"]').click();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('命令执行完成')));
   await page.waitForFunction(() => document.querySelectorAll('.turn-receipt').length >= 4);
+  // Match the two turns the reader had expanded before reloading.
+  await expandTurnProcess(page, processes.nth(0));
+  await expandTurnProcess(page, processes.nth(1));
   const afterReload = await conversationShape();
   const afterCounts = await page.evaluate(() => ({
     users: document.querySelectorAll('.message.user').length,
@@ -344,6 +351,7 @@ try {
   await send('排版验收');
   await page.getByText('这是排版验收样例', { exact: false }).waitFor();
   await settled();
+  await expandTurnProcess(page, processes.nth(3));
   const refusal = page.locator('.tool-row[data-tool-id="layout-refusal"]');
   assert.match(await refusal.locator('.tool-summary').getAttribute('aria-label'), /失败.*验收证据不成立/);
   assert.doesNotMatch(await refusal.locator('.tool-summary').innerText(), /goal_refused|verification_refused/);

@@ -332,6 +332,8 @@ body.sidebar-collapsed .conversation-header { padding-left: 160px; }
 }
 .conversation-status { color: var(--text-tertiary); font-size: var(--text-caption); line-height: 18px; white-space: nowrap; }
 .conversation-status:empty { display: none; }
+/* The header is the window drag region; every interactive child must opt out
+   or macOS swallows its clicks (Playwright's synthetic path masks this). */
 .header-actions { display: flex; align-items: center; gap: var(--space-8); margin-top: var(--space-4); -webkit-app-region: no-drag; }
 .header-actions .icon-button { color: var(--text-secondary); }
 .header-actions .utility-cluster { display: flex; align-items: center; gap: var(--space-8); margin-left: var(--space-12); }
@@ -693,7 +695,7 @@ details[open] > .thought-summary .thought-chevron { transform: rotate(90deg); }
 .execution-action:empty, .execution-status:empty, .execution-duration:empty { display: none; }
 .execution-status { flex: none; color: var(--text-tertiary); font-size: var(--text-caption); }
 .execution-status > span { white-space: nowrap; }
-.execution-failure { color: var(--error); }
+.execution-failure { color: var(--text-secondary); }
 .execution-waiting { color: var(--warning); }
 .execution-duration { flex: none; font-size: var(--text-caption); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .execution-hint { flex: none; margin-left: auto; color: var(--text-tertiary); font-size: var(--text-micro); }
@@ -769,11 +771,10 @@ details[open] > .tool-summary .tool-chevron { transform: rotate(90deg); }
 .tool-duration { flex: none; color: var(--ink-caption); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
 .tool-state { flex: none; white-space: nowrap; color: var(--warning); font-size: var(--text-caption); }
 .tool-row[data-status="waiting"] :is(.tool-status, .tool-state) { color: var(--warning); }
-.tool-row[data-status="failed"] .tool-state { color: var(--error); }
+.tool-row[data-status="failed"] .tool-state { color: var(--text-secondary); }
 .tool-waiting { color: var(--warning); font-size: var(--text-micro); }
 .tool-extras { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .tool-exit { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); font-size: var(--text-caption); line-height: 16px; white-space: nowrap; }
-.tool-exit-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--error); }
 .tool-diffstat { font-family: var(--font-code); font-size: var(--text-micro); line-height: 16px; }
 .tool-diffstat.add { color: var(--diff-added-marker); }
 .tool-diffstat.del { color: var(--diff-deleted-marker); }
@@ -2598,9 +2599,6 @@ body.blank-session .view-tabs, body.home .view-tabs { display: none; }
 .header-crumbs { display: flex; align-items: center; gap: var(--space-4); min-width: 0; overflow: hidden; }
 .header-crumb { max-width: 220px; padding: 0; color: var(--text-tertiary); font-size: var(--text-body); line-height: 20px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-crumb-current { color: var(--text-primary); font-weight: 500; }
-/* The header is the window drag region; every interactive child must opt out
-   or macOS swallows its clicks (Playwright's synthetic path masks this). */
-.header-session-actions { display: flex; align-items: center; gap: var(--space-8); flex: none; -webkit-app-region: no-drag; }
 .header-state-dot { flex: none; width: 10px; height: 10px; border-radius: var(--radius-pill); background: transparent; }
 .header-state-dot[data-state="running"] { width: 12px; height: 12px; border: 1.5px solid var(--status-idle-ring); border-top-color: var(--text-tertiary); animation: session-status-spin 1.5s linear infinite; }
 .header-state-dot[data-state="done"] { box-shadow: inset 0 0 0 2px var(--bg-base), inset 0 0 0 10px var(--success); }
@@ -4230,7 +4228,7 @@ body.sidebar-collapsed .conversation-header { margin-left: 140px; padding-left: 
 :root[data-fullscreen="true"] body.sidebar-collapsed .conversation-header { margin-left: 76px; padding-left: var(--space-12); }
 /* symmetric title bar: every control sits on the 32px line, and the view switch
    is centred on the sheet (not on the header, which starts after the collapsed controls) */
-.header-actions, .header-session-actions, .header-mode-slot, .view-tabs { margin-top: 0; }
+.header-actions, .header-mode-slot, .view-tabs { margin-top: 0; }
 .conversation-head-row, .conversation-heading, .header-actions { align-items: center; }
 body.sidebar-collapsed .view-tabs { left: calc(50% - 70px); }
 :root[data-fullscreen="true"] body.sidebar-collapsed .view-tabs { left: calc(50% - 38px); }
@@ -4327,6 +4325,24 @@ body.sidebar-collapsed .view-tabs { left: calc(50% - 70px); }
 .tool-read-number { width: calc(var(--read-number-digits) * 1ch + 4px); }
 
 /* Activity rows align to the same content edge as prose. */
+.turn-process { display: flex; }
+.turn-process:has(.turn-process-toggle[aria-expanded="false"]) {
+  padding-bottom: var(--space-8);
+  border-bottom: 1px dashed var(--border-l2);
+}
+.turn-process-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: calc(26px + var(--content-font-delta));
+  color: var(--text-tertiary);
+  font-size: calc(var(--text-small) + var(--content-font-delta));
+  border-radius: var(--radius-sm);
+}
+.turn-process-toggle:is(:hover, :focus-visible) { color: var(--text-primary); }
+.turn-process-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.conversation > .flow-turn + .turn-process { margin-top: var(--space-24); }
+.conversation > .turn-process + :is(.execution-group, .tool-row) { margin-top: var(--space-4); }
 
 /* Flow rhythm: narration to activity 8px, activity to activity 2px, final 12px */
 .flow-response { min-width: 0; }
@@ -6459,6 +6475,7 @@ body.ms-window .ms-shell { height: 100vh; border-radius: 0; }
 .bot-nav { gap: var(--space-4); }
 .bot-nav .icon-button { width: 24px; height: 24px; }
 #bot-fold, .bot-quick, .bot-quick-name { flex: 1; min-width: 0; }
+#bot-fold:disabled { pointer-events: none; }
 #bot-shortcuts { max-height: min(27vh, 204px); overflow-y: auto; overscroll-behavior: contain; }
 #bot-shortcuts:empty { display: none; }
 .bot-sections .bot-mini, .bot-sheet .bot-mini { flex: none; min-width: 21px; min-height: 21px; font-size: var(--text-micro); }
@@ -7244,9 +7261,7 @@ dialog.bot-manager-dialog > .bot-page,
 .ms-memory-dream-state { font-size: var(--text-caption); color: var(--text-tertiary); overflow-wrap: anywhere; }
 .ms-memory-dream-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 
-/* DUX v1.0: Alignment consistency, tool failure visibility, and header terminal affordance */
-.header-terminal.is-unavailable { opacity: .45; }
-.header-terminal.active { color: var(--accent); background: var(--hover); }
+/* DUX v1.0: Alignment consistency */
 .execution-summary,
 .thought-summary,
 .tool-summary {
@@ -7265,15 +7280,6 @@ dialog.bot-manager-dialog > .bot-page,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.execution-status .execution-failure {
-  color: var(--error);
-  font-weight: 500;
-}
-.tool-row[data-status="failed"] > .tool-summary {
-  color: var(--text-secondary);
-  box-shadow: inset 2px 0 0 var(--error);
-  padding-left: 8px;
 }
 .message.assistant .message-actions {
   align-items: center;

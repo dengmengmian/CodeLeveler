@@ -133,7 +133,7 @@ try {
   // The header is a window drag region; the controls must opt out or macOS
   // consumes their real mouse events before the page sees them.
   assert.equal(
-    await page.locator('#header-session-actions').evaluate(node => getComputedStyle(node).webkitAppRegion),
+    await page.locator('#conversation-header .header-actions').evaluate(node => getComputedStyle(node).webkitAppRegion),
     'no-drag',
   );
   view = await openJobs();

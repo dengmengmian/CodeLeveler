@@ -1,5 +1,6 @@
 // Called by conversation.mjs: actual native Runtime + Electron acceptance.
 // The model script is Dogfood's existing Python provider, never DOM injection.
+import { expandTurnProcess } from './tool-inspector.mjs';
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -106,6 +107,7 @@ async function assertReceipt(selector, label, expectedIds, repaintDuringOpen = f
   return { label, members };
 }
 async function assertPresentation(id, name) {
+  await expandTurnProcess(page);
   const bodies = await thoughts();
   let patch;
   let confirmedFile = '';

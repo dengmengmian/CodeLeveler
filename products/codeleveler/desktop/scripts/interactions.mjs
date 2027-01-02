@@ -1,5 +1,5 @@
 // Bounded UI integration: test-only provider + native picker seam + real Runtime.
-import { inspectTool } from './tool-inspector.mjs';
+import { expandTurnProcess, inspectTool } from './tool-inspector.mjs';
 import { approvalPresentation } from '../src/tool-presentation.mjs';
 import {_electron as electron} from 'playwright';import assert from 'node:assert/strict';import {mkdtemp,mkdir,writeFile,realpath,readFile} from 'node:fs/promises';import {fileURLToPath} from 'node:url';import path from 'node:path';import {DatabaseSync} from 'node:sqlite';import {execFileSync} from 'node:child_process';import {createHash} from 'node:crypto';import {provider} from '../test/fixtures/provider.mjs';
 import os from 'node:os';
@@ -115,10 +115,13 @@ await application.evaluate(({dialog})=>{globalThis.__quitDialogs=[];dialog.showM
  await page.waitForFunction(()=>document.querySelector('#conversation-status').textContent==='已回答'||document.querySelector('#conversation-status').textContent==='已完成');
  await page.waitForFunction(()=>document.querySelector('#takeover').children.length===0);
  const settled=await page.evaluate(id=>window.desktop.snapshot(id),sessionId);assert.equal(settled.pending_interactions.length,0);assert.equal(await readFile(path.join(workspace,'scratch','keep.txt'),'utf8'),'must-survive-denial');assert.deepEqual(fixture.errors,[]);
+ await expandTurnProcess(page);
  assert.equal(await (await revealTool('fixture-consent')).getAttribute('data-status'),'failed');
  // History replay must restore tool evidence, never resurrect resolved consent buttons.
  await page.locator('#new-session').click();await page.waitForFunction(()=>document.querySelector('.session-row[aria-selected="true"]')&&document.querySelector('#conversation-status').textContent!=='连接 Runtime…');
- await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();await page.locator('.tool-row[data-tool-id="fixture-consent"]').waitFor();
+ await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
+ await expandTurnProcess(page);
+ await page.locator('.tool-row[data-tool-id="fixture-consent"]').waitFor();
  assert.deepEqual(await page.locator('#conversation > .tool-row').evaluateAll(rows=>rows.map(n=>[n.dataset.toolId,n.dataset.status])),[['fixture-read','ok'],['fixture-consent','failed']]);
 // Regression: reopening a workspace session renders the workbench while the
 // open action still holds `loading`; once idle the diff action must be enabled.

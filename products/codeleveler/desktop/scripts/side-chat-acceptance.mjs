@@ -213,7 +213,8 @@ try {
   assert.ok(baselineTabs.length > 0, 'the right workspace has existing tabs before opening a side question');
   assert.equal(baselineTabs.some(tab => tab.title === '侧边聊天'), false, 'no side-question tab exists before opening');
 
-  await page.locator('#header-side-question').click();
+  assert.equal(await page.locator('#conversation-header #header-side-question, #conversation-header #header-terminal').count(), 0);
+  await page.locator('#right-panes .start-card').filter({ hasText: '侧边聊天' }).click();
   await page.waitForFunction(() => !document.querySelector('#rightbar')?.hidden);
   await waitSelectedTitle('侧边聊天');
   assert.equal((await page.locator('#right-panes .pane-tab[aria-selected="true"] .tab-title').innerText()).trim(), '侧边聊天', 'a fresh side chat starts as unnumbered 侧边聊天');

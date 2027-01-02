@@ -318,19 +318,6 @@ function refreshBackgroundTab() {
 }
 
 function ensureHeaderActions() {
-  const sessionActions = deps.$('header-session-actions');
-  const sideQuestionButton = iconButton('chat', '新建侧边聊天', {
-    size: 15, className: 'icon-button header-side-question', tooltip: '新建侧边聊天',
-  });
-  sideQuestionButton.id = 'header-side-question';
-  sideQuestionButton.addEventListener('click', () => { void deps.openSideQuestionTab(); });
-  const terminalButton = iconButton('terminal', '打开终端', {
-    size: 15, className: 'icon-button header-terminal', tooltip: '打开终端 (⌃ `)',
-  });
-  terminalButton.id = 'header-terminal';
-  terminalButton.setAttribute('aria-keyshortcuts', 'Control+`');
-  terminalButton.addEventListener('click', () => { deps.openTerminalEntry?.(); });
-  sessionActions.append(sideQuestionButton, terminalButton);
   const sessionMenu = deps.$('header-session-menu');
   if (sessionMenu && sessionMenu.dataset.bound !== 'true') {
     sessionMenu.dataset.bound = 'true';
@@ -709,20 +696,8 @@ function renderHeader() {
   }
   if (!deps.titleEditing) renderHeaderCrumbs(botSessionTitle(deps.current.session.title || deps.current.session.goal) || '新建会话');
   renderTaskIndicator();
-  const sideQuestionButton = deps.$('header-side-question');
-  if (sideQuestionButton) sideQuestionButton.hidden = home || pageOpen || !deps.current;
-  const terminalButton = deps.$('header-terminal');
-  if (terminalButton) {
-    terminalButton.hidden = home || pageOpen || !deps.current || deps.sideMode;
-    const hasWs = Boolean(deps.hasWorkspace?.());
-    terminalButton.dataset.tooltip = hasWs ? '打开终端 (⌃ `)' : '当前会话没有工作区';
-    terminalButton.setAttribute('aria-disabled', String(!hasWs));
-    terminalButton.classList.toggle('is-unavailable', !hasWs);
-    const termOpen = Boolean(deps.rightbarOpen && Object.values(deps.rightbarTabs ?? {}).some(tab => tab?.kind === 'terminal'));
-    terminalButton.classList.toggle('active', termOpen);
-  }
   deps.updateSummaryButtons();
-  for (const id of ['header-mode-slot', 'header-session-actions', 'header-session-menu', 'open-in-app']) {
+  for (const id of ['header-mode-slot', 'header-session-menu', 'open-in-app']) {
     const node = deps.$(id);
     if (node) node.hidden = drilldown;
   }

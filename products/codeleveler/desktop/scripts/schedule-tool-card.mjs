@@ -2,6 +2,7 @@
 // schedule card and its "打开自动化任务" action must reach the automation page.
 // The provider is test-only; the tool, store and page are the real Runtime.
 import { _electron as electron } from 'playwright';
+import { expandTurnProcess } from './tool-inspector.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
@@ -112,6 +113,7 @@ try {
   evidence.real_schedule_created = { id: created.id, name: created.name, trigger: created.trigger ?? null };
   assert.equal(createArgs.action, 'create');
 
+  await expandTurnProcess(page);
   const row = page.locator('.tool-row[data-tool-id="r0-schedule"]');
   await row.waitFor();
   const group = row.locator('xpath=ancestor::details[contains(@class,"execution-group")]').first();

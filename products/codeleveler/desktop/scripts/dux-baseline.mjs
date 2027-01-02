@@ -14,6 +14,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { projectSnapshot } from '../src/state.mjs';
 import { verifyAcceptanceReport } from './dux-verify-evidence.mjs';
+import { expandTurnProcess } from './tool-inspector.mjs';
 
 const isFinal = process.argv.includes('--final') || process.argv.includes('--assert-candidate');
 const runMode = isFinal ? 'ASSERT_CANDIDATE' : 'OBSERVE_BASELINE';
@@ -227,6 +228,7 @@ try {
 
   // Check DUX-F7-TOOLS-001: collapsed failure visibility & exact count
   const tTools0 = performance.now();
+  if (isFinal || await page.locator('.turn-process-toggle').count()) await expandTurnProcess(page);
   const sessionId = await page.evaluate(() => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId ?? null);
   const toolFacts = await page.evaluate(() => {
     const groups = [...document.querySelectorAll('.execution-group')].map(g => ({
@@ -275,7 +277,8 @@ try {
   // Check DUX-F4-SIDECHAT-001: direct ready-lifecycle focus + real keyboard typing + main draft preserved
   const tSide0 = performance.now();
   await page.locator('#message').fill('MAIN-DRAFT-PRESERVED');
-  await page.locator('#header-side-question').click();
+  if (await page.locator('#rightbar').isHidden()) await page.locator('#header-right-toggle').click();
+  await page.locator('#right-panes .start-card').filter({ hasText: '侧边聊天' }).click();
   await page.waitForFunction(() => {
     const frames = [...document.querySelectorAll('iframe.side-chat-frame')];
     return frames.some(f => {
@@ -343,9 +346,11 @@ try {
     [sidePng],
   );
 
-  // Check DUX-F5-TERMINAL-001: Header button -> real PTY -> real PID -> real shell command -> independent FS side effect
+  // Check DUX-F5-TERMINAL-001: Right workspace card -> real PTY -> real PID -> real shell command -> independent FS side effect
   const tTerm0 = performance.now();
-  const buttonExists = await page.locator('#header-terminal').count() > 0;
+  await page.locator('#right-panes .add-tab').first().click();
+  const terminalCard = page.locator('#right-panes .start-card').filter({ hasText: '新建终端' });
+  const buttonExists = await terminalCard.isVisible();
   let termActual = {
     buttonExists,
     clickOpenedTab: false,
@@ -359,7 +364,7 @@ try {
   };
   let termPng = null;
   if (buttonExists) {
-    await page.locator('#header-terminal').click();
+    await terminalCard.click();
     await page.waitForFunction(() => document.querySelector('.terminal-view')?.dataset.status === 'running', { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(400);
     const terminalId = await page.locator('.terminal-view').first().getAttribute('data-terminal-id').catch(() => null);
@@ -398,7 +403,7 @@ try {
   }
   addCheck(
     'DUX-F5-TERMINAL-001',
-    'Header terminal opens real interactive PTY in workspace and executes real shell file side-effect',
+    'Right workspace terminal opens real interactive PTY in workspace and executes real shell file side-effect',
     true,
     Boolean(termActual.buttonExists && termActual.clickOpenedTab && termActual.ptyRunning && termActual.pid && termActual.cwdMatchesWorkspace && termActual.fileSideEffectVerified && termActual.homeClean && termActual.otherWorkspaceClean),
     { buttonExists: true, ptyRunning: true, cwdMatchesWorkspace: true, fileSideEffectVerified: true },
@@ -407,11 +412,20 @@ try {
     termPng ? [termPng] : [],
   );
 
-  // Check DUX-F5-TERMINAL-002: clicking #header-terminal again reuses live PTY (same ID & PID, no duplicate tab)
+  // Check DUX-F5-TERMINAL-002: the terminal shortcut reuses live PTY (same ID & PID, no duplicate tab)
   const tTerm2 = performance.now();
+  const selectedTab = page.locator('#right-panes .pane-tab[aria-selected="true"]');
+  const terminalTab = await selectedTab.getAttribute('data-tab-id');
+  const focusTerminal = async () => {
+    await page.locator('#message').click();
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#message'));
+    await page.keyboard.press('Control+Backquote');
+    await page.waitForFunction(id => document.querySelector('#right-panes .pane-tab[aria-selected="true"]')?.dataset.tabId === id, terminalTab);
+  };
+  await page.locator('#right-panes .pane-tab[aria-selected="false"]').first().click();
+  await page.locator('iframe.side-chat-frame:visible').waitFor();
   const tabsBefore = await page.locator('#right-panes .pane-tab').count();
-  await page.locator('#header-terminal').click();
-  await page.waitForTimeout(250);
+  await focusTerminal();
   const tabsAfter = await page.locator('#right-panes .pane-tab').count();
   const terminalIdAfter = await page.locator('.terminal-view').first().getAttribute('data-terminal-id').catch(() => null);
   const observedAfter = terminalIdAfter && sessionId
@@ -420,7 +434,7 @@ try {
   const reuseOk = Boolean(termActual.terminalId && terminalIdAfter === termActual.terminalId && observedAfter?.pid === termActual.pid && tabsAfter === tabsBefore);
   addCheck(
     'DUX-F5-TERMINAL-002',
-    'Second click on #header-terminal reuses live PTY without duplicating tabs',
+    'Terminal shortcut reuses live PTY without duplicating tabs',
     true,
     reuseOk,
     { sameTerminalId: true, samePid: true, tabsUnchanged: true },
@@ -439,9 +453,9 @@ try {
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   // Open a 3rd tab (blank / start) so we test 3 tabs in narrow 900x650 rightbar!
   await page.locator('.right-pane .add-tab').first().click();
-  await page.waitForTimeout(150);
-  // Switch back to zsh tab so active tab legibility is verified
-  await page.locator('#header-terminal').click();
+  await terminalCard.waitFor();
+  // Switch back to the terminal tab so active tab legibility is verified.
+  await focusTerminal();
   await page.setViewportSize({ width: 900, height: 650 });
   await page.waitForTimeout(300);
   const narrowFacts = await page.evaluate(() => {
