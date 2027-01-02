@@ -562,7 +562,7 @@ recall_max_bytes = 4096
   let govFactOneNew = `${govToken} 事实一：喜欢 Go。`;
   const govFactTwo = `${govToken} 事实二：住在长沙。`;
   const rowMenu = async (token, itemLabel) => {
-    const row = page.locator('.ms-memory-row').filter({ hasText: token });
+    const row = page.locator('.ms-memory-row').filter({ hasText: token }).filter({ hasNotText: '已替代' }).first();
     await row.locator('.ms-memory-more-btn').click();
     await page.locator('.ms-context-menu .ms-context-item').filter({ hasText: itemLabel }).click();
   };
@@ -587,9 +587,17 @@ recall_max_bytes = 4096
   await correctDialog.getByRole('button', { name: '纠正事实' }).click();
   await dialogGone();
   govNotes = await notesWithToken(govToken);
-  check('fact-level correction replaces one line and keeps the other fact', govNotes.length === 1
-    && govNotes[0].text.includes(govFactOneNew) && !govNotes[0].text.includes(govFactOne)
-    && govNotes[0].text.includes(govFactTwo), govNotes[0]?.text?.slice(-200));
+  const activeGovAfterCorrect = govNotes.filter(n => n.text.includes('mkp_status: active'));
+  const supersededGovAfterCorrect = govNotes.filter(n => n.text.includes('mkp_status: superseded'));
+  check('fact-level correction updates active note in place and preserves superseded history',
+    activeGovAfterCorrect.length === 1
+    && activeGovAfterCorrect[0].text.includes(govFactOneNew)
+    && !activeGovAfterCorrect[0].text.includes(govFactOne)
+    && activeGovAfterCorrect[0].text.includes(govFactTwo)
+    && supersededGovAfterCorrect.length === 1
+    && supersededGovAfterCorrect[0].text.includes(govFactOne)
+    && !supersededGovAfterCorrect[0].text.includes(govFactOneNew),
+    govNotes.map(n => ({ rel: n.relative, head: n.text.slice(0, 120) })));
 
   await rowMenu(govToken, '事实级遗忘');
   const forgetFactDialog = page.locator('dialog.ms-memory-dialog[open]');
@@ -598,24 +606,45 @@ recall_max_bytes = 4096
   await forgetFactDialog.getByRole('button', { name: '遗忘该事实' }).click();
   await dialogGone();
   govNotes = await notesWithToken(govToken);
-  check('fact-level forget removes only the named line', govNotes.length === 1
-    && govNotes[0].text.includes(govFactOneNew) && !govNotes[0].text.includes(govFactTwo), govNotes[0]?.text?.slice(-200));
+  const activeGovAfterForget = govNotes.filter(n => n.text.includes('mkp_status: active'));
+  const supersededGovAfterForget = govNotes.filter(n => n.text.includes('mkp_status: superseded'));
+  check('fact-level forget removes only the named line while keeping superseded history intact',
+    activeGovAfterForget.length === 1
+    && activeGovAfterForget[0].text.includes(govFactOneNew)
+    && !activeGovAfterForget[0].text.includes(govFactTwo)
+    && supersededGovAfterForget.length === 1
+    && supersededGovAfterForget[0].text.includes(govFactOne),
+    govNotes.map(n => ({ rel: n.relative, tail: n.text.slice(-160) })));
 
   await rowMenu(govToken, '归档');
   await page.waitForFunction(token => {
-    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => (item.innerText ?? '').includes(token));
+    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => {
+      const t = item.innerText ?? '';
+      return t.includes(token) && !t.includes('已替代');
+    });
     return (row?.innerText ?? '').includes('已归档');
   }, govToken, { timeout: 30000 });
   govNotes = await notesWithToken(govToken);
-  check('archive moves the note to the archived state in Markdown', govNotes[0]?.text.includes('mkp_status: archived'), govNotes[0]?.text?.slice(0, 200));
+  const archivedGov = govNotes.filter(n => n.text.includes('mkp_status: archived'));
+  check('archive moves the active note to archived while preserving superseded history',
+    archivedGov.length === 1 && archivedGov[0].text.includes(govFactOneNew)
+    && govNotes.some(n => n.text.includes('mkp_status: superseded')),
+    govNotes.map(n => ({ rel: n.relative, head: n.text.slice(0, 120) })));
   await rowMenu(govToken, '恢复为有效');
   await page.waitForFunction(token => {
-    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => (item.innerText ?? '').includes(token));
+    const row = [...document.querySelectorAll('.ms-memory-row')].find(item => {
+      const t = item.innerText ?? '';
+      return t.includes(token) && !t.includes('已替代');
+    });
     const text = row?.innerText ?? '';
     return text.includes('有效') && !text.includes('已归档');
   }, govToken, { timeout: 30000 });
   govNotes = await notesWithToken(govToken);
-  check('restore returns the note to active', govNotes[0]?.text.includes('mkp_status: active'), govNotes[0]?.text?.slice(0, 200));
+  const restoredGov = govNotes.filter(n => n.text.includes('mkp_status: active'));
+  check('restore returns the note to active while preserving superseded history',
+    restoredGov.length === 1 && restoredGov[0].text.includes(govFactOneNew)
+    && govNotes.some(n => n.text.includes('mkp_status: superseded')),
+    govNotes.map(n => ({ rel: n.relative, head: n.text.slice(0, 120) })));
 
   // J03: a real TUI PTY edits the same fact while the Desktop memory page is
   // open; the Desktop row refreshes through the MindSpace change event.
@@ -640,9 +669,12 @@ recall_max_bytes = 4096
     }
     const tuiElapsedMs = Date.now() - tuiEditDone;
     const tuiNotes = await notesWithToken(govToken);
+    const tuiActive = tuiNotes.filter(n => n.text.includes('mkp_status: active'));
+    const tuiSuperseded = tuiNotes.filter(n => n.text.includes('mkp_status: superseded'));
     check('J03 real TUI fact edit reaches the open Desktop memory page via event',
       probe.status === 0 && probeResult.ok === true && tuiRefreshed && tuiElapsedMs < 5000
-      && tuiNotes[0]?.text.includes('由 TUI 纠正为 Python') && !tuiNotes[0]?.text.includes(govFactOneNew),
+      && tuiActive.length === 1 && tuiActive[0].text.includes('由 TUI 纠正为 Python') && !tuiActive[0].text.includes(govFactOneNew)
+      && tuiSuperseded.some(n => n.text.includes(govFactOneNew)),
       { status: probe.status, result: probeResult, tuiRefreshed, tuiElapsedMs, notes: tuiNotes.map(note => note.relative) });
     govFactOneNew = tuiNewFact;
   }

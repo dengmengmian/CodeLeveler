@@ -221,6 +221,8 @@ idle_secs = 3600
             table_text = (vault / table_rel).read_text()
             check("J09", "TUI fact correction updates only the targeted table row",
                   "| 预算 | 2000 元 |" in table_text and "| 负责人 | 张三 |" in table_text and "| 项目 | 值 |" in table_text, table_text[-300:])
+            pty.wait_for("2000 元", timeout=10)
+            pty.wait_stable(0.8, 10)
             pty.key("f")
             if not pty.wait_for("Fact line to forget", timeout=10):
                 raise RuntimeError(f"table forget prompt missing:\n{pty.screen.text()}")

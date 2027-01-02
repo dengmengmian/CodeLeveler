@@ -52,7 +52,12 @@ async fn sample() {
         service.rebuild_index().unwrap();
     }
     let turns = sample["input"].as_array().unwrap();
-    let query = turns.last().unwrap().as_str().unwrap();
+    let query = turns
+        .last()
+        .and_then(|v| v.as_str())
+        .or_else(|| sample["query"].as_str())
+        .or_else(|| sample["verify_question"].as_str())
+        .expect("sample must provide at least one input turn or query");
     let retrieved = recall_memory(&service, query, &scopes, 8, 1024, 6144)
         .unwrap()
         .items
