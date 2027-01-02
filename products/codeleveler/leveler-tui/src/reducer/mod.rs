@@ -1326,9 +1326,19 @@ fn snapshot_for_current_session(
     state: &AppState,
     snapshot: Option<Box<leveler_client_protocol::UiSessionSnapshot>>,
 ) -> Option<leveler_client_protocol::UiSessionSnapshot> {
-    snapshot
-        .map(|snapshot| *snapshot)
-        .filter(|snapshot| snapshot.id == state.session_id)
+    snapshot.map(|snapshot| *snapshot).filter(|snapshot| {
+        if snapshot.id != state.session_id {
+            return false;
+        }
+        // The draft key is the repository plus the session id. A late settle
+        // for the same id in another repository must not retarget the view
+        // or the unsent draft. An unbound view can still take its first
+        // snapshot.
+        match (&state.repository, &snapshot.repository) {
+            (Some(current), Some(incoming)) => current == incoming,
+            _ => true,
+        }
+    })
 }
 
 fn take_pending_submission(

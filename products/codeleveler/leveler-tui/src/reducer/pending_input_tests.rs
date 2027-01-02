@@ -283,6 +283,34 @@ fn a_rejected_command_from_another_session_does_not_steal_the_draft() {
 }
 
 #[test]
+fn a_same_session_id_in_another_repository_does_not_steal_the_draft() {
+    let mut s = state();
+    s.repository = Some("/repo".into());
+    s.composer.replace("keep-a");
+    let mut other = idle_snapshot();
+    other.repository = Some("/other".into());
+    other.branch = Some("stolen".into());
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: CommandId::generate(),
+            command: ClientCommand::QueryDiagnostics {
+                requester_session_id: SessionId::new("s1"),
+                query_id: CommandId::generate(),
+                locale: None,
+            },
+            message: "no".into(),
+            snapshot: Some(Box::new(other)),
+            code: None,
+        }),
+    );
+    assert_eq!(s.session_id.as_str(), "s1");
+    assert_eq!(s.repository.as_deref(), Some("/repo"));
+    assert_eq!(s.composer.text(), "keep-a");
+    assert_ne!(s.branch.as_deref(), Some("stolen"));
+}
+
+#[test]
 fn a_same_session_rejection_still_applies_its_snapshot() {
     let mut s = state();
     s.composer.replace("keep-a");
