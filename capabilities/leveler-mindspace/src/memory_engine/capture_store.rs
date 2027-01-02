@@ -484,6 +484,10 @@ pub struct CaptureStore {
 
 impl CaptureStore {
     /// Open and additively migrate one initialized memory scope.
+    pub fn scope_dir(&self) -> &Path {
+        &self.scope_dir
+    }
+
     pub fn open(scope_dir: impl AsRef<Path>, scope: MemoryScope) -> Result<Self> {
         Self::open_with_clock(scope_dir, scope, system_memory_clock())
     }

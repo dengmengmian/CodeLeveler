@@ -257,6 +257,7 @@ pub(crate) struct ApplyOutcome {
 /// Create every proposal in a stored plan through the shared R1 proposal
 /// state machine. Repeating the call after a crash is idempotent because each
 /// proposal carries a deterministic `origin.operation_id`.
+#[cfg(test)]
 pub(crate) fn apply_stored_plan(
     service: &MindSpaceService,
     plan: &StoredPlan,
@@ -430,6 +431,7 @@ pub(crate) fn settle_observations(
 
 /// Mark claimed observations as `claimed` when the Dream worker takes its
 /// durable snapshot. Idempotent and preserves forgotten observations.
+#[cfg(test)]
 pub(crate) fn mark_observations_claimed(
     service: &MindSpaceService,
     claimed: &[ClaimedObservationInfo],

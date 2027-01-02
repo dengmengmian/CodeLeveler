@@ -72,17 +72,10 @@ pub async fn cmd_memory(
             }
         }
         MemoryCommand::Show { path, json } => {
-            use leveler_app::memory::MemoryReadFailure;
             let file = match runtime.read_note(&path).await {
                 Ok(file) => file,
                 Err((kind, error)) if json => {
-                    let code = match kind {
-                        MemoryReadFailure::Disabled => "disabled",
-                        MemoryReadFailure::InvalidPath => "invalid_path",
-                        MemoryReadFailure::Unavailable => "unavailable",
-                        MemoryReadFailure::NotFound => "not_found",
-                        MemoryReadFailure::ReadFailed => "read_failed",
-                    };
+                    let code = kind.as_code();
                     eprintln!(
                         "{}",
                         serde_json::json!({"type":"error", "code":code, "message":error})

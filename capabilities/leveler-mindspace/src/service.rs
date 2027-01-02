@@ -588,18 +588,17 @@ impl MindSpaceService {
     }
 
     pub fn reconcile(&self) -> MindSpaceResult<ReconcileReport> {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now = now_utc_rfc3339();
-        let lease = self.state.acquire_scope_lease(
+        let lease = self.state.acquire_scope_lease_bounded(
             &self.scope_key(),
             &owner_token(),
-            now_unix,
             self.lease_duration(),
+            Duration::from_millis(800),
         )?;
-        let result = self.reconcile_holding_lease(&lease, now_unix, &now);
-        let _ = self
-            .state
-            .release_scope_lease(&lease.scope_key, &lease.owner, lease.generation);
+        let guard = crate::state::ScopeLeaseGuard::new(&self.state, lease);
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
+        let result = self.reconcile_holding_lease(guard.lease(), now_unix, &now);
+        let _ = guard.release();
         // Archiving uses the ordinary note commit path and its own lease.
         let mut report = result?;
         if let Err(error) = crate::promotion::recover_source_archives(self) {
@@ -613,14 +612,14 @@ impl MindSpaceService {
     /// Acquire this Space's scope lease for a file operation that mutates
     /// Vault bytes and then converges state/index under the same lease.
     pub(crate) fn acquire_file_lease(&self) -> MindSpaceResult<(ScopeLease, i64, String)> {
-        let now_unix = chrono::Utc::now().timestamp();
-        let now = now_utc_rfc3339();
-        let lease = self.state.acquire_scope_lease(
+        let lease = self.state.acquire_scope_lease_bounded(
             &self.scope_key(),
             &owner_token(),
-            now_unix,
             self.lease_duration(),
+            Duration::from_millis(800),
         )?;
+        let now_unix = chrono::Utc::now().timestamp();
+        let now = now_utc_rfc3339();
         Ok((lease, now_unix, now))
     }
 

@@ -37,6 +37,67 @@ pub struct ScopeLease {
     pub expires_at: i64,
 }
 
+/// RAII scope lease guard that guarantees lease release on normal return,
+/// early error exit, cancellation, or panic unwind (S03.4 Invariant 5).
+pub struct ScopeLeaseGuard<'a> {
+    state: &'a StateStore,
+    lease: ScopeLease,
+    released: bool,
+}
+
+impl<'a> ScopeLeaseGuard<'a> {
+    pub fn new(state: &'a StateStore, lease: ScopeLease) -> Self {
+        Self {
+            state,
+            lease,
+            released: false,
+        }
+    }
+
+    pub fn lease(&self) -> &ScopeLease {
+        &self.lease
+    }
+
+    /// Verify this guard still holds the live fencing generation before a
+    /// critical commit (S03.4 Invariant 4 — stale owner cannot commit).
+    pub fn verify_still_valid(&self, now: i64) -> MindSpaceResult<()> {
+        if self.state.validate_scope_lease(
+            &self.lease.scope_key,
+            &self.lease.owner,
+            self.lease.generation,
+            now,
+        )? {
+            Ok(())
+        } else {
+            Err(MindSpaceError::Busy(format!(
+                "scope lease {} generation {} was superseded or expired before commit",
+                self.lease.scope_key, self.lease.generation
+            )))
+        }
+    }
+
+    pub fn release(mut self) -> MindSpaceResult<bool> {
+        self.released = true;
+        self.state.release_scope_lease(
+            &self.lease.scope_key,
+            &self.lease.owner,
+            self.lease.generation,
+        )
+    }
+}
+
+impl Drop for ScopeLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            let _ = self.state.release_scope_lease(
+                &self.lease.scope_key,
+                &self.lease.owner,
+                self.lease.generation,
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitIntent {
     pub intent_id: String,
@@ -1652,6 +1713,61 @@ impl StateStore {
             .optional()?)
     }
 
+    /// Remove residual SQLite observation rows matching a forgotten target
+    /// (`source_id`, `content_hash`) so managed forget leaves zero plaintext
+    /// observation copies behind (V06 / V12 / M02).
+    pub fn delete_observations_matching_forget(
+        &self,
+        space_id: &str,
+        source_id: Option<&str>,
+        content_hash: &str,
+    ) -> MindSpaceResult<usize> {
+        let mut deleted = 0usize;
+        if let Some(sid) = source_id {
+            deleted += self.conn.execute(
+                "DELETE FROM observations WHERE space_id = ?1 AND source_id = ?2",
+                rusqlite::params![space_id, sid],
+            )?;
+        }
+        deleted += self.conn.execute(
+            "DELETE FROM observations WHERE space_id = ?1 AND content_hash = ?2",
+            rusqlite::params![space_id, content_hash],
+        )?;
+        Ok(deleted)
+    }
+
+    /// Purge any residual SQLite observation row whose statement or body
+    /// matches a recorded `normalized_text` forget suppression fingerprint.
+    pub fn purge_suppressed_observations(&self, space_id: &str) -> MindSpaceResult<usize> {
+        let rows = self.list_observations(space_id, None)?;
+        let mut deleted = 0usize;
+        for obs in rows {
+            let suppressed_stmt =
+                crate::forget::is_text_suppressed(self, space_id, &obs.statement)?;
+            let suppressed_body = obs
+                .body
+                .as_deref()
+                .map(|b| crate::forget::is_text_suppressed(self, space_id, b))
+                .transpose()?
+                .unwrap_or(false);
+            let suppressed_src = obs
+                .source_id
+                .as_deref()
+                .map(|sid| self.is_fingerprint_suppressed(space_id, "source_id", sid))
+                .transpose()?
+                .unwrap_or(false);
+            let suppressed_hash =
+                self.is_fingerprint_suppressed(space_id, "content_hash", &obs.content_hash)?;
+            if suppressed_stmt || suppressed_body || suppressed_src || suppressed_hash {
+                deleted += self.conn.execute(
+                    "DELETE FROM observations WHERE space_id = ?1 AND observation_id = ?2",
+                    rusqlite::params![space_id, obs.observation_id],
+                )?;
+            }
+        }
+        Ok(deleted)
+    }
+
     /// List Observations for inspection and bounded recall diagnostics.
     pub fn list_observations(
         &self,
@@ -2310,6 +2426,54 @@ impl StateStore {
         Ok(current_owner.as_deref() == Some(owner)
             && current_generation as u64 == generation
             && lease_is_active(current_owner.as_deref(), expires_at, now))
+    }
+
+    /// Renew an active scope lease only if the caller still owns the exact
+    /// fencing `generation` (S03.5 stale-owner & ABA protection).
+    pub fn renew_scope_lease(
+        &self,
+        scope_key: &str,
+        owner: &str,
+        generation: u64,
+        now: i64,
+        duration: Duration,
+    ) -> MindSpaceResult<bool> {
+        let expires_at = now.saturating_add(duration.as_secs() as i64);
+        let updated = self.conn.execute(
+            "UPDATE scope_locks SET expires_at = ?4, updated_at = ?5              WHERE scope_key = ?1 AND owner = ?2 AND generation = ?3                AND (expires_at IS NULL OR expires_at > ?5)",
+            params![scope_key, owner, generation as i64, expires_at, now],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Bounded contention acquisition for short-lived Space operations (e.g.
+    /// `reconcile`, `forget`, `proposal` racing with the Vault watcher).
+    /// Retries transient `Busy` up to `max_wait` while preserving genuine
+    /// `MindSpaceError::Busy` for long-held or stuck leases (S03.6).
+    pub fn acquire_scope_lease_bounded(
+        &self,
+        scope_key: &str,
+        owner: &str,
+        duration: Duration,
+        max_wait: Duration,
+    ) -> MindSpaceResult<ScopeLease> {
+        let start = std::time::Instant::now();
+        let mut attempt: u64 = 0;
+        loop {
+            let now = chrono::Utc::now().timestamp();
+            match self.acquire_scope_lease(scope_key, owner, now, duration) {
+                Ok(lease) => return Ok(lease),
+                Err(MindSpaceError::Busy(msg)) => {
+                    if start.elapsed() >= max_wait {
+                        return Err(MindSpaceError::Busy(msg));
+                    }
+                    attempt = attempt.saturating_add(1);
+                    let backoff_ms = (10 * attempt).min(60);
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                }
+                Err(other) => return Err(other),
+            }
+        }
     }
 
     pub fn release_scope_lease(

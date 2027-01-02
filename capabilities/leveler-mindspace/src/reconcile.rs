@@ -386,7 +386,13 @@ pub fn reconcile(
         .get_space(space_id)?
         .ok_or_else(|| MindSpaceError::NotFound(format!("space {space_id}")))?;
     let scope = scope_key(space_id);
-    let lease = state.acquire_scope_lease(&scope, owner, now_unix, lease_duration)?;
+    let lease = state.acquire_scope_lease_bounded(
+        &scope,
+        owner,
+        lease_duration,
+        Duration::from_millis(800),
+    )?;
+    let guard = crate::state::ScopeLeaseGuard::new(state, lease);
     let result = reconcile_with_lease(
         state,
         vault,
@@ -395,11 +401,11 @@ pub fn reconcile(
         conflicts_dir,
         &space,
         &scope,
-        &lease,
+        guard.lease(),
         now_unix,
         now,
     );
-    let _ = state.release_scope_lease(&scope, owner, lease.generation);
+    let _ = guard.release();
     result
 }
 

@@ -211,10 +211,12 @@ impl crate::Application {
         let runtime = self.memory.clone();
         let mindspace = self.mindspace.clone();
         let context = mindspace.memory_context(Some(session_id.as_str())).await;
+        let ms_settings = mindspace.settings();
         let capture_allowed = runtime.config_for(Some(session_id.as_str())).can_capture()
+            && ms_settings.enabled
+            && ms_settings.auto_capture
             && !context.project_ephemeral
-            && !runtime.is_workspace_ephemeral()
-            && mindspace.enabled();
+            && !runtime.is_workspace_ephemeral();
         let db = match self.open_database().await {
             Ok(db) => db,
             Err(error) => {
@@ -309,13 +311,17 @@ impl crate::Application {
         {
             self.mindspace.recover(model).await;
             crate::mindspace::visual::recover_on_startup(self, model).await;
-            // Capture committed but not yet materialized into Markdown notes
-            // (crash between capture commit and note creation) is repaired
-            // idempotently from the deterministic observation files.
-            self.mindspace.recover_capture_materialization().await;
+            // V09 (M05): Only materialize pending capture staging files into
+            // Vault `06-Memory/` when rollout is Active (never Shadow/Off).
+            if self.memory.config().rollout
+                == leveler_mindspace::memory_engine::config::MemoryRollout::Active
+            {
+                self.mindspace.recover_capture_materialization().await;
+            }
         }
         let runtime = &self.memory;
-        if !runtime.config().can_capture() {
+        let ms_settings = self.mindspace.settings();
+        if !runtime.config().can_capture() || !ms_settings.enabled || !ms_settings.auto_capture {
             return;
         }
         let layout = match self.mindspace.capture_layout() {
@@ -1229,6 +1235,19 @@ async fn run_capture_worker(
             leveler_mindspace::memory_engine::test_barrier::hit("K11");
             leveler_mindspace::memory_engine::test_barrier::hit("K26");
         }
+        // V08 (M03): Re-verify effective auto-capture policy immediately before
+        // issuing a model request so disabling `auto_capture` stops in-flight
+        // queued/claimed automatic jobs with 0 new unauthorized model requests.
+        let effective_cfg = runtime.config_for(Some(session_id.as_str()));
+        let ms_settings = mindspace.settings();
+        let allowed_now = effective_cfg.can_capture()
+            && ms_settings.enabled
+            && (trigger == CaptureTrigger::Flush || ms_settings.auto_capture);
+        if !allowed_now {
+            release_cancelled(&store, &lease).await;
+            interrupted = true;
+            break;
+        }
         let outcome = extract_range(
             runtime,
             &runtime.config,
@@ -1266,16 +1285,51 @@ async fn run_capture_worker(
                 .await;
                 match committed {
                     Ok(Ok(commit_result)) => {
-                        produced |= is_observations;
-                        if trigger == CaptureTrigger::Automatic {
-                            runtime.note_capture_learning_outcome(&scope, is_observations);
-                        }
-                        // Materialize the committed observations into Vault
-                        // memory notes (`06-Memory/`). Idempotent deterministic
-                        // node ids: a crash before this step is repaired by the
-                        // startup inbox scan.
+                        let post_cfg = runtime.config_for(Some(session_id.as_str()));
+                        let post_ms = mindspace.settings();
+                        let is_active_rollout = post_cfg.rollout
+                            == leveler_mindspace::memory_engine::config::MemoryRollout::Active;
+                        let commit_allowed = post_ms.enabled
+                            && post_cfg.can_capture()
+                            && (trigger == CaptureTrigger::Flush || post_ms.auto_capture);
+
                         let mut materialized = 0usize;
-                        if observations > 0 {
+                        let mut mat_failed = false;
+
+                        if observations > 0 && !is_active_rollout {
+                            // V09 (M05): Shadow / non-Active rollout NEVER writes
+                            // to Vault `06-Memory/` and removes staging files from
+                            // `_inbox/` into `_shadow/` so startup recovery cannot
+                            // accidentally promote Shadow artifacts into Active memory.
+                            let capture_root = store.scope_dir().to_path_buf();
+                            let files = commit_result.files.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let shadow_dir = capture_root.join("observations/_shadow");
+                                let _ = std::fs::create_dir_all(&shadow_dir);
+                                for rel in files {
+                                    let src = capture_root.join(&rel);
+                                    if let Some(name) = src.file_name() {
+                                        let dst = shadow_dir.join(name);
+                                        if std::fs::rename(&src, &dst).is_err() {
+                                            let _ = std::fs::remove_file(&src);
+                                        }
+                                    }
+                                }
+                            })
+                            .await;
+                        } else if observations > 0 && !commit_allowed {
+                            // V08 (M03): Auto-capture was disabled while the model
+                            // request was in flight. Preserve Usage, refuse Vault
+                            // commit, and remove unauthorized staging files.
+                            let capture_root = store.scope_dir().to_path_buf();
+                            let files = commit_result.files.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                for rel in files {
+                                    let _ = std::fs::remove_file(capture_root.join(&rel));
+                                }
+                            })
+                            .await;
+                        } else if observations > 0 {
                             match mindspace
                                 .materialize_capture_files_for_space(
                                     &capture_space,
@@ -1283,8 +1337,38 @@ async fn run_capture_worker(
                                 )
                                 .await
                             {
-                                Ok(count) => materialized = count,
+                                Ok(report) => {
+                                    materialized = report.committed;
+                                    if report.has_errors() {
+                                        mat_failed = true;
+                                        let detail = format!(
+                                            "capture materialization failed for {} item(s): {}",
+                                            report.failed.len(),
+                                            report.failed.join("; ")
+                                        );
+                                        tracing::warn!(%detail);
+                                        runtime.record_activity(
+                                            &scope,
+                                            MemoryActivity {
+                                                kind: MemoryActivityKind::Failed,
+                                                active: false,
+                                                last_error: Some(detail.clone()),
+                                                ..Default::default()
+                                            },
+                                        );
+                                        failure.get_or_insert((detail, false));
+                                    } else if !report.deferred.is_empty() && report.committed == 0 {
+                                        mat_failed = true;
+                                        let detail = format!(
+                                            "capture materialization deferred (identity unverified): {}",
+                                            report.deferred.join("; ")
+                                        );
+                                        tracing::warn!(%detail);
+                                        failure.get_or_insert((detail, false));
+                                    }
+                                }
                                 Err(detail) => {
+                                    mat_failed = true;
                                     tracing::warn!(
                                         %detail,
                                         "capture observations could not be materialized into memory notes"
@@ -1301,6 +1385,17 @@ async fn run_capture_worker(
                                     failure.get_or_insert((detail, false));
                                 }
                             }
+                        }
+                        // V11 (M04): Only report `produced = true` when Vault
+                        // Markdown actually committed without materialization failure.
+                        if materialized > 0 && !mat_failed {
+                            produced = true;
+                        }
+                        if trigger == CaptureTrigger::Automatic {
+                            runtime.note_capture_learning_outcome(
+                                &scope,
+                                is_observations && !mat_failed,
+                            );
                         }
                         runtime.record_activity(
                             &scope,
