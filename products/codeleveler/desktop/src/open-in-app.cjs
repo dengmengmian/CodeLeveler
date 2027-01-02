@@ -7,8 +7,9 @@ const {promisify}=require('node:util');
 const runFile=promisify(execFile);
 
 // Supported local applications, in menu order. Finder is the always-present
-// file manager; the rest appear only when the bundle exists on this machine.
-const APP_CANDIDATES=Object.freeze([
+// file manager on macOS; the rest appear only when the application exists on
+// this machine.
+const MACOS_APP_CANDIDATES=Object.freeze([
   {id:'finder',name:'访达',path:'/System/Library/CoreServices/Finder.app'},
   {id:'vscode',name:'VS Code',paths:['/Applications/Visual Studio Code.app']},
   {id:'cursor',name:'Cursor',paths:['/Applications/Cursor.app']},
@@ -27,15 +28,50 @@ const APP_CANDIDATES=Object.freeze([
   {id:'warp',name:'Warp',paths:['/Applications/Warp.app']},
   {id:'hyper',name:'Hyper',paths:['/Applications/Hyper.app']},
 ]);
+const APP_CANDIDATES=MACOS_APP_CANDIDATES;
 
-/** Resolve one installed application bundle for a candidate. */
+function windowsCandidates(env={}){
+  const systemRoot=env.SystemRoot??env.SYSTEMROOT??'C:\\Windows';
+  const local=env.LOCALAPPDATA;
+  const programFiles=env.ProgramFiles??env.PROGRAMFILES??'C:\\Program Files';
+  const programFilesX86=env['ProgramFiles(x86)']??'C:\\Program Files (x86)';
+  const join=(...parts)=>path.win32.join(...parts.filter(Boolean));
+  const paths=(...candidates)=>[...new Set(candidates.filter(Boolean))];
+  return [
+    {id:'explorer',name:'文件资源管理器',paths:paths(join(systemRoot,'explorer.exe'))},
+    {id:'vscode',name:'VS Code',paths:paths(
+      local&&join(local,'Programs','Microsoft VS Code','Code.exe'),
+      join(programFiles,'Microsoft VS Code','Code.exe'),
+      join(programFilesX86,'Microsoft VS Code','Code.exe'),
+    )},
+    {id:'cursor',name:'Cursor',paths:paths(
+      local&&join(local,'Programs','cursor','Cursor.exe'),
+      join(programFiles,'Cursor','Cursor.exe'),
+    )},
+    {id:'zed',name:'Zed',paths:paths(
+      local&&join(local,'Programs','Zed','zed.exe'),
+      join(programFiles,'Zed','zed.exe'),
+    )},
+    {id:'sublime',name:'Sublime Text',paths:paths(
+      join(programFiles,'Sublime Text','sublime_text.exe'),
+      join(programFilesX86,'Sublime Text','sublime_text.exe'),
+    )},
+  ];
+}
+
+/** Candidates for the current (or supplied) platform, in menu order. */
+function platformCandidates(platform=process.platform,env=process.env){
+  return platform==='win32'?windowsCandidates(env):MACOS_APP_CANDIDATES;
+}
+
+/** Resolve one installed application for a candidate. */
 function bundlePath(candidate,exists){
   const paths=candidate.paths ?? [candidate.path];
   return paths.find(candidatePath=>candidatePath&&exists(candidatePath)) ?? null;
 }
 
-/** Return only candidates whose bundle exists, each as {id,name,path}. */
-function installedCatalog(entries=APP_CANDIDATES,exists=existsSync){
+/** Return only candidates whose application exists, each as {id,name,path}. */
+function installedCatalog(entries=platformCandidates(),exists=existsSync){
   return entries.map(candidate=>{
     const bundle=bundlePath(candidate,exists);
     return bundle?{id:candidate.id,name:candidate.name,path:bundle}:null;
@@ -78,4 +114,4 @@ async function applicationIcon(bundle){
   }finally{await rm(temporary,{recursive:true,force:true});}
 }
 
-module.exports={APP_CANDIDATES,installedCatalog,resolveTarget,applicationIcon};
+module.exports={APP_CANDIDATES,platformCandidates,installedCatalog,resolveTarget,applicationIcon};

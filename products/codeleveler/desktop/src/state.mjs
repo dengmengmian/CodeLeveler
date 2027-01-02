@@ -100,7 +100,7 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   // in-place reuse is safe and where its lookups are.
   let replay = null;
   if (history.length > 0) {
-    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set()};
+    replay = {messageIndex:new Map(), toolIndex:new Map(), toolIds:new Set(), runningIndices:new Set(), maxBatch:-1, turnMessageStart: 0, turnToolStart: 0, userTurnCount: 0};
     const times = new Map();
     const entryTime = at => {
       if (!times.has(at)) times.set(at, messageTime({time:at}));
@@ -176,9 +176,12 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   for (const tool of snapshot.active_tools ?? []) state = applyEventWithReplay(state,{type:'tool_call_started',...tool,id:tool.id ?? tool.call_id,name:tool.name,arguments:tool.arguments,snapshotContext:true},replay);
   // The durable history's turn terminal is the runtime's own fact: without it a
   // reopened turn could not tell an answer from interim narration (Contract §I9).
-  const terminalEntry = [...history].reverse().find(entry=>terminalEvents.has((entry.event??entry).type));
+  let terminalEntry = null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (terminalEvents.has((history[i].event ?? history[i]).type)) { terminalEntry = history[i]; break; }
+  }
   const terminal = terminalEntry?.event?.type;
-  if (terminal) state = {...state, lastTerminal: turnTerminalFromEvent(terminal, state.messages, state.tools)};
+  if (terminal) state = {...state, lastTerminal: turnTerminalFromEvent(terminal, replay ? state.messages.slice(replay.turnMessageStart) : state.messages, replay ? state.tools.slice(replay.turnToolStart) : state.tools)};
   // Durable goal recaps are part of a reopened session too. The history replay
   // does not carry them (a recap is a runtime projection over a checkpoint,
   // not an engine event), so the snapshot's own list is merged here. Event
@@ -240,6 +243,7 @@ function applyToolEvent(state, event, replay) {
     && (prior.turnScope !== turnScope ||
       (prior.status !== 'running' && prior.modelStep != null && event.model_step > prior.modelStep));
   let tool;
+  let toolIdx = index;
   if (!prior || reuse) {
     const takenId = inPlace ? replay.toolIds.has(event.id) : tools.some(t => t.id === event.id);
     const identity = reuse || takenId
@@ -250,6 +254,7 @@ function applyToolEvent(state, event, replay) {
       anchor:'anchor' in event ? event.anchor : state.messages?.at(-1)?.id,
       ...(event.snapshotContext ? {snapshotContext:true} : {live:true})};
     tools.push(tool);
+    toolIdx = tools.length - 1;
     if (inPlace) {
       replay.toolIds.add(tool.id);
       // Last row for a protocol id wins, matching findLastIndex.
@@ -270,15 +275,29 @@ function applyToolEvent(state, event, replay) {
       if (!tool.completed) {
         // A parallel batch requires observed overlap, not just adjacent rows.
         if (event.parallel) {
-          const inFlight = tools.filter(t => t.status === 'running' && t.parallel);
-          if (inFlight.length > 0) {
-            tool.batch = inFlight.find(t => t.batch != null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
-            for (const [i, t] of tools.entries()) {
-              if (t.status === 'running' && t.parallel) tools[i] = {...t, batch:tool.batch};
+          if (inPlace) {
+            const inFlightIdx = [];
+            for (const i of replay.runningIndices) {
+              if (tools[i]?.status === 'running' && tools[i]?.parallel) inFlightIdx.push(i);
+            }
+            if (inFlightIdx.length > 0) {
+              const existingBatch = inFlightIdx.map(i => tools[i].batch).find(b => b != null);
+              tool.batch = existingBatch ?? (replay.maxBatch + 1);
+              if (tool.batch > replay.maxBatch) replay.maxBatch = tool.batch;
+              for (const i of inFlightIdx) tools[i] = {...tools[i], batch: tool.batch};
+            }
+          } else {
+            const inFlight = tools.filter(t => t.status === 'running' && t.parallel);
+            if (inFlight.length > 0) {
+              tool.batch = inFlight.find(t => t.batch != null)?.batch ?? Math.max(-1,...tools.map(t=>t.batch??-1)) + 1;
+              for (const [i, t] of tools.entries()) {
+                if (t.status === 'running' && t.parallel) tools[i] = {...t, batch:tool.batch};
+              }
             }
           }
         }
         tool.status = 'running';
+        if (inPlace) replay.runningIndices.add(toolIdx);
         tool.preview = event.output_tail ?? tool.preview;
       }
     }
@@ -294,6 +313,7 @@ function applyToolEvent(state, event, replay) {
       Object.assign(tool, {completed:true, status:toolStatusFromOutcome(event.ok, event.stop, tool.taskOutcome),
         preview:event.preview, exit_code:event.exit_code, appliedDiff:event.applied_diff ?? null,
         durationMs:event.duration_ms});
+      if (inPlace) replay.runningIndices.delete(toolIdx);
       return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};
     }
     // A transient chunk can never overwrite or extend a completed preview.
@@ -557,7 +577,10 @@ function findMessage(replay, messages, id) {
 }
 function pushMessage(replay, messages, message) {
   messages.push(message);
-  if (replay) replay.messageIndex.set(message.id, message);
+  if (replay) {
+    replay.messageIndex.set(message.id, message);
+    if (message.role === 'user') replay.userTurnCount += 1;
+  }
 }
 // Private core shared by the public two-argument `applyEvent` and the replay
 // in projectSnapshot. `replay` is non-null only for a projection that owns its
@@ -585,7 +608,13 @@ function applyEventWithReplay(state,event,replay) {
   next.messages=replay?state.messages:state.messages.map(m=>({...m}));
   // Arrival order is the fact the Execution Presentation Contract groups by, so
   // every message and tool carries the same monotonic stamp.
-  if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
+  if (event.type==='user_message_added' && !hasMessage(replay,next.messages,event.message.id)) {
+    pushMessage(replay,next.messages,{...event.message,seq:event.seq??next.nextSeq++,live:true});
+    if (replay) {
+      replay.turnMessageStart = next.messages.length - 1;
+      replay.turnToolStart = next.tools.length;
+    }
+  }
   else if (event.type==='user_message_added') {const existing=findMessage(replay,next.messages,event.message.id);delete existing.snapshotContext;existing.live=true;}
   if (event.type==='assistant_message_started' && !hasMessage(replay,next.messages,event.message_id)) pushMessage(replay,next.messages,{id:event.message_id,role:'assistant',text:'',seq:event.seq??next.nextSeq++,live:true});
   else if (event.type==='assistant_message_started') {const existing=findMessage(replay,next.messages,event.message_id);delete existing.snapshotContext;existing.live=true;}
@@ -614,7 +643,7 @@ function applyEventWithReplay(state,event,replay) {
     // A stable turn identity: the count of user messages consumed so far is
     // the same live and in a replay, so the merge below can recognise the
     // same error even though the synthetic seq/id differ.
-    const turn=next.messages.filter(message=>message.role==='user').length;
+    const turn=replay?replay.userTurnCount:next.messages.filter(message=>message.role==='user').length;
     next.turnErrors=[...(state.turnErrors??[]),{
       id:`turn-error-${seq}`,text,detail,anchor,turn,seq,live:!event.historyReplay,
       // Project the structured product failure onto the row: the renderer
@@ -739,7 +768,12 @@ function applyEventWithReplay(state,event,replay) {
   }
   if (terminalEvents.has(event.type)) {
     // Turn settlement is not evidence of how an orphaned call ended.
-    if (next.tools.some(tool => tool.status === 'running')) {
+    if (replay) {
+      for (const idx of replay.runningIndices) {
+        if (next.tools[idx]?.status === 'running') next.tools[idx] = {...next.tools[idx], status: 'unknown'};
+      }
+      replay.runningIndices.clear();
+    } else if (next.tools.some(tool => tool.status === 'running')) {
       next.tools = next.tools.map(tool => tool.status === 'running' ? {...tool, status:'unknown'} : tool);
     }
     // A terminal turn owns no live activity: leaving the last label behind
@@ -757,14 +791,16 @@ function applyEventWithReplay(state,event,replay) {
     let status;
     let answer;
     let detail = event.failure?.summary ?? event.reason ?? event.error ?? null;
+    const turnMsgs = replay ? next.messages.slice(replay.turnMessageStart) : next.messages;
+    const turnTools = replay ? next.tools.slice(replay.turnToolStart) : next.tools;
     if (event.type === 'turn_completed' || event.type === 'turn_answered' || event.type === 'turn_completed_partially_unverified') {
-      answer = committedFinalAnswer(next.messages, next.tools, next.deliveryText);
+      answer = committedFinalAnswer(turnMsgs, turnTools, next.deliveryText);
       status = answer === null ? 'no_final_answer'
         : event.type === 'turn_answered' ? 'answered'
         : event.type === 'turn_completed' ? 'completed' : 'completed_partially_unverified';
     } else {
-      status = turnTerminalFromEvent(event.type, next.messages, next.tools, next.deliveryText);
-      answer = turnAllowsAnswer(status) ? committedFinalAnswer(next.messages, next.tools, next.deliveryText) : null;
+      status = turnTerminalFromEvent(event.type, turnMsgs, turnTools, next.deliveryText);
+      answer = turnAllowsAnswer(status) ? committedFinalAnswer(turnMsgs, turnTools, next.deliveryText) : null;
     }
     if (event.type === 'turn_interrupted') detail ??= '运行进程在本轮结束前停止。';
     if(answer!==null)for(let i=next.messages.length-1;i>=0;i-=1){const message=next.messages[i];if(message.role==='assistant'&&message.text===answer){message.final=true;break;}}

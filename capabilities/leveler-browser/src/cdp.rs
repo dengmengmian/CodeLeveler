@@ -50,6 +50,7 @@ const TERM_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const KILL_EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Remaining descendants in the owned process group get this long to leave
 /// after the main browser process has already exited.
+#[cfg(unix)]
 const DESCENDANT_EXIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Target ids above this window are no longer remembered for opener lookup.
 const CLOSED_TARGET_HISTORY: usize = 64;
@@ -864,7 +865,7 @@ fn lock_owner_label(raw: &str) -> String {
 
 impl ProfileLock {
     /// Legacy default: lock inside the profile directory.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn acquire(profile_dir: &Path) -> BrowserResult<Self> {
         Self::acquire_at(
             &profile_dir.join("profile.lock"),
@@ -2195,6 +2196,7 @@ mod tests {
         assert!(matches!(e, BrowserError::TabClosed(_)), "{e:?}");
     }
 
+    #[cfg(unix)]
     fn test_env() -> EnvSnapshot {
         EnvSnapshot::new(
             std::env::vars_os(),

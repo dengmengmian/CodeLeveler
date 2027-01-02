@@ -857,6 +857,7 @@ mod tests {
             pricing.cost_for_usage(&crate::TokenUsage {
                 input_tokens: 50,
                 cached_input_tokens: 30,
+                cached_input_tokens_reported: true,
                 output_tokens: 5,
                 ..Default::default()
             }),

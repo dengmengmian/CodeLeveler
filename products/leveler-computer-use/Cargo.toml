@@ -13,7 +13,6 @@ leveler-cua.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 cua-driver-sdk = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-sdk" }
-cua-driver-core = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-core" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
 cursor-overlay = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cursor-overlay" }
 anyhow.workspace = true
@@ -24,12 +23,20 @@ cua-driver-host = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/cr
 sha2.workspace = true
 cua-driver-contract = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-contract" }
 
+[target.'cfg(not(windows))'.dependencies]
+cua-driver-core = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-core" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 platform-macos = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-macos" }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
+# regorus (the optional Rego policy engine) links VS Spectre-mitigated CRT
+# libraries on MSVC and aborts the build when that optional VS component is
+# absent. Windows keeps the YAML/script policy engine and the product's own
+# permission/approval layer; non-Windows keeps upstream's default feature set.
+cua-driver-core = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-core", default-features = false, features = ["yaml", "script"] }
 platform-windows = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-windows" }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 

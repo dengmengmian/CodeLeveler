@@ -73,7 +73,7 @@ fn manual_entry_is_visible_effective_and_removal_clears_default_only() {
         &config_path,
         format!(
             "default_model = \"p/m\"\n\n[browser]\ndefault = \"my-browser\"\n\n[[browser.custom]]\nid = \"my-browser\"\nname = \"My Browser\"\nexecutable = \"{}\"\n",
-            exe.display()
+            exe.display().to_string().replace('\\', "\\\\")
         ),
     )
     .unwrap();
@@ -119,7 +119,7 @@ fn manual_entry_is_visible_effective_and_removal_clears_default_only() {
         &config_path,
         format!(
             "default_model = \"p/m\"\n\n[browser]\ndefault = \"my-browser\"\n\n[[browser.custom]]\nid = \"my-browser\"\nname = \"My Browser\"\nexecutable = \"{}\"\n",
-            exe.display()
+            exe.display().to_string().replace('\\', "\\\\")
         ),
     )
     .unwrap();

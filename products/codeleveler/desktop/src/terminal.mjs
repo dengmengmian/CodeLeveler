@@ -14,6 +14,19 @@ export class DesktopTerminals {
     this.themeObserver = new MutationObserver(() => this.refresh());
     this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
   }
+  statusOf(tab, session) {
+    if (!tab?.terminalId || !session?.id) return null;
+    const key = tab.mode === 'user-shell' ? `${session.id}:exec:${tab.terminalId}` : `${session.id}:${tab.terminalId}`;
+    return this.entries.get(key)?.status ?? null;
+  }
+  focus(tab, session) {
+    if (!tab?.terminalId || !session?.id) return false;
+    const key = tab.mode === 'user-shell' ? `${session.id}:exec:${tab.terminalId}` : `${session.id}:${tab.terminalId}`;
+    const entry = this.entries.get(key);
+    if (!entry || entry.closed || entry.status !== 'running' || !entry.view.isConnected) return false;
+    entry.term.focus();
+    return true;
+  }
   view(tab, session) {
     // A composer `!command` that needs a terminal is an execution, not a
     // second terminal shell: the Runtime's user-shell PTY is the process.
@@ -79,8 +92,12 @@ export class DesktopTerminals {
     entry.started = new Promise(resolve => requestAnimationFrame(resolve)).then(() => {
       this.fit(entry);
       return this.api.createTerminal({ ...entry.params, cols: entry.term.cols, rows: entry.term.rows }).then(result => {
+        const wasStarting = entry.status === 'starting';
         entry.created = true;
         this.apply(entry, result);
+        if (wasStarting && entry.status === 'running' && !entry.closed && !entry.closing && entry.view.isConnected && !document.querySelector('dialog[open]')) {
+          entry.term.focus();
+        }
         if (!entry.closed && !entry.closing) void this.observe(entry);
       }).catch(error => {
         entry.createFailed = true;

@@ -417,6 +417,21 @@ fn hosted_wire_lifetime(
 }
 
 /// Whether a request asks for control outside its owner scope.
+fn optional_host_capabilities() -> Vec<&'static str> {
+    let mut capabilities = vec![OWNER_LOSS_CAPABILITY];
+    // Both POSIX PTY and Windows ConPTY sessions are hosted by the durable
+    // Execution Host; other targets have no terminal substrate.
+    if cfg!(any(unix, windows)) {
+        capabilities.extend([
+            "terminal.pty",
+            "terminal.input",
+            "terminal.resize",
+            "terminal.raw-observe",
+        ]);
+    }
+    capabilities
+}
+
 fn request_is_unrestricted(request: &Request) -> bool {
     match request {
         Request::Acknowledge { unrestricted, .. }
@@ -475,10 +490,47 @@ fn secure_dir(path: &Path) -> Result<(), String> {
         Err("persistent Execution Host requires an audited owner-only state directory backend on this platform".into())
     }
 }
+#[cfg(windows)]
+fn persist_replacing_with_retry(
+    mut file: tempfile::NamedTempFile,
+    path: &Path,
+) -> Result<(), String> {
+    // Windows rename cannot replace a destination while another handle holds
+    // it without delete sharing (a poller, indexer, or antivirus scan). The
+    // destination is only briefly locked in practice, so retry the same
+    // atomic replace with bounded backoff; a genuine ACL failure still fails.
+    const MAX_ATTEMPTS: u32 = 6;
+    let mut attempt = 0;
+    let mut delay = std::time::Duration::from_millis(10);
+    loop {
+        match file.persist(path) {
+            Ok(persisted) => {
+                drop(persisted);
+                return Ok(());
+            }
+            Err(error) => {
+                let transient = matches!(
+                    error.error.raw_os_error(),
+                    Some(5) | Some(32) | Some(33) // access denied / sharing / lock violation
+                );
+                if !transient || attempt + 1 >= MAX_ATTEMPTS {
+                    return Err(error.to_string());
+                }
+                file = error.file;
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(std::time::Duration::from_millis(160));
+                attempt += 1;
+            }
+        }
+    }
+}
+
 fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().ok_or("missing state parent")?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let parent = leveler_core::path::extended_path(parent);
+    let target = leveler_core::path::extended_path(path);
+    let mut file = tempfile::NamedTempFile::new_in(&parent).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -489,7 +541,10 @@ fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     serde_json::to_writer(&mut file, value).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
     file.as_file().sync_all().map_err(|e| e.to_string())?;
-    file.persist(path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    persist_replacing_with_retry(file, &target)?;
+    #[cfg(not(windows))]
+    file.persist(&target).map_err(|e| e.to_string())?;
     // Windows has no directory fsync: `File::open` on a directory needs
     // FILE_FLAG_BACKUP_SEMANTICS and sync_all on a directory handle is a
     // no-op at best. The file itself is already flushed and the rename is the
@@ -2490,17 +2545,7 @@ pub async fn serve_with_idle_timeout(
         capabilities: REQUIRED_CAPABILITIES
             .iter()
             .copied()
-            .chain([OWNER_LOSS_CAPABILITY])
-            .chain(if cfg!(unix) {
-                vec![
-                    "terminal.pty",
-                    "terminal.input",
-                    "terminal.resize",
-                    "terminal.raw-observe",
-                ]
-            } else {
-                vec![]
-            })
+            .chain(optional_host_capabilities())
             .map(|s| s.to_string())
             .collect(),
     };
@@ -3077,6 +3122,23 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn supported_hosts_advertise_the_terminal_capability_set() {
+        let capabilities = optional_host_capabilities();
+        for capability in [
+            "terminal.pty",
+            "terminal.input",
+            "terminal.resize",
+            "terminal.raw-observe",
+        ] {
+            assert_eq!(
+                capabilities.contains(&capability),
+                cfg!(any(unix, windows)),
+                "{capability} on this target"
+            );
+        }
+        assert!(capabilities.contains(&OWNER_LOSS_CAPABILITY));
+    }
     #[test]
     fn incompatible_major_and_missing_capability_are_rejected() {
         let capabilities = REQUIRED_CAPABILITIES
@@ -5282,5 +5344,34 @@ mod tests {
             !state_dir_is_inside_repo(root.path(), &verbatim).unwrap(),
             "an unrelated state path is outside the repository"
         );
+    }
+
+    /// A concurrent Windows reader that did not open the archive with delete
+    /// sharing makes `MoveFileEx` fail with access denied while it holds the
+    /// file. The replace is retried so a short-lived reader cannot turn a
+    /// completed spawn into a rejected one.
+    #[cfg(windows)]
+    #[test]
+    fn atomic_json_retries_a_transient_windows_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.json");
+        std::fs::write(&path, b"[]").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(held);
+        });
+        let value = serde_json::json!([{"committed": true}]);
+        atomic_json(&path, &value).expect("the replace waits out a short reader");
+        release.join().unwrap();
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restored, value);
     }
 }

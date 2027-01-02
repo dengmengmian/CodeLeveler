@@ -11,7 +11,6 @@ async-trait = "0.1"
 base64.workspace = true
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
-cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core" }
 cua-driver-sdk = { version = "=0.78.0", path = "../cua-driver-sdk" }
 flate2 = "1"
 fs2.workspace = true
@@ -24,6 +23,14 @@ sha2.workspace = true
 tar = { version = "0.4", default-features = false }
 tokio.workspace = true
 tracing.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core" }
+
+[target.'cfg(windows)'.dependencies]
+# No Rego on MSVC without the optional VS Spectre CRT libraries; see the
+# Leveler packaging note. YAML/script policy support stays enabled.
+cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core", default-features = false, features = ["yaml", "script"] }
 
 [dev-dependencies]
 tempfile = "3"

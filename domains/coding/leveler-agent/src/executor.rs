@@ -5793,6 +5793,7 @@ mod child_accounting_tests {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 900,
+                cached_input_tokens_reported: true,
                 reasoning_tokens: Some(60),
             },
             finish_reason: Some(FinishReason::Stop),

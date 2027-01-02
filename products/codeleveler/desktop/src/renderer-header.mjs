@@ -324,7 +324,13 @@ function ensureHeaderActions() {
   });
   sideQuestionButton.id = 'header-side-question';
   sideQuestionButton.addEventListener('click', () => { void deps.openSideQuestionTab(); });
-  sessionActions.append(sideQuestionButton);
+  const terminalButton = iconButton('terminal', '打开终端', {
+    size: 15, className: 'icon-button header-terminal', tooltip: '打开终端 (⌃ `)',
+  });
+  terminalButton.id = 'header-terminal';
+  terminalButton.setAttribute('aria-keyshortcuts', 'Control+`');
+  terminalButton.addEventListener('click', () => { deps.openTerminalEntry?.(); });
+  sessionActions.append(sideQuestionButton, terminalButton);
   const sessionMenu = deps.$('header-session-menu');
   if (sessionMenu && sessionMenu.dataset.bound !== 'true') {
     sessionMenu.dataset.bound = 'true';
@@ -705,6 +711,16 @@ function renderHeader() {
   renderTaskIndicator();
   const sideQuestionButton = deps.$('header-side-question');
   if (sideQuestionButton) sideQuestionButton.hidden = home || pageOpen || !deps.current;
+  const terminalButton = deps.$('header-terminal');
+  if (terminalButton) {
+    terminalButton.hidden = home || pageOpen || !deps.current || deps.sideMode;
+    const hasWs = Boolean(deps.hasWorkspace?.());
+    terminalButton.dataset.tooltip = hasWs ? '打开终端 (⌃ `)' : '当前会话没有工作区';
+    terminalButton.setAttribute('aria-disabled', String(!hasWs));
+    terminalButton.classList.toggle('is-unavailable', !hasWs);
+    const termOpen = Boolean(deps.rightbarOpen && Object.values(deps.rightbarTabs ?? {}).some(tab => tab?.kind === 'terminal'));
+    terminalButton.classList.toggle('active', termOpen);
+  }
   deps.updateSummaryButtons();
   for (const id of ['header-mode-slot', 'header-session-actions', 'header-session-menu', 'open-in-app']) {
     const node = deps.$(id);

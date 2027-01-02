@@ -51,9 +51,11 @@ fn fixture() -> Fixture {
 }
 
 fn write_tokens(home: &Path) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     let secrets = home.join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
     let body = serde_json::json!({"tokens": [
         {"name": "reader", "scopes": ["read"], "token": READ_TOKEN},
@@ -62,6 +64,7 @@ fn write_tokens(home: &Path) {
     ]});
     let path = secrets.join("tokens.json");
     std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 

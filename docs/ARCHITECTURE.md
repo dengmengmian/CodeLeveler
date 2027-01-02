@@ -78,14 +78,28 @@ Domain composition may inject identity, SOUL, responsibilities, domain tools, an
 
 ### Memory and MindSpace authority (Markdown First)
 
-MindSpace is the sole long-term memory and knowledge management system. Vault Markdown (default `~/Documents/leveler-mindspace/`, including `06-Memory/`) is the only persistent content authority for all long-term memory and knowledge. `leveler-memory` remains the memory processing capability (discovery, extraction, classification, update, recall, merge, correction, forget, lifecycle and incremental background consolidation). SQLite may hold only rebuildable indexes, fingerprints, incremental cursors, job/coordination and version/conflict state, minimal forget-suppression records and existing authorization metadata; deleting rebuildable indexes must recover effective memory and knowledge from Markdown alone.
+MindSpace manages long-term memory and knowledge. Regular sessions and Bots share the memory engine, tools and recall path through the product Host. The Host supplies the trusted identity, current project and permissions. The generic Runtime and Coding domain have no dependency on MindSpace. See [Long-term memory](MEMORY.md) for everyday use.
 
-Scopes are encoded by stable directories: Global, Project, Bot and Bot × Project. Scope comes from path and trusted identity/project context; frontmatter, links, attachments and external edits cannot grant identity, permissions or scope. Controlled retrieval, recall, listing and managed file reads filter by identity/scope before returning anything; body, title, excerpt, graph and cache must not leak across projects or Bots. The difference between local filesystem permissions and application Memory ACL must be disclosed.
+| Data | Storage and purpose | Recovery boundary |
+|---|---|---|
+| Memory and knowledge | Markdown in the Vault is authoritative for content. Long-term memory lives under `06-Memory/`. | Existing notes can rebuild the search index. |
+| Search index | Derived from notes for search and recall. | Rebuilding it should leave notes and permissions unchanged. |
+| Governance state | The state database holds access policies, deletion records and suppression fingerprints. | Copying Markdown alone cannot restore these protections. |
+| Background work | Durable queues, observations, cursors and leases support batching and recovery. | Resuming work requires checking provenance, current revisions and forget records. |
 
-Explicit remember writes real Vault Markdown immediately and becomes recallable without knowledge-document approval; corrections supersede old facts, which become history and are never injected as current; inferred material stays Draft/Claimed until confirmed. Forget uses tombstones, suppression fingerprints, index exclusion and pending work cleanup so Capture/Dream/history cannot resurrect forgotten content, while never deleting independent knowledge notes, raw sessions or external backups. Automatic learning has one durable queue with content-independent scheduling (25 s quiet window or 60 s maximum delay; a fixed turn count never triggers the model call); turns already handled by typed memory tools are not re-extracted; a lone tool-less turn is deferred to the next turn instead of spending an idle model request; no keyword/language/length filtering drops candidates. Dream consolidates automatically learned notes incrementally from a durable cursor, never overwrites user-authored notes, makes no model call without new content, reuses the existing Scheduler, holds a persisted cross-Host lease and records every model call in the unified Usage Ledger. Core user memory lives in the stable prefix; captured/inferred notes reach the model only through the bounded trailing recall brief; compaction never replaces long-term memory.
+#### Writing, consolidation and recovery
 
-Ordinary Agents and Bots share the Memory Engine, MindSpace, tools, retrieval, automatic learning and context path, narrowed only by identity/workspace/permission mode. The generic Runtime and Coding domain never depend on MindSpace; the product Host composes them. Legacy `~/.leveler/memory` data migrates only through explicit `leveler memory migrate --preview/--apply/--rollback`, leaving legacy files untouched, idempotently and with rollback. `capabilities/leveler-mindspace` depends only on shared `leveler-memory` primitives, never Runtime or product crates.
+An explicit save makes a memory available to subsequent requests. Background extraction (Capture) batches new conversation content. It excludes facts already saved explicitly while allowing other facts from the same turn to be extracted. The model proposes relationships between facts. The Host checks scope, write access, target revision and fact references. When the target of a correction is uncertain, the new information remains a candidate.
 
+A correction can replace one fact or supersede an entire note. Whole-note replacement involves two steps, saving the new note and updating the previous note’s status. Once complete, the previous note remains as history. Forgetting uses deletion records and fingerprints to suppress automatic relearning. Original conversations, independent knowledge documents and external backups have separate lifecycles.
+
+Incremental consolidation (Dream) uses a cursor to process changed, automatically learned notes and preserves user-authored content. The scheduler coordinates background work, and a Space lease coordinates Hosts. At startup, the system checks for captured observations still awaiting a note and can resume previously persisted consolidation plans. Capture and Dream model requests count toward shared usage.
+
+#### Scope and recall
+
+The memory directory and trusted session context determine global, project, Bot or combined Bot and project scope. File properties, links and attachments cannot grant access. Application permissions govern managed tools, lists, search and recall. Operating system permissions govern external programs that read local files directly.
+
+A small set of active user-authored memories forms a stable context prefix. Lexical retrieval first looks for all query terms and relaxes the match when necessary. A bounded summary adds relevant automatically learned memories and knowledge to the request. This material provides context and cannot grant permissions or change instructions. Compaction handles session context separately from long-term memory.
 
 ### Semantic architecture (Semantic Intelligence · Deterministic Execution)
 

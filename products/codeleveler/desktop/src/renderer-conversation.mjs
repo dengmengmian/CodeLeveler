@@ -1264,11 +1264,23 @@ function executionNode(existing, item) {
   if (stat) labelNode.replaceChildren(stat[1], el('span', 'execution-stat-sep', stat[2]), el('span', 'execution-stat add', stat[3]), el('span', 'execution-stat-sep', stat[4]), el('span', 'execution-stat del', stat[5]));
   else labelNode.textContent = view.label;
   summary.querySelector('.execution-action').textContent = view.liveAction;
-  // Preserve counts in the accessible name. An operation group can contain
-  // earlier failures without asserting the user task failed or recovered.
-  summary.querySelector('.execution-status').textContent = view.waiting ? '等待审批'
-    : view.running ? '' : view.cancelled && !view.failed ? '含已取消操作'
-      : view.unknown && !view.failed ? '结果未知' : '';
+  // Surface structured failure/waiting/stop counts visibly on collapsed
+  // groups without asserting the overall user task failed or recovered.
+  const statusHost = summary.querySelector('.execution-status');
+  statusHost.replaceChildren();
+  const unit = view.commandGroup ? '条' : '项';
+  if (view.waiting) {
+    statusHost.append(el('span', 'execution-waiting', '等待审批'));
+  }
+  if (view.failed > 0) {
+    statusHost.append(el('span', 'execution-failure', `${view.failed} ${unit}失败`));
+  }
+  if (view.cancelled > 0) {
+    statusHost.append(el('span', 'execution-cancelled', `${view.cancelled} ${unit}已取消`));
+  }
+  if (!view.running && !view.waiting && view.failed === 0 && view.cancelled === 0 && view.unknown > 0) {
+    statusHost.append(el('span', 'execution-unknown', '结果未知'));
+  }
   setToolDuration(summary.querySelector('.execution-duration'), view.liveCallId);
   summary.querySelector('.execution-hint').textContent = view.variant === 'edit' ? '查看变更' : '';
   // Collapsed means nothing inside is painted: the real tool rows still exist

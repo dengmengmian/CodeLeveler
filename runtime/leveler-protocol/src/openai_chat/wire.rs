@@ -210,7 +210,7 @@ pub struct Usage {
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 pub struct PromptTokensDetails {
     #[serde(default)]
-    pub cached_tokens: u64,
+    pub cached_tokens: Option<u64>,
     /// Prompt tokens written to the provider's cache. A subset of
     /// `prompt_tokens`, disjoint from `cached_tokens` (reads).
     #[serde(default)]
@@ -233,6 +233,7 @@ impl Usage {
             input_tokens: self.prompt_tokens,
             output_tokens: self.completion_tokens,
             cached_input_tokens: self.cached_input_tokens(),
+            cached_input_tokens_reported: self.cached_input_tokens_reported(),
             cache_creation_input_tokens: self.cache_write_tokens(),
             reasoning_tokens: self.reasoning_tokens(),
         }
@@ -241,8 +242,16 @@ impl Usage {
     /// Cached input tokens, normalized across the two spellings providers use.
     pub fn cached_input_tokens(&self) -> u64 {
         self.prompt_cache_hit_tokens
-            .or_else(|| self.prompt_tokens_details.map(|d| d.cached_tokens))
+            .or_else(|| self.prompt_tokens_details.and_then(|d| d.cached_tokens))
             .unwrap_or(0)
+    }
+
+    /// Whether either cache-hit spelling was present in the provider payload.
+    pub fn cached_input_tokens_reported(&self) -> bool {
+        self.prompt_cache_hit_tokens.is_some()
+            || self
+                .prompt_tokens_details
+                .is_some_and(|details| details.cached_tokens.is_some())
     }
 
     /// Prompt tokens written to the provider's cache, when reported.

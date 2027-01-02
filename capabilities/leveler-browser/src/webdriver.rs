@@ -15,6 +15,7 @@
 //!   never made to look like Chrome (§32), and never silently served by it.
 
 use std::path::Path;
+#[cfg(unix)]
 use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,15 +24,16 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use leveler_core::EnvSnapshot;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 use crate::backend::{
     Act, BrowserBackend, RawSnapshot, RawTab, commit_snapshot_script, snapshot_script,
 };
-use crate::process::{
-    bounded_excerpt, browser_child_env, executable_label, exit_status_text, redact_program_path,
-};
+use crate::process::executable_label;
+#[cfg(unix)]
+use crate::process::{bounded_excerpt, browser_child_env, exit_status_text, redact_program_path};
 use crate::{BrowserError, BrowserResult, InspectKind, InspectReport, TabId};
 
 const DRIVER_READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -80,10 +82,13 @@ struct DriverProcess {
     #[cfg(not(unix))]
     _unused: (),
     reaped: AtomicBool,
+    #[cfg(unix)]
     stderr: Arc<std::sync::Mutex<String>>,
+    #[cfg(unix)]
     stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+#[cfg(unix)]
 fn spawn_stderr_reader(
     stderr: Option<tokio::process::ChildStderr>,
 ) -> (Arc<std::sync::Mutex<String>>, tokio::task::JoinHandle<()>) {
@@ -163,6 +168,7 @@ impl DriverProcess {
         self.child.lock().await.try_wait()
     }
 
+    #[cfg(unix)]
     async fn collect_stderr(&self) -> String {
         if let Some(task) = self.stderr_task.lock().await.take() {
             let _ = tokio::time::timeout(Duration::from_millis(150), task).await;
@@ -203,16 +209,15 @@ impl DriverProcess {
     }
 
     async fn reap(&self) {
-        if self.reaped.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        #[cfg(unix)]
-        unsafe {
-            libc::killpg(self.pgid, libc::SIGTERM);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            libc::killpg(self.pgid, libc::SIGKILL);
-            let mut child = self.child.lock().await;
-            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        if !self.reaped.swap(true, Ordering::SeqCst) {
+            #[cfg(unix)]
+            unsafe {
+                libc::killpg(self.pgid, libc::SIGTERM);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                libc::killpg(self.pgid, libc::SIGKILL);
+                let mut child = self.child.lock().await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            }
         }
     }
 }
@@ -726,6 +731,7 @@ fn map_webdriver_error(value: &Value) -> BrowserError {
 
 /// Wait until safaridriver's HTTP server answers `/status` while observing
 /// the driver process; an exited driver is reported immediately.
+#[cfg_attr(not(unix), allow(unused_variables))]
 async fn wait_for_driver(
     process: &DriverProcess,
     http: &reqwest::Client,
@@ -831,6 +837,7 @@ mod tests {
         assert!(matches!(dead, BrowserError::Disconnected(_)), "{dead:?}");
     }
 
+    #[cfg(unix)]
     fn test_env() -> EnvSnapshot {
         EnvSnapshot::new(
             std::env::vars_os(),

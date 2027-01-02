@@ -15,13 +15,14 @@ mod cohort;
 mod msm_real;
 use msm_real::Harness;
 
-async fn submit(
+async fn submit_traced(
     client: &InProcessRuntimeClient,
     session: &leveler_core::SessionId,
     content: &str,
-) -> (String, Option<String>) {
+) -> (String, Option<String>, Vec<serde_json::Value>) {
     let mut rx = client.subscribe_session(session);
     let mut clarified = false;
+    let mut tools = Vec::new();
     client
         .send(ClientCommand::SubmitMessage {
             session_id: session.clone(),
@@ -36,16 +37,22 @@ async fn submit(
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(left, rx.recv()).await {
             Ok(Ok(RuntimeEvent::AssistantTextDelta { delta, .. })) => text.push_str(&delta),
-            Ok(Ok(RuntimeEvent::TurnAnswered)) => return (text, None),
-            Ok(Ok(RuntimeEvent::TurnCompleted)) => return (text, None),
-            Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return (text, None),
-            Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => return (text, Some(error)),
-            Ok(Ok(RuntimeEvent::TurnCancelled)) => return (text, Some("cancelled".into())),
+            Ok(Ok(RuntimeEvent::ToolCallStarted {
+                name, arguments, ..
+            })) => tools.push(serde_json::json!({
+                "name": name,
+                "arguments": arguments.chars().take(400).collect::<String>()
+            })),
+            Ok(Ok(RuntimeEvent::TurnAnswered)) => return (text, None, tools),
+            Ok(Ok(RuntimeEvent::TurnCompleted)) => return (text, None, tools),
+            Ok(Ok(RuntimeEvent::TurnCompletedWithWarnings { .. })) => return (text, None, tools),
+            Ok(Ok(RuntimeEvent::TurnFailed { error, .. })) => return (text, Some(error), tools),
+            Ok(Ok(RuntimeEvent::TurnCancelled)) => return (text, Some("cancelled".into()), tools),
             Ok(Ok(RuntimeEvent::ClarificationRequested { request })) => {
                 // A fixture has no extra facts to supply. Preserve the initial
                 // wire for scoring, and account for the continuation separately.
                 if clarified {
-                    return (text, Some("repeated clarification".into()));
+                    return (text, Some("repeated clarification".into()), tools);
                 }
                 clarified = true;
                 eprintln!("MSM_CLARIFICATION session={session}");
@@ -60,10 +67,19 @@ async fn submit(
                     .unwrap();
             }
             Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-            Ok(Err(error)) => return (text, Some(error.to_string())),
-            Err(_) => return (text, Some("turn timeout".into())),
+            Ok(Err(error)) => return (text, Some(error.to_string()), tools),
+            Err(_) => return (text, Some("turn timeout".into()), tools),
         }
     }
+}
+
+async fn submit(
+    client: &InProcessRuntimeClient,
+    session: &leveler_core::SessionId,
+    content: &str,
+) -> (String, Option<String>) {
+    let (text, error, _tools) = submit_traced(client, session, content).await;
+    (text, error)
 }
 
 async fn memory_action(

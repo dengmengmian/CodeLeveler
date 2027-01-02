@@ -394,6 +394,7 @@ async fn sub_agent_reports_active_state_and_its_own_cumulative_usage() {
         output_tokens: 30,
         cache_creation_input_tokens: 0,
         cached_input_tokens: 300,
+        cached_input_tokens_reported: true,
         reasoning_tokens: None,
     };
     let runtime = Arc::new(SleepyRuntime::new(
@@ -413,6 +414,7 @@ async fn sub_agent_reports_active_state_and_its_own_cumulative_usage() {
                     output_tokens: 80,
                     cache_creation_input_tokens: 0,
                     cached_input_tokens: 600,
+                    cached_input_tokens_reported: true,
                     reasoning_tokens: None,
                 },
             ),
@@ -6637,6 +6639,7 @@ async fn a_delegated_child_is_charged_to_the_parent_once() {
         output_tokens: 30,
         cache_creation_input_tokens: 0,
         cached_input_tokens: 300,
+        cached_input_tokens_reported: true,
         reasoning_tokens: None,
     };
     let runtime = Arc::new(SleepyRuntime::new(
@@ -6654,6 +6657,7 @@ async fn a_delegated_child_is_charged_to_the_parent_once() {
                     output_tokens: 25,
                     cache_creation_input_tokens: 0,
                     cached_input_tokens: 200,
+                    cached_input_tokens_reported: true,
                     reasoning_tokens: None,
                 };
                 spawn_round
@@ -6666,6 +6670,7 @@ async fn a_delegated_child_is_charged_to_the_parent_once() {
                     output_tokens: 80,
                     cache_creation_input_tokens: 0,
                     cached_input_tokens: 600,
+                    cached_input_tokens_reported: true,
                     reasoning_tokens: None,
                 },
             ),
@@ -6676,6 +6681,7 @@ async fn a_delegated_child_is_charged_to_the_parent_once() {
                     output_tokens: 20,
                     cache_creation_input_tokens: 0,
                     cached_input_tokens: 100,
+                    cached_input_tokens_reported: true,
                     reasoning_tokens: None,
                 },
             ),

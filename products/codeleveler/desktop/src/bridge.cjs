@@ -77,7 +77,18 @@ class Bridge {
     this.runtimeState = { state: 'unverified' };
     let child;
     try {
-      child = spawn(this.binary, this.args, { stdio: ['pipe', 'pipe', 'pipe'], env: this.env, windowsHide: true });
+      // Windows cannot CreateProcess a .cmd/.bat directly; development shims use
+      // a batch wrapper, while the packaged/source runtime is always a PE exe.
+      let program = this.binary;
+      let argv = this.args;
+      let verbatim = false;
+      if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(program)) {
+        const quoted = [program, ...argv].map(part => `"${String(part).replaceAll('"', '\\"')}"`).join(' ');
+        program = process.env.ComSpec || 'cmd.exe';
+        argv = ['/d', '/s', '/c', `"${quoted}"`];
+        verbatim = true;
+      }
+      child = spawn(program, argv, { stdio: ['pipe', 'pipe', 'pipe'], env: this.env, windowsHide: true, windowsVerbatimArguments: verbatim });
     } catch (error) { this.lost(null, error); return; }
     this.child = child;
     child.stderr.on('data', data => process.stderr.write(data));

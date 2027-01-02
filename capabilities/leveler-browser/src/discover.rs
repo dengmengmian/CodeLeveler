@@ -497,6 +497,7 @@ const PRESETS: &[Preset] = &[
 
 /// Bundle ids the OS metadata reader should resolve even when an app is not
 /// currently the default HTTP handler.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn preset_bundle_ids() -> impl Iterator<Item = &'static str> {
     PRESETS
         .iter()
@@ -506,6 +507,7 @@ pub(crate) fn preset_bundle_ids() -> impl Iterator<Item = &'static str> {
 
 /// Well-known `.app` names for standard macOS application directories. Other
 /// registered apps arrive through Launch Services.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn preset_mac_app_names() -> Vec<&'static str> {
     PRESETS
         .iter()
@@ -1376,7 +1378,10 @@ fn classify_application(app: &OsApplication, input: &DiscoveryInput) -> Option<D
         }
     };
     let product = preset.and_then(|p| p.product);
+    #[cfg(target_os = "macos")]
     let mut executable = app.executable.clone();
+    #[cfg(not(target_os = "macos"))]
+    let executable = app.executable.clone();
     // Safari's automation launcher is the system driver, not Safari's bundle
     // executable; the app still has to exist.
     let launcher_error = if product == Some(BrowserProduct::Safari) {
@@ -1875,6 +1880,7 @@ pub(crate) fn fingerprint_now(
 mod tests {
     use super::*;
     use std::ffi::OsString;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn temp_env(name: &str) -> (PathBuf, EnvSnapshot) {
@@ -1900,7 +1906,10 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(path, body).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        #[cfg(not(unix))]
+        let _ = mode;
     }
 
     fn raw_app(
@@ -2114,6 +2123,7 @@ mod tests {
         assert!(report.select_candidate_id(&b.id).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn invalid_executable_is_reported_as_unavailable_with_reason() {
         let (root, env) = temp_env("invalid");
@@ -2388,14 +2398,17 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let non_exec = bin.join("chrome");
         std::fs::write(&non_exec, "no").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
         #[cfg(unix)]
         {
             let broken = bin.join("edge");
             std::os::unix::fs::symlink(bin.join("missing"), &broken).unwrap();
             assert!(which(&env, "edge").is_none());
+            assert!(which(&env, "chrome").is_none());
         }
-        assert!(which(&env, "chrome").is_none());
+        #[cfg(not(unix))]
+        let _ = &env;
     }
     #[test]
     fn linux_desktop_entry_candidate_uses_shared_preset_and_sandbox_is_not_launchable() {

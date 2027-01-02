@@ -82,9 +82,18 @@ async function uploadAttachment(previous = null, pasted = null) {
     }));
     renderAttachments();
     try {
-      const result = pasted
+      const rawResult = pasted
         ? await deps.api.pasteAttachment({ sessionId, name: pasted.name, data_base64: pasted.data_base64 })
         : await deps.api.chooseAttachment(sessionId);
+      if (rawResult && typeof rawResult === 'object' && Object.hasOwn(rawResult, '__levelerIpcError')) {
+        const info = rawResult.__levelerIpcError ?? {};
+        const structured = new Error(String(info.message ?? '无法读取或上传附件'));
+        for (const field of ['kind', 'code', 'state', 'nextStep']) {
+          if (info[field] !== undefined && info[field] !== null) structured[field] = info[field];
+        }
+        throw structured;
+      }
+      const result = rawResult;
       const draft = deps.attachmentDrafts.get(ownerKey) ?? [];
       const next = result.status === 'cancelled' ? uploadDraft(draft, { remove: key }) : reconcileUploadReply(draft, { ...result, key }, receiving.events);
       deps.attachmentDrafts.set(ownerKey, next);

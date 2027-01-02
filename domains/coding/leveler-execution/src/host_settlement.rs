@@ -94,10 +94,9 @@ impl SettlementJournal {
     /// The caller chooses its private runtime/session state directory outside
     /// the workspace. Execution Host must never read this directory.
     pub fn open(root: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(root).map_err(|e| format!("create semantic journal: {e}"))?;
-        Ok(Self {
-            root: root.to_path_buf(),
-        })
+        let root = leveler_core::path::extended_path(root);
+        std::fs::create_dir_all(&root).map_err(|e| format!("create semantic journal: {e}"))?;
+        Ok(Self { root })
     }
 
     /// Persist all inputs before asking the host to spawn. A pinned Git ref
@@ -477,12 +476,12 @@ impl SettlementJournal {
     }
 
     fn commit(&self, record: &SemanticTask) -> Result<(), String> {
+        let target = leveler_core::path::extended_path(&self.path(&record.task_id));
         let mut temp = tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
         temp.write_all(&bytes).map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
-        temp.persist(self.path(&record.task_id))
-            .map_err(|e| e.to_string())?;
+        temp.persist(&target).map_err(|e| e.to_string())?;
         sync_directory(&self.root)
     }
 }
@@ -731,5 +730,39 @@ mod tests {
         );
         let settlement = journal.reconcile("host-no-git").await.unwrap();
         assert!(settlement.note.unwrap().contains("unknown"));
+    }
+
+    /// A deep state root makes the 64-hex journal filename exceed the legacy
+    /// Windows MAX_PATH. Atomic persist must still work with long paths off.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_deep_state_root_beyond_max_path_keeps_the_journal_reachable() {
+        let base = tempfile::tempdir().unwrap();
+        let mut root = base.path().to_path_buf();
+        for _ in 0..7 {
+            root.push("0123456789012345678901234567890123456789");
+        }
+        assert!(
+            root.as_os_str().len() > 260,
+            "fixture root {} must exceed MAX_PATH",
+            root.display()
+        );
+        let journal =
+            SettlementJournal::open(&root).expect("open journal under a path longer than MAX_PATH");
+        journal
+            .prepare_with_scope(
+                "task-long",
+                "owner",
+                "writer",
+                None,
+                WriteScope::Unrestricted,
+            )
+            .await
+            .expect("prepare under a long state root");
+        let record = journal.read("task-long").expect("read long-path admission");
+        assert_eq!(record.task_id, "task-long");
+        assert_eq!(journal.pending().unwrap().len(), 1);
+        let reopened = SettlementJournal::open(&root).expect("reopen long journal");
+        assert_eq!(reopened.read("task-long").unwrap().task_id, "task-long");
     }
 }

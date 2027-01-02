@@ -277,6 +277,7 @@ mod tests {
     #[test]
     fn symlink_escape_is_rejected() {
         let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         let outside = tempfile::tempdir().unwrap();
         let target = root.path().join("inside.md");
         std::fs::write(&target, b"inside").unwrap();

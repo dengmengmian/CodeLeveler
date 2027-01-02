@@ -376,6 +376,24 @@ pub fn cmd_tail_start(program: &str, args: &[String]) -> Option<usize> {
     (switch + 1 < args.len()).then_some(switch + 1)
 }
 
+/// Render the script tail of `cmd /C` / `/K` for CreateProcess.
+///
+/// `cmd.exe` strips one outer quote pair from a command line that starts with
+/// a quote. A script that begins with a quoted program path (for example
+/// `"C:\Program Files\PowerShell\7\pwsh.exe" -Command "..."`) therefore loses
+/// its own quotes and is parsed as a command name containing the rest of the
+/// line. Wrapping such a script in one extra outer pair keeps the script's
+/// quotes intact; scripts that do not start with a quote are left untouched.
+pub fn cmd_tail_script(tail: &[String]) -> String {
+    let script = tail.join(" ");
+    let starts_with_quote = script.trim_start_matches([' ', '\t']).starts_with('"');
+    if starts_with_quote {
+        format!("\"{script}\"")
+    } else {
+        script
+    }
+}
+
 /// Build the NUL-terminated UTF-16 command line for `command` (program first).
 ///
 /// Uses MSVC argv quoting for every argument except `cmd.exe`'s own tail,
@@ -642,6 +660,13 @@ mod tests {
             "only cmd parses its own tail"
         );
         assert_eq!(cmd_tail_start("cmd", &args(&["echo", "hi"])), None);
+        assert_eq!(
+            cmd_tail_script(&args(&[
+                r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command "Write-Output hi""#
+            ])),
+            "\"\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command \"Write-Output hi\"\""
+        );
+        assert_eq!(cmd_tail_script(&args(&["echo hi"])), "echo hi");
     }
 
     #[test]

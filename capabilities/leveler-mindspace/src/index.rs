@@ -427,16 +427,9 @@ impl SearchIndex {
             }
         }
 
-        // This transaction replaces a complete Space projection. Clear the two
-        // derived edge sets once instead of issuing two deletes per document.
-        tx.execute(
-            "DELETE FROM wikilinks WHERE space_id = ?1",
-            params![space_id],
-        )?;
-        tx.execute(
-            "DELETE FROM sources_index WHERE space_id = ?1",
-            params![space_id],
-        )?;
+        // Update per node instead of wiping derived edges. A reconcile page
+        // supplies content only for the files it scanned; nodes deferred to a
+        // later page keep their indexed chunks, links and sources untouched.
         let mut seen: HashSet<String> = HashSet::new();
         for input in nodes {
             if input.node.space_id != space_id {
@@ -445,11 +438,11 @@ impl SearchIndex {
                     input.node.node_id
                 )));
             }
-            if input.content.is_none() {
+            if input.node.status == NodeStatus::Deleted {
                 delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+                delete_node_edges(&tx, space_id, &input.node.node_id)?;
                 continue;
             }
-            seen.insert(input.node.node_id.clone());
             let aliases_json = serde_json::to_string(&input.node.aliases)?;
             let needs_reindex = existing.get(&input.node.node_id).is_none_or(|old| {
                 old.0 != input.node.path
@@ -459,11 +452,25 @@ impl SearchIndex {
                     || old.4 != input.node.content_hash
                     || old.5 != aliases_json
             });
-            if needs_reindex {
-                delete_node_chunks(&tx, space_id, &input.node.node_id)?;
-                insert_node_index(&tx, &input.node, &aliases_json)?;
-                index_node_chunks(&tx, &input.node, input.content.as_deref().unwrap_or(""))?;
+            if input.content.is_none() {
+                if needs_reindex {
+                    delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+                    delete_node_edges(&tx, space_id, &input.node.node_id)?;
+                } else {
+                    seen.insert(input.node.node_id.clone());
+                }
+                continue;
             }
+            seen.insert(input.node.node_id.clone());
+            if !needs_reindex {
+                // Same path/title/type/status/hash/aliases: indexed chunks,
+                // links and sources are already current.
+                continue;
+            }
+            delete_node_chunks(&tx, space_id, &input.node.node_id)?;
+            delete_node_edges(&tx, space_id, &input.node.node_id)?;
+            insert_node_index(&tx, &input.node, &aliases_json)?;
+            index_node_chunks(&tx, &input.node, input.content.as_deref().unwrap_or(""))?;
             for link in &input.wikilinks {
                 tx.execute(
                     "INSERT INTO wikilinks(space_id, from_node_id, from_path, raw, target_text, alias, embed, resolved_node_id, resolved) \
@@ -489,6 +496,7 @@ impl SearchIndex {
         for node_id in existing.keys() {
             if !seen.contains(node_id) {
                 delete_node_chunks(&tx, space_id, node_id)?;
+                delete_node_edges(&tx, space_id, node_id)?;
             }
         }
 
@@ -721,6 +729,18 @@ impl SearchIndex {
         query: &str,
         limit: usize,
         statuses: &[NodeStatus],
+        accept: impl FnMut(&str, &str, &str) -> MindSpaceResult<bool>,
+    ) -> MindSpaceResult<Vec<SearchHit>> {
+        self.search_any_terms_gated(space_id, query, limit, statuses, 0.0, accept)
+    }
+
+    pub(crate) fn search_any_terms_gated(
+        &self,
+        space_id: &str,
+        query: &str,
+        limit: usize,
+        statuses: &[NodeStatus],
+        min_coverage: f64,
         mut accept: impl FnMut(&str, &str, &str) -> MindSpaceResult<bool>,
     ) -> MindSpaceResult<Vec<SearchHit>> {
         if limit == 0 || statuses.is_empty() {
@@ -747,6 +767,7 @@ impl SearchIndex {
             .collect::<Vec<_>>()
             .join(" OR ");
         let limit = limit.min(256);
+        let scan_pool = limit.saturating_mul(8).clamp(64, 256);
         let mut stmt = self.conn.prepare(
             "SELECT f.rowid, f.rank, c.id, c.node_id, c.path, c.chunk_index, c.text, \
              n.title, n.status, n.content_hash, c.token_text, n.updated_at \
@@ -770,7 +791,7 @@ impl SearchIndex {
                 continue;
             }
             if !by_node.contains_key(&node_id) {
-                if order.len() >= limit {
+                if order.len() >= scan_pool {
                     break;
                 }
                 if !accept(
@@ -835,6 +856,19 @@ impl SearchIndex {
                 .map(|candidate| candidate.hit)
                 .collect());
         }
+        // In gated Turn Recall mode:
+        // 1. If the query names an explicit structured alphanumeric identifier
+        //    (e.g. `zone20`, `model-9`, `team-q`) whose exact token is absent
+        //    from the index (df == 0), never fall back to OR-matching generic
+        //    surrounding words from unrelated entities.
+        // 2. Among query tokens present in the index (df > 0), require the
+        //    candidate to cover at least `min_coverage` of their joint IDF^2
+        //    mass so partial-overlap distractors are excluded without hurting
+        //    natural-language positive recall.
+        if min_coverage > 0.0 && self.has_unseen_structured_identifier(query, &tokens, &weights) {
+            return Ok(Vec::new());
+        }
+        let present_query_weight: f64 = weights.iter().copied().sum();
         for candidate in &mut candidates {
             let mut score = 0.0f64;
             let mut bits = candidate.mask;
@@ -844,6 +878,12 @@ impl SearchIndex {
                 bits &= bits - 1;
             }
             candidate.hit.score = score;
+        }
+        if min_coverage > 0.0 && present_query_weight > 0.0 {
+            candidates.retain(|candidate| {
+                let coverage = candidate.hit.score / present_query_weight;
+                candidate.hit.score > 0.0 && coverage >= min_coverage
+            });
         }
         candidates.sort_by(|left, right| {
             right
@@ -855,6 +895,7 @@ impl SearchIndex {
                 .then_with(|| left.hit.path.cmp(&right.hit.path))
                 .then_with(|| left.hit.node_id.cmp(&right.hit.node_id))
         });
+        candidates.truncate(limit);
         Ok(candidates
             .into_iter()
             .map(|candidate| candidate.hit)
@@ -901,6 +942,62 @@ impl SearchIndex {
             weights.push(weight);
         }
         Some(weights)
+    }
+
+    /// Returns true when the raw query contains an explicit structured
+    /// alphanumeric identifier (letters+digits like `zone20`, or hyphenated
+    /// code tokens like `model-9` / `zone-x` / `team-q`) whose distinctive
+    /// segment is completely absent from the index (df == 0).
+    fn has_unseen_structured_identifier(
+        &self,
+        raw_query: &str,
+        tokens: &[String],
+        present_weights: &[f64],
+    ) -> bool {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT doc FROM temp.chunks_fts_vocab WHERE term = ?1")
+            .ok();
+        let mut token_absent = |seg: &str| -> bool {
+            if let Some(pos) = tokens.iter().position(|t| t == seg) {
+                return present_weights.get(pos).copied().unwrap_or(0.0) <= 0.0;
+            }
+            if let Some(ref mut s) = stmt {
+                let df = s
+                    .query_row(params![seg], |row| row.get::<_, i64>(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                return df <= 0;
+            }
+            false
+        };
+        for raw in raw_query.split_whitespace() {
+            let trimmed =
+                raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            if trimmed.is_empty() || !trimmed.is_ascii() {
+                continue;
+            }
+            let has_alpha = trimmed.bytes().any(|b| b.is_ascii_alphabetic());
+            let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+            let has_sep = trimmed.contains('-') || trimmed.contains('_');
+            if has_alpha && has_digit && !has_sep {
+                if token_absent(&trimmed.to_ascii_lowercase()) {
+                    return true;
+                }
+            } else if has_alpha && has_sep {
+                let parts: Vec<String> = trimmed
+                    .split(['-', '_'])
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.to_ascii_lowercase())
+                    .collect();
+                if parts.len() >= 2 && parts.iter().any(|p| token_absent(p)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn node_rows_for_space(&self, space_id: &str) -> MindSpaceResult<Vec<GraphNode>> {
@@ -1405,6 +1502,20 @@ fn asset_fts_delete(conn: &Connection, rowid: i64, tokens: &str) -> MindSpaceRes
         params![rowid, tokens],
     )
     .map_err(|error| MindSpaceError::Index(format!("asset fts delete: {error}")))?;
+    Ok(())
+}
+
+/// Remove one node's derived Wikilink and source rows without touching its
+/// chunks or any other node in the Space.
+fn delete_node_edges(tx: &Connection, space_id: &str, node_id: &str) -> MindSpaceResult<()> {
+    tx.execute(
+        "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
+        params![space_id, node_id],
+    )?;
+    tx.execute(
+        "DELETE FROM sources_index WHERE space_id = ?1 AND node_id = ?2",
+        params![space_id, node_id],
+    )?;
     Ok(())
 }
 

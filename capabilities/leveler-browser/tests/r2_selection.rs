@@ -5,11 +5,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use leveler_browser::{
-    Browser, BrowserConfiguration, BrowserError, BrowserProduct, BrowserSelection,
-    BrowserSessionId, CandidateOrigin, CandidateStatus, CandidateTrust, CustomBrowser,
-    DiscoveryInput, OsApplication, SignatureInfo, SignatureState, VerificationFailureKind,
-    VerificationResult, VerificationState,
+    Browser, BrowserConfiguration, BrowserError, BrowserProduct, BrowserSelection, CandidateOrigin,
+    CandidateStatus, CandidateTrust, CustomBrowser, DiscoveryInput, OsApplication, SignatureInfo,
+    SignatureState,
 };
+#[cfg(unix)]
+use leveler_browser::{
+    BrowserSessionId, VerificationFailureKind, VerificationResult, VerificationState,
+};
+#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 
 struct TempDir(PathBuf);
@@ -61,6 +65,7 @@ fn write_exe(path: &Path, body: &str) {
     }
 }
 
+#[cfg(unix)]
 fn script_browser(env: leveler_core::EnvSnapshot, body: &str) -> (Browser, PathBuf, PathBuf) {
     let root = env.temp_dir().to_path_buf();
     let exe = root.join("Custom Browser.app/Contents/MacOS/Custom Browser");
@@ -278,6 +283,7 @@ fn multiple_installs_of_the_same_product_are_kept_and_exactly_selectable() {
     assert_eq!(target.source.as_str(), "configured as [browser].default");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn failed_protocol_launch_is_classified_and_identity_change_invalidates_state() {
     let tmp = TempDir::new("verify-fail");
@@ -338,6 +344,7 @@ async fn failed_protocol_launch_is_classified_and_identity_change_invalidates_st
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn cancelled_verification_cleans_process_and_isolated_profile() {
     let tmp = TempDir::new("verify-cancel");

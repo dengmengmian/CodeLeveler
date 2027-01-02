@@ -108,6 +108,7 @@ impl Harness {
     }
 }
 
+#[cfg(unix)]
 fn browser_pids(profile: &Path) -> Vec<i32> {
     let needle = profile.to_string_lossy().into_owned();
     let out = std::process::Command::new("ps")
@@ -1499,6 +1500,7 @@ fn rand_suffix(round: usize) -> u64 {
 
 // ── B0-02: shutdown of an already-exited or exited-by-peer browser ─────────
 
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "real browser acceptance; set LEVELER_BROWSER_ACCEPTANCE=chrome"]
 async fn r3b0_shutdown_after_browser_already_exited_is_bounded_and_clean() {

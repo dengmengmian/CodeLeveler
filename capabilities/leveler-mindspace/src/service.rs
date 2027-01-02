@@ -103,10 +103,18 @@ pub struct RecallResult {
     pub truncated: bool,
 }
 
+/// Lexical plan requested by callers that may include historical statuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecallPlan {
+    All,
+    Any,
+}
+
 #[derive(Clone, Copy)]
 enum TermMatch {
     All,
     Any,
+    AnyGated(f64),
 }
 
 struct RankedNotes {
@@ -823,9 +831,25 @@ impl MindSpaceService {
         plan: TermMatch,
         accept: &dyn Fn(&Node) -> bool,
     ) -> MindSpaceResult<RankedNotes> {
+        self.rank_notes_with_statuses(
+            query,
+            limit,
+            plan,
+            &[NodeStatus::Active, NodeStatus::Draft],
+            accept,
+        )
+    }
+
+    fn rank_notes_with_statuses(
+        &self,
+        query: &str,
+        limit: usize,
+        plan: TermMatch,
+        statuses: &[NodeStatus],
+        accept: &dyn Fn(&Node) -> bool,
+    ) -> MindSpaceResult<RankedNotes> {
         let index = SearchIndex::open_existing(&self.config.index_db_path())?;
         let space = &self.space.space_id;
-        let statuses = [NodeStatus::Active, NodeStatus::Draft];
         let policy = match self.space.default_policy_id.as_deref() {
             Some(id) => self.state.get_access_policy(id)?,
             None => None,
@@ -856,8 +880,19 @@ impl MindSpaceService {
         };
         let (hits, truncated) = match plan {
             TermMatch::Any => {
-                let hits =
-                    index.search_any_terms_filtered(space, query, limit, &statuses, admit)?;
+                let hits = index.search_any_terms_filtered(space, query, limit, statuses, admit)?;
+                let truncated = hits.len() == limit;
+                (hits, truncated)
+            }
+            TermMatch::AnyGated(min_coverage) => {
+                let hits = index.search_any_terms_gated(
+                    space,
+                    query,
+                    limit,
+                    statuses,
+                    min_coverage,
+                    admit,
+                )?;
                 let truncated = hits.len() == limit;
                 (hits, truncated)
             }
@@ -867,7 +902,7 @@ impl MindSpaceService {
                     query,
                     (limit, 0),
                     false,
-                    Some(&statuses),
+                    Some(statuses),
                     |batch| {
                         let mut visible = Vec::new();
                         for hit in batch.drain(..) {
@@ -982,7 +1017,35 @@ impl MindSpaceService {
             max_item_bytes,
             max_total_bytes,
             accept,
-            TermMatch::Any,
+            TermMatch::AnyGated(0.35),
+        )
+    }
+
+    /// Bounded search over an explicit lifecycle status set (for example
+    /// active facts plus superseded/archived history). The caller's `accept`
+    /// closure enforces scope authorization before any excerpt leaves here.
+    pub fn recall_statuses_with_drift(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        statuses: &[NodeStatus],
+        accept: &dyn Fn(&Node) -> bool,
+        plan: RecallPlan,
+    ) -> MindSpaceResult<(RecallResult, usize)> {
+        let plan = match plan {
+            RecallPlan::All => TermMatch::All,
+            RecallPlan::Any => TermMatch::Any,
+        };
+        self.recall_notes_with_statuses(
+            query,
+            limit,
+            max_item_bytes,
+            max_total_bytes,
+            accept,
+            plan,
+            statuses,
         )
     }
 
@@ -995,6 +1058,28 @@ impl MindSpaceService {
         accept: &dyn Fn(&Node) -> bool,
         plan: TermMatch,
     ) -> MindSpaceResult<(RecallResult, usize)> {
+        self.recall_notes_with_statuses(
+            query,
+            limit,
+            max_item_bytes,
+            max_total_bytes,
+            accept,
+            plan,
+            &[NodeStatus::Active, NodeStatus::Draft],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recall_notes_with_statuses(
+        &self,
+        query: &str,
+        limit: usize,
+        max_item_bytes: usize,
+        max_total_bytes: usize,
+        accept: &dyn Fn(&Node) -> bool,
+        plan: TermMatch,
+        statuses: &[NodeStatus],
+    ) -> MindSpaceResult<(RecallResult, usize)> {
         let mut result = RecallResult {
             query: query.to_owned(),
             items: Vec::new(),
@@ -1005,14 +1090,14 @@ impl MindSpaceService {
             return Ok((result, 0));
         }
         let capacity = match plan {
-            TermMatch::Any => limit.saturating_mul(6).min(96),
+            TermMatch::Any | TermMatch::AnyGated(_) => limit.saturating_mul(6).min(96),
             TermMatch::All => limit.saturating_mul(2).min(64),
         };
         let RankedNotes {
             items,
             mut drift,
             truncated,
-        } = self.rank_notes(query, capacity, plan, accept)?;
+        } = self.rank_notes_with_statuses(query, capacity, plan, statuses, accept)?;
         result.truncated = truncated;
         for (node, score) in items {
             if result.items.len() >= limit {

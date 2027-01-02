@@ -11,9 +11,10 @@ mod isolated_env;
 use std::ffi::OsStr;
 use std::path::Path;
 
+#[cfg(unix)]
+use isolated_env::validate_child_environment;
 use isolated_env::{
-    IsolatedTestEnv, IsolationError, REAL_VAULT_RELATIVE, has_parent_redirect,
-    validate_child_environment, validate_target,
+    IsolatedTestEnv, IsolationError, REAL_VAULT_RELATIVE, has_parent_redirect, validate_target,
 };
 
 fn outside_dir(prefix: &str) -> tempfile::TempDir {
@@ -211,7 +212,10 @@ fn symlink_and_dangling_symlink_escapes_are_rejected() {
 #[test]
 fn parent_directory_redirect_is_rejected() {
     let env = IsolatedTestEnv::create("msm-isolation-parent").unwrap();
-    let redirected = env.root().join("home/../../msm-escape");
+    // Build lexically: Windows `PathBuf::push` collapses `..` on verbatim
+    // roots, while the security boundary must still see the raw spelling.
+    let redirected =
+        std::path::PathBuf::from(format!("{}/home/../../msm-escape", env.root().display()));
     assert!(has_parent_redirect(&redirected));
     let result = validate_target(
         env.root(),

@@ -106,7 +106,7 @@ When you paste an API key, token or password into chat, CodeLeveler identifies i
 
 ## Sessions and background work
 
-Use `leveler resume` to continue a session. On macOS and Linux, `leveler serve` also keeps work running in the background. A local background service is not supported on Windows.
+Use `leveler resume` to continue a session. `leveler serve` also keeps work running in the background on Windows, macOS and Linux; on Windows it listens on a per-user local Named Pipe and `leveler runtime stop` requests a clean exit.
 
 If the process that owns background services is lost (crash or kill), `leveler tui` keeps starting: affected tasks become `unknown`, and the startup notice says whether their process was still present. CodeLeveler never signals or re-runs them in that state; use `leveler background list` to inspect what was left, `leveler background logs` for the retained output, and `leveler background journal list` for write reservations that remain unresolved. An unreadable reservation record keeps writes fail-closed; after confirming the process it describes is gone, move it aside with `leveler background journal quarantine <path>` (the raw record is preserved under `settlement-quarantine/`, not deleted).
 

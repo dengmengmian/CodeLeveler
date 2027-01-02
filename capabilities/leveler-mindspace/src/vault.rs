@@ -561,6 +561,241 @@ impl Vault {
             .sort_by(|left, right| left.path.cmp(&right.path));
         Ok(report)
     }
+
+    pub fn max_scan_files(&self) -> usize {
+        self.max_scan_files
+    }
+
+    /// Enumerate every Markdown path without reading file contents, in
+    /// deterministic path order. `complete` is false when any directory could
+    /// not be listed or the directory-entry bound stopped the walk, so callers
+    /// must not infer external deletion from an incomplete listing.
+    pub fn list_markdown_paths(&self) -> MindSpaceResult<ScanListing> {
+        let root = self.canonical_root()?;
+        let mut paths = Vec::new();
+        let mut issues = Vec::new();
+        let mut complete = true;
+        let mut stack = vec![root.clone()];
+        let mut entries_seen = 0usize;
+        let mut limit_reached = false;
+
+        while let Some(directory) = stack.pop() {
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(source) => {
+                    complete = false;
+                    issues.push(ScanIssue {
+                        path: relative_string(&root, &directory),
+                        kind: ScanIssueKind::ReadError,
+                        detail: source.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let mut names: Vec<(String, PathBuf)> = Vec::new();
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(source) => {
+                        complete = false;
+                        issues.push(ScanIssue {
+                            path: relative_string(&root, &directory),
+                            kind: ScanIssueKind::ReadError,
+                            detail: source.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                entries_seen += 1;
+                if entries_seen > self.max_scan_entries {
+                    complete = false;
+                    limit_reached = true;
+                    issues.push(ScanIssue {
+                        path: relative_string(&root, &directory),
+                        kind: ScanIssueKind::ScanLimit,
+                        detail: format!(
+                            "directory entry limit {} reached while listing",
+                            self.max_scan_entries
+                        ),
+                    });
+                    break;
+                }
+                names.push((
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                ));
+            }
+            if limit_reached {
+                break;
+            }
+            names.sort_by(|left, right| left.0.cmp(&right.0));
+            for (name, path) in names {
+                if name.starts_with('.') {
+                    continue;
+                }
+                let rel = relative_string(&root, &path);
+                let metadata = match std::fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(source) => {
+                        complete = false;
+                        issues.push(ScanIssue {
+                            path: rel,
+                            kind: ScanIssueKind::ReadError,
+                            detail: source.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                if metadata.file_type().is_symlink() {
+                    issues.push(ScanIssue {
+                        path: rel,
+                        kind: ScanIssueKind::SymlinkIgnored,
+                        detail: "symbolic link is not followed".to_owned(),
+                    });
+                    continue;
+                }
+                if metadata.is_dir() {
+                    if self.ignore_dirs.iter().any(|ignored| ignored == &name)
+                        || is_ignored_relative_path(
+                            &format!("{rel}/placeholder"),
+                            &self.ignore_dirs,
+                        )
+                    {
+                        continue;
+                    }
+                    stack.push(path);
+                    continue;
+                }
+                if !metadata.is_file() {
+                    issues.push(ScanIssue {
+                        path: rel,
+                        kind: ScanIssueKind::NonRegular,
+                        detail: "not a regular file".to_owned(),
+                    });
+                    continue;
+                }
+                if !name.to_ascii_lowercase().ends_with(".md") {
+                    continue;
+                }
+                if is_ignored_relative_path(&rel, &self.ignore_dirs) {
+                    continue;
+                }
+                paths.push(rel);
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(ScanListing {
+            paths,
+            issues,
+            complete,
+        })
+    }
+
+    /// Read one bounded page of Markdown files in deterministic path order,
+    /// resuming after `cursor`. The file count is a per-page budget, never a
+    /// total document cap: repeated calls with the returned cursor cover the
+    /// complete Vault. `listing_complete` still guards deletion inference.
+    pub fn scan_markdown_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> MindSpaceResult<ScanPage> {
+        let limit = limit.max(1);
+        let root = self.canonical_root()?;
+        let listing = self.list_markdown_paths()?;
+        let start = after.map_or(0, |cursor| {
+            listing
+                .paths
+                .partition_point(|path| path.as_str() <= cursor)
+        });
+        let total_remaining = listing.paths.len().saturating_sub(start);
+        let selected = &listing.paths[start..start + total_remaining.min(limit)];
+        let mut files = Vec::with_capacity(selected.len());
+        let mut issues = listing.issues.clone();
+        for rel in selected {
+            let path = root.join(rel);
+            match read_regular_nofollow(&path, self.max_markdown_bytes) {
+                Ok(bytes) => {
+                    let hash = hash_bytes(&bytes);
+                    files.push(ScannedFile {
+                        path: rel.clone(),
+                        content: ScannedContent::Read { bytes, hash },
+                    });
+                }
+                Err(PathSafetyError::TooLarge { limit_bytes, .. }) => {
+                    let length = std::fs::symlink_metadata(&path)
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(0);
+                    let detail =
+                        format!("markdown file exceeds {length} bytes (limit {limit_bytes})");
+                    issues.push(ScanIssue {
+                        path: rel.clone(),
+                        kind: ScanIssueKind::TooLarge,
+                        detail: detail.clone(),
+                    });
+                    files.push(ScannedFile {
+                        path: rel.clone(),
+                        content: ScannedContent::Error {
+                            kind: ScanIssueKind::TooLarge,
+                            detail,
+                        },
+                    });
+                }
+                Err(error) => {
+                    let detail = error.to_string();
+                    issues.push(ScanIssue {
+                        path: rel.clone(),
+                        kind: ScanIssueKind::ReadError,
+                        detail: detail.clone(),
+                    });
+                    files.push(ScannedFile {
+                        path: rel.clone(),
+                        content: ScannedContent::Error {
+                            kind: ScanIssueKind::ReadError,
+                            detail,
+                        },
+                    });
+                }
+            }
+        }
+        let remaining = total_remaining.saturating_sub(selected.len());
+        let next_cursor = if remaining > 0 {
+            selected.last().cloned()
+        } else {
+            None
+        };
+        Ok(ScanPage {
+            files,
+            issues,
+            listing_paths: listing.paths,
+            listing_complete: listing.complete,
+            remaining,
+            next_cursor,
+            truncated: !listing.complete || remaining > 0,
+        })
+    }
+}
+
+/// Complete deterministic path listing used for scan progress and safe
+/// external-deletion inference.
+#[derive(Debug, Clone)]
+pub struct ScanListing {
+    pub paths: Vec<String>,
+    pub issues: Vec<ScanIssue>,
+    pub complete: bool,
+}
+
+/// One bounded page of a resumable Markdown scan.
+#[derive(Debug, Clone)]
+pub struct ScanPage {
+    pub files: Vec<ScannedFile>,
+    pub issues: Vec<ScanIssue>,
+    pub listing_paths: Vec<String>,
+    pub listing_complete: bool,
+    pub remaining: usize,
+    pub next_cursor: Option<String>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

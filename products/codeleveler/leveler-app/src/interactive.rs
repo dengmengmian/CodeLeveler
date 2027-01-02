@@ -16757,7 +16757,7 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
     }
 
     fn supports_terminal(&self) -> bool {
-        cfg!(unix) && self.app.layout.primary_workspace().is_some()
+        cfg!(any(unix, windows)) && self.app.layout.primary_workspace().is_some()
     }
     async fn terminal(
         &self,
@@ -16783,14 +16783,7 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         };
         let observation = match request.operation {
             TerminalOperation::Create { cols, rows } => {
-                let shell = self
-                    .app
-                    .environment
-                    .var("SHELL")
-                    .filter(|s| {
-                        std::path::Path::new(s).is_absolute() && std::path::Path::new(s).is_file()
-                    })
-                    .unwrap_or_else(|| "/bin/zsh".into());
+                let shell = crate::default_terminal_shell(&self.app.environment);
                 let mut process = self
                     .app
                     .user_terminal_execution(shell)

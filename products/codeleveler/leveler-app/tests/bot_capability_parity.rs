@@ -1944,7 +1944,7 @@ reasoning_effort = "low"
         ),
     );
     let m = ModelRef::new("mock", "m");
-    let workspace_path = std::fs::canonicalize(workspace.path())
+    let workspace_path = dunce::canonicalize(workspace.path())
         .unwrap()
         .to_string_lossy()
         .into_owned();

@@ -367,4 +367,8 @@ fn original_real_home() -> Option<PathBuf> {
 pub fn has_parent_redirect(path: &Path) -> bool {
     path.components()
         .any(|component| matches!(component, Component::ParentDir))
+        || path
+            .to_string_lossy()
+            .split(['/', '\\'])
+            .any(|component| component == "..")
 }

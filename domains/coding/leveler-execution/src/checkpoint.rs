@@ -194,13 +194,17 @@ fn replace_atomically(
     stage: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = leveler_core::path::extended_path(parent);
+    let target = leveler_core::path::extended_path(path);
     let mut tmp = tempfile::Builder::new()
         .prefix(".leveler-restore-")
-        .tempfile_in(parent)?;
+        .tempfile_in(&parent)?;
     stage(tmp.as_file_mut())?;
     tmp.as_file().set_permissions(permissions.clone())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map(|_| ()).map_err(|error| error.error)
+    tmp.persist(&target)
+        .map(|_| ())
+        .map_err(|error| error.error)
 }
 
 #[cfg(test)]

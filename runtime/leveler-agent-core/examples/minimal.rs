@@ -35,6 +35,7 @@ impl ScriptedModel {
             input_tokens: 120 + u64::from(turn) * 40,
             output_tokens: 20,
             cached_input_tokens: 0,
+            cached_input_tokens_reported: false,
             cache_creation_input_tokens: 0,
             reasoning_tokens: Some(12),
         };

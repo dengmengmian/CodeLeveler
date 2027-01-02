@@ -26,6 +26,7 @@ pub mod proposal;
 pub mod reconcile;
 pub mod recovery;
 pub mod secret;
+pub mod semantic_index;
 pub mod service;
 pub mod state;
 pub mod user;

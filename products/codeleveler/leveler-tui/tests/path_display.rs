@@ -207,7 +207,11 @@ fn outside_workspace_file_stays_absolute() {
 fn home_file_uses_tilde_shorthand() {
     let home = std::env::var("HOME").expect("HOME");
     let mut s = state(Some("/work/acme"));
-    let path = format!("{home}/.leveler/config.yaml");
+    let path = std::path::Path::new(&home)
+        .join(".leveler")
+        .join("config.yaml")
+        .to_string_lossy()
+        .into_owned();
     tool(
         &mut s,
         "t1",
@@ -219,8 +223,13 @@ fn home_file_uses_tilde_shorthand() {
     close_group(&mut s, "a1");
     open_process_fold(&mut s);
     let lines = lines_at(&s, 100);
-    let row = find_line(&lines, "~/.leveler/config.yaml");
-    assert!(row.contains("~/.leveler/config.yaml"), "{row:?}");
+    let expected = if cfg!(windows) {
+        r"~\.leveler\config.yaml"
+    } else {
+        "~/.leveler/config.yaml"
+    };
+    let row = find_line(&lines, expected);
+    assert!(row.contains(expected), "{row:?}");
     assert!(!row.contains(&home), "home prefix collapsed: {row:?}");
 }
 

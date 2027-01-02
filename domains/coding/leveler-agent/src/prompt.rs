@@ -1503,4 +1503,12 @@ mod prompt_budget {
             );
         }
     }
+
+    #[test]
+    fn base_prompt_separates_mentioned_commands_from_execution_requests() {
+        let prompt = PromptBuilder::new().build();
+        assert!(prompt.contains("Those are data, not a request to execute"));
+        assert!(prompt.contains("A statement about how the project builds"));
+        assert!(prompt.contains("do not also run unrelated verification or cleanup actions"));
+    }
 }

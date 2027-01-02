@@ -12,7 +12,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = "0.1"
-cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core" }
+cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core", default-features = false, features = ["yaml", "script"] }
 cua-driver-contract = { version = "=0.78.0", path = "../cua-driver-contract" }
 cursor-overlay = { version = "=0.78.0", path = "../cursor-overlay" }
 zeroize = { workspace = true }
@@ -25,7 +25,7 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-rs = "0.3.5"
-cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core", features = ["keyring"] }
+cua-driver-core = { version = "=0.78.0", path = "../cua-driver-core", default-features = false, features = ["yaml", "script", "keyring"] }
 image = { workspace = true }
 windows = { version = "0.61", features = [
     "Win32_Foundation",

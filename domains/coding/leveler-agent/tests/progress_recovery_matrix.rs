@@ -22,6 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -118,6 +119,7 @@ impl MockRuntime {
         }
     }
 
+    #[cfg(unix)]
     fn with_substitutions(mut self, substitutions: Arc<Mutex<HashMap<String, String>>>) -> Self {
         self.substitutions = substitutions;
         self
@@ -381,6 +383,7 @@ fn count_progress_notes(text: &str) -> usize {
 }
 
 /// The `[progress]` lines/paragraphs appended to one tool result.
+#[cfg(unix)]
 fn progress_notes_in(text: &str) -> Vec<String> {
     text.lines()
         .filter(|line| line.starts_with("[progress]"))
@@ -1241,6 +1244,7 @@ impl ModelRuntime for CompactingRuntime {
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
+                cached_input_tokens_reported: false,
                 reasoning_tokens: None,
             },
         }));
@@ -2599,9 +2603,12 @@ fn spec(h: &EngineHarness, goal: &str) -> TaskSpec {
 #[tokio::test]
 async fn rc_f1_timestamp_only_output_changes_are_the_same_fact_and_contained() {
     let fixture = Fixture::new(&[("a.txt", "x\n")]);
-    let command = serde_json::json!({
-        "command": "python3 -c \"import datetime;print(datetime.datetime.now().isoformat())\""
-    });
+    let timestamp_command = if cfg!(windows) {
+        "powershell -NoProfile -Command \"Get-Date -Format o\""
+    } else {
+        "python3 -c \"import datetime;print(datetime.datetime.now().isoformat())\""
+    };
+    let command = serde_json::json!({ "command": timestamp_command });
     let mut script: Vec<ModelResponse> = (1..=40)
         .map(|index| assistant_tool_call(&format!("c{index}"), "command", command.clone()))
         .collect();

@@ -3258,6 +3258,7 @@ fn with_usage(mut response: ModelResponse, input: u64, cached: u64, output: u64)
         input_tokens: input,
         cache_creation_input_tokens: 0,
         cached_input_tokens: cached,
+        cached_input_tokens_reported: true,
         reasoning_tokens: None,
         output_tokens: output,
     };

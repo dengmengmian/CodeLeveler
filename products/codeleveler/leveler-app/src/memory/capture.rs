@@ -48,19 +48,28 @@ const CAPTURE_SYSTEM_PROMPT: &str = "Extract durable, reusable observations from
      {\"outcome\":\"noop\",\"observations\":[]}. \
      Use the original speaker's language for each fact. Preserve names, identifiers, units, \
      time qualifiers and negation. Check all durable values, including entries in structured \
-     data and lists. Emit one observation per independently changeable fact. Distinguish people \
-     and scopes. Choose type by applicability: a personal fact that follows the user across \
-     workspaces is `user` even for technical subjects. Reserve `project` for this workspace. \
-     Exclude temporary situations, \
+     data and lists. Treat lists and Markdown tables as collections of independent facts: inspect \
+     every row and list item and emit one observation per independently changeable durable fact; \
+     never collapse a table row, list or multi-fact message into one observation or skip later \
+     entries. Distinguish people and scopes. Choose type by applicability: a personal fact that \
+     follows the user across workspaces is `user` even for technical subjects. Reserve `project` \
+     for this workspace. Exclude temporary situations, \
      tentative plans, hypothetical conditions, quotes and reported speech from long-term memory. \
-     When those are the only content and no existing fact is disputed, return noop, even if \
-     a category could describe them. Do not turn an unconfirmed third-party report into \
+     Uncertain, unverified, speculative or possibly outdated statements and third-party reports \
+     are not established facts: never store them as active. A table, record, document, screenshot \
+     or message supplied by another person remains third-party material even when the user \
+     relays it. If such a report disputes an \
+     existing active fact, emit a conflict against that candidate; never a new active fact or a \
+     supersede. When those are the only content and no existing fact is disputed, return noop, \
+     even if a category could describe them. Do not turn an unconfirmed third-party report into \
      an inferred observation. Only flag a dispute when it targets an existing fact. \
      Facts already stored, corrected or \
      invalidated through a successful `memory_remember`, `memory_correct` or `memory_forget` \
-     tool call are handled: do not record those facts again, and do not record \
+     tool call are handled: do not record those specific facts again, and do not record \
      memory-management requests, deletions, file paths, index checks or other bookkeeping \
-     about the memory store. When `existing_memory_candidates` lists active notes (each note shown as \
+     about the memory store. Only the exact facts stored or invalidated by those calls are \
+     handled; every other fact in the same turn — including other entries in the same list or \
+     table — must still be extracted. When `existing_memory_candidates` lists active notes (each note shown as \
      `[cand-N]`, each fact line inside it as `[cand-N.M]`), compare \
      every observation with them. Verification by a tool or delegated agent is corroboration, \
      not a separate fact or a change of scope. Do not store another copy unless the evidence \
@@ -2198,8 +2207,11 @@ mod tests {
     fn capture_prompt_skips_facts_already_handled_by_memory_tools() {
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("memory_remember"));
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("memory_forget"));
-        assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record those facts again"));
+        assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record those specific facts again"));
         assert!(super::CAPTURE_SYSTEM_PROMPT.contains("do not record memory-management requests"));
+        assert!(super::CAPTURE_SYSTEM_PROMPT.contains(
+            "every other fact in the same turn — including other entries in the same list or table — must still be extracted"
+        ));
     }
 
     #[test]

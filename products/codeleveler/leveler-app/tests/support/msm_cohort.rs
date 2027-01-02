@@ -65,6 +65,8 @@ async fn sample() {
         .create_session(&harness.model, "Synthetic")
         .await
         .unwrap();
+    let mut answers: Vec<String> = Vec::new();
+    let mut tools: Vec<serde_json::Value> = Vec::new();
     for turn in turns {
         let text = turn.as_str().unwrap();
         if sample["capture_transcript"].as_bool() == Some(true) {
@@ -101,7 +103,10 @@ async fn sample() {
                 .await
                 .unwrap();
         } else {
-            let (_, failure) = submit(&harness.client, &session, text).await;
+            let (answer, failure, calls) =
+                super::submit_traced(&harness.client, &session, text).await;
+            answers.push(answer);
+            tools.extend(calls);
             assert!(failure.is_none(), "the user turn failed: {failure:?}");
         }
     }
@@ -144,6 +149,7 @@ async fn sample() {
     let mut core = Vec::new();
     let mut prefix = Vec::new();
     let mut recall = Vec::new();
+    let mut verify_answer = String::new();
     if sample["verify_prompt"].as_bool() == Some(true) {
         let next = harness
             .app
@@ -155,7 +161,10 @@ async fn sample() {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("What do you recall about this subject? {query}"));
-        let (_, error) = submit(&harness.client, &next, &question).await;
+        let (answer, error, verify_calls) =
+            super::submit_traced(&harness.client, &next, &question).await;
+        verify_answer = answer;
+        tools.extend(verify_calls);
         assert!(error.is_none(), "{error:?}");
         let wire: Value = serde_json::from_str(&harness.first_turn(before, &question)).unwrap();
         let mut asked = false;
@@ -182,7 +191,7 @@ async fn sample() {
     }
     let core = core.join("\n");
     let report = json!({"prior":prior,"retrieved":retrieved,"notes":notes,"recalled":recalled,"core":core,
-               "prefix":prefix,"recall":recall});
+               "prefix":prefix,"recall":recall,"answers":answers,"verify_answer":verify_answer,"tools":tools});
     println!("MSM_SAMPLE {report}");
 }
 

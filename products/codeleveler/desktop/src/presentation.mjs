@@ -862,9 +862,11 @@ export function roundGlyph(round){switch(round.status){case 'running':return 'â—
  * was anchored to â€” the same anchor the renderer inserts the row after.
  * @param {any} tool @param {ProjectionMessage[]} messages @param {number} index
  */
-function toolOrder(tool,messages,index){
+/** @param {any} tool @param {ProjectionMessage[]} messages @param {number} index @param {Map<string,number>|null} [anchorIndexMap] */
+function toolOrder(tool,messages,index,anchorIndexMap=null){
  if(typeof tool.seq==='number')return tool.seq;
- const anchorIndex=messages.findIndex(message=>message.id===tool.anchor);
+ const anchor=typeof tool.anchor==='string'?tool.anchor:null;
+ const anchorIndex=anchor?(anchorIndexMap?anchorIndexMap.get(anchor)??-1:messages.findIndex(message=>message.id===anchor)):-1;
  const base=anchorIndex>=0?(messages[anchorIndex].seq??anchorIndex):(messages.length?messages.length-1:-1);
  return base+0.5+index*0.001;
 }
@@ -881,8 +883,30 @@ export function projectTurn(messages,tools,turnEnded,deliveredText=null){
  /** @type {Array<{seq:number,message?:ProjectionMessage,tool?:ExecutionToolRow}>} */ const entries=[];
  let start=0;
  for(let i=messages.length-1;i>=0;i-=1){if(messageKind(messages[i])==='user'){start=i;break;}}
- messages.slice(start).forEach((message,index)=>entries.push({seq:message.seq??index,message}));
- tools.forEach((tool,index)=>entries.push({seq:toolOrder(tool,messages,index),tool}));
+ const turnMessages=start>0?messages.slice(start):messages;
+ const rawStartSeq=start>0?messages[start]?.seq:undefined;
+ const startSeq=typeof rawStartSeq==='number'?rawStartSeq:null;
+ /** @type {Set<string>|null} */ let turnMsgIds=null;
+ /** @type {Map<string,number>|null} */ let anchorIndexMap=null;
+ turnMessages.forEach((message,index)=>entries.push({seq:message.seq??index,message}));
+ for(let index=0;index<tools.length;index+=1){
+  const tool=tools[index];
+  if(typeof tool.seq==='number'){
+   if(startSeq!==null&&tool.seq<startSeq)continue;
+   entries.push({seq:tool.seq,tool});
+   continue;
+  }
+  if(startSeq!==null){
+   if(!turnMsgIds)turnMsgIds=new Set(turnMessages.map(message=>message.id).filter(/** @returns {value is string} */value=>typeof value==='string'&&value.length>0));
+   const anchor=/** @type {{anchor?:string}} */(tool).anchor;
+   if(anchor&&!turnMsgIds.has(anchor))continue;
+  }
+  if(!anchorIndexMap){
+   anchorIndexMap=new Map();
+   for(let i=0;i<messages.length;i+=1){const id=messages[i]?.id;if(typeof id==='string'&&id&&!anchorIndexMap.has(id))anchorIndexMap.set(id,i);}
+  }
+  entries.push({seq:toolOrder(tool,messages,index,anchorIndexMap),tool});
+ }
  entries.sort((a,b)=>a.seq-b.seq);
  /** @type {any[]} */ const nodes=[];
  for(const entry of entries){

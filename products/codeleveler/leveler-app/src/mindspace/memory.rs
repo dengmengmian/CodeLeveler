@@ -164,6 +164,7 @@ pub struct MemorySearchHit {
     pub title: String,
     pub scope: String,
     pub category: Option<String>,
+    pub status: String,
     pub excerpt: String,
 }
 
@@ -1129,6 +1130,15 @@ fn materialize_one_observation(
     // active fact or silently dropping the observation.
     let mut supersedes_id: Option<String> = None;
     let mut force_pending = false;
+    let inferred = observation
+        .basis
+        .as_deref()
+        .is_some_and(|basis| basis.eq_ignore_ascii_case("inferred"));
+    let ensure_target_scope = |node: &Node, scope: &mut MemoryScope| {
+        if let Some(info) = node_memory_info(node) {
+            *scope = info.scope;
+        }
+    };
     match observation.relation {
         ObservationRelation::Duplicate => {
             match relation_target_for(service, &scope, &actor, observation) {
@@ -1138,15 +1148,26 @@ fn materialize_one_observation(
         }
         ObservationRelation::Supersedes => {
             match relation_target_for(service, &scope, &actor, observation) {
+                RelationTarget::Valid { node, .. }
+                    if inferred
+                        && matches!(
+                            node.trust,
+                            NodeTrust::UserAuthored | NodeTrust::EvidenceBacked
+                        ) =>
+                {
+                    // An inferred or third-party claim cannot replace a
+                    // confirmed fact. Keep it as a pending candidate in the
+                    // target's scope for review instead of overwriting.
+                    ensure_target_scope(&node, &mut scope);
+                    force_pending = true;
+                }
                 RelationTarget::Valid {
                     node,
                     fact: Some(line),
                 } => {
                     // Fact-level supersede: replace only the referenced fact
                     // line in place; other facts in the note stay active.
-                    if let Some(info) = node_memory_info(&node) {
-                        scope = info.scope;
-                    }
+                    ensure_target_scope(&node, &mut scope);
                     let new_fact = observation
                         .statement
                         .replace(['\n', '\r'], " ")
@@ -1163,13 +1184,11 @@ fn materialize_one_observation(
                     // Whole-note supersede is only safe when the note holds a
                     // single fact; a multi-fact topic note must be targeted by
                     // a fact reference so unrelated facts are not superseded.
+                    ensure_target_scope(&node, &mut scope);
                     if memory_fact_lines(service, &node).len() == 1 {
                         // The replacement inherits the targeted note's scope so
                         // an observation classified as project-level cannot
                         // supersede a global note into a different scope.
-                        if let Some(info) = node_memory_info(&node) {
-                            scope = info.scope;
-                        }
                         supersedes_id = Some(node.node_id);
                     } else {
                         force_pending = true;
@@ -1181,7 +1200,13 @@ fn materialize_one_observation(
         ObservationRelation::Conflict => {
             // Keep the conflicting claim as a pending candidate: it is
             // preserved for review without becoming an active truth beside
-            // the existing fact.
+            // the existing fact. Place it beside the disputed note's scope so
+            // it cannot cross a scope boundary into another identity's view.
+            if let RelationTarget::Valid { node, .. } =
+                relation_target_for(service, &scope, &actor, observation)
+            {
+                ensure_target_scope(&node, &mut scope);
+            }
             state_status = NodeStatus::Draft;
             trust = NodeTrust::Claimed;
         }
@@ -1922,14 +1947,23 @@ impl MindSpaceRuntime {
         context: &MemorySessionContext,
         reference: &str,
         fact: &str,
+        replacement: Option<&str>,
     ) -> Result<String, String> {
         let service = self.open_memory_service()?;
         let actor = context.write_actor();
         let now = now_utc_rfc3339();
         let reference = reference.to_owned();
         let fact = fact.to_owned();
+        let replacement = replacement.map(str::to_owned);
         let outcome = tokio::task::spawn_blocking(move || {
-            leveler_mindspace::memory::forget_memory_fact(&service, &reference, &fact, &actor, &now)
+            leveler_mindspace::memory::forget_memory_fact_with_replacement(
+                &service,
+                &reference,
+                &fact,
+                replacement.as_deref(),
+                &actor,
+                &now,
+            )
         })
         .await
         .map_err(|error| format!("memory forget task failed: {error}"))?
@@ -2133,12 +2167,16 @@ impl MindSpaceRuntime {
     }
 
     /// Unified bounded search over this identity's active memory scopes plus
-    /// MindSpace knowledge (ACL-filtered by the service).
+    /// MindSpace knowledge (ACL-filtered by the service). With
+    /// `include_history`, superseded/archived/expired memory notes are also
+    /// returned with their lifecycle status so an explicit question about a
+    /// former fact can see legitimate history; forgotten notes never return.
     pub(crate) async fn search_memory(
         &self,
         context: &MemorySessionContext,
         query: &str,
         limit: usize,
+        include_history: bool,
     ) -> Result<Vec<MemorySearchHit>, String> {
         let scopes = context.recall_scopes();
         let binding = self
@@ -2152,17 +2190,49 @@ impl MindSpaceRuntime {
         tokio::task::spawn_blocking(move || {
             let service = MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
                 .map_err(|error| error.to_string())?;
-            let result =
-                service
-                    .recall_filtered(&query, limit, 1200, 12000, &|node| match node_memory_info(
-                        node,
-                    ) {
-                        Some(info) => {
-                            node.status == NodeStatus::Active && scopes.contains(&info.scope)
-                        }
-                        None => true,
-                    })
-                    .map_err(|error| error.to_string())?;
+            let statuses: Vec<NodeStatus> = if include_history {
+                vec![
+                    NodeStatus::Active,
+                    NodeStatus::Superseded,
+                    NodeStatus::Archived,
+                    NodeStatus::Expired,
+                ]
+            } else {
+                vec![NodeStatus::Active]
+            };
+            let accept = |node: &Node| match node_memory_info(node) {
+                Some(info) => statuses.contains(&node.status) && scopes.contains(&info.scope),
+                None => node.status == NodeStatus::Active,
+            };
+            let mut result = service
+                .recall_statuses_with_drift(
+                    &query,
+                    limit,
+                    1200,
+                    12000,
+                    &statuses,
+                    &accept,
+                    leveler_mindspace::service::RecallPlan::All,
+                )
+                .map_err(|error| error.to_string())?
+                .0;
+            if result.items.is_empty() && include_history {
+                let terms = crate::mindspace::recall::recall_fallback_terms(&query);
+                if !terms.is_empty() {
+                    let (fallback, _) = service
+                        .recall_statuses_with_drift(
+                            &terms.join(" "),
+                            limit,
+                            1200,
+                            12000,
+                            &statuses,
+                            &accept,
+                            leveler_mindspace::service::RecallPlan::Any,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    result = fallback;
+                }
+            }
             let hits = result
                 .items
                 .into_iter()
@@ -2179,6 +2249,7 @@ impl MindSpaceRuntime {
                         category: memory
                             .as_ref()
                             .map(|info| info.category.as_str().to_owned()),
+                        status: item.status,
                         excerpt: item.excerpt,
                     }
                 })
@@ -2187,6 +2258,27 @@ impl MindSpaceRuntime {
         })
         .await
         .map_err(|error| format!("memory search task failed: {error}"))?
+    }
+
+    /// Whether any accessible/known Space historical memory note exists.
+    pub(crate) async fn has_historical_memory(&self, context: &MemorySessionContext) -> bool {
+        let _ = context;
+        let Ok(Some(binding)) = self.resolve_binding() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            let Ok(service) =
+                MindSpaceService::open_existing(&binding.config, Some(&binding.space_id))
+            else {
+                return false;
+            };
+            service
+                .state()
+                .has_memory_history(&binding.space_id)
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Rebuild the derived MindSpace search index from state + Vault.

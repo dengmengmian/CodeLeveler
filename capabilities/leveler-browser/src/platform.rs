@@ -6,15 +6,16 @@
 //! Entries are compiled on every platform so deterministic fixtures test the
 //! exact same code that runs on those systems.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use leveler_core::EnvSnapshot;
 
-use crate::discover::{
-    CandidateOrigin, CandidateTrust, preset_bundle_ids, preset_mac_app_names, validate_executable,
-    which,
-};
+use crate::discover::{CandidateOrigin, CandidateTrust, validate_executable, which};
+#[cfg(target_os = "macos")]
+use crate::discover::{preset_bundle_ids, preset_mac_app_names};
 use crate::verify::{SignatureInfo, SignatureState};
 
 /// One raw app/registration before browser-preset classification.
@@ -181,10 +182,34 @@ pub(crate) fn evaluate_signature(path: &Path) -> SignatureInfo {
 #[cfg(windows)]
 pub(crate) fn evaluate_signature(path: &Path) -> SignatureInfo {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let text = canonical.to_string_lossy().to_ascii_lowercase();
-    let system_path = text.starts_with("c:\\windows\\")
-        || text.starts_with("c:\\program files\\")
-        || text.starts_with("c:\\program files (x86)\\");
+    // Windows canonicalize returns verbatim paths (`\\?\C:\...`); compare the
+    // display form so a real Program Files edge.exe is not misclassified as
+    // unsigned merely because of the `\\?\` prefix.
+    let text = leveler_core::path::display_path(&canonical).to_ascii_lowercase();
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for key in [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ] {
+        if let Some(root) = std::env::var_os(key)
+            && !root.is_empty()
+        {
+            roots.push(std::path::PathBuf::from(root));
+        }
+    }
+    roots.push(std::path::PathBuf::from(r"C:\Windows"));
+    roots.push(std::path::PathBuf::from(r"C:\Program Files"));
+    roots.push(std::path::PathBuf::from(r"C:\Program Files (x86)"));
+    let system_path = roots.iter().any(|root| {
+        let root = root.to_string_lossy().to_ascii_lowercase();
+        let root = root.trim_end_matches(['\\', '/']);
+        !root.is_empty()
+            && text
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
+    });
     if !system_path {
         return SignatureInfo {
             state: SignatureState::Unsigned,
@@ -1449,34 +1474,13 @@ fn windows_system(env: &EnvSnapshot) -> DiscoveryInput {
                         .ok()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(name.clone());
-                    if let Ok(cmd) = sub.open_subkey("shell\\open\\command") {
-                        if let Ok(command) = cmd.get_value::<String, _>("") {
-                            records.push(WindowsRegistration {
-                                name: display,
-                                command,
-                                origin: CandidateOrigin::Registry,
-                                trust: if *trusted {
-                                    CandidateTrust::StandardInstall
-                                } else {
-                                    CandidateTrust::Unverified
-                                },
-                                desktop_id: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(root) =
-            hive.open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths")
-        {
-            for name in root.enum_keys().flatten() {
-                if let Ok(sub) = root.open_subkey(&name) {
-                    if let Ok(command) = sub.get_value::<String, _>("") {
+                    if let Ok(cmd) = sub.open_subkey("shell\\open\\command")
+                        && let Ok(command) = cmd.get_value::<String, _>("")
+                    {
                         records.push(WindowsRegistration {
-                            name: name.trim_end_matches(".exe").to_string(),
-                            command: format!("\"{command}\""),
-                            origin: CandidateOrigin::AppPath,
+                            name: display,
+                            command,
+                            origin: CandidateOrigin::Registry,
                             trust: if *trusted {
                                 CandidateTrust::StandardInstall
                             } else {
@@ -1485,6 +1489,27 @@ fn windows_system(env: &EnvSnapshot) -> DiscoveryInput {
                             desktop_id: None,
                         });
                     }
+                }
+            }
+        }
+        if let Ok(root) =
+            hive.open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths")
+        {
+            for name in root.enum_keys().flatten() {
+                if let Ok(sub) = root.open_subkey(&name)
+                    && let Ok(command) = sub.get_value::<String, _>("")
+                {
+                    records.push(WindowsRegistration {
+                        name: name.trim_end_matches(".exe").to_string(),
+                        command: format!("\"{command}\""),
+                        origin: CandidateOrigin::AppPath,
+                        trust: if *trusted {
+                            CandidateTrust::StandardInstall
+                        } else {
+                            CandidateTrust::Unverified
+                        },
+                        desktop_id: None,
+                    });
                 }
             }
         }
@@ -1603,6 +1628,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn desktop_tryexec_missing_and_invalid_executable_are_errors() {
         let root = temp("tryexec");
@@ -1735,5 +1761,20 @@ mod tests {
         assert!(input.applications[0].executable.is_some());
         assert!(input.applications[2].launch_block.is_some());
         assert_eq!(input.default_desktop_id.as_deref(), Some("ChromeHTML"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_browser_path_is_unknown_signature_not_unsigned() {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        let executable = system_root.join(r"System32\cmd.exe");
+        let signature = evaluate_signature(&executable);
+        assert_eq!(
+            signature.state,
+            SignatureState::Unknown,
+            "canonical Windows paths carry the \\\\?\\ prefix; system executables must not be classified unsigned"
+        );
     }
 }

@@ -552,6 +552,13 @@ const DESTRUCTIVE: &[&str] = &[
     "rm", "rmdir", "dd", "mkfs", "shutdown", "reboot", "halt", "poweroff",
 ];
 
+/// Windows `cmd` exposes deletion via builtins (`del`, `erase`, `rd`) next to
+/// the cross-platform `rm`/`rmdir` names. Treat them with the same target
+/// rules so a detached/outside deletion asks for approval on Windows.
+fn is_destructive_program(program: &str) -> bool {
+    DESTRUCTIVE.contains(&program) || (cfg!(windows) && matches!(program, "del" | "erase" | "rd"))
+}
+
 /// Whether the command actually deletes or wipes something, as opposed to
 /// merely needing a human's eyes.
 ///
@@ -564,7 +571,7 @@ const DESTRUCTIVE: &[&str] = &[
 /// deletion hidden inside `$(…)` goes unlabelled — still gated by
 /// [`classify_command`], just not named.
 pub fn command_is_destructive(cmd: &CommandView) -> bool {
-    if DESTRUCTIVE.contains(&basename(cmd.program)) {
+    if is_destructive_program(basename(cmd.program)) {
         return true;
     }
     // Git states its own irreversible effects (`git reset --hard`,
@@ -588,7 +595,7 @@ fn script_is_destructive(script: &str) -> bool {
         }
         tokens
             .first()
-            .is_some_and(|prog| DESTRUCTIVE.contains(&basename(prog)))
+            .is_some_and(|prog| is_destructive_program(basename(prog)))
     })
 }
 
@@ -602,7 +609,7 @@ pub(crate) fn classify_program(program: &str, args: &[String]) -> CommandClass {
     // Privilege escalation.
     const PRIVILEGED: &[&str] = &["sudo", "su", "doas"];
 
-    if DESTRUCTIVE.contains(&program) || PRIVILEGED.contains(&program) {
+    if is_destructive_program(program) || PRIVILEGED.contains(&program) {
         if deletion_targets_stay_in_workdir(program, args) {
             return CommandClass::Safe;
         }
@@ -647,7 +654,9 @@ pub(crate) fn classify_program(program: &str, args: &[String]) -> CommandClass {
 /// the workspace. The working directory itself is confined by the sandbox and
 /// by the command cwd check.
 fn deletion_targets_stay_in_workdir(program: &str, args: &[String]) -> bool {
-    if !matches!(program, "rm" | "rmdir") {
+    if !(matches!(program, "rm" | "rmdir")
+        || (cfg!(windows) && matches!(program, "del" | "erase" | "rd")))
+    {
         return false;
     }
     let mut operands = Vec::new();
@@ -678,7 +687,7 @@ fn is_deletion_option(_program: &str, arg: &str) -> bool {
     // stays a UNC path even on Windows.
     #[cfg(windows)]
     {
-        if matches!(_program, "rmdir" | "del")
+        if matches!(_program, "rmdir" | "del" | "erase" | "rd")
             && arg.len() > 1
             && arg.starts_with('/')
             && !arg.starts_with("//")
@@ -790,7 +799,7 @@ fn classify_shell_script_fallback(script: &str, windows_cmd: bool) -> CommandCla
         let opaque = words.iter().any(Option::is_none);
         // An unreadable `rm` word can be the target itself, and dropping it
         // would hide the deletion.
-        if opaque && matches!(basename(program), "rm" | "rmdir") {
+        if opaque && is_destructive_program(basename(program)) {
             return CommandClass::Dangerous;
         }
         let readable: Vec<String> = words.iter().flatten().cloned().collect();
@@ -1774,6 +1783,21 @@ mod tests {
             ),
             Requirement::NeedApproval,
             "shell_command must not bypass classify_command under Assisted"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_del_switches_are_options_not_deletion_targets() {
+        assert_eq!(
+            classify_program("del", &["/Q".into(), "/F".into(), "target.txt".into()]),
+            CommandClass::Safe,
+            "a literal relative del target stays inside the working directory"
+        );
+        assert_eq!(
+            classify_program("del", &["/Q".into(), r"C:\outside.txt".into()]),
+            CommandClass::Dangerous,
+            "an absolute del target asks for approval"
         );
     }
 

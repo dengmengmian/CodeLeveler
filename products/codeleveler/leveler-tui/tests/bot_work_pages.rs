@@ -755,7 +755,12 @@ fn worker_scope_rejects_invalid_directory_and_requires_confirmation() {
     }
     assert!(press(&mut state, KeyCode::Enter).is_empty());
     assert!(render_text(&mut state, 120, 24).contains("absolute path"));
-    type_text(&mut state, "/tmp/selected");
+    let selected = if cfg!(windows) {
+        r"C:\tmp\selected"
+    } else {
+        "/tmp/selected"
+    };
+    type_text(&mut state, selected);
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Right);
     assert!(press(&mut state, KeyCode::Enter).is_empty());
@@ -768,7 +773,7 @@ fn worker_scope_rejects_invalid_directory_and_requires_confirmation() {
     };
     assert!(!create.read_only);
     assert!(
-        matches!(create.workspace,leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Directory{path} if path=="/tmp/selected")
+        matches!(create.workspace,leveler_client_protocol::bot_work::BotWorkerWorkspaceRequest::Directory{path} if path==selected)
     );
 }
 

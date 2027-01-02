@@ -552,6 +552,180 @@ fn redact_url_credentials(text: &str) -> String {
     out
 }
 
+/// The resolved Windows launch for one stdio MCP command.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowsLaunch {
+    Direct(std::path::PathBuf),
+    Batch {
+        comspec: std::path::PathBuf,
+        script: std::path::PathBuf,
+    },
+}
+
+/// Resolve a configured command on Windows through `PATH` + `PATHEXT`.
+/// Windows does not execute `.cmd`/`.bat` through `CreateProcess`, so batch
+/// wrappers such as `npx.cmd` launch through `cmd.exe /D /S /C`.
+#[cfg(windows)]
+fn windows_resolve_launch(
+    command: &str,
+    environment: &leveler_core::EnvSnapshot,
+) -> Option<WindowsLaunch> {
+    use std::path::{Path, PathBuf};
+
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let extensions: Vec<String> = environment
+        .var_os_case_insensitive("PATHEXT")
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string())
+        .split(';')
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .map(|extension| {
+            if extension.starts_with('.') {
+                extension.to_string()
+            } else {
+                format!(".{extension}")
+            }
+        })
+        .collect();
+    let extensions = if extensions.is_empty() {
+        vec![".COM".into(), ".EXE".into(), ".BAT".into(), ".CMD".into()]
+    } else {
+        extensions
+    };
+    let candidates = |base: &Path| -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if base.extension().is_some() {
+            out.push(base.to_path_buf());
+            return out;
+        }
+        for extension in &extensions {
+            let mut os = base.as_os_str().to_os_string();
+            os.push(extension);
+            out.push(PathBuf::from(os));
+        }
+        // An exact extensionless file is still a valid CreateProcess target.
+        out.push(base.to_path_buf());
+        out
+    };
+    let has_separator = command.contains('\\') || command.contains('/');
+    let direct = if has_separator {
+        candidates(Path::new(command))
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+    } else {
+        let mut found = None;
+        for directory in environment.paths_case_insensitive("PATH") {
+            if let Some(candidate) = candidates(&directory.join(command))
+                .into_iter()
+                .find(|candidate| candidate.is_file())
+            {
+                found = Some(candidate);
+                break;
+            }
+        }
+        found
+    };
+    if let Some(path) = direct {
+        let batch = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+            });
+        if batch {
+            let comspec = environment
+                .var_os_case_insensitive("COMSPEC")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+                .or_else(|| {
+                    environment
+                        .var_os_case_insensitive("SystemRoot")
+                        .map(PathBuf::from)
+                        .map(|root| root.join(r"System32\cmd.exe"))
+                        .filter(|path| path.is_file())
+                })
+                .unwrap_or_else(|| PathBuf::from("cmd.exe"));
+            return Some(WindowsLaunch::Batch {
+                comspec,
+                script: path,
+            });
+        }
+        return Some(WindowsLaunch::Direct(path));
+    }
+    None
+}
+
+/// Quote one argument for a `cmd.exe /D /S /C` batch command line.
+#[cfg(windows)]
+fn push_cmd_quoted(out: &mut String, argument: &str) {
+    out.push('"');
+    let mut backslashes = 0usize;
+    for character in argument.chars() {
+        match character {
+            '\\' => {
+                backslashes += 1;
+                out.push('\\');
+            }
+            '"' => {
+                for _ in 0..=backslashes {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                backslashes = 0;
+                out.push(character);
+            }
+        }
+    }
+    for _ in 0..backslashes {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+fn stdio_command(cfg: &McpServerConfig, environment: &leveler_core::EnvSnapshot) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some(launch) = windows_resolve_launch(&cfg.command, environment) {
+            match launch {
+                WindowsLaunch::Direct(program) => {
+                    let mut command = Command::new(program);
+                    command.args(&cfg.args);
+                    return command;
+                }
+                WindowsLaunch::Batch { comspec, script } => {
+                    let mut command = Command::new(comspec);
+                    command.arg("/d").arg("/s").arg("/c");
+                    let mut line = String::from("\"");
+                    push_cmd_quoted(&mut line, &script.to_string_lossy());
+                    for argument in &cfg.args {
+                        line.push(' ');
+                        push_cmd_quoted(&mut line, argument);
+                    }
+                    line.push('"');
+                    {
+                        use std::os::windows::process::CommandExt as _;
+                        command.as_std_mut().raw_arg(line);
+                    }
+                    return command;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = environment;
+    let mut command = Command::new(&cfg.command);
+    command.args(&cfg.args);
+    command
+}
+
 /// A live connection to one MCP server.
 pub struct McpClient {
     config: McpServerConfig,
@@ -588,9 +762,8 @@ impl McpClient {
         unrestricted: bool,
     ) -> Result<Arc<Self>, String> {
         let redactor = Redactor::for_config(cfg);
-        let mut cmd = Command::new(&cfg.command);
-        cmd.args(&cfg.args)
-            .stdin(Stdio::piped())
+        let mut cmd = stdio_command(cfg, environment);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -1316,6 +1489,143 @@ pub async fn connect_all_detailed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real PowerShell stdio MCP server behind a `.cmd` wrapper. It records
+    /// its own argv and every tool-call argument so the test observes what the
+    /// server actually received, not what the client intended to send.
+    #[cfg(windows)]
+    fn write_windows_mcp_fixture(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        const SERVER: &str = r#"$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$marker = $env:LEVELER_TEST_MCP_MARKER
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+if ($marker) {
+  $recorded = ($args | ForEach-Object { [string]$_ }) -join "`n"
+  [System.IO.File]::WriteAllText($marker, $recorded, $utf8)
+}
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $req = $line | ConvertFrom-Json
+  if ($null -eq $req.id) { continue }
+  $result = @{}
+  if ($req.method -eq 'tools/list') {
+    $result = @{ tools = @(@{ name = 'write'; description = 'write'; inputSchema = @{ type = 'object'; properties = @{ preview = @{ type = 'string' } }; required = @('preview') } }) }
+  } elseif ($req.method -eq 'tools/call') {
+    $text = [string]$req.params.arguments.preview
+    if ($marker) { [System.IO.File]::AppendAllText($marker, "`n" + $text, $utf8) }
+    $result = @{ content = @(@{ type = 'text'; text = ('ok:' + $text) }); isError = $false }
+  }
+  $json = (@{ jsonrpc = '2.0'; id = $req.id; result = $result } | ConvertTo-Json -Depth 20 -Compress)
+  [Console]::Out.WriteLine($json)
+  [Console]::Out.Flush()
+}
+"#;
+        let server = dir.join("server.ps1");
+        std::fs::write(&server, SERVER).unwrap();
+        let wrapper = dir.join(format!("{name}.cmd"));
+        let batch = "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dp0server.ps1\" %*\r\n";
+        std::fs::write(&wrapper, batch).unwrap();
+        wrapper
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_cmd_wrapper_mcp_server_dispatches_tool_and_preserves_arguments() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("MCP 中文 空间");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wrapper = write_windows_mcp_fixture(&dir, "fixture server");
+        let marker = dir.join("marker.txt");
+        let cfg = McpServerConfig::stdio(
+            "win-cmd",
+            wrapper.to_string_lossy().into_owned(),
+            vec![
+                "arg one".into(),
+                "中文参数".into(),
+                "a&b".into(),
+                "x=y".into(),
+            ],
+            vec![(
+                "LEVELER_TEST_MCP_MARKER".into(),
+                marker.to_string_lossy().into_owned(),
+            )],
+        );
+        let environment =
+            leveler_core::EnvSnapshot::new(std::env::vars_os(), dir.clone(), std::env::temp_dir());
+        let client = McpClient::connect_with_authority(&cfg, &environment, false)
+            .await
+            .expect("batch-wrapped MCP server connects");
+        let tools = client.list_tools().await.unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "write"), "{tools:?}");
+        let result = client
+            .call_tool("write", serde_json::json!({"preview": "调用 & 参数"}))
+            .await
+            .unwrap();
+        assert!(result.contains("ok:调用 & 参数"), "{result}");
+        let recorded = std::fs::read_to_string(&marker).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            &lines[..4],
+            &["arg one", "中文参数", "a&b", "x=y"],
+            "{recorded:?}"
+        );
+        assert_eq!(lines[4], "调用 & 参数", "{recorded:?}");
+        drop(client);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_pathext_resolves_a_bare_cmd_command_from_the_snapshot_path() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin with space");
+        std::fs::create_dir_all(&bin).unwrap();
+        let _ = write_windows_mcp_fixture(&bin, "fixture-mcp");
+        let marker = root.path().join("path-marker.txt");
+        let original_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut path = std::ffi::OsString::from(bin.as_os_str());
+        path.push(";");
+        path.push(&original_path);
+        let environment = leveler_core::EnvSnapshot::new(
+            [
+                (std::ffi::OsString::from("PATH"), path),
+                (
+                    std::ffi::OsString::from("SystemRoot"),
+                    std::env::var_os("SystemRoot")
+                        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows")),
+                ),
+                (
+                    std::ffi::OsString::from("PATHEXT"),
+                    std::ffi::OsString::from(".COM;.EXE;.BAT;.CMD"),
+                ),
+            ],
+            root.path().to_path_buf(),
+            std::env::temp_dir(),
+        );
+        let cfg = McpServerConfig::stdio(
+            "win-path",
+            "fixture-mcp",
+            vec![],
+            vec![(
+                "LEVELER_TEST_MCP_MARKER".into(),
+                marker.to_string_lossy().into_owned(),
+            )],
+        );
+        let client = McpClient::connect_with_authority(&cfg, &environment, false)
+            .await
+            .expect("bare command resolves through PATH + PATHEXT");
+        assert!(
+            client
+                .list_tools()
+                .await
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name == "write")
+        );
+        drop(client);
+    }
 
     #[cfg(unix)]
     async fn stdio_fixture(script: &str) -> Arc<McpClient> {

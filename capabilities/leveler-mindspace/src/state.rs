@@ -1339,6 +1339,22 @@ impl StateStore {
             .optional()?)
     }
 
+    /// Whether the Space holds any historical memory note (superseded,
+    /// archived or expired). Used to expose the read-only history search tool
+    /// only when there is history to read; fresh sessions pay no schema cost.
+    pub fn has_memory_history(&self, space_id: &str) -> MindSpaceResult<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM nodes WHERE space_id = ?1 AND node_type = 'memory' \
+                 AND status IN ('superseded', 'archived', 'expired') LIMIT 1",
+                params![space_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
     pub fn list_nodes(&self, space_id: &str, include_deleted: bool) -> MindSpaceResult<Vec<Node>> {
         let sql = if include_deleted {
             format!("{NODE_SELECT} WHERE space_id = ?1 ORDER BY path, node_id")

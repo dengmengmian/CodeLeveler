@@ -504,17 +504,15 @@ fn walk_memory_files(vault: &Path) -> Vec<(String, String)> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path
-                .strip_prefix(vault)
-                .ok()
-                .is_some_and(|rel| rel.to_string_lossy().starts_with("06-Memory/"))
+            } else if let Ok(rel) = path.strip_prefix(vault)
+                && rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .starts_with("06-Memory/")
                 && path.extension().is_some_and(|ext| ext == "md")
             {
                 files.push((
-                    path.strip_prefix(vault)
-                        .unwrap()
-                        .to_string_lossy()
-                        .replace('\\', "/"),
+                    rel.to_string_lossy().replace('\\', "/"),
                     std::fs::read_to_string(&path).unwrap_or_default(),
                 ));
             }

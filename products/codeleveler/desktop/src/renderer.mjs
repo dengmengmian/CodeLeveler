@@ -465,8 +465,8 @@ for (const name of [
 const headerModule = createHeaderModule(moduleDeps([
   '$', 'LABELS', 'action', 'activeView', 'agentDrilldown', 'api', 'botLocale', 'botNav', 'botReturn', 'botTasks', 'botText', 'childIsSettled',
   'closeAgentDrilldown', 'closeRightbar', 'connectionState', 'controls', 'current', 'currentExecutionKind', 'currentSource', 'deliver',
-  'displayedGoalTerminal', 'displayedTaskStatus', 'drilldownChild', 'goalStops', 'installConversationPlan', 'isHome', 'loading',
-  'openAgentDrilldown', 'openBotSession', 'openConversationMenu', 'openPage', 'openRightbar', 'openSideQuestionTab', 'openTask', 'openingTask',
+  'displayedGoalTerminal', 'displayedTaskStatus', 'drilldownChild', 'goalStops', 'hasWorkspace', 'installConversationPlan', 'isHome', 'loading',
+  'openAgentDrilldown', 'openBotSession', 'openConversationMenu', 'openPage', 'openRightbar', 'openSideQuestionTab', 'openTask', 'openTerminalEntry', 'openingTask',
   'paintSettingsRuntime', 'pendingReturnScroll', 'persistRightbar', 'publishMindspaceSession', 'refreshMetadata', 'refreshTasks',
   'releaseSideChatOnOwnerChange', 'renderConversation', 'renderOpenInAppControls', 'renderSummary', 'renderTrajectory', 'rightbarOpen',
   'rightbarTabs', 'selectedTask', 'sideMode', 'stateSyncing', 'summaryMode', 'titleComposing', 'titleEditing', 'uncertain', 'updateSummaryButtons',
@@ -628,7 +628,7 @@ for (const name of [
   'childFollowupRunning', 'childHistoryBuffers', 'childPendingSubmissions', 'clearAcceptedChildDraft', 'clearAgentDrilldown', 'closeAgentDrilldown',
   'closeRightbar', 'closeTab', 'closeTemporarySummary', 'drilldownChild', 'drilldownDraftKey', 'dropChildPendingSubmission', 'ensureBrowserTab',
   'ensureRightbarSession', 'floatTab', 'loadPreview', 'loadRightbar', 'markChildFollowupRunning', 'mergeChildHistoryEntries', 'nextSummaryMode',
-  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab',
+  'noteChildPendingSubmission', 'openAgentDrilldown', 'openPreviewForPath', 'openRightbar', 'openRightbarTab', 'openSideChat', 'openSideQuestionTab', 'openTerminalEntry',
   'persistRightbar', 'previewCodeBody', 'previewCsvBody', 'previewDiffFile', 'previewIsImage', 'previewIsText', 'previewRenderers',
   'previewUnavailable', 'refreshWorkspaceViews', 'releaseSideChatOnOwnerChange', 'renderRightbar', 'renderSummary', 'renderedRightWidth',
   'requestDiff', 'rightbarActivePane', 'rightbarExpanded', 'rightbarFloats', 'rightbarOpen', 'rightbarPanes', 'rightbarSessionKey', 'rightbarTabs',
@@ -1919,7 +1919,7 @@ async function startSideChat() {
       sideParentUi.subscribeParentStatus(handler => api.onParentStatus(handler));
     }
     sideParentUi.paint();
-    $('message')?.focus({ preventScroll: true });
+    if (typeof api.notifyReady === 'function') api.notifyReady();
   } catch (error) {
     sideReady = false;
     runtimeApi.controls();
