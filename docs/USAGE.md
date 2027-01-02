@@ -139,6 +139,10 @@ Single-task delivery takes a Git baseline before execution. It creates a commit 
 
 For example, run `leveler run --output jsonl --commit --branch review/my-task -- "Update the example"` in a repository with a committed HEAD. Read `shipping_completed` or `shipping_failed` before the terminal event. The error on a shipping failure is a string. The optional fields `commit_status`, `push_status`, `pr_status` distinguish confirmed results, skipped steps and unknown outcomes. A missing boolean does not mean false. Check local HEAD, the index, the remote branch and the PR before manually retrying. A hard kill may leave an index lock. Inspect its owner first.
 
+A definitive rejection of the target ref sets `push_status` to `failed`. An absent gh skips PR creation. A launch failure sets `pr_status` to `failed`. When creation is uncertain, `pr_status` is `unknown` and `missing_pull_request` is omitted. Verify before retrying.
+
+A missing task, conflicting model and resume options, or parallel shipping arguments cause `run` to exit with 2. On a read failure, `memory show --json` writes an error object to stderr with code `invalid_path`, `disabled`, `unavailable`, `not_found` (no indexed record), or `read_failed`.
+
 For single runs, `stop_reason` describes the agent. Use the process status and terminal `exit_code` for the command as a whole, with `shipping_status` describing delivery. An interruption may return 130 even when an earlier step succeeded. An already confirmed delivery survives a late interrupt. A closed JSONL reader may yield 141 without a terminal event. Parallel results use a separate aggregate event. Argument parsing may fail before the event stream starts.
 
 ## Scheduled automation

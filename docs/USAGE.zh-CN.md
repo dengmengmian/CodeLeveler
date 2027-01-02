@@ -144,6 +144,10 @@ leveler run "为当前解析器补上空输入的回归测试" --parallel 2 --ou
 
 在已经有提交的仓库中可使用 `leveler run --output jsonl --commit --branch review/my-task -- "更新示例"`。终态事件之前会给出交付结果 `shipping_completed` 或 `shipping_failed`。交付失败时 `error` 为字符串。可选的 `commit_status`、`push_status`、`pr_status` 区分已确认、跳过和结果未知。布尔字段缺失不能视作 false。手动重试前请核对本地 HEAD、索引、远端分支和 PR。进程遭强杀可能留下索引锁，应先检查锁的归属。
 
+Git 明确拒绝目标引用时，`push_status` 为 `failed`。未找到 gh 时跳过 PR，启动失败时 `pr_status` 为 `failed`。创建结果未知时 `pr_status` 为 `unknown` 并省略 `missing_pull_request`，请先核实再重试。
+
+`run` 缺少任务、恢复参数冲突或并行交付参数冲突时返回 2。`memory show --json` 在读取失败时将错误对象写入 stderr，`code` 可为 `invalid_path`、`disabled`、`unavailable`、`not_found`（索引无此记录）或 `read_failed`。
+
 单任务的 `stop_reason` 描述 Agent 执行结果。整体命令以进程退出状态和终态中的 `exit_code` 为准，`shipping_status` 表示交付结果。中断可能返回 130，此前的步骤仍可能已完成。全部交付已确认后，迟到的中断保留既定结果。JSONL 读端关闭可能返回 141，无法保证收到终态。并行模式单独输出汇总事件。参数解析失败可能早于事件流启动。
 
 ## 定时自动化

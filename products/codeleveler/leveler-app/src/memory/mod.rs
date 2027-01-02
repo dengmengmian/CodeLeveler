@@ -18,6 +18,7 @@ mod status;
 pub(crate) mod tools;
 mod transcript;
 mod ui;
+pub use ui::MemoryReadFailure;
 pub mod workspace;
 
 /// The one explanation every surface gives when automatic workspace memory is

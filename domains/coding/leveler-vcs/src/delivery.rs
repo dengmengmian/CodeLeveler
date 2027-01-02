@@ -47,6 +47,20 @@ pub struct DeliveryFacts {
     pub interrupted: bool,
 }
 
+fn push_rejected(stdout: &str, spec: &str) -> bool {
+    let mut rows = stdout
+        .lines()
+        .filter(|line| line.as_bytes().get(1) == Some(&b'\t'));
+    let Some(row) = rows.next() else { return false };
+    let mut fields = row.splitn(3, '\t');
+    rows.next().is_none()
+        && fields.next() == Some("!")
+        && fields.next() == Some(spec)
+        && fields.next().is_some_and(|status| {
+            status.starts_with("[remote rejected]") || status.starts_with("[rejected]")
+        })
+}
+
 fn refuse(reason: &str) -> VcsError {
     VcsError::Delivery(reason.to_owned())
 }
@@ -65,12 +79,7 @@ impl Drop for IndexLock {
 }
 
 impl GitWorkflow {
-    async fn checked(
-        &self,
-        args: &[&str],
-        index: Option<&Path>,
-        cancel: &CancellationToken,
-    ) -> Result<String, VcsError> {
+    fn git_request(&self, args: &[&str], index: Option<&Path>) -> Result<ProcessRequest, VcsError> {
         let mut request = ProcessRequest::new(
             "git",
             args.iter().map(|s| s.to_string()).collect(),
@@ -92,6 +101,16 @@ impl GitWorkflow {
                     .into(),
             ));
         }
+        Ok(request)
+    }
+
+    async fn checked(
+        &self,
+        args: &[&str],
+        index: Option<&Path>,
+        cancel: &CancellationToken,
+    ) -> Result<String, VcsError> {
+        let request = self.git_request(args, index)?;
         let result = self
             .runner
             .run(request, cancel.child_token())
@@ -529,23 +548,40 @@ impl GitWorkflow {
         let lease = format!("--force-with-lease={target}:{}", prior.unwrap_or(""));
         let spec = format!("{sha}:{target}");
         facts.push = Effect::InProgress;
-        let sent = self
-            .checked(
-                &[
-                    "push",
-                    "--porcelain",
-                    "--no-follow-tags",
-                    "--recurse-submodules=no",
-                    &lease,
-                    "--",
-                    &url,
-                    &spec,
-                ],
-                None,
-                cancel,
-            )
-            .await;
-        if sent.is_ok() {
+        let mut request = self.git_request(
+            &[
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &lease,
+                "--",
+                &url,
+                &spec,
+            ],
+            None,
+        )?;
+        request.authority_env.push(("LC_ALL".into(), "C".into()));
+        let sent = self.runner.run(request, cancel.child_token()).await;
+        // A transport failure may follow a successful ref update. Only a
+        // complete, single-ref rejection receipt proves a negative outcome.
+        if matches!(sent, Err(leveler_execution::ProcessError::Spawn { .. })) {
+            facts.push = Effect::Failed;
+            return Err(refuse("could not start git push"));
+        }
+        if let Ok(output) = &sent
+            && output.exit_code.is_some_and(|code| code != 0)
+            && !output.timed_out
+            && !output.truncated
+            && push_rejected(&output.stdout, &spec)
+        {
+            facts.push = Effect::Failed;
+            return Err(refuse("Git rejected the target ref update"));
+        }
+        if sent
+            .as_ref()
+            .is_ok_and(|output| output.success() && !output.truncated)
+        {
             out.pushed = true;
             facts.push = Effect::Succeeded;
             return Ok(());
@@ -613,12 +649,12 @@ impl GitWorkflow {
                     "PR requires confirmed push",
                 )?;
                 require(self.gh_available(), "gh unavailable")?;
-                facts.pr = Effect::Unknown;
                 let url = self
                     .open_pr(
                         options,
                         &steps.branch,
                         base.destination.as_deref().unwrap_or_default(),
+                        &mut facts.pr,
                         cancel,
                     )
                     .await?;
@@ -631,7 +667,9 @@ impl GitWorkflow {
         match result {
             Ok(()) => Ok(steps),
             Err(error) => {
-                facts.interrupted = cancel.is_cancelled();
+                facts.interrupted = cancel.is_cancelled()
+                    && facts.push != Effect::Failed
+                    && facts.pr != Effect::Failed;
                 if steps.committed {
                     facts.commit = Effect::Succeeded;
                 } else if facts.commit == Effect::InProgress {
@@ -646,5 +684,24 @@ impl GitWorkflow {
                 Err(PartialShip { steps, error })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_rejected;
+
+    #[test]
+    fn only_the_target_refs_definitive_rejection_is_a_negative_receipt() {
+        let spec = "abc:refs/heads/task";
+        let receipt = format!("To origin\n!\t{spec}\t[remote rejected] (hook declined)\nDone\n");
+        assert!(push_rejected(&receipt, spec));
+        assert!(!push_rejected(&receipt, "abc:refs/heads/other"));
+        assert!(!push_rejected(
+            &receipt.replace("remote rejected", "remote failure"),
+            spec
+        ));
+        assert!(!push_rejected(&receipt.repeat(2), spec));
+        assert!(!push_rejected("fatal: disconnected", spec));
     }
 }

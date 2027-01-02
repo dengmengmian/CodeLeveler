@@ -610,7 +610,10 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                         anyhow::anyhow!("cannot read --task-file {}: {e}", path.display())
                     })?;
                     if text.trim().is_empty() {
-                        anyhow::bail!("--task-file {} is empty", path.display());
+                        return Err(output::usage(format!(
+                            "--task-file {} is empty",
+                            path.display()
+                        )));
                     }
                     Some(text)
                 }
@@ -620,9 +623,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             // (headless event stream); it does not take a fresh task.
             if let Some(id) = resume {
                 if model.is_some() {
-                    anyhow::bail!(
-                        "--model cannot be combined with --resume; the resumed session keeps its persisted model"
-                    );
+                    return Err(output::usage(
+                        "--model cannot be combined with --resume; the resumed session keeps its persisted model",
+                    ));
                 }
                 // A task alongside `--resume` is the user's continuation /
                 // goal-revision instruction; it must reach the durable turn and
@@ -645,10 +648,11 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
                 .await;
             }
             let task = task.ok_or_else(|| {
-                anyhow::anyhow!("a task is required (or pass --resume <id> to continue a run)")
+                output::usage("a task is required (or pass --resume <id> to continue a run)")
             })?;
-            let collab: leveler_coding_workflow::CollaborationMode =
-                collaboration.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let collab: leveler_coding_workflow::CollaborationMode = collaboration
+                .parse()
+                .map_err(|e| output::usage(format!("{e}")))?;
             // pr implies push implies commit.
             let ship = leveler_app::ShipOptions {
                 branch,

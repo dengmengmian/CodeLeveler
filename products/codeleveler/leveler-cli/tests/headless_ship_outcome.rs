@@ -374,3 +374,22 @@ fn unpublished_history_never_reaches_a_new_branch() {
     assert!(!out.status.success());
     assert!(!git(&f.remote, &["rev-list", "--all"]).contains(&local));
 }
+
+#[cfg(unix)]
+#[test]
+fn explicit_remote_rejection_is_a_confirmed_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let provider = ScriptedProvider::start();
+    let f = fixture(&provider, true);
+    let hook = f.remote.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = run_ship(&f, "--push");
+    let events = strict_events(&out.stdout);
+    let ship = shipping_event(&events);
+    assert_eq!(ship["push_status"], "failed", "{ship}");
+    assert_eq!(ship["pushed"], false);
+    assert_eq!(ship["committed"], true);
+    assert_eq!(events.last().unwrap()["exit_code"], 1);
+    assert_eq!(out.status.code(), Some(1));
+}

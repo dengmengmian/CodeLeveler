@@ -363,9 +363,9 @@ pub(crate) async fn cmd_run_parallel(
     leveler_app::secret_input::admit_uninteractive_input(&task, allow_plaintext_secrets)
         .map_err(anyhow::Error::msg)?;
     if ship.any() || ship.branch.is_some() || ship.pr_base.is_some() {
-        anyhow::bail!(
-            "parallel shipping is unsupported; integrate candidates first, then push the reviewed result explicitly"
-        );
+        return Err(crate::output::usage(
+            "parallel shipping is unsupported; integrate candidates first, then push the reviewed result explicitly",
+        ));
     }
     // The explicit CLI axis wins over the product default here exactly as it
     // does on the single-agent path: `parallel_edit` reads this Application's
@@ -2438,7 +2438,9 @@ fn print_shipping(
         }
         if let Some(error) = &report.failure {
             event["error"] = error.message.clone().into();
-            event["missing_pull_request"] = error.missing_pull_request.into();
+            if facts.pr != Effect::Unknown {
+                event["missing_pull_request"] = error.missing_pull_request.into();
+            }
         }
         emit_jsonl(event);
     } else {

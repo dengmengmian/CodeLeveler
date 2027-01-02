@@ -382,6 +382,7 @@ impl GitWorkflow {
         options: &WorkflowOptions,
         branch: &str,
         destination: &str,
+        pr: &mut Effect,
         cancellation: &CancellationToken,
     ) -> Result<String, VcsError> {
         let mut args: Vec<String> = vec![
@@ -424,11 +425,18 @@ impl GitWorkflow {
         // `gh` is the one trusted adapter that intentionally receives its own
         // authentication variables. Provider/model secrets remain scrubbed.
         request.allow_env = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
+        *pr = Effect::Unknown;
         let output = self
             .runner
             .run(request, cancellation.child_token())
             .await
-            .map_err(|e| VcsError::Spawn(e.to_string()))?;
+            .map_err(|e| {
+                if matches!(e, leveler_execution::ProcessError::Spawn { .. }) {
+                    *pr = Effect::Failed;
+                    return VcsError::Delivery("could not start gh pr create".into());
+                }
+                VcsError::Spawn(e.to_string())
+            })?;
         if output.success() {
             // `gh pr create` prints the PR URL as its last line.
             let url = output.stdout.trim().to_string();

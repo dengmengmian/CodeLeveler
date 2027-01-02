@@ -94,3 +94,18 @@ fn a_missing_memory_note_under_json_reports_structured_error() {
         .unwrap_or_else(|error| panic!("stderr must be JSON ({error}): {stderr:?}"));
     assert_eq!(document["type"], "error", "{document}");
 }
+
+#[test]
+fn invalid_memory_path_and_unavailable_vault_are_distinct() {
+    let home = scratch();
+    for (path, code) in [
+        ("README.md", "invalid_path"),
+        ("06-Memory/Preferences/missing.md", "unavailable"),
+    ] {
+        let out = leveler(home.path(), &["memory", "show", path, "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let doc: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(doc["code"], code, "{doc}");
+    }
+}

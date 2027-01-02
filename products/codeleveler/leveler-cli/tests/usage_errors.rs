@@ -69,3 +69,20 @@ fn an_execution_failure_still_exits_1() {
     let out = leveler(home.path(), &["run", "hello"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
 }
+
+#[test]
+fn run_rejects_invalid_combinations_before_execution() {
+    let home = scratch();
+    for args in [
+        &["run"][..],
+        &["run", "--resume", "missing", "--model", "mock/m"],
+        &["run", "--parallel", "2", "--push", "task"],
+        &["run", "--collaboration", "invalid", "task"],
+    ] {
+        assert_eq!(
+            leveler(home.path(), args).status.code(),
+            Some(2),
+            "{args:?}"
+        );
+    }
+}

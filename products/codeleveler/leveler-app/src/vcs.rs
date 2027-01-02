@@ -214,7 +214,9 @@ impl Application {
                             "Inspect the local branch and remote before retrying."
                         )),
                     },
-                    missing_pull_request: options.open_pr && facts.push == Effect::Succeeded,
+                    missing_pull_request: options.open_pr
+                        && facts.push == Effect::Succeeded
+                        && facts.pr != Effect::Unknown,
                 }),
             },
         }
