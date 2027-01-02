@@ -683,7 +683,7 @@ def main(argv: list[str]) -> int:
         ),
         (
             "memory-atomic-crash-window.log",
-            ["test", "-p", "leveler-memory", "--lib", "--locked", "atomic_replacement_never_exposes_partial_content", "--", "--nocapture"],
+            ["test", "-p", "leveler-mindspace", "--lib", "--locked", "atomic_replacement_never_exposes_partial_content", "--", "--nocapture"],
             ["atomic_replacement_never_exposes_partial_content"],
         ),
     ]

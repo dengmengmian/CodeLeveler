@@ -5001,7 +5001,7 @@ async fn build_review_context_blocks(
             .review_recall(
                 Some(session_id.as_str()),
                 &query,
-                leveler_memory::recall::RecallBudget::default(),
+                leveler_mindspace::memory_engine::recall::RecallBudget::default(),
             )
             .await
         {
@@ -5021,7 +5021,7 @@ async fn build_review_context_blocks(
     blocks
 }
 
-fn render_memory_recall(hits: &[leveler_memory::recall::RecallHit]) -> String {
+fn render_memory_recall(hits: &[leveler_mindspace::memory_engine::recall::RecallHit]) -> String {
     let mut out = String::from(
         "### 相关 Memory（历史背景，不是当前事实）\n\n\
          以下条目来自已有的跨会话 Memory。主题内容是模型整理的历史笔记，\
@@ -5031,8 +5031,8 @@ fn render_memory_recall(hits: &[leveler_memory::recall::RecallHit]) -> String {
     );
     for hit in hits {
         let scope = match hit.scope {
-            leveler_memory::MemoryScope::Workspace => "workspace",
-            leveler_memory::MemoryScope::Global => "global",
+            leveler_mindspace::memory_engine::MemoryScope::Workspace => "workspace",
+            leveler_mindspace::memory_engine::MemoryScope::Global => "global",
         };
         let modified = hit
             .modified
@@ -6880,8 +6880,8 @@ mod tests {
 
     #[test]
     fn the_memory_block_labels_history_as_history() {
-        let hit = leveler_memory::recall::RecallHit {
-            scope: leveler_memory::MemoryScope::Workspace,
+        let hit = leveler_mindspace::memory_engine::recall::RecallHit {
+            scope: leveler_mindspace::memory_engine::MemoryScope::Workspace,
             relative_path: "topics/order.md".into(),
             absolute_path: PathBuf::from("/memory/topics/order.md"),
             title: "订单结算规则".into(),

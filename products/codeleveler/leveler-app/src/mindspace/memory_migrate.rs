@@ -627,7 +627,7 @@ fn apply_with_binding(
             .map_err(|error| error.to_string())?;
         if outcome.status == "applied" {
             #[cfg(feature = "test-crash-barrier")]
-            leveler_memory::test_barrier::hit("K24");
+            leveler_mindspace::memory_engine::test_barrier::hit("K24");
             applied += 1;
             if let Some(revision_id) = outcome.revision_id.clone() {
                 let path = outcome.path.clone();
@@ -734,7 +734,7 @@ fn rollback_with_binding(binding: &ResolvedBinding) -> Result<LegacyMigrationRol
                         } else {
                             removed += 1;
                             #[cfg(feature = "test-crash-barrier")]
-                            leveler_memory::test_barrier::hit("K25");
+                            leveler_mindspace::memory_engine::test_barrier::hit("K25");
                         }
                     }
                     Err(error) => errors.push(format!("{}: {error}", entry.path)),

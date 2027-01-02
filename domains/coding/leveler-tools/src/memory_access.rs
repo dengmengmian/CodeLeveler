@@ -6,9 +6,45 @@
 //! configured roots keeps its normal behavior; a path inside them is validated
 //! or persisted by the policy, never by the workspace editor.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use leveler_memory::{MemoryAccessResource, MemoryWrite};
+/// Result of routing a write through the host memory policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryWrite {
+    /// The path is outside configured memory roots; preserve normal tool behavior.
+    Outside,
+    /// The policy completed the write and refreshed the generated manifest.
+    Written { previous_content: Option<Vec<u8>> },
+}
+
+/// Session-scoped policy implemented by the host memory layer.
+pub trait MemoryAccess: std::fmt::Debug + Send + Sync {
+    /// Validate a read/search/list target. Returns whether it belongs to memory.
+    fn validate_read(&self, path: &Path) -> Result<bool, String>;
+
+    /// Record the full content observed by a successful ordinary file read.
+    fn record_read(&self, path: &Path, contents: &[u8]) -> Result<(), String>;
+
+    /// Validate a create/replace without persisting it.
+    fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String>;
+
+    /// Atomically create or replace a permitted memory file.
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String>;
+
+    /// Return both configured scope roots for prompt and UI metadata.
+    fn scope_roots(&self) -> [PathBuf; 2];
+}
+
+/// Shared handle installed in the tool execution resources.
+#[derive(Clone)]
+pub struct MemoryAccessResource(pub Arc<dyn MemoryAccess>);
+
+impl std::fmt::Debug for MemoryAccessResource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("MemoryAccessResource").finish()
+    }
+}
 
 use crate::ToolContext;
 

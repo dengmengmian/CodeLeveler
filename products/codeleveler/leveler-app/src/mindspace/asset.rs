@@ -471,7 +471,7 @@ fn select_asset_chunks(
     focus: Option<&str>,
 ) -> Vec<leveler_mindspace::AssetChunk> {
     if let Some(focus) = focus {
-        let terms: Vec<String> = leveler_memory::tokenize_query(focus)
+        let terms: Vec<String> = leveler_mindspace::memory_engine::tokenize_query(focus)
             .into_iter()
             .map(|term| term.to_lowercase())
             .collect();

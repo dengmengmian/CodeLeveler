@@ -19,6 +19,7 @@ pub mod index;
 pub mod layout;
 pub mod markdown;
 pub mod memory;
+pub mod memory_engine;
 pub mod model;
 pub mod parse;
 pub mod promotion;

@@ -337,7 +337,7 @@ pub fn rebuild_index_from_state(
                 continue;
             }
         };
-        let bytes = match leveler_memory::path_safety::read_regular_nofollow(
+        let bytes = match crate::memory_engine::path_safety::read_regular_nofollow(
             &absolute,
             vault.max_markdown_bytes(),
         ) {
@@ -1477,7 +1477,7 @@ pub fn best_matching_line<'a>(
     lines: impl Iterator<Item = &'a str>,
     visible_chars: usize,
 ) -> Option<usize> {
-    let terms: std::collections::HashSet<_> = leveler_memory::tokenize_query(query)
+    let terms: std::collections::HashSet<_> = crate::memory_engine::tokenize_query(query)
         .into_iter()
         .take(48)
         .collect();
@@ -1492,7 +1492,7 @@ pub fn best_matching_line<'a>(
             .char_indices()
             .nth(visible_chars)
             .map_or(line, |(end, _)| &line[..end]);
-        let matched = leveler_memory::tokenize_search_text(line)
+        let matched = crate::memory_engine::tokenize_search_text(line)
             .iter()
             .filter(|term| terms.contains(*term))
             .count();

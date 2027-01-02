@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use leveler_memory::path_safety::{PathSafetyError, read_regular_nofollow, sync_parent_dir};
+use crate::memory_engine::path_safety::{PathSafetyError, read_regular_nofollow, sync_parent_dir};
 
 pub const MAX_EXCHANGE_READ_BYTES: u64 = 16 * 1024 * 1024;
 

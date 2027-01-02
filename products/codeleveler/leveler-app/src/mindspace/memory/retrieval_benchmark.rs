@@ -2,8 +2,8 @@
 //! Only the external scorer knows which facts are expected.
 use super::*;
 use crate::mindspace::recall::render_recall_brief_with_assets;
-use leveler_memory::CaptureScopeLayout;
 use leveler_mindspace::memory::{memory_note_path, render_memory_note};
+use leveler_mindspace::memory_engine::CaptureScopeLayout;
 use leveler_mindspace::{MindSpaceConfig, SpaceKind, init_space};
 use serde::Deserialize;
 use serde_json::json;

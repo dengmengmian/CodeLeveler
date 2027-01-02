@@ -36,11 +36,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use leveler_core::SessionId;
-use leveler_memory::consolidation::{
+use leveler_mindspace::config::MindSpaceConfig;
+use leveler_mindspace::memory_engine::consolidation::{
     ConsolidationLease, ConsolidationStore, DreamClaimRequest, DreamEligibilityConfig,
 };
-use leveler_memory::{CaptureScopeLayout, MemoryScope, ObservationFormat};
-use leveler_mindspace::config::MindSpaceConfig;
+use leveler_mindspace::memory_engine::{CaptureScopeLayout, MemoryScope, ObservationFormat};
 use leveler_mindspace::model::{ObservationStatus, now_utc_rfc3339};
 use leveler_mindspace::{MindSpaceService, StateStore};
 use leveler_model::ModelRef;
@@ -593,7 +593,7 @@ impl MindSpaceRuntime {
     /// Authority on managed knowledge files.
     pub(crate) fn access_resource(
         &self,
-    ) -> Option<(leveler_memory::MemoryAccessResource, Option<PathBuf>)> {
+    ) -> Option<(leveler_tools::MemoryAccessResource, Option<PathBuf>)> {
         let settings = self.settings();
         if !settings.enabled {
             return None;
@@ -903,7 +903,7 @@ impl MindSpaceRuntime {
             }
             Ok(matches!(
                 eligibility.disposition,
-                leveler_memory::DreamTriggerDisposition::Ready
+                leveler_mindspace::memory_engine::DreamTriggerDisposition::Ready
             ))
         })
         .await;

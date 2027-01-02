@@ -207,14 +207,14 @@ pub struct GlobalConfig {
 
 /// `[memory]`: the cross-session memory pipeline.
 ///
-/// Every field is optional so the resolved [`leveler_memory::config::MemoryConfig`]
+/// Every field is optional so the resolved [`leveler_mindspace::memory_engine::config::MemoryConfig`]
 /// keeps its own defaults as the single source of truth. `rollout` is the
 /// master switch: `active` (default), `off`, `record_only`, or `shadow`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalMemory {
     #[serde(default)]
-    rollout: Option<leveler_memory::config::MemoryRollout>,
+    rollout: Option<leveler_mindspace::memory_engine::config::MemoryRollout>,
     #[serde(default)]
     capture_enabled: Option<bool>,
     #[serde(default)]
@@ -244,10 +244,15 @@ struct GlobalMemory {
 }
 
 impl GlobalMemory {
-    fn resolve(self) -> (leveler_memory::config::MemoryConfig, Option<String>) {
-        let defaults = leveler_memory::config::MemoryConfig::default();
+    fn resolve(
+        self,
+    ) -> (
+        leveler_mindspace::memory_engine::config::MemoryConfig,
+        Option<String>,
+    ) {
+        let defaults = leveler_mindspace::memory_engine::config::MemoryConfig::default();
         (
-            leveler_memory::config::MemoryConfig {
+            leveler_mindspace::memory_engine::config::MemoryConfig {
                 rollout: self.rollout.unwrap_or(defaults.rollout),
                 capture_enabled: self.capture_enabled.unwrap_or(defaults.capture_enabled),
                 automatic_dream_enabled: self
@@ -926,7 +931,7 @@ pub struct GlobalBundle {
     /// `[retry]`: the bounded recovery budget for one logical model request.
     pub retry: leveler_model::RetryBudget,
     /// `[memory]`, resolved. Active unless the user opts out.
-    pub memory: leveler_memory::config::MemoryConfig,
+    pub memory: leveler_mindspace::memory_engine::config::MemoryConfig,
     /// `[memory].model`: the route for capture and Dream extraction.
     pub memory_model: Option<String>,
     /// `[mindspace]`, resolved. Disabled unless explicitly enabled.
@@ -1020,7 +1025,7 @@ impl GlobalConfig {
     pub(crate) fn memory_settings(
         self,
     ) -> (
-        leveler_memory::config::MemoryConfig,
+        leveler_mindspace::memory_engine::config::MemoryConfig,
         crate::mindspace::MindSpaceSettings,
     ) {
         (self.memory.resolve().0, self.mindspace.resolve())
@@ -2317,11 +2322,11 @@ mod tests {
         let bundle = toml::from_str::<GlobalConfig>("").unwrap().into_bundle();
         assert_eq!(
             bundle.memory,
-            leveler_memory::config::MemoryConfig::default()
+            leveler_mindspace::memory_engine::config::MemoryConfig::default()
         );
         assert_eq!(
             bundle.memory.rollout,
-            leveler_memory::config::MemoryRollout::Active
+            leveler_mindspace::memory_engine::config::MemoryRollout::Active
         );
         assert_eq!(bundle.memory_model, None);
 
@@ -2333,7 +2338,7 @@ mod tests {
         .into_bundle();
         assert_eq!(
             bundle.memory.rollout,
-            leveler_memory::config::MemoryRollout::Off
+            leveler_mindspace::memory_engine::config::MemoryRollout::Off
         );
         assert!(!bundle.memory.can_capture());
         assert!(!bundle.memory.can_run_automatic_dream());

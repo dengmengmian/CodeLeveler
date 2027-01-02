@@ -3428,7 +3428,6 @@ dependencies = [
  "leveler-lifecycle",
  "leveler-local-transport",
  "leveler-media",
- "leveler-memory",
  "leveler-mindspace",
  "leveler-model",
  "leveler-model-catalog",
@@ -3508,7 +3507,6 @@ dependencies = [
  "leveler-lifecycle",
  "leveler-local-transport",
  "leveler-lsp",
- "leveler-memory",
  "leveler-mindspace",
  "leveler-model",
  "leveler-model-catalog",
@@ -3868,42 +3866,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "leveler-memory"
-version = "1.0.32"
-dependencies = [
- "blake3",
- "chrono",
- "dunce",
- "filetime",
- "fs2",
- "libc",
- "nix 0.29.0",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "windows 0.61.3",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "leveler-mindspace"
 version = "1.0.32"
 dependencies = [
  "blake3",
  "chrono",
  "dunce",
+ "filetime",
  "flate2",
  "fs2",
  "getrandom 0.2.17",
- "leveler-memory",
  "libc",
  "lopdf",
+ "nix 0.29.0",
  "quick-xml",
+ "regex",
  "rusqlite",
  "rustix 1.1.6",
  "serde",
@@ -3911,8 +3888,11 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "unicode-normalization",
+ "windows 0.61.3",
+ "windows-sys 0.59.0",
  "zip",
 ]
 
@@ -4191,7 +4171,6 @@ dependencies = [
  "leveler-foreign-session",
  "leveler-lsp",
  "leveler-media",
- "leveler-memory",
  "leveler-model",
  "leveler-native",
  "leveler-project",

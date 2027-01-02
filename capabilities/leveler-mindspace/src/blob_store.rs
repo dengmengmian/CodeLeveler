@@ -7,7 +7,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use leveler_memory::path_safety::read_regular_nofollow;
+use crate::memory_engine::path_safety::read_regular_nofollow;
 
 use crate::error::{MindSpaceError, MindSpaceResult};
 
@@ -93,7 +93,7 @@ impl BlobStore {
             })?;
         match temporary.persist_noclobber(&path) {
             Ok(_) => {
-                let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+                let _ = crate::memory_engine::path_safety::sync_parent_dir(&path);
                 Ok(hash)
             }
             Err(error) => {
@@ -162,7 +162,7 @@ impl BlobStore {
         let path = self.path_for(hash);
         match std::fs::remove_file(&path) {
             Ok(()) => {
-                let _ = leveler_memory::path_safety::sync_parent_dir(&path);
+                let _ = crate::memory_engine::path_safety::sync_parent_dir(&path);
                 Ok(true)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),

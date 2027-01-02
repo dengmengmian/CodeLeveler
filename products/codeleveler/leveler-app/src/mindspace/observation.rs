@@ -8,11 +8,11 @@
 
 use std::path::Path;
 
-use leveler_memory::ObservationRelation;
 use leveler_mindspace::exchange::hash_bytes;
 use leveler_mindspace::forget::is_text_suppressed;
 use leveler_mindspace::ids::deterministic_id;
 use leveler_mindspace::markdown::parse_document;
+use leveler_mindspace::memory_engine::ObservationRelation;
 use leveler_mindspace::model::{
     EvidenceLevel, Observation, ObservationKind, ObservationStatus, Source, SourceKind,
     SourceStatus, now_utc_rfc3339,

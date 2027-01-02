@@ -23,8 +23,8 @@ pub fn is_hex64(value: &str) -> bool {
 }
 
 pub fn validate_markdown_path(rel: &str) -> MindSpaceResult<String> {
-    let normalized =
-        leveler_memory::path_safety::validate_relative_path(rel).map_err(MindSpaceError::from)?;
+    let normalized = crate::memory_engine::path_safety::validate_relative_path(rel)
+        .map_err(MindSpaceError::from)?;
     let text = normalized.to_string_lossy().replace('\\', "/");
     if !text.ends_with(".md") {
         return Err(MindSpaceError::InvalidModel(format!(

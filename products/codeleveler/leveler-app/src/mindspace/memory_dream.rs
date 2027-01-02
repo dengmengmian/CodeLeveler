@@ -11,12 +11,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use leveler_core::SessionId;
-use leveler_memory::config::MemoryRollout;
 use leveler_mindspace::memory::{
     MemoryActor, MemoryCategory, MemoryNode, MemoryNoteDraft, MemoryScope, actor_may_write_scope,
     create_memory_note, list_memory_nodes, node_memory_info, resolve_memory_node,
     transition_memory_note,
 };
+use leveler_mindspace::memory_engine::config::MemoryRollout;
 use leveler_mindspace::model::{Node, NodeStatus, NodeTrust, now_utc_rfc3339};
 use leveler_mindspace::state::ScopeLease;
 use leveler_mindspace::{MindSpaceService, StateStore};
@@ -681,7 +681,7 @@ fn finish_merge(
         verify_lease(service, lease)?;
         transition(service, &node, NodeStatus::Superseded, actor, now)?;
         #[cfg(feature = "test-crash-barrier")]
-        leveler_memory::test_barrier::hit("K18");
+        leveler_mindspace::memory_engine::test_barrier::hit("K18");
     }
     cursor.insert(target.node_id.clone(), revision_key(&target));
     save_cursor(service, cursor, lease)?;
@@ -849,7 +849,7 @@ fn apply_plan(
         cursor.insert(source.node.node_id.clone(), revision_key(&source.node));
     }
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K19");
+    leveler_mindspace::memory_engine::test_barrier::hit("K19");
     save_cursor(&service, &cursor, &input.lease)?;
     service
         .state()
@@ -944,7 +944,7 @@ impl MindSpaceRuntime {
             }
         };
         #[cfg(feature = "test-crash-barrier")]
-        leveler_memory::test_barrier::hit("K16");
+        leveler_mindspace::memory_engine::test_barrier::hit("K16");
         let report = self
             .run_memory_dream_body(
                 db,
@@ -1278,7 +1278,7 @@ impl MindSpaceRuntime {
             .set_meta(&pause_key(&binding.space_id), "1")
             .map_err(|error| error.to_string())?;
         #[cfg(feature = "test-crash-barrier")]
-        leveler_memory::test_barrier::hit("K20");
+        leveler_mindspace::memory_engine::test_barrier::hit("K20");
         self.notify_space_changed(&binding.space_id);
         Ok(!was_paused)
     }

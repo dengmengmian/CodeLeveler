@@ -243,7 +243,7 @@ fn store_external_change(
     crate::state::relation_replace_for_node_conn(&tx, &space.space_id, &node.node_id, &relations)?;
     crate::state::revision_insert_conn(&tx, &revision)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K10");
+    crate::memory_engine::test_barrier::hit("K10");
     tx.commit()?;
     Ok((updated_node, problems))
 }

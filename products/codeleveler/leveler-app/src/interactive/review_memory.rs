@@ -109,9 +109,9 @@ impl Tool for ReviewMemoryTool {
             )));
         }
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-        let budget = leveler_memory::recall::RecallBudget {
+        let budget = leveler_mindspace::memory_engine::recall::RecallBudget {
             max_topics: limit,
-            ..leveler_memory::recall::RecallBudget::default()
+            ..leveler_mindspace::memory_engine::recall::RecallBudget::default()
         };
         let hits = match self
             .runtime
@@ -137,8 +137,8 @@ impl Tool for ReviewMemoryTool {
         );
         for hit in &hits {
             let scope = match hit.scope {
-                leveler_memory::MemoryScope::Workspace => "workspace",
-                leveler_memory::MemoryScope::Global => "global",
+                leveler_mindspace::memory_engine::MemoryScope::Workspace => "workspace",
+                leveler_mindspace::memory_engine::MemoryScope::Global => "global",
             };
             body.push_str(&format!(
                 "- [{scope}] `{}` — {} ({} matched line(s))\n",

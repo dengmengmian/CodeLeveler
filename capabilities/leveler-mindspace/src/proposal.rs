@@ -527,7 +527,7 @@ fn create_proposal_inner(
     }
     crate::state::proposal_insert_conn(&tx, &proposal)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K21");
+    crate::memory_engine::test_barrier::hit("K21");
     if let Some(operation_id) = proposal.origin.operation_id.as_deref() {
         tx.execute(
             "INSERT INTO proposal_operations(space_id, operation_id, proposal_id, content_hash) \
@@ -999,7 +999,7 @@ pub fn decide_proposal(
         ],
     )?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K22");
+    crate::memory_engine::test_barrier::hit("K22");
     tx.commit()?;
     Ok(updated)
 }
@@ -1739,9 +1739,10 @@ fn prepare_target(
     let absolute = vault
         .absolute_for_node_path(&node.path)
         .map_err(PrepError::Fatal)?;
-    let bytes = match leveler_memory::path_safety::read_regular_nofollow(&absolute, max_bytes) {
+    let bytes = match crate::memory_engine::path_safety::read_regular_nofollow(&absolute, max_bytes)
+    {
         Ok(bytes) => bytes,
-        Err(leveler_memory::path_safety::PathSafetyError::TooLarge { .. }) => {
+        Err(crate::memory_engine::path_safety::PathSafetyError::TooLarge { .. }) => {
             return Err(make_conflict(
                 "target file exceeds maximum markdown size".to_owned(),
                 Some(node.content_hash.clone()),
@@ -2162,7 +2163,7 @@ fn commit_proposal_with_lease(
     let absolute = vault.absolute_for_node_path(&path)?;
     vault.ensure_parent_dirs(&absolute)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K01");
+    crate::memory_engine::test_barrier::hit("K01");
     let prepared = match exchange::prepare_candidate(&absolute, candidate_bytes) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -2213,7 +2214,7 @@ fn commit_proposal_with_lease(
     };
     state.insert_commit_intent(&intent)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K02");
+    crate::memory_engine::test_barrier::hit("K02");
     let mut attempting = proposal.clone();
     let mut commit = attempting.commit.clone().unwrap_or(CommitInfo {
         attempt: 0,
@@ -2239,8 +2240,8 @@ fn commit_proposal_with_lease(
         }) if applied_hash == new_hash => {
             #[cfg(feature = "test-crash-barrier")]
             {
-                leveler_memory::test_barrier::hit("K03");
-                leveler_memory::test_barrier::hit("K23");
+                crate::memory_engine::test_barrier::hit("K03");
+                crate::memory_engine::test_barrier::hit("K23");
             }
             let tx = state.begin_immediate()?;
             if !state.validate_scope_lease(scope, &lease.owner, lease.generation, now_unix)? {
@@ -2260,10 +2261,10 @@ fn commit_proposal_with_lease(
             )?;
             #[cfg(feature = "test-crash-barrier")]
             {
-                leveler_memory::test_barrier::hit("K05");
-                leveler_memory::test_barrier::hit("K09");
+                crate::memory_engine::test_barrier::hit("K05");
+                crate::memory_engine::test_barrier::hit("K09");
                 if node.status == crate::model::NodeStatus::Superseded {
-                    leveler_memory::test_barrier::hit("K06");
+                    crate::memory_engine::test_barrier::hit("K06");
                 }
             }
             tx.commit()?;
@@ -2701,7 +2702,7 @@ pub fn recover_intents(
                 now,
             )?;
             #[cfg(feature = "test-crash-barrier")]
-            leveler_memory::test_barrier::hit("K30");
+            crate::memory_engine::test_barrier::hit("K30");
             tx.commit()?;
             if let Some(index) = index {
                 let all_relations = state.list_relations(space_id)?;

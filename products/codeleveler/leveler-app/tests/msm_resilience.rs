@@ -2,7 +2,7 @@
 //! graceful cleanup: the parent checks a nonce + PID before sending SIGKILL.
 #![cfg(feature = "test-crash-barrier")]
 
-use leveler_memory::test_barrier::{arm, child_context};
+use leveler_mindspace::memory_engine::test_barrier::{arm, child_context};
 use leveler_mindspace::{
     MindSpaceConfig, MindSpaceService, NodeStatus,
     memory::{MemoryScope, recall_memory},
@@ -32,7 +32,7 @@ use leveler_client_protocol::{
     ClientCommand, CommandId, InteractiveRuntimeClient, RuntimeEvent, SessionId,
 };
 use leveler_execution::PermissionProfile;
-use leveler_memory::{CaptureScopeLayout, CaptureStore, ClaimRequest};
+use leveler_mindspace::memory_engine::{CaptureScopeLayout, CaptureStore, ClaimRequest};
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_test_support::{MockResponse, MockServer};
@@ -45,7 +45,7 @@ fn capture_queue(home: &Path) -> CaptureStore {
     let root = state.join("capture").join(sid);
     CaptureStore::open_with_layout(
         CaptureScopeLayout::mindspace(&root, root.join("memory_state.sqlite"), sid),
-        leveler_memory::MemoryScope::Workspace,
+        leveler_mindspace::memory_engine::MemoryScope::Workspace,
     )
     .unwrap()
 }
@@ -457,7 +457,7 @@ async fn runtime_operation(home: &Path, n: u8, phase: &str) -> Value {
         if n == 12 {
             tokio::select! {
                 ()=run=>panic!("capture already completed"),
-                ()=wait_dispatched(&server,CAPTURE)=>leveler_memory::test_barrier::hit("K12")
+                ()=wait_dispatched(&server,CAPTURE)=>leveler_mindspace::memory_engine::test_barrier::hit("K12")
             }
         } else {
             run.await;
@@ -491,7 +491,7 @@ async fn runtime_operation(home: &Path, n: u8, phase: &str) -> Value {
             tokio::select! {
                 r=app.memory().dream_memory()=>panic!("Dream already completed: {r:?}"),
                 ()=wait_dispatched(&server,DREAM)=>{
-                    if n==17 {leveler_memory::test_barrier::hit("K17");}
+                    if n==17 {leveler_mindspace::memory_engine::test_barrier::hit("K17");}
                     app.memory().pause_dream().await.unwrap();
                 }
             }

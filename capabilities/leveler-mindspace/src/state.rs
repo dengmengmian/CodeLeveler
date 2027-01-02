@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use leveler_memory::coordination::lease_is_active;
-use leveler_memory::sqlite_journal::JournalMode;
+use crate::memory_engine::coordination::lease_is_active;
+use crate::memory_engine::sqlite_journal::JournalMode;
 
 use crate::asset::{
     Asset, AssetChunk, AssetImport, AssetKind, AssetSourceLink, AssetStatus, AssetStorageKind,

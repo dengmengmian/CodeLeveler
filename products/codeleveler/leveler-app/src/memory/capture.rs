@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_core::{SessionId, TurnId};
-use leveler_memory::capture_model::{
+use leveler_mindspace::memory_engine::capture_model::{
     CAPTURE_TOOL_NAME, extraction_schema, extraction_user_message, parse_model_outcome,
 };
-use leveler_memory::capture_transcript::{
+use leveler_mindspace::memory_engine::capture_transcript::{
     TranscriptBudget, TranscriptItem, condense_turn_transcript,
 };
-use leveler_memory::{
+use leveler_mindspace::memory_engine::{
     CaptureAdmission, CaptureOutcomeDraft, CapturePlanStep, CaptureRange, CaptureStore,
     ClaimRequest, MemoryScope, plan_capture_admissions,
 };
@@ -201,7 +201,7 @@ impl crate::Application {
         };
         if !behavior.memory_capture {
             #[cfg(feature = "test-crash-barrier")]
-            leveler_memory::test_barrier::hit("K27");
+            leveler_mindspace::memory_engine::test_barrier::hit("K27");
             return;
         }
         // MSM: one extraction authority. MindSpace Vault Markdown is the only
@@ -694,7 +694,7 @@ pub(crate) fn turn_finished_during_process(
 }
 
 fn apply_capture_plan(
-    layout: leveler_memory::CaptureScopeLayout,
+    layout: leveler_mindspace::memory_engine::CaptureScopeLayout,
     session_id: &str,
     admissions: &[CaptureAdmission],
     exposes: bool,
@@ -1226,8 +1226,8 @@ async fn run_capture_worker(
         let range = lease.job.range;
         #[cfg(feature = "test-crash-barrier")]
         {
-            leveler_memory::test_barrier::hit("K11");
-            leveler_memory::test_barrier::hit("K26");
+            leveler_mindspace::memory_engine::test_barrier::hit("K11");
+            leveler_mindspace::memory_engine::test_barrier::hit("K26");
         }
         let outcome = extract_range(
             runtime,
@@ -1248,7 +1248,7 @@ async fn run_capture_worker(
                 // historical row) out of the long-lived observation store.
                 let outcome = sanitize_capture_outcome(session_id.as_str(), outcome);
                 #[cfg(feature = "test-crash-barrier")]
-                leveler_memory::test_barrier::hit("K13");
+                leveler_mindspace::memory_engine::test_barrier::hit("K13");
                 let is_observations = matches!(outcome, CaptureOutcomeDraft::Observations(_));
                 let observations = match &outcome {
                     CaptureOutcomeDraft::Observations(values) => values.len(),
@@ -1450,7 +1450,7 @@ pub(crate) async fn extract_range(
     db: &Database,
     session_id: &SessionId,
     model: &ModelRef,
-    job: &leveler_memory::CaptureJob,
+    job: &leveler_mindspace::memory_engine::CaptureJob,
     cancel: &CancellationToken,
 ) -> Result<CaptureOutcomeDraft, ExtractionError> {
     let registry = config.snapshot().registry.clone();
@@ -1629,7 +1629,7 @@ pub(crate) async fn extract_range(
         terminal: false,
     })?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K28");
+    leveler_mindspace::memory_engine::test_barrier::hit("K28");
     if cancelled {
         return Err(ExtractionError::Cancelled);
     }
@@ -1715,7 +1715,7 @@ fn capture_candidate_query(items: &[TranscriptItem]) -> String {
 /// forever without an operator.
 pub(crate) async fn fail_lease(
     store: &CaptureStore,
-    lease: &leveler_memory::CaptureLease,
+    lease: &leveler_mindspace::memory_engine::CaptureLease,
     detail: &str,
     terminal: bool,
 ) {
@@ -1741,7 +1741,10 @@ pub(crate) async fn fail_lease(
 
 /// Release a claim interrupted by shutdown without charging the extraction
 /// failure budget. The range stays retryable for the next process.
-pub(crate) async fn release_cancelled(store: &CaptureStore, lease: &leveler_memory::CaptureLease) {
+pub(crate) async fn release_cancelled(
+    store: &CaptureStore,
+    lease: &leveler_mindspace::memory_engine::CaptureLease,
+) {
     let store = store.clone();
     let lease = lease.clone();
     let released = tokio::task::spawn_blocking(move || {
@@ -2057,7 +2060,7 @@ mod tests {
         );
     }
 
-    use leveler_memory::{
+    use leveler_mindspace::memory_engine::{
         CaptureOutcomeDraft, ObservationBasis, ObservationCategory, ObservationDraft,
         ObservationRelation, ObservationType,
     };

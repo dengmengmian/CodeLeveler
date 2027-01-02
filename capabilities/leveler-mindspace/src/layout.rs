@@ -505,7 +505,7 @@ fn reverse_renames(root: &Path, done: &[LayoutRename]) -> Vec<String> {
 }
 
 fn sync_parent(root: &Path, rel: &str) {
-    let _ = leveler_memory::path_safety::sync_parent_dir(&root.join(rel));
+    let _ = crate::memory_engine::path_safety::sync_parent_dir(&root.join(rel));
 }
 
 /// Apply or dry-run the layout migration. `apply == false` returns the plan

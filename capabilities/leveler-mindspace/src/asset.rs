@@ -618,7 +618,7 @@ pub fn validate_asset_relative_path(path: &str) -> MindSpaceResult<()> {
     if normalized.starts_with(".mindspace/") {
         return Ok(());
     }
-    let validated = leveler_memory::path_safety::validate_relative_path(&normalized)
+    let validated = crate::memory_engine::path_safety::validate_relative_path(&normalized)
         .map_err(MindSpaceError::from)?;
     let text = validated.to_string_lossy().replace('\\', "/");
     if text.is_empty()
@@ -1005,7 +1005,10 @@ pub fn inspect_asset_storage(
                     return ("mismatch".to_owned(), false, Some(error.to_string()));
                 }
             };
-            match leveler_memory::path_safety::read_regular_nofollow(&absolute, MAX_ASSET_BYTES) {
+            match crate::memory_engine::path_safety::read_regular_nofollow(
+                &absolute,
+                MAX_ASSET_BYTES,
+            ) {
                 Ok(bytes) => {
                     let actual = crate::exchange::hash_bytes(&bytes);
                     if actual == asset.content_hash && bytes.len() as u64 == asset.size_bytes {
@@ -1023,14 +1026,14 @@ pub fn inspect_asset_storage(
                 Err(error) => {
                     let unavailable_kind = matches!(
                         &error,
-                        leveler_memory::path_safety::PathSafetyError::Inspect { source, .. }
-                            | leveler_memory::path_safety::PathSafetyError::Io { source, .. }
+                        crate::memory_engine::path_safety::PathSafetyError::Inspect { source, .. }
+                            | crate::memory_engine::path_safety::PathSafetyError::Io { source, .. }
                             if source.kind() == std::io::ErrorKind::PermissionDenied
                     );
                     let missing = matches!(
                         &error,
-                        leveler_memory::path_safety::PathSafetyError::Inspect { source, .. }
-                            | leveler_memory::path_safety::PathSafetyError::Io { source, .. }
+                        crate::memory_engine::path_safety::PathSafetyError::Inspect { source, .. }
+                            | crate::memory_engine::path_safety::PathSafetyError::Io { source, .. }
                             if source.kind() == std::io::ErrorKind::NotFound
                     );
                     if missing {

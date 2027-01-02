@@ -1323,7 +1323,7 @@ fn seed_committed_mkp_capture(
     statement: &str,
     created_at: i64,
 ) -> (String, String) {
-    use leveler_memory::{
+    use leveler_mindspace::memory_engine::{
         CaptureOutcomeDraft, CaptureRange, CaptureScopeLayout, CaptureStore, ClaimRequest,
         MemoryScope, ObservationBasis, ObservationCategory, ObservationDraft, ObservationRelation,
         ObservationType,

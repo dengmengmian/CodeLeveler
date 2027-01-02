@@ -163,7 +163,7 @@ const MAX_RECALL_FALLBACK_TERMS: usize = 24;
 
 pub(crate) fn recall_fallback_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
-    for token in leveler_memory::tokenize_query(query) {
+    for token in leveler_mindspace::memory_engine::tokenize_query(query) {
         let cleaned = token.trim().to_owned();
         if cleaned.is_empty() || (cleaned.is_ascii() && (cleaned.len() < 2 || stopword(&cleaned))) {
             continue;

@@ -17,7 +17,6 @@ leveler-core = { package = "leveler-coding-core", version = "1.0.32", path = "..
 leveler-coding-grants = { workspace = true }
 leveler-model = { workspace = true }
 leveler-execution = { workspace = true }
-leveler-memory = { workspace = true }
 leveler-coding-context = { workspace = true }
 leveler-foreign-session = { workspace = true }
 leveler-project = { workspace = true }

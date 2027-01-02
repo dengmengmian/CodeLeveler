@@ -528,10 +528,10 @@ fn forget_with_lease(
         now,
     )?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K07");
+    crate::memory_engine::test_barrier::hit("K07");
     tx.commit()?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K08");
+    crate::memory_engine::test_barrier::hit("K08");
     complete_tombstone(state, vault, blobs, index, space_id, &tombstone, now)
 }
 
@@ -615,7 +615,7 @@ fn complete_tombstone(
                             now,
                         )?;
                     } else {
-                        match leveler_memory::path_safety::read_regular_nofollow(
+                        match crate::memory_engine::path_safety::read_regular_nofollow(
                             &absolute,
                             MAX_ASSET_BYTES,
                         ) {
@@ -639,7 +639,9 @@ fn complete_tombstone(
                                             source,
                                         }
                                     })?;
-                                    let _ = leveler_memory::path_safety::sync_parent_dir(&absolute);
+                                    let _ = crate::memory_engine::path_safety::sync_parent_dir(
+                                        &absolute,
+                                    );
                                     files_removed.push(path.to_owned());
                                 }
                             }

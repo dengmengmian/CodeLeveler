@@ -13,8 +13,6 @@ use leveler_client_protocol::{
     UiMemorySession, UiMemoryStatus,
 };
 use leveler_core::SessionId;
-use leveler_memory::config::MemoryRollout;
-use leveler_memory::{CaptureStore, MemoryScope as LegacyMemoryScope, ObservationRelation};
 use leveler_mindspace::MindSpaceService;
 use leveler_mindspace::StateStore;
 use leveler_mindspace::forget::{ForgetOutcome, ForgetReason};
@@ -23,6 +21,10 @@ use leveler_mindspace::memory::{
     MemoryActor, MemoryCategory, MemoryNoteDraft, MemoryNoteOutcome, MemoryScope,
     actor_may_write_scope, classify_memory_path, create_memory_note, forget_memory_note,
     list_memory_nodes, node_memory_info, resolve_memory_node, transition_memory_note,
+};
+use leveler_mindspace::memory_engine::config::MemoryRollout;
+use leveler_mindspace::memory_engine::{
+    CaptureStore, MemoryScope as LegacyMemoryScope, ObservationRelation,
 };
 use leveler_mindspace::model::{
     EvidenceLevel, Node, NodeStatus, NodeTrust, Source, SourceKind, SourceStatus, now_utc_rfc3339,
@@ -765,11 +767,12 @@ fn build_capture_candidates(
 /// the relation unresolved so the host keeps the observation pending instead
 /// of applying it to the wrong note or creating a contradicting active fact.
 pub(crate) fn resolve_capture_candidates(
-    outcome: leveler_memory::CaptureOutcomeDraft,
+    outcome: leveler_mindspace::memory_engine::CaptureOutcomeDraft,
     candidates: Option<&CaptureCandidateSet>,
     through: Option<&str>,
-) -> leveler_memory::CaptureOutcomeDraft {
-    let leveler_memory::CaptureOutcomeDraft::Observations(observations) = outcome else {
+) -> leveler_mindspace::memory_engine::CaptureOutcomeDraft {
+    let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(observations) = outcome
+    else {
         return outcome;
     };
     let settled = through.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
@@ -819,9 +822,9 @@ pub(crate) fn resolve_capture_candidates(
         })
         .collect();
     if resolved.is_empty() {
-        leveler_memory::CaptureOutcomeDraft::Noop
+        leveler_mindspace::memory_engine::CaptureOutcomeDraft::Noop
     } else {
-        leveler_memory::CaptureOutcomeDraft::Observations(resolved)
+        leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(resolved)
     }
 }
 
@@ -1445,7 +1448,7 @@ pub(crate) struct CaptureSpace {
     pub config: leveler_mindspace::MindSpaceConfig,
     pub space_id: String,
     pub capture_root: PathBuf,
-    pub capture_layout: leveler_memory::CaptureScopeLayout,
+    pub capture_layout: leveler_mindspace::memory_engine::CaptureScopeLayout,
 }
 
 /// Capture bridge accessors for the memory capture worker.
@@ -1454,7 +1457,7 @@ impl MindSpaceRuntime {
     /// is disabled or not initialized).
     pub(crate) fn capture_layout(
         &self,
-    ) -> Result<Option<leveler_memory::CaptureScopeLayout>, String> {
+    ) -> Result<Option<leveler_mindspace::memory_engine::CaptureScopeLayout>, String> {
         Ok(self
             .resolve_binding()?
             .map(|binding| binding.capture_layout))
@@ -1663,13 +1666,14 @@ impl MindSpaceRuntime {
                     return Err(format!("{path_owned} is not a regular file"));
                 }
                 let bounded = metadata.len().min(MEMORY_PREVIEW_BYTES_MAX) as usize;
-                let bytes = leveler_memory::path_safety::read_regular_nofollow(
+                let bytes = leveler_mindspace::memory_engine::path_safety::read_regular_nofollow(
                     &absolute,
                     MEMORY_PREVIEW_BYTES_MAX,
                 )
                 .map_err(|error| match error {
-                    leveler_memory::path_safety::PathSafetyError::TooLarge {
-                        limit_bytes, ..
+                    leveler_mindspace::memory_engine::path_safety::PathSafetyError::TooLarge {
+                        limit_bytes,
+                        ..
                     } => {
                         format!("{path_owned} exceeds {limit_bytes} bytes")
                     }
@@ -1693,7 +1697,7 @@ impl MindSpaceRuntime {
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(bytes.len() as u64);
                 content.truncated = meta.ends_with(":true");
-                content.content_hash = leveler_memory::content_hash(&bytes);
+                content.content_hash = leveler_mindspace::memory_engine::content_hash(&bytes);
                 content.content = String::from_utf8_lossy(&bytes).into_owned();
             }
             Ok(Err(error)) => content.error = Some(error),
@@ -2072,8 +2076,8 @@ impl MindSpaceRuntime {
         &self,
         session_scope: Option<&str>,
         query: &str,
-        budget: leveler_memory::recall::RecallBudget,
-    ) -> Result<Vec<leveler_memory::recall::RecallHit>, String> {
+        budget: leveler_mindspace::memory_engine::recall::RecallBudget,
+    ) -> Result<Vec<leveler_mindspace::memory_engine::recall::RecallHit>, String> {
         let context = self.memory_context(session_scope).await;
         let scopes = context.recall_scopes();
         let binding = self
@@ -2112,7 +2116,7 @@ impl MindSpaceRuntime {
                 let modified = std::fs::metadata(&absolute_path)
                     .ok()
                     .and_then(|metadata| metadata.modified().ok());
-                hits.push(leveler_memory::recall::RecallHit {
+                hits.push(leveler_mindspace::memory_engine::recall::RecallHit {
                     scope,
                     relative_path: item.path.clone(),
                     absolute_path,
@@ -2526,10 +2530,10 @@ mod relation_target_tests {
                 },
             ],
         };
-        let draft = |reference: &str| leveler_memory::ObservationDraft {
-            observation_type: leveler_memory::ObservationType::User,
-            category: leveler_memory::ObservationCategory::Preferences,
-            basis: leveler_memory::ObservationBasis::Stated,
+        let draft = |reference: &str| leveler_mindspace::memory_engine::ObservationDraft {
+            observation_type: leveler_mindspace::memory_engine::ObservationType::User,
+            category: leveler_mindspace::memory_engine::ObservationCategory::Preferences,
+            basis: leveler_mindspace::memory_engine::ObservationBasis::Stated,
             topic_hint: None,
             statement: "新事实".into(),
             keywords: Vec::new(),
@@ -2544,7 +2548,7 @@ mod relation_target_tests {
             existing_node_hash: None,
             existing_fact_hash: None,
         };
-        let outcome = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+        let outcome = leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![
             draft("cand-1.1"),
             draft("cand-99"),
         ]);
@@ -2553,13 +2557,14 @@ mod relation_target_tests {
         let mut unrelated = draft("cand-1");
         unrelated.relation = ObservationRelation::New;
         unrelated.existing_ref = None;
-        let stale = leveler_memory::CaptureOutcomeDraft::Observations(vec![
+        let stale = leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![
             draft("cand-1.1"),
             unrelated,
             draft("cand-1"),
         ]);
         let resolved = resolve_capture_candidates(stale, Some(&set), Some("2026-12-28T00:00:25Z"));
-        let leveler_memory::CaptureOutcomeDraft::Observations(kept) = resolved else {
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(kept) = resolved
+        else {
             panic!("independent observation was lost");
         };
         assert_eq!(
@@ -2568,12 +2573,16 @@ mod relation_target_tests {
             "late capture must not overwrite a newer user write"
         );
         assert_eq!(kept[0].relation, ObservationRelation::New);
-        let one = || leveler_memory::CaptureOutcomeDraft::Observations(vec![draft("cand-1.1")]);
+        let one = || {
+            leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(vec![draft(
+                "cand-1.1",
+            )])
+        };
         assert!(matches!(
             resolve_capture_candidates(one(), Some(&set), Some("2026-12-28T00:00:59Z")),
-            leveler_memory::CaptureOutcomeDraft::Noop
+            leveler_mindspace::memory_engine::CaptureOutcomeDraft::Noop
         ));
-        let leveler_memory::CaptureOutcomeDraft::Observations(unverified) =
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(unverified) =
             resolve_capture_candidates(one(), Some(&set), None)
         else {
             panic!("unverified target was lost")
@@ -2581,7 +2590,8 @@ mod relation_target_tests {
         assert_eq!(unverified[0].relation, ObservationRelation::Unresolved);
         let resolved =
             resolve_capture_candidates(outcome, Some(&set), Some("2026-12-28T00:02:00Z"));
-        let leveler_memory::CaptureOutcomeDraft::Observations(items) = resolved else {
+        let leveler_mindspace::memory_engine::CaptureOutcomeDraft::Observations(items) = resolved
+        else {
             panic!("observations expected");
         };
         assert_eq!(

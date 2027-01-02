@@ -1,5 +1,5 @@
 //! Historical Git identity and directory policy for Coding memory.
-use leveler_memory::MemoryStorage;
+use leveler_mindspace::memory_engine::MemoryStorage;
 use std::path::Path;
 
 pub fn for_workspace(cwd: &Path, root: &Path) -> MemoryStorage {
@@ -147,7 +147,9 @@ pub(crate) fn is_ephemeral_cwd(cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_memory::{ManifestBudget, MemoryScope, regenerate_scope_manifest};
+    use leveler_mindspace::memory_engine::{
+        ManifestBudget, MemoryScope, regenerate_scope_manifest,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -196,9 +198,11 @@ mod tests {
         let storage = for_workspace(cwd.path(), root.path());
         assert!(storage.is_ephemeral());
         storage.ensure_initialized().unwrap();
-        let policy =
-            leveler_memory::MemoryAccessPolicy::new(storage.global_dir(), storage.workspace_dir())
-                .expect("an ephemeral workspace root is still a valid access-policy root");
+        let policy = leveler_mindspace::memory_engine::MemoryAccessPolicy::new(
+            storage.global_dir(),
+            storage.workspace_dir(),
+        )
+        .expect("an ephemeral workspace root is still a valid access-policy root");
         assert!(policy.classify_path(&storage.global_memory_file()).is_ok());
     }
 

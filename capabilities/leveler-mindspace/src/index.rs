@@ -8,13 +8,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use leveler_memory::chunker::{chunk_hash, chunk_markdown};
-use leveler_memory::config::MemoryIndexConfig;
-use leveler_memory::index::{
+use crate::memory_engine::chunker::{chunk_hash, chunk_markdown};
+use crate::memory_engine::config::MemoryIndexConfig;
+use crate::memory_engine::index::{
     build_fts_match_query, fts_delete_text, fts_insert_text, tokenize_query, tokenize_search_text,
 };
-use leveler_memory::path_safety::sync_parent_dir;
-use leveler_memory::sqlite_journal::JournalMode;
+use crate::memory_engine::path_safety::sync_parent_dir;
+use crate::memory_engine::sqlite_journal::JournalMode;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
@@ -1767,7 +1767,7 @@ pub fn rebuild_index_file(
         let index = SearchIndex::open_or_create(&temp_path)?;
         build(&index)?;
         #[cfg(feature = "test-crash-barrier")]
-        leveler_memory::test_barrier::hit("K29");
+        crate::memory_engine::test_barrier::hit("K29");
         drop(index);
         std::fs::rename(&temp_path, index_path).map_err(|source| MindSpaceError::Io {
             path: index_path.to_path_buf(),
@@ -1806,7 +1806,7 @@ pub fn sync_single_node(
     insert_node_index(&tx, node, &aliases_json)?;
     index_node_chunks(&tx, node, content)?;
     #[cfg(feature = "test-crash-barrier")]
-    leveler_memory::test_barrier::hit("K04");
+    crate::memory_engine::test_barrier::hit("K04");
     tx.execute(
         "DELETE FROM wikilinks WHERE space_id = ?1 AND from_node_id = ?2",
         params![space_id, node.node_id],

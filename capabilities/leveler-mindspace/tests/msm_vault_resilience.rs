@@ -17,7 +17,7 @@ use leveler_mindspace::{
 };
 use serde_json::{Value, json};
 
-use leveler_memory::test_barrier::{arm, child_context};
+use leveler_mindspace::memory_engine::test_barrier::{arm, child_context};
 use std::{fs, path::Path};
 
 #[test]
