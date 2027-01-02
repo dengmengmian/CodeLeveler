@@ -266,9 +266,15 @@ try {
   await page.locator('#message').fill('');
 
   // Current Git diff -> Review -> full file -> back to Review.
+  // Make the changed-file menu taller and wider than the viewport.
+  const longFile = `zz-${'w'.repeat(180)}.js`;
+  const changes = [...Array.from({ length: 40 }, (_, i) => `module-${i}.js`), longFile];
+  const writeChanges = text => Promise.all(changes.map(file => writeFile(path.join(workspace, file), text)));
+  await writeChanges('before\n');
   execFileSync('git', ['init', '-q'], { cwd: workspace });
   execFileSync('git', ['add', '.'], { cwd: workspace });
   execFileSync('git', ['-c', 'user.email=fixture@example.test', '-c', 'user.name=Fixture', 'commit', '-qm', 'fixture'], { cwd: workspace });
+  await writeChanges('after\n');
   await writeFile(path.join(workspace, 'README.md'), '# Files fixture\n\n真实 Markdown 内容。\n\nREVIEW_ADDED_LINE\n');
   await page.locator('#message').fill('/diff');
   await page.locator('#message').press('Enter');
@@ -285,7 +291,41 @@ try {
   await page.locator('.review-file').click();
   await page.locator('.menu-item').filter({ hasText: 'README.md' }).first().waitFor();
   await page.screenshot({ path: path.join(output, 'workspace-change-files.png') });
+  const menu = page.locator('.menu[role="menu"]');
+  assert.ok(await menu.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight
+      && node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth;
+  }), 'the changed-file menu must fit the window and scroll vertically');
   await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  await page.locator('.review-file').click();
+  await menu.locator('.menu-item').filter({ hasText: longFile }).click();
+  await page.locator('.review-path').filter({ hasText: longFile }).waitFor();
+  await page.locator('.review-file').click();
+  const focusedFile = () => menu.evaluate(node => {
+    const row = node.querySelector('.menu-item:focus');
+    if (!row) return null;
+    const rect = row.getBoundingClientRect(), bounds = node.getBoundingClientRect();
+    return rect.top >= bounds.top && rect.bottom <= bounds.bottom ? row.querySelector('.menu-label').textContent : null;
+  });
+  assert.ok((await focusedFile())?.startsWith(longFile), 'reopening reveals the current file');
+  await page.keyboard.press('ArrowDown');
+  assert.ok((await focusedFile())?.startsWith('README.md'), 'wrapping to the first file scrolls it into view');
+  await page.keyboard.press('Enter');
+  await page.locator('.review-path').filter({ hasText: 'README.md' }).waitFor();
+  // A fixed-position menu must not keep focus offscreen after a resize.
+  await page.locator('.review-file').click();
+  const previousSize = await page.evaluate(() => [innerWidth, innerHeight]);
+  const resizeWindow = async size => {
+    await app.evaluate(({ BrowserWindow }, dims) => BrowserWindow.getAllWindows()[0].setContentSize(...dims), size);
+    await page.waitForFunction(width => innerWidth === width, size[0]);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  await resizeWindow([520, 520]);
+  assert.equal(await menu.count(), 0, 'resize must dismiss the menu before it can strand focus offscreen');
+  await resizeWindow(previousSize);
+  evidence.changeMenuOverflow = true;
   await mouseClick(page.locator('.review-tools button[aria-label="打开完整文件"]'));
   await page.waitForSelector('.preview-body .markdown');
   await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('REVIEW_ADDED_LINE'));

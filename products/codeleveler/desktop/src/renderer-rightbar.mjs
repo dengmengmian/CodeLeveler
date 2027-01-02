@@ -2251,7 +2251,7 @@ function changesView(tab) {
       ? files.map(file => {
         const { type, counts } = workspaceChange(file);
         const label = [file.path, type, counts ? `+${file.added} −${file.removed}` : ''].filter(Boolean).join('    ');
-        return { label, checked: file.path === tab.selected, onSelect: () => { tab.selected = file.path; persistRightbar(); renderRightbar(); } };
+        return { label, title: file.path, checked: file.path === tab.selected, onSelect: () => { tab.selected = file.path; persistRightbar(); renderRightbar(); } };
       })
       : [{ label: '没有变更文件', disabled: true }],
   }));

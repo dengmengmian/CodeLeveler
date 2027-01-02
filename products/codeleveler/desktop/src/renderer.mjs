@@ -1580,6 +1580,7 @@ function boot() {
     runtimeApi.floatTab(pane, tabId);
   });
   window.addEventListener('resize', () => {
+    closeMenu();
     if ($('context-overview')) {
       closePopover();
       $('context-occupancy')?.focus({ preventScroll: true });

@@ -1717,6 +1717,14 @@ body.rightbar-open #floating-right-toggle { display: none; }
   backdrop-filter: blur(40px) saturate(150%);
   -webkit-backdrop-filter: blur(40px) saturate(150%);
 }
+.menu:where([role="menu"]) {
+  width: max-content;
+  max-width: min(480px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-4);
+}
 .menu-item {
   display: flex; align-items: center; gap: 6px; width: 100%;
   min-height: 34px; padding: 6px var(--space-8); border-radius: var(--radius-lg);

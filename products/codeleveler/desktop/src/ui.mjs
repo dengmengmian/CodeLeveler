@@ -317,7 +317,8 @@ export function menuAtPoint(point, size, viewport, margin = 8) {
   if (top + height > viewport.height - margin) top = point.y - height;
   const maxLeft = Math.max(margin, viewport.width - width - margin);
   left = Math.min(Math.max(margin, left), maxLeft);
-  top = Math.max(margin, top);
+  const maxTop = Math.max(margin, viewport.height - height - margin);
+  top = Math.min(Math.max(margin, top), maxTop);
   return { left: Math.round(left), top: Math.round(top) };
 }
 
@@ -331,7 +332,7 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
   closeMenu();
   const node = el('div', `menu ${className}`.trim());
   node.setAttribute('role', 'menu');
-  node.style.minWidth = `${width}px`;
+  node.style.minWidth = `min(${width}px, calc(100vw - 16px))`;
   let focusable = [];
   for (const item of items) {
     if (item.divider) { node.append(el('div', 'menu-divider')); continue; }
@@ -404,15 +405,29 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
   } else {
     const rect = anchor.getBoundingClientRect();
     left = align === 'end' ? rect.right - box.width : align === 'center' ? rect.left + rect.width / 2 - box.width / 2 : rect.left;
-    top = side === 'top' ? rect.top - box.height - 6 : rect.bottom + 6;
-    if (side === 'bottom' && top + box.height > innerHeight - 8) { top = rect.top - box.height - 6; node.dataset.side = 'top'; }
-    if (top < 8) top = 8;
+    // Prefer the requested side when it fits. Otherwise use the larger
+    // space and scroll within it, leaving the trigger accessible.
+    const above = Math.floor(rect.top - 6 - 8);
+    const below = Math.floor(innerHeight - rect.bottom - 6 - 8);
+    const fits = (side === 'top' ? above : below) >= box.height;
+    const onTop = fits ? side === 'top' : above > below;
+    const room = Math.max(42, onTop ? above : below);
+    const height = Math.min(box.height, room);
+    if (height < box.height) node.style.maxHeight = `${height}px`;
+    node.dataset.side = onTop ? 'top' : 'bottom';
+    top = onTop ? rect.top - height - 6 : rect.bottom + 6;
+    top = Math.max(8, Math.min(innerHeight - height - 8, top));
     left = Math.max(8, Math.min(innerWidth - box.width - 8, left));
     left = Math.round(left);
     top = Math.round(top);
   }
   node.style.left = `${left}px`;
   node.style.top = `${top}px`;
+  const focusItem = button => {
+    if (!button) return;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
   // A pointer menu stays under the cursor. Focusing the first row would draw
   // the accent ring before the pointer has chosen anything. Arrow keys still
   // move, because the menu itself holds focus until a row takes it.
@@ -421,7 +436,7 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
     node.focus({ preventScroll: true });
   } else {
     const selected = focusable.find(button => button.getAttribute('aria-checked') === 'true') ?? focusable[0];
-    selected?.focus({ preventScroll: true });
+    focusItem(selected);
   }
   node.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(); anchor.focus(); return; }
@@ -432,7 +447,7 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
       ? (event.key === 'ArrowUp' || event.key === 'End' ? focusable.length - 1 : 0)
       : event.key === 'Home' ? 0 : event.key === 'End' ? focusable.length - 1
         : (at + (event.key === 'ArrowDown' ? 1 : -1) + focusable.length) % focusable.length;
-    focusable[next]?.focus();
+    focusItem(focusable[next]);
   });
   return node;
 }
